@@ -11,6 +11,7 @@
   import { messageHighlights } from "./query-highlight";
   import { logHostname, rowKey } from "./log-fields";
   import { BUILTIN_COLUMN_LABELS, type BuiltinColumn } from "./builtin-columns";
+  import { fitColumns, CUSTOM_WIDTH_REM } from "./log-columns-fit";
   import {
     ROW_HEIGHT,
     centerScrollTop,
@@ -57,17 +58,6 @@
     onScrollTopChange,
   }: Props = $props();
 
-  // Column widths in rem; the message column takes whatever is left.
-  const WIDTHS: Record<BuiltinColumn, number | null> = {
-    time: 13.5,
-    project: 8,
-    service: 9,
-    host: 9,
-    level: 6,
-    message: null,
-  };
-  const CUSTOM_WIDTH = 8;
-  const MESSAGE_MIN_WIDTH = 20;
   // A row is one truncated line, so the text beyond this is never visible.
   const MAX_MESSAGE_CHARS = 2000;
   const AT_TOP_PX = 8;
@@ -80,6 +70,7 @@
   let header = $state<HTMLTableSectionElement | null>(null);
   let scrollTop = $state(0);
   let viewportHeight = $state(0);
+  let viewportWidth = $state(0);
   let atTop = true;
   let centeredFor: string | null = null;
 
@@ -87,11 +78,9 @@
   const win = $derived(computeWindow({ scrollTop, viewportHeight, rowHeight, count: logs.length }));
   const keys = $derived(uniqueKeys(logs));
   const visible = $derived(logs.slice(win.start, win.end));
-  const colCount = $derived(columns.length + customColumns.length);
+  const fit = $derived(fitColumns(columns, customColumns.length, viewportWidth / 16));
+  const colCount = $derived(fit.columns.length + customColumns.length);
   const projectNames = $derived(new Map(projects.map((p) => [p.id, p.name])));
-  const minWidth = $derived(
-    columns.reduce((sum, c) => sum + (WIDTHS[c] ?? MESSAGE_MIN_WIDTH), 0) + customColumns.length * CUSTOM_WIDTH,
-  );
   // Reading the store re-renders the header when the zone preference changes.
   const zoneLabel = $derived.by(() => {
     $displayPreferences;
@@ -139,6 +128,7 @@
     if (!scroller) return;
     // The sticky header sits inside the scroll container and covers the first pixels.
     viewportHeight = Math.max(0, scroller.clientHeight - (header?.offsetHeight ?? 0));
+    viewportWidth = scroller.clientWidth;
   }
 
   function syncScroll() {
@@ -190,6 +180,18 @@
     setScroll(revealScrollTop(index, rowHeight, viewportHeight, scroller.scrollTop));
   }
 
+  /** The full names behind one "Source" cell. */
+  function sourceText(log: LogEntry): string {
+    return fit.merged
+      .map((col) => {
+        const value =
+          col === "project" ? (projectNames.get(log.projectId) ?? "Unknown") : col === "host" ? logHostname(log) : log.service;
+        return value ? `${BUILTIN_COLUMN_LABELS[col]}: ${value}` : "";
+      })
+      .filter(Boolean)
+      .join("\n");
+  }
+
   function handleRowKeydown(event: KeyboardEvent, log: LogEntry) {
     if (event.key !== "Enter" || event.target !== event.currentTarget) return;
     event.preventDefault();
@@ -228,6 +230,15 @@
     };
   });
 </script>
+
+<!-- What a truncated cell stands for, on hover and on keyboard focus. -->
+{#snippet fullName(text: string)}
+  <span
+    aria-hidden="true"
+    class="pointer-events-none absolute left-2 top-full z-20 hidden w-max max-w-[20rem] whitespace-pre-line break-all rounded-md border bg-popover px-2 py-1 font-sans text-xs text-popover-foreground shadow-md peer-hover:block peer-focus-visible:block"
+    >{text}</span
+  >
+{/snippet}
 
 <div class="overflow-hidden md:rounded-md md:border">
   <div
@@ -288,20 +299,20 @@
         {/if}
       </div>
     {:else}
-    <table class="table-fixed w-full text-sm" style="min-width: {minWidth}rem;">
+    <table class="table-fixed w-full text-sm" style="min-width: {fit.minRem}rem;">
       <colgroup>
-        {#each columns as col (col)}
-          <col style={WIDTHS[col] === null ? undefined : `width: ${WIDTHS[col]}rem;`} />
+        {#each fit.columns as col (col)}
+          <col style={col === "message" ? undefined : `width: ${fit.widths[col]}rem;`} />
         {/each}
         {#each customColumns as col (col)}
-          <col style="width: {CUSTOM_WIDTH}rem;" />
+          <col style="width: {CUSTOM_WIDTH_REM}rem;" />
         {/each}
       </colgroup>
       <thead bind:this={header} class="sticky top-0 z-10 bg-muted">
         <tr class="h-9 border-b">
-          {#each columns as col (col)}
+          {#each fit.columns as col (col)}
             <th scope="col" class="px-3 text-left align-middle text-xs font-medium text-muted-foreground truncate">
-              {col === "time" ? `Time (${zoneLabel})` : BUILTIN_COLUMN_LABELS[col]}
+              {col === "time" ? `Time (${zoneLabel})` : col === "source" ? "Source" : BUILTIN_COLUMN_LABELS[col]}
             </th>
           {/each}
           {#each customColumns as col (col)}
@@ -336,50 +347,52 @@
             onclick={() => onSelect(log)}
             onkeydown={(e) => handleRowKeydown(e, log)}
           >
-            {#each columns as col (col)}
+            {#each fit.columns as col (col)}
               {#if col === "time"}
                 <td class="px-3 py-0 align-middle truncate font-mono text-xs">
                   <span title={relativeText(log.time, $displayPreferences)}
-                    >{timeText(log.time, $displayPreferences)}</span
+                    >{fit.shortTime
+                      ? phoneTimeText(log.time, $displayPreferences)
+                      : timeText(log.time, $displayPreferences)}</span
                   >
                 </td>
               {:else if col === "project"}
                 {@const name = projectNames.get(log.projectId) ?? "Unknown"}
-                <td class="px-3 py-0 align-middle truncate">
+                <td class="relative px-3 py-0 align-middle whitespace-nowrap">
                   <button
                     type="button"
-                    class="max-w-full truncate rounded-md border border-input bg-background px-2 py-0.5 text-xs font-medium hover:bg-accent hover:text-accent-foreground"
+                    class="peer max-w-full truncate rounded-md border border-input bg-background px-2 py-0.5 align-middle text-xs font-medium hover:bg-accent hover:text-accent-foreground"
                     aria-label="Filter by project {name}"
-                    title="Filter by project {name}"
                     onclick={(e) => filterClick(e, () => onProjectFilter(log.projectId))}
                   >
                     {name}
                   </button>
+                  {@render fullName(name)}
                 </td>
-              {:else if col === "service"}
-                <td class="px-3 py-0 align-middle truncate">
+              {:else if col === "service" || col === "source"}
+                <td class="relative px-3 py-0 align-middle whitespace-nowrap">
                   <button
                     type="button"
-                    class="max-w-full truncate text-left hover:underline underline-offset-2"
-                    aria-label="Filter by service {log.service}"
-                    title="Filter by service {log.service}"
+                    class="peer max-w-full truncate text-left align-middle hover:underline underline-offset-2"
+                    aria-label={col === "source" ? `Filter by service ${log.service}. ${sourceText(log)}` : `Filter by service ${log.service}`}
                     onclick={(e) => filterClick(e, () => onFilter("service", log.service))}
                   >
                     {log.service}
                   </button>
+                  {@render fullName(col === "source" ? sourceText(log) : log.service)}
                 </td>
               {:else if col === "host"}
-                <td class="px-3 py-0 align-middle truncate font-mono text-xs">
+                <td class="relative px-3 py-0 align-middle whitespace-nowrap font-mono text-xs">
                   {#if host}
                     <button
                       type="button"
-                      class="max-w-full truncate text-left text-muted-foreground hover:text-foreground hover:underline underline-offset-2"
+                      class="peer max-w-full truncate text-left align-middle text-muted-foreground hover:text-foreground hover:underline underline-offset-2"
                       aria-label="Filter by host {host}"
-                      title="Filter by host {host}"
                       onclick={(e) => filterClick(e, () => onFilter("host", host))}
                     >
                       {host}
                     </button>
+                    {@render fullName(host)}
                   {:else}
                     <span class="text-muted-foreground">-</span>
                   {/if}
