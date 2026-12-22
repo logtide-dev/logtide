@@ -7,6 +7,7 @@ import {
   deleteMonitor,
   getMonitorResults,
   getMonitorUptime,
+  type LocalUptimeHistory,
   getMonitorUptimeSummary,
   getMonitorResponseTimes,
   getMonitorOutages,
@@ -28,6 +29,7 @@ export interface MonitoringState {
   selectedMonitor: Monitor | null;
   selectedMonitorResults: MonitorResult[];
   selectedMonitorUptime: UptimeBucket[];
+  selectedMonitorLocalUptime: LocalUptimeHistory | null;
   selectedMonitorSummary: UptimeSummary | null;
   selectedMonitorResponseTimes: ResponseTimePoint[];
   responseTimeRange: ResponseTimeRange;
@@ -43,6 +45,7 @@ const initialState: MonitoringState = {
   selectedMonitor: null,
   selectedMonitorResults: [],
   selectedMonitorUptime: [],
+  selectedMonitorLocalUptime: null,
   selectedMonitorSummary: null,
   selectedMonitorResponseTimes: [],
   responseTimeRange: '24h',
@@ -106,6 +109,7 @@ function createMonitoringStore() {
           selectedMonitor: monitorRes.monitor,
           selectedMonitorResults: resultsRes.results,
           selectedMonitorUptime: uptimeRes.history,
+          selectedMonitorLocalUptime: uptimeRes.localHistory ?? null,
           selectedMonitorSummary: summary,
           selectedMonitorResponseTimes: responseTimes?.points ?? [],
           selectedMonitorOutages: outages?.outages ?? [],
@@ -168,6 +172,7 @@ function createMonitoringStore() {
         selectedMonitor: null,
         selectedMonitorResults: [],
         selectedMonitorUptime: [],
+        selectedMonitorLocalUptime: null,
         selectedMonitorSummary: null,
         selectedMonitorResponseTimes: [],
         selectedMonitorOutages: [],
@@ -189,6 +194,7 @@ export const monitorsError = derived(monitoringStore, ($s) => $s.error);
 export const selectedMonitor = derived(monitoringStore, ($s) => $s.selectedMonitor);
 export const monitorResults = derived(monitoringStore, ($s) => $s.selectedMonitorResults);
 export const monitorUptime = derived(monitoringStore, ($s) => $s.selectedMonitorUptime);
+export const monitorLocalUptime = derived(monitoringStore, ($s) => $s.selectedMonitorLocalUptime);
 export const monitorSummary = derived(monitoringStore, ($s) => $s.selectedMonitorSummary);
 export const monitorResponseTimes = derived(monitoringStore, ($s) => $s.selectedMonitorResponseTimes);
 export const monitorResponseTimeRange = derived(monitoringStore, ($s) => $s.responseTimeRange);

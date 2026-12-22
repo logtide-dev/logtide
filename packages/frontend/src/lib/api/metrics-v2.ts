@@ -1,3 +1,4 @@
+import { viewerTimeZone } from '$lib/utils/day-buckets';
 import { getApiBaseUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
 import { errorTextOf } from '$lib/api/metrics';
@@ -83,11 +84,13 @@ export class MetricsV2API {
   }
 
   query(request: MetricQueryRequest, signal?: AbortSignal): Promise<MetricQueryResponse> {
-    return this.post('/metrics/query', request, 'Failed to run the metrics query', signal);
+    const body = { ...request, timezone: request.timezone ?? viewerTimeZone() };
+    return this.post('/metrics/query', body, 'Failed to run the metrics query', signal);
   }
 
   panelsData(request: PanelsDataRequest, signal?: AbortSignal): Promise<PanelsDataResponse> {
-    return this.post('/metrics/panels/data', request, 'Failed to load panel data', signal);
+    const body = { ...request, timezone: request.timezone ?? viewerTimeZone() };
+    return this.post('/metrics/panels/data', body, 'Failed to load panel data', signal);
   }
 
   getSources(p: MetricsScopeParams): Promise<MetricSourcesResponse> {

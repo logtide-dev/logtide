@@ -1,3 +1,4 @@
+import { viewerTimeZone } from '$lib/utils/day-buckets';
 import { getApiUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
 import { apiErrorWithCode } from '$lib/utils/capability-error';
@@ -273,12 +274,18 @@ export async function getMonitorResults(
   return request(`/api/v1/monitors/${id}/results?${params}`);
 }
 
+/** The last 30 days by the days of the viewer's zone, when those are not UTC days. */
+export interface LocalUptimeHistory {
+  timeZone: string;
+  days: Array<{ day: string; totalChecks: number; successfulChecks: number; uptimePct: number }>;
+}
+
 export async function getMonitorUptime(
   id: string,
   organizationId: string,
   days = 90
-): Promise<{ history: UptimeBucket[] }> {
-  const params = new URLSearchParams({ organizationId, days: String(days) });
+): Promise<{ history: UptimeBucket[]; localHistory?: LocalUptimeHistory }> {
+  const params = new URLSearchParams({ organizationId, days: String(days), timezone: viewerTimeZone() });
   return request(`/api/v1/monitors/${id}/uptime?${params}`);
 }
 

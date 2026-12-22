@@ -22,6 +22,7 @@
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Sparkline from '$lib/components/app/Sparkline.svelte';
   import SeriesChart from './SeriesChart.svelte';
+  import DayZoneNote from '$lib/components/app/DayZoneNote.svelte';
   import {
     METER_TONE_CLASS,
     buildColorMap,
@@ -118,6 +119,7 @@
     />
   {:else}
     <div class="relative">
+      <DayZoneNote zone={response.dayZone} class="mb-1" />
       {#if loading}
         <div class="absolute right-2 top-0 z-10 text-xs text-muted-foreground" role="status">Updating</div>
       {/if}
@@ -131,6 +133,7 @@
           {height}
           {onSeriesClick}
           {threshold}
+          dayZone={response.dayZone}
         />
         <div class="mt-2 overflow-x-auto">
           <table class="w-full text-sm" aria-label="Series legend">
@@ -204,6 +207,7 @@
                 height={110}
                 compact
                 yRange={sharedRange}
+                dayZone={response.dayZone}
               />
             </div>
           {/each}

@@ -1,4 +1,4 @@
-import { timeSeriesBucketSeconds } from '@logtide/shared';
+import { dayIndex, timeSeriesBucketSeconds, type ZonedDays } from '@logtide/shared';
 
 /** Most buckets one trace volume request may need. */
 export const TRACE_VOLUME_MAX_BUCKETS = 1000;
@@ -8,6 +8,8 @@ export interface TraceVolumePoint {
   time: string;
   total: number;
   errors: number;
+  /** Daily points only: the zone whose day this is. */
+  dayZone?: string;
 }
 
 export interface TraceVolumePlan {
@@ -44,6 +46,21 @@ export function zeroFillVolume(
   for (let t = Math.floor(from.getTime() / stepMs) * stepMs; t <= last; t += stepMs) {
     const row = byStart.get(t);
     out.push({ time: new Date(t).toISOString(), total: row?.total ?? 0, errors: row?.errors ?? 0 });
+  }
+  return out;
+}
+
+/** Hourly rows added up into the days of a zone, one point per day, zero filled. */
+export function foldVolumeDays(
+  rows: Array<{ time: Date; total: number; errors: number }>,
+  days: ZonedDays
+): TraceVolumePoint[] {
+  const out = days.starts.map((start) => ({ time: new Date(start).toISOString(), total: 0, errors: 0, dayZone: days.zone }));
+  for (const row of rows) {
+    const day = dayIndex(days.starts, row.time.getTime());
+    if (day < 0) continue;
+    out[day].total += row.total;
+    out[day].errors += row.errors;
   }
   return out;
 }

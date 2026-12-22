@@ -1244,6 +1244,8 @@
   });
 
   const bucketSeconds = $derived.by(() => {
+    // The first two days of a zone can be 23 or 25 hours apart.
+    if (volume[0]?.dayZone) return 86400;
     if (volume.length >= 2) {
       const step = (new Date(volume[1].time).getTime() - new Date(volume[0].time).getTime()) / 1000;
       if (Number.isFinite(step) && step > 0) return step;

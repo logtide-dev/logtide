@@ -1,3 +1,4 @@
+import { planDays } from '../../utils/day-plan.js';
 import { pool } from '../../database/connection.js';
 import { reservoir } from '../../database/reservoir.js';
 import { projectsService } from '../projects/service.js';
@@ -15,7 +16,7 @@ import type {
   TraceFacets,
 } from '@logtide/reservoir';
 import type { MetadataFilter, NumericComparison } from '@logtide/shared';
-import { planTraceVolume, zeroFillVolume, TRACE_VOLUME_MAX_BUCKETS, type TraceVolumePoint } from './volume.js';
+import { foldVolumeDays, planTraceVolume, zeroFillVolume, TRACE_VOLUME_MAX_BUCKETS, type TraceVolumePoint } from './volume.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const STATS_P95_OPERATION_LIMIT = 100;
@@ -52,6 +53,8 @@ export interface TraceFacetsQuery extends TraceScopeQuery {
 }
 
 export interface TraceVolumeQuery extends Omit<TraceScopeQuery, 'from' | 'to'> {
+  /** Daily buckets by the days of this zone; UTC days without it. */
+  timeZone?: string;
   from: Date;
   to: Date;
 }
@@ -519,13 +522,18 @@ export class TracesService {
       );
     }
 
+    const daily = bucketSeconds === 86_400;
+    const days = daily ? planDays(query.from, query.to, query.timeZone, 'hourly') : null;
+
     const rows = await reservoir.getTraceVolume({
       ...this.scopeParams(query),
       from: query.from,
       to: query.to,
-      bucketSeconds,
+      bucketSeconds: days ? days.stepSeconds : bucketSeconds,
     });
-    return zeroFillVolume(rows, query.from, query.to, bucketSeconds);
+    if (days) return foldVolumeDays(rows, days);
+    const points = zeroFillVolume(rows, query.from, query.to, bucketSeconds);
+    return daily ? points.map((p) => ({ ...p, dayZone: 'UTC' })) : points;
   }
 
   async getOperations(params: {

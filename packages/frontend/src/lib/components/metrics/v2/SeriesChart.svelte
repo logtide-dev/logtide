@@ -20,6 +20,7 @@
   import { getAxisStyle, getTooltipStyle } from '$lib/utils/echarts-theme';
   import { themeStore } from '$lib/stores/theme';
   import { formatAxisTime, formatTimestamp } from '$lib/utils/datetime';
+  import { formatDay } from '$lib/utils/day-buckets';
   import { baseSeriesId, escapeHtml, seriesLabel } from '$lib/utils/metrics-series';
 
   interface Props {
@@ -32,6 +33,8 @@
     yRange?: { min: number; max: number } | null;
     onSeriesClick?: (series: MetricSeries) => void;
     threshold?: number | null;
+    /** Daily points: the zone whose days they are. */
+    dayZone?: string;
   }
 
   let {
@@ -44,6 +47,7 @@
     yRange = null,
     onSeriesClick,
     threshold = null,
+    dayZone,
   }: Props = $props();
 
   let container = $state<HTMLDivElement | undefined>(undefined);
@@ -153,7 +157,11 @@
               return `<div style="display:flex;align-items:center;gap:6px"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${p.color}"></span><span>${escapeHtml(String(p.seriesName))}:</span><strong>${escapeHtml(text)}</strong></div>`;
             })
             .join('');
-          const when = Array.isArray(list[0].value) ? formatTimestamp(list[0].value[0]) : '';
+          const when = !Array.isArray(list[0].value)
+            ? ''
+            : dayZone
+              ? formatDay(list[0].value[0], dayZone)
+              : formatTimestamp(list[0].value[0]);
           return `<div style="font-size:12px"><div style="font-weight:600;margin-bottom:4px">${escapeHtml(when)}</div>${rows}</div>`;
         },
       },
@@ -168,7 +176,7 @@
         axisLabel: {
           ...axisStyle.axisLabel,
           hideOverlap: true,
-          formatter: (value: number) => formatAxisTime(value, spanMs),
+          formatter: (value: number) => (dayZone ? formatDay(value, dayZone) : formatAxisTime(value, spanMs)),
         },
         show: true,
       },
@@ -213,6 +221,7 @@
     void metricNames;
     void colors;
     void threshold;
+    void dayZone;
     render();
   });
 </script>

@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { formatDateShort } from '$lib/utils/datetime';
+    import { formatDay } from '$lib/utils/day-buckets';
   import { onMount, onDestroy } from 'svelte';
   import { browser } from '$app/environment';
   import { goto } from '$app/navigation';
@@ -184,7 +184,8 @@
 
   function formatDate(iso: string): string {
     if (!iso) return '';
-    return formatDateShort(iso);
+    // A UTC calendar day: in the display zone it could read as the day before.
+    return formatDay(iso, 'UTC');
   }
 
   function formatTypeQty(type: string, qty: number): string {
@@ -223,7 +224,7 @@
 <PageHeader
   title="Usage"
   appliesTo="organization"
-  description="Ingestion volume, storage and limits for this organization."
+  description="Ingestion volume, storage and limits for this organization. Usage, billing and quotas are counted by UTC day."
 />
 
 <div class="space-y-6">

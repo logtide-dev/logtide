@@ -4,6 +4,8 @@
   import { themeStore } from '$lib/stores/theme';
   import { displayPreferences } from '$lib/stores/display-preferences';
   import { formatTimestamp } from '$lib/utils/format-time';
+  import DayZoneNote from '$lib/components/app/DayZoneNote.svelte';
+  import { formatDay } from '$lib/utils/day-buckets';
   import {
     chartColors,
     getAxisStyle,
@@ -27,6 +29,7 @@
     }>;
     timeRange: string;
     bucket: 'hour' | 'day';
+    dayZone?: string;
     enabled: ActivityOverviewSeries[];
   }
 
@@ -85,7 +88,9 @@
       xAxis: {
         type: 'category',
         boundaryGap: false,
-        data: series.map((d) => formatTimestamp(d.time, labelStyle, prefs)),
+        data: series.map((d) =>
+          typedData?.dayZone ? formatDay(d.time, typedData.dayZone) : formatTimestamp(d.time, labelStyle, prefs),
+        ),
         ...axisStyle,
       },
       yAxis: {
@@ -128,6 +133,7 @@
   });
 </script>
 
-<div class="w-full h-full p-3">
-  <div bind:this={chartContainer} class="w-full h-full"></div>
+<div class="flex h-full w-full flex-col p-3">
+  <div bind:this={chartContainer} class="min-h-0 w-full flex-1"></div>
+  <DayZoneNote zone={typedData?.dayZone} class="shrink-0 pt-1" />
 </div>

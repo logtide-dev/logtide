@@ -12,6 +12,7 @@
   import { displayPreferences, resolveTimeZone } from '$lib/stores/display-preferences';
   import { themeStore, type ThemePreference } from '$lib/stores/theme';
   import { scopeStore } from '$lib/stores/scope';
+  import { timeZoneOptions } from '$lib/utils/time-zones';
   import { formatTimestamp, getDisplayZoneLabel } from '$lib/utils/datetime';
   import Sun from '@lucide/svelte/icons/sun';
   import Moon from '@lucide/svelte/icons/moon';
@@ -40,19 +41,6 @@
     }
   }
 
-  // Intl.supportedValuesOf is missing in older runtimes; Browser default and
-  // UTC stay selectable either way.
-  const supportedZones: string[] = (() => {
-    const intl = Intl as typeof Intl & {
-      supportedValuesOf?: (key: 'timeZone') => string[];
-    };
-    try {
-      return intl.supportedValuesOf?.('timeZone') ?? [];
-    } catch {
-      return [];
-    }
-  })();
-
   // The effective stored zone: null, 'browser' and names that are no longer
   // valid IANA zones all behave as the browser default.
   let storedZone = $derived.by(() => {
@@ -61,11 +49,7 @@
     return zone === 'UTC' || isValidZone(zone) ? zone : null;
   });
 
-  let zoneOptions = $derived.by(() => {
-    const set = new Set<string>(['UTC', ...supportedZones]);
-    if (storedZone) set.add(storedZone);
-    return [...set];
-  });
+  let zoneOptions = $derived(timeZoneOptions(storedZone));
 
   let timeFormatValue = $derived($displayPreferences.hour12 ? '12' : '24');
   let timeZoneValue = $derived(storedZone ?? BROWSER_VALUE);

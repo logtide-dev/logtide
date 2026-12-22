@@ -1,3 +1,4 @@
+import { viewerTimeZone } from '$lib/utils/day-buckets';
 import { projectIdsParam } from '$lib/utils/scope-ids';
 import { getApiBaseUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
@@ -83,6 +84,8 @@ export interface TraceFacets {
 }
 
 export interface TraceVolumeBucket {
+  /** Daily buckets only: the zone whose day this is. */
+  dayZone?: string;
   time: string;
   total: number;
   errors: number;
@@ -453,6 +456,9 @@ export class TracesAPI {
   ): Promise<TraceVolumeBucket[]> {
     const params = new URLSearchParams();
     this.appendFilters(params, filters);
+
+    // Ranges long enough for daily buckets use the viewer's days.
+    params.append('timezone', viewerTimeZone());
 
     const response = await fetch(`${getApiBaseUrl()}/traces/volume?${params.toString()}`, {
       method: 'GET',

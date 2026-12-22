@@ -1,3 +1,4 @@
+import { isValidTimeZone } from '@logtide/shared';
 import type { FastifyPluginAsync } from 'fastify';
 import { tracesService } from './service.js';
 import { requireFullAccess, resolveQueryProjectId } from '../auth/guards.js';
@@ -162,6 +163,7 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
           ...TRACE_FILTER_QUERY_PROPERTIES,
           from: { type: 'string', format: 'date-time' },
           to: { type: 'string', format: 'date-time' },
+          timezone: { type: 'string', maxLength: 64 },
         },
         required: ['from', 'to'],
       },
@@ -175,8 +177,14 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
       const window = resolveWindow(reply, request.query.from, request.query.to);
       if (!window) return;
 
+      const { timezone } = request.query as { timezone?: string };
+      if (timezone !== undefined && !isValidTimeZone(timezone)) {
+        return reply.code(400).send({ error: 'Unknown time zone' });
+      }
+
       try {
         return await tracesService.getVolume({
+          timeZone: timezone,
           projectId: scope.projectId,
           service: scope.service,
           rootService: scope.rootService,
