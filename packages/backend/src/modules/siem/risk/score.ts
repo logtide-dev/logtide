@@ -1,0 +1,132 @@
+import type { Severity } from '@logtide/shared';
+import { ipMatcher, userKey } from '../detectors/travel/places.js';
+import type { Contribution, EntityGroup, EntityType, RiskScore, ScoredDetection } from './types.js';
+
+export const POINTS: Record<Severity, number> = {
+  informational: 1,
+  low: 6,
+  medium: 15,
+  high: 40,
+  critical: 100,
+};
+export const OPEN_THRESHOLD = 100;
+export const HALF_LIFE_HOURS = 24;
+export const MAX_AGE_HOURS = 168;
+const HOUR_MS = 3_600_000;
+
+/** How far back `scoreAt` needs the detections: 7 days counted, 7 more to number the repeats. */
+export const HISTORY_HOURS = 2 * MAX_AGE_HOURS;
+
+interface Numbered {
+  detection: ScoredDetection;
+  time: number;
+  repeat: number;
+}
+
+const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const oldestFirst = (a: Numbered, b: Numbered) =>
+  a.time - b.time ||
+  POINTS[b.detection.severity] - POINTS[a.detection.severity] ||
+  byText(a.detection.id, b.detection.id);
+
+/**
+ * Score of one entity at a moment, from its stored detections of the last
+ * HISTORY_HOURS.
+ *
+ * - a detection counts from its own time, never later than when it was stored,
+ *   for 7 days; its points halve every 24 hours, in steps of one hour of age
+ * - a reset removes what had been recorded by then
+ * - the n-th detection of a rule counts 1/n, where n counts that rule's
+ *   detections in the 7 days up to and including it, by their time (not by
+ *   arrival); false positives keep their number and count nothing, so marking
+ *   one never raises the others
+ *
+ * Without a new detection the score can only go down. The number of a
+ * detection is fixed by the ones before it, not by the moment asked, so time
+ * only lowers a term (decay) or removes it (expiry), and the tactic multiplier
+ * can only shrink. So a threshold is only ever crossed upward when a detection
+ * arrives, and there is no future moment for the caller to schedule.
+ */
+export function scoreAt(detections: ScoredDetection[], at: Date, resets: Date[]): RiskScore {
+  const now = at.getTime();
+  const reset = resets.reduce((last, r) => (r.getTime() <= now ? Math.max(last, r.getTime()) : last), -Infinity);
+
+  const rules = new Map<string, Numbered[]>();
+  const seen = new Set<string>();
+  for (const detection of detections) {
+    const recorded = detection.recordedAt.getTime();
+    const time = Math.min(detection.occurredAt.getTime(), recorded);
+    if (recorded <= reset || !(time <= now) || seen.has(detection.id)) continue;
+    seen.add(detection.id);
+    const list = rules.get(detection.ruleId) ?? [];
+    list.push({ detection, time, repeat: 0 });
+    rules.set(detection.ruleId, list);
+  }
+
+  const tactics = new Set<string>();
+  const counted: { numbered: Numbered; value: number }[] = [];
+  // Fixed order of rules and repeats, so that the float sum never varies.
+  for (const ruleId of [...rules.keys()].sort(byText)) {
+    const list = rules.get(ruleId)!.sort(oldestFirst);
+    let first = 0;
+    list.forEach((numbered, i) => {
+      while (numbered.time - list[first].time > MAX_AGE_HOURS * HOUR_MS) first++;
+      numbered.repeat = i - first + 1;
+      const { detection, time } = numbered;
+      if (detection.falsePositive || now - time > MAX_AGE_HOURS * HOUR_MS) return;
+      const decay = 0.5 ** (Math.floor((now - time) / HOUR_MS) / HALF_LIFE_HOURS);
+      counted.push({ numbered, value: POINTS[detection.severity] * decay });
+      for (const tactic of detection.tactics) tactics.add(tactic.trim().toLowerCase().replaceAll('-', '_'));
+    });
+  }
+
+  const multiplier = Math.min(2, 1 + 0.25 * Math.max(0, tactics.size - 1));
+
+  const terms = counted.map(({ numbered, value }) => ({
+    numbered,
+    exact: (value / numbered.repeat) * multiplier,
+  }));
+
+  // Rounded down, so that a score shown as 100 has really reached 100. The
+  // epsilon absorbs float noise on exact sums.
+  const score = Math.floor(terms.reduce((sum, t) => sum + t.exact, 0) + 1e-9);
+  const points = terms.map((t) => Math.floor(t.exact));
+  const spare = score - points.reduce((sum, p) => sum + p, 0);
+  terms
+    .map((t, i) => ({ i, rest: t.exact - points[i] }))
+    .sort((a, b) => b.rest - a.rest || a.i - b.i)
+    .slice(0, spare)
+    .forEach(({ i }) => points[i]++);
+
+  const contributions: Contribution[] = terms
+    .map((t, i) => ({ ...t, points: points[i] }))
+    .sort((a, b) => b.exact - a.exact || oldestFirst(a.numbered, b.numbered))
+    .map(({ numbered, points }) => ({
+      detectionId: numbered.detection.id,
+      ruleId: numbered.detection.ruleId,
+      severity: numbered.detection.severity,
+      at: new Date(numbered.time),
+      repeat: numbered.repeat,
+      points,
+    }));
+
+  return { score, tactics: [...tactics].sort(byText), multiplier, contributions };
+}
+
+function matchesMember(type: EntityType, value: string, member: string): boolean {
+  if (type === 'ip' && !member.includes('*')) return ipMatcher([member])(value);
+  const normal = (s: string) => (type === 'user' ? userKey(s) : s.trim().toLowerCase());
+  const pattern = normal(member)
+    .split('*')
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('.*');
+  return new RegExp(`^${pattern}$`).test(normal(value));
+}
+
+/** The lowest threshold among the groups of the entity, 100 when it is in none. */
+export function thresholdFor(type: EntityType, value: string, groups: EntityGroup[]): number {
+  const own = groups
+    .filter((g) => g.entityType === type && g.members.some((m) => matchesMember(type, value, m)))
+    .map((g) => g.threshold);
+  return own.length ? Math.min(...own) : OPEN_THRESHOLD;
+}
