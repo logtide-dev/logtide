@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   testSummary: vi.fn(),
   listDetections: vi.fn(),
 }));
+vi.mock('$lib/api/sigma', () => ({ sigmaAPI: { listExceptions: async () => ({ exceptions: [] }) } }));
 vi.mock('$lib/api/detections', () => ({ detectionsAPI: { list: h.listDetections } }));
 vi.mock('$lib/api/detectors', () => ({ detectorsAPI: h }));
 vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: h.getProjects } }));
