@@ -4,14 +4,21 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 const h = vi.hoisted(() => ({
   listRules: vi.fn(),
   getRuleDetail: vi.fn(),
-  getMatches: vi.fn(),
+  groups: vi.fn(),
+  list: vi.fn(),
   listPacks: vi.fn(),
   getSigmaRuleChannels: vi.fn(),
 }));
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$app/state', () => import('$lib/components/shell/__stubs__/reactive-page.svelte'));
+vi.mock('$lib/api/detections', async (original) => ({
+  ...(await original<typeof import('$lib/api/detections')>()),
+  detectionsAPI: { groups: h.groups, list: h.list },
+}));
+vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: async () => ({ projects: [] }) } }));
 vi.mock('$lib/api/sigma', () => ({
-  sigmaAPI: { listRules: h.listRules, getRuleDetail: h.getRuleDetail, getMatches: h.getMatches },
+  sigmaAPI: { listRules: h.listRules, getRuleDetail: h.getRuleDetail },
   SigmaApiError: class extends Error {},
 }));
 vi.mock('$lib/api/detection-packs', () => ({ detectionPacksAPI: { listPacks: h.listPacks } }));
@@ -39,7 +46,7 @@ beforeEach(() => {
   Object.values(h).forEach((m) => m.mockReset());
   h.listRules.mockResolvedValue({ rules: [], total: 0 });
   h.listPacks.mockResolvedValue({ packs: [] });
-  h.getMatches.mockResolvedValue({ matches: [], total: 0 });
+  h.groups.mockResolvedValue({ groups: [], total: 0 });
   h.getSigmaRuleChannels.mockResolvedValue([]);
   h.getRuleDetail.mockResolvedValue({
     rule: {
@@ -79,13 +86,13 @@ describe('detection rules refresh control', () => {
 });
 
 describe('detection rule detail refresh control', () => {
-  it('the button reloads the rule and its matches', async () => {
+  it('the button reloads the rule and its detections', async () => {
     render(DetailPage);
     await screen.findByRole('heading', { name: 'Brute force' });
     h.getRuleDetail.mockClear();
-    h.getMatches.mockClear();
+    h.groups.mockClear();
     await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(h.getRuleDetail).toHaveBeenCalledTimes(1));
-    expect(h.getMatches).toHaveBeenCalledTimes(1);
+    expect(h.groups).toHaveBeenCalledTimes(1);
   });
 });

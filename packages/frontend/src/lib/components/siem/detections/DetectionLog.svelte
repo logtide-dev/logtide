@@ -1,5 +1,6 @@
 <!-- One of the logs that made a rule fire, with what the rule matched on marked in it. -->
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import type { DetectionEvent } from '@logtide/shared';
 	import Timestamp from '$lib/components/app/Timestamp.svelte';
 	import KeyValueTable from '$lib/components/app/KeyValueTable.svelte';
@@ -13,9 +14,11 @@
 		detection: DetectionEvent;
 		/** The matched fields are shown from the start. */
 		startOpen?: boolean;
+		/** Something to do with this log. */
+		actions?: Snippet<[DetectionEvent]>;
 	}
 
-	let { detection: d, startOpen = false }: Props = $props();
+	let { detection: d, startOpen = false, actions }: Props = $props();
 
 	// svelte-ignore state_referenced_locally
 	let open = $state(startOpen);
@@ -63,4 +66,5 @@
 			</p>
 		{/if}
 	</div>
+	{@render actions?.(d)}
 </li>

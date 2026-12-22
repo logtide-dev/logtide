@@ -8,7 +8,7 @@
 	import ChevronUp from '@lucide/svelte/icons/chevron-up';
 	import { logLink } from '$lib/components/siem/shared/log-link';
 	import { buildTraceUrl } from '$lib/components/siem/incidents/incident-model';
-	import { detectionsHref, ENTITY_LABEL, entityText, SOURCE_LABEL, sourceHref, travelAnswerHref } from './detections-model';
+	import { detectionHref, detectionsHref, ENTITY_LABEL, entityText, SOURCE_LABEL, sourceHref, travelAnswerHref } from './detections-model';
 
 	interface Props {
 		detection: DetectionEvent;
@@ -69,6 +69,7 @@
 			<a class="text-primary-text hover:underline" href={logLink({ logId: d.logId, projectId: d.projectId, time: at })}>
 				Open log
 			</a>
+			<a class="text-primary-text hover:underline" href={detectionHref(d.id)}>Open detection</a>
 			{#if travelAnswerHref(d)}
 				<a class="text-primary-text hover:underline" href={travelAnswerHref(d)}>VPN, office or known place? Answer</a>
 			{/if}

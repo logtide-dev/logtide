@@ -1,6 +1,5 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { goto } from '$app/navigation';
   import { SIGMA_LEVELS, type SigmaLevel, type SigmaRuleDetail } from '@logtide/shared';
   import { sigmaTuningAPI, type RuleOverrideInput } from '$lib/api/sigma-tuning';
   import { projectsAPI } from '$lib/api/projects';
@@ -15,6 +14,7 @@
   import { SelectField } from '$lib/components/ui/select';
   import { Textarea } from '$lib/components/ui/textarea';
   import { severityLabel } from '$lib/utils/severity';
+  import { duplicateRule } from './rule-actions';
 
   interface Props {
     rule: SigmaRuleDetail;
@@ -127,15 +127,8 @@
 
   async function duplicate() {
     duplicating = true;
-    try {
-      const res = await sigmaTuningAPI.duplicate(rule.id, organizationId);
-      toastStore.success('Custom copy created, switched off until you enable it');
-      await goto(`/dashboard/security/rules/${res.rule.id}`);
-    } catch (e) {
-      toastStore.error(e instanceof Error ? e.message : 'Could not copy the rule');
-    } finally {
-      duplicating = false;
-    }
+    await duplicateRule(rule.id, organizationId);
+    duplicating = false;
   }
 </script>
 

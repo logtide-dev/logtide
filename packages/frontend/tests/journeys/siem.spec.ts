@@ -182,7 +182,7 @@ test.describe('SIEM Journey', () => {
 
     await page.getByRole('button', { name: 'Acknowledge' }).click();
     // The UI calls the "investigating" status Acknowledged
-    await expect(page.getByText('Acknowledged', { exact: true })).toBeVisible();
+    await expect(page.getByText('Acknowledged', { exact: true }).first()).toBeVisible();
     await expect(page.getByRole('button', { name: 'Acknowledge' })).toHaveCount(0);
     expect((await apiClient.getSiemIncident(id, organizationId)).incident.status).toBe('investigating');
 
@@ -229,9 +229,10 @@ test.describe('SIEM Journey', () => {
     await expect(page.getByRole('heading', { name: sigmaIncidentTitle, level: 1 })).toBeVisible({ timeout: 30000 });
 
     const detection = page
-      .getByRole('region', { name: 'Detections of the incident' })
+      .getByRole('region', { name: 'Incident timeline' })
       .getByRole('listitem')
-      .filter({ hasText: sigmaLogMessage });
+      .filter({ hasText: sigmaLogMessage })
+      .last();
     await expect(detection.getByText(sigmaRuleTitle, { exact: true })).toBeVisible();
     await expect(detection.getByRole('link', { name: 'siem-service', exact: true })).toBeVisible();
 

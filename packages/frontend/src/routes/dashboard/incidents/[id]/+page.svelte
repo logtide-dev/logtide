@@ -11,6 +11,7 @@
 		IncidentMuteEffect,
 		IncidentHistoryEntry,
 		IncidentListItem,
+		IncidentStatus,
 		IncidentMetricAlertDetail,
 		OrganizationMemberWithUser,
 	} from '@logtide/shared';
@@ -20,11 +21,9 @@
 	import { toastStore } from '$lib/stores/toast';
 	import { incidentsAPI, type IncidentPatch, type IncidentSourceEvent } from '$lib/api/incidents';
 	import { detectionsAPI } from '$lib/api/detections';
-	import IncidentDetections from '$lib/components/siem/incidents/IncidentDetections.svelte';
 	import IncidentFormDialog, { type IncidentFormValues } from '$lib/components/siem/detections/IncidentFormDialog.svelte';
 	import IncidentPickerDialog from '$lib/components/siem/detections/IncidentPickerDialog.svelte';
 	import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
-	import * as Tabs from '$lib/components/ui/tabs';
 	import { alertsAPI, type AlertRule } from '$lib/api/alerts';
 	import { organizationsAPI } from '$lib/api/organizations';
 	import { exportIncidentToPdf } from '$lib/utils/siem';
@@ -35,17 +34,16 @@
 	import { Skeleton } from '$lib/components/ui/skeleton';
 	import IncidentStatusBadge from '$lib/components/siem/incidents/IncidentStatusBadge.svelte';
 	import IncidentSourceBadge from '$lib/components/siem/incidents/IncidentSourceBadge.svelte';
-	import IncidentTimeline from '$lib/components/siem/incidents/IncidentTimeline.svelte';
 	import IncidentSourcePanel from '$lib/components/siem/incidents/IncidentSourcePanel.svelte';
-	import CaseFieldsPanel from '$lib/components/siem/incidents/CaseFieldsPanel.svelte';
+	import IncidentCaseCard from '$lib/components/siem/incidents/IncidentCaseCard.svelte';
+	import IncidentStream from '$lib/components/siem/incidents/IncidentStream.svelte';
 	import TlpBadge from '$lib/components/siem/incidents/TlpBadge.svelte';
-	import { Card, CardContent, CardHeader, CardTitle } from '$lib/components/ui/card';
 	import Timestamp from '$lib/components/app/Timestamp.svelte';
 	import FalsePositiveDialog from '$lib/components/siem/incidents/FalsePositiveDialog.svelte';
 	import IncidentDetailActions from '$lib/components/siem/incidents/IncidentDetailActions.svelte';
 	import {
-		buildMergedTimeline,
 		buildPublishToStatusPageUrl,
+		isListOfRules,
 	} from '$lib/components/siem/incidents/incident-model';
 
 	let maxWidthClass = $state('max-w-7xl');
@@ -94,13 +92,14 @@
 	const incidentId = $derived(page.params.id ?? null);
 	// Derived so the realtime effect only reruns when the id itself changes.
 	const loadedId = $derived(incident?.id ?? null);
-	// Security incidents list their detections apart, paginated; the timeline keeps what people did.
+	// Security incidents read their detections apart, a part at a time.
 	const holdsDetections = $derived(
 		!!incident &&
 			(incident.source === 'sigma' || (incident.source === 'manual' && (incident.detectionCount ?? 0) > 0))
 	);
-	const entries = $derived(
-		buildMergedTimeline({ detections: holdsDetections ? [] : detections, comments, history, sourceEvents })
+	// What grouping wrote is told better below.
+	const description = $derived(
+		incident?.description && !isListOfRules(incident.description, summary?.rules.map((r) => r.title) ?? []) ? incident.description : undefined
 	);
 
 	// Sequence guard: only the newest request may write state.
@@ -272,6 +271,14 @@
 		falsePositiveOpen = true;
 	}
 
+	/** From the case card: the same moves as the buttons. */
+	async function changeStatus(status: IncidentStatus) {
+		if (status === 'false_positive') falsePositive();
+		else if (status === 'open') await reopen();
+		else if (status === 'investigating') await acknowledge();
+		else await resolve();
+	}
+
 	function marked(updated: IncidentListItem, exceptions: number) {
 		if (!incident) return;
 		incident = { ...incident, ...updated };
@@ -378,8 +385,9 @@
 		<div class="space-y-4" aria-busy="true" aria-label="Loading incident">
 			<Skeleton class="h-4 w-48" />
 			<Skeleton class="h-8 w-2/3" />
-			<div class="grid gap-6 lg:grid-cols-3">
-				<Skeleton class="h-96 lg:col-span-2" />
+			<Skeleton class="h-44" />
+			<div class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_21rem]">
+				<Skeleton class="h-80 lg:order-2" />
 				<Skeleton class="h-96" />
 			</div>
 		</div>
@@ -401,14 +409,9 @@
 			{/snippet}
 		</EmptyState>
 	{:else if incident}
-		{#if scorePath}
-			<p class="mb-3 text-sm">
-				Opened by the risk score. <a class="underline" href={scorePath}>See what made the score</a>
-			</p>
-		{/if}
 		<PageHeader
 			title={incident.title}
-			description={incident.description ?? undefined}
+			{description}
 			breadcrumbs={[{ label: 'Incidents', href: '/dashboard/incidents' }, { label: incident.title }]}
 		>
 			{#snippet meta()}
@@ -457,67 +460,52 @@
 				{/if}
 			</p>
 		{/if}
-		{#if incident.previousIncidentId}
-			<p class="mb-4 text-sm text-muted-foreground">
-				The same attacker had an earlier incident.
-				<a class="text-primary-text underline" href="/dashboard/incidents/{incident.previousIncidentId}">
-					Open the previous incident
-				</a>
-			</p>
+
+		{#if orgId}
+			{#key incident.id}
+				<IncidentStream
+					{incident}
+					organizationId={orgId}
+					{holdsDetections}
+					{summary}
+					{detections}
+					{comments}
+					{history}
+					{sourceEvents}
+					{members}
+					onCommentAdded={commentAdded}
+					onChanged={() => loadIncident({ silent: true })}
+				>
+					{#snippet notes()}
+						{#if scorePath}
+							<p class="text-sm">
+								Opened by the risk score. <a class="text-primary-text underline" href={scorePath}>See what made the score</a>
+							</p>
+						{/if}
+						{#if incident!.previousIncidentId}
+							<p class="text-sm text-muted-foreground">
+								The same attacker had an earlier incident.
+								<a class="text-primary-text underline" href="/dashboard/incidents/{incident!.previousIncidentId}">Open the previous incident</a>
+							</p>
+						{/if}
+					{/snippet}
+					{#snippet side()}
+						<IncidentCaseCard
+							incident={incident!}
+							organizationId={orgId!}
+							{members}
+							{busy}
+							onStatus={changeStatus}
+							onAssign={assign}
+							onUpdated={caseUpdated}
+						/>
+					{/snippet}
+					{#snippet sources()}
+						<IncidentSourcePanel incident={incident!} {rule} {metricAlert} />
+					{/snippet}
+				</IncidentStream>
+			{/key}
 		{/if}
-
-		{#snippet timeline()}
-			<IncidentTimeline
-				{entries}
-				{members}
-				organizationId={orgId ?? ''}
-				incidentId={incident!.id}
-				onCommentAdded={commentAdded}
-			/>
-		{/snippet}
-
-		<div class="grid gap-6 lg:grid-cols-3">
-			<div class="min-w-0 lg:col-span-2">
-				{#if holdsDetections && orgId}
-					{#key incident.id}
-						<Tabs.Root value="detections">
-							<Tabs.List class="max-md:w-full">
-								<Tabs.Trigger value="detections" class="max-md:flex-1">
-									Detections ({(incident.detectionCount ?? 0).toLocaleString('en-US')})
-								</Tabs.Trigger>
-								<Tabs.Trigger value="activity" class="max-md:flex-1">Activity</Tabs.Trigger>
-							</Tabs.List>
-							<Tabs.Content value="detections">
-								<IncidentDetections
-									{incident}
-									organizationId={orgId}
-									{summary}
-									onChanged={() => loadIncident({ silent: true })}
-								/>
-							</Tabs.Content>
-							<Tabs.Content value="activity">{@render timeline()}</Tabs.Content>
-						</Tabs.Root>
-					{/key}
-				{:else}
-					{@render timeline()}
-				{/if}
-			</div>
-			<div class="min-w-0 space-y-6">
-				{#if orgId}
-					<Card>
-						<CardHeader class="pb-3">
-							<CardTitle class="text-base font-semibold">Case</CardTitle>
-						</CardHeader>
-						<CardContent>
-							{#key incident.id}
-								<CaseFieldsPanel {incident} organizationId={orgId} onUpdated={caseUpdated} />
-							{/key}
-						</CardContent>
-					</Card>
-				{/if}
-				<IncidentSourcePanel {incident} {members} {rule} {metricAlert} onAssign={assign} />
-			</div>
-		</div>
 	{/if}
 </div>
 

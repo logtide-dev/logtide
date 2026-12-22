@@ -1,14 +1,12 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import type { SigmaPreviewSample } from '@logtide/shared';
-  import { sigmaTestingAPI } from '$lib/api/sigma-testing';
-  import { toastStore } from '$lib/stores/toast';
   import { Button } from '$lib/components/ui/button';
   import AddExceptionDialog from '$lib/components/siem/shared/AddExceptionDialog.svelte';
   import RulePreviewPanel from './RulePreviewPanel.svelte';
   import RuleSamplesPanel from './RuleSamplesPanel.svelte';
   import { prefillFromMatch, prefillFromSample, type ExceptionPrefill } from './exception-prefill';
-  import { trialError } from './trial-error';
+  import { saveSample } from './rule-actions';
 
   interface Props {
     organizationId: string;
@@ -29,15 +27,8 @@
   let exceptionOpen = $state(false);
   let prefill = $state<ExceptionPrefill | undefined>(undefined);
 
-  /** Keeps a log LogTide already has, stored masked, as a sample of the rule. */
-  export async function saveSample(logId: string, projectId: string, shouldMatch: boolean) {
-    try {
-      await sigmaTestingAPI.addSample(ruleId, organizationId, { logId, projectId, shouldMatch });
-      toastStore.success(`Saved as a sample the rule must ${shouldMatch ? '' : 'not '}match`);
-      added++;
-    } catch (e) {
-      toastStore.error(trialError(e, 'Could not save the sample log'));
-    }
+  async function keep(match: SigmaPreviewSample, shouldMatch: boolean) {
+    if (await saveSample(ruleId, organizationId, { logId: match.id, projectId: match.projectId }, shouldMatch)) added++;
   }
 
   function makeException(next: ExceptionPrefill) {
@@ -49,10 +40,10 @@
 {#snippet matchActions(match: SigmaPreviewSample)}
   {#if canManage}
     <div class="flex flex-wrap gap-2">
-      <Button variant="outline" size="sm" class="max-md:h-11" onclick={() => saveSample(match.id, match.projectId, true)}>
+      <Button variant="outline" size="sm" class="max-md:h-11" onclick={() => keep(match, true)}>
         Sample: must match
       </Button>
-      <Button variant="outline" size="sm" class="max-md:h-11" onclick={() => saveSample(match.id, match.projectId, false)}>
+      <Button variant="outline" size="sm" class="max-md:h-11" onclick={() => keep(match, false)}>
         Sample: must not match
       </Button>
       <Button variant="outline" size="sm" class="max-md:h-11" onclick={() => makeException(prefillFromMatch(match))}>

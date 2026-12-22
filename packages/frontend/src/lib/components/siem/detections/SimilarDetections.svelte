@@ -4,16 +4,20 @@
 	import type { DetectionGroup } from '@logtide/shared';
 	import Timestamp from '$lib/components/app/Timestamp.svelte';
 	import { detectionsAPI } from '$lib/api/detections';
-	import { count, detectionsHref, ENTITY_LABEL, entityText, groupKey, withDetection } from './detections-model';
+	import { count, detectionHref, detectionsHref, ENTITY_LABEL, entityText, groupKey, withDetection } from './detections-model';
 
 	interface Props {
 		group: DetectionGroup;
 		organizationId: string;
 		test: boolean;
 		period: { from: string; to?: string };
+		/** The period in words. */
+		during?: string;
+		/** The rows open their own page, not the list. */
+		pages?: boolean;
 	}
 
-	let { group, organizationId, test, period }: Props = $props();
+	let { group, organizationId, test, period, during = 'in the period of the list', pages = false }: Props = $props();
 
 	const SHOWN = 5;
 	let rows = $state<DetectionGroup[]>([]);
@@ -41,7 +45,7 @@
 	}
 
 	const hrefOf = (g: DetectionGroup) =>
-		withDetection(new URL(detectionsHref({ ruleId: g.ruleId, test }), 'http://x'), g.latestDetectionId);
+		pages ? detectionHref(g.latestDetectionId) : withDetection(new URL(detectionsHref({ ruleId: g.ruleId, test }), 'http://x'), g.latestDetectionId);
 	const entity = $derived(group.entity && group.entity.type !== 'service' ? group.entity : null);
 </script>
 
@@ -50,12 +54,12 @@
 {:else if status === 'failed'}
 	<p class="text-sm text-muted-foreground">Similar detections could not be loaded.</p>
 {:else if rows.length === 0}
-	<p class="text-sm text-muted-foreground">Nothing else of this rule in the period of the list.</p>
+	<p class="text-sm text-muted-foreground">Nothing else of this rule {during}.</p>
 {:else}
 	<ul class="divide-y rounded-md border" aria-label="Similar detections">
 		{#each rows as g (groupKey(g))}
 			<li>
-				<a class="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-2 text-sm hover:bg-muted" href={hrefOf(g)} data-sveltekit-noscroll>
+				<a class="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-2 text-sm hover:bg-muted" href={hrefOf(g)} data-sveltekit-noscroll={pages ? 'off' : ''}>
 					<span class="min-w-0 flex-1 truncate">
 						{#if g.entity && g.entity.type !== 'service'}
 							<span class="text-xs text-muted-foreground">{ENTITY_LABEL[g.entity.type]}</span>

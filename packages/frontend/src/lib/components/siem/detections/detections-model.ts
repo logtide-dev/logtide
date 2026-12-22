@@ -51,6 +51,9 @@ export function withDetection(base: URL, id: string | null): string {
   return `${next.pathname}${next.search}`;
 }
 
+/** The page of one detection, and of what is alike in its row. */
+export const detectionHref = (id: string): string => `/dashboard/security/detections/${encodeURIComponent(id)}`;
+
 function list<T extends string>(url: URL, key: string, allowed: readonly T[]): T[] {
   const parts = url.searchParams.getAll(key).flatMap((v) => v.split(','));
   return allowed.filter((a) => parts.includes(a));
@@ -228,6 +231,12 @@ export function whatHappened(g: DetectionGroup): { did: string; times: string; b
     who,
     times: g.count === 1 ? 'once' : `${g.count.toLocaleString('en-US')} times`,
   };
+}
+
+/** The same sentence as plain text. */
+export function happenedText(g: DetectionGroup): string {
+  const said = whatHappened(g);
+  return `${said.did} ${said.times} on ${g.service}${said.who ? `, ${said.before} ${said.who}` : ''}.`;
 }
 
 export interface TextPart {
