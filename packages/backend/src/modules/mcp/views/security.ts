@@ -192,6 +192,7 @@ export function viewSigmaRuleSummary(r: SigmaRuleListItem) {
     level: r.level,
     status: r.status,
     enabled: r.enabled,
+    state: r.state,
     source: r.source,
     packId: r.packId,
     tags: r.tags,

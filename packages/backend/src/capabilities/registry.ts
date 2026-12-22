@@ -126,7 +126,7 @@ export const CAPABILITIES = {
   'sigma.max_active_rules': {
     kind: 'limit',
     defaultLimit: null,
-    description: 'Maximum enabled Sigma rules per organization',
+    description: 'Maximum Sigma rules in test or production per organization',
   },
   'sigma.exceptions.max_per_rule': {
     kind: 'limit',

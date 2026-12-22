@@ -23,14 +23,21 @@ export interface DetectionFilters {
   entity?: DetectionEntityRef;
   incidentId?: string;
   withoutIncident?: boolean;
+  /** Those made by rules in test, and only those. Left out, they are never included. */
+  test?: boolean;
   from?: Date;
   to?: Date;
 }
 
 const TOP = 50;
 
+/** Detections made in test have a table of their own; read with the columns of the real ones. */
+const TEST_DETECTIONS = sql`(SELECT t.*, NULL::uuid AS incident_id, NULL::text AS grouping_state FROM test_detections t)`.as(
+  'detection_events'
+) as unknown as 'detection_events';
+
 function filtered(filters: DetectionFilters) {
-  let query = db.selectFrom('detection_events').where('organization_id', '=', filters.organizationId);
+  let query = db.selectFrom(filters.test ? TEST_DETECTIONS : 'detection_events').where('organization_id', '=', filters.organizationId);
   if (filters.projectIds) query = query.where('project_id', '=', sql<string>`ANY(${filters.projectIds}::uuid[])`);
   if (filters.ruleIds?.length) query = query.where('sigma_rule_id', 'in', filters.ruleIds);
   if (filters.severity?.length) query = query.where('severity', 'in', filters.severity);
@@ -66,7 +73,10 @@ export async function listDetections(
       .execute(),
     filtered(filters).select(sql<number>`count(*)::int`.as('n')).executeTakeFirstOrThrow(),
   ]);
-  return { detections: rows.map(mapDetectionEvent), total: count.n };
+  return {
+    detections: rows.map((row) => ({ ...mapDetectionEvent(row), ...(filters.test ? { isTest: true } : {}) })),
+    total: count.n,
+  };
 }
 
 /** Same rule, service, severity, project, entity and incident in one row with its count, newest first. */

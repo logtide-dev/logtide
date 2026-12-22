@@ -1,16 +1,17 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { createExceptionSchema, PREVIEW_RANGES } from '@logtide/shared';
+import { createExceptionSchema, SIGMA_RULE_STATES } from '@logtide/shared';
 import { context } from '@logtide/shared/context';
 import { SigmaService } from './service.js';
 import { sigmaExceptionsService } from './exceptions-service.js';
 import { ruleManagementService } from './rule-management-service.js';
+import { trySamples } from './rule-samples.js';
+import { auditActionFor, setRuleState, stateForEnabled } from './rule-state.js';
 import { SigmaParser } from './parser.js';
 import { SigmaConverter } from './converter.js';
 import { checkRuleSupport } from './support-check.js';
 import { listSyncRuns, listSyncEntries, syncEntriesCsv } from './sync-results.js';
 import { YamlTooLargeError, assertYamlWithinLimit } from './yaml.js';
-import { previewRule, loadPreviewTarget, resolvePreviewProjectIds, loadPreviewContexts, loadPreviewResolvers } from './preview-service.js';
 import { OrganizationsService } from '../organizations/service.js';
 import { auditLogService } from '../audit-log/service.js';
 import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
@@ -35,7 +36,12 @@ const createBody = createExceptionSchema.extend({ organizationId: z.string().gui
 const bulkBody = z.object({
   organizationId: z.string().guid(),
   ids: z.array(z.string().guid()).min(1).max(200),
-  action: z.enum(['enable', 'disable', 'delete']),
+  action: z.enum(['enable', 'disable', 'delete', 'set_state']),
+  /** With set_state. enable is production, disable is off. */
+  state: z.enum(SIGMA_RULE_STATES).optional(),
+}).refine((body) => (body.action === 'set_state') === (body.state !== undefined), {
+  message: 'state goes with the action set_state',
+  path: ['state'],
 });
 
 const validateBody = z.object({ organizationId: z.string().guid(), yaml: z.string().min(1) });
@@ -44,6 +50,8 @@ const matchesQuery = z.object({
   limit: z.coerce.number().int().min(1).max(50).default(20),
   offset: z.coerce.number().int().min(0).default(0),
   days: z.coerce.number().int().min(1).max(30).default(7),
+  /** true: what the rule found in test, and only that. */
+  test: z.enum(['true', 'false']).optional(),
 });
 
 const syncEntriesQuery = z.object({
@@ -55,24 +63,9 @@ const syncEntriesQuery = z.object({
 });
 const runParams = z.object({ runId: z.string().guid() });
 
-const previewBody = z.object({
-  organizationId: z.string().guid(),
-  range: z.enum(PREVIEW_RANGES),
-  yaml: z.string().min(1).optional(),
-});
-
-// One preview at a time per organization (in process). Released in finally.
-const runningPreviews = new Set<string>();
-
-const BULK_AUDIT_ACTION = {
-  enable: 'rule.enabled',
-  disable: 'rule.disabled',
-  delete: 'rule.deleted',
-} as const;
-
 /**
- * Detection rule management endpoints (exceptions, bulk, detail extras,
- * preview). Registered as an encapsulated child of `sigmaRoutes`, so it
+ * Detection rule management endpoints (exceptions, bulk, detail extras).
+ * Registered as an encapsulated child of `sigmaRoutes`, so it
  * inherits the `authenticate` hook.
  */
 export async function sigmaRuleRoutes(fastify: FastifyInstance) {
@@ -117,22 +110,42 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
       const denied = await requireRuleAdmin(request, reply, body.organizationId);
       if (denied) return reply;
 
-      // CapabilityError (enable over sigma.max_active_rules) propagates to the
-      // global handler; nothing is changed in that case.
-      const unsupported: string[] = [];
-      const affected = await ruleManagementService.bulk(body.organizationId, body.ids, body.action, unsupported);
+      if (body.action === 'delete') {
+        const affected = await ruleManagementService.deleteMany(body.organizationId, body.ids);
+        if (affected > 0) {
+          await auditLogService.record({
+            action: 'rule.deleted',
+            target: { type: 'sigma_rule', id: null },
+            organizationId: body.organizationId,
+            actor: auditActor(request),
+            metadata: { count: affected, bulk: true },
+          });
+        }
+        return reply.send({ affected });
+      }
 
-      if (affected > 0) {
+      // CapabilityError (over sigma.max_active_rules) propagates to the global
+      // handler; nothing is changed in that case.
+      const state = body.state ?? stateForEnabled(body.action === 'enable');
+      const { changed, unsupported } = await setRuleState(body.ids, state, {
+        organizationId: body.organizationId,
+        userId: request.user.id,
+      });
+      if (changed.length > 0) {
+        const silenced = changed.filter((c) => c.from === 'production').length;
         await auditLogService.record({
-          action: BULK_AUDIT_ACTION[body.action],
+          action: auditActionFor(silenced > 0 ? 'production' : null, state),
           target: { type: 'sigma_rule', id: null },
           organizationId: body.organizationId,
           actor: auditActor(request),
-          metadata: { count: affected, bulk: true },
+          // Which rules: this is what says who stopped a rule from notifying.
+          metadata: { count: changed.length, bulk: true, state, ruleIds: changed.map((c) => c.id) },
         });
       }
-
-      return reply.send({ affected, ...(unsupported.length > 0 ? { unsupported } : {}) });
+      return reply.send({
+        affected: changed.length,
+        ...(unsupported.length > 0 ? { unsupported: unsupported.map((u) => u.id) } : {}),
+      });
     }
   );
 
@@ -198,6 +211,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
       limit: query.limit,
       offset: query.offset,
       days: query.days,
+      test: query.test === 'true',
     });
     return reply.send(result);
   });
@@ -231,78 +245,6 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
       .header('content-disposition', `attachment; filename="sigma-sync-${runId}.csv"`)
       .send(await syncEntriesCsv({ ...query, runId }));
   });
-
-  // -------------------------------------------------------------------------
-  // History preview
-  // -------------------------------------------------------------------------
-
-  fastify.post(
-    '/api/v1/sigma/rules/:id/preview',
-    { config: { rateLimit: { max: 6, timeWindow: '1 minute' } } },
-    async (request: any, reply) => {
-      const { id } = ruleParams.parse(request.params);
-      const body = previewBody.parse(request.body);
-
-      const denied = await requireMember(request, reply, body.organizationId);
-      if (denied) return reply;
-
-      const target = await loadPreviewTarget(id, body.organizationId);
-      if (!target) {
-        return reply.code(404).send({ error: 'Sigma rule not found' });
-      }
-
-      let rule = target.rule;
-      if (body.yaml !== undefined) {
-        try {
-          assertYamlWithinLimit(body.yaml);
-        } catch (error) {
-          if (error instanceof YamlTooLargeError) {
-            return reply.code(400).send({ error: error.message });
-          }
-          throw error;
-        }
-        const parsed = SigmaParser.parse(body.yaml);
-        if (!parsed.rule) {
-          return reply.code(400).send({ error: 'Invalid rule', errors: parsed.errors });
-        }
-        // Keep the stored id so exceptions of this rule still apply.
-        rule = { ...parsed.rule, id };
-      }
-
-      const support = checkRuleSupport(rule);
-      if (!support.supported) {
-        return reply.code(400).send({
-          error: 'This rule is not supported',
-          errors: support.problems.map((p) => p.message),
-          problems: support.problems,
-        });
-      }
-
-      if (runningPreviews.has(body.organizationId)) {
-        return reply.code(429).send({ error: 'A preview is already running for this organization' });
-      }
-      runningPreviews.add(body.organizationId);
-      try {
-        const [projectIds, exceptions] = await Promise.all([
-          resolvePreviewProjectIds(body.organizationId, target.projectId, target.projectScope),
-          sigmaExceptionsService.loadActiveForRules(body.organizationId, [id], new Date()),
-        ]);
-        const active = exceptions.get(id) ?? [];
-        const result = await previewRule({
-          organizationId: body.organizationId,
-          rule,
-          projectIds,
-          resolvers: await loadPreviewResolvers(body.organizationId, projectIds),
-          ...(active.length > 0 && { contexts: await loadPreviewContexts(body.organizationId, projectIds) }),
-          range: body.range,
-          exceptions: active,
-        });
-        return reply.send(result);
-      } finally {
-        runningPreviews.delete(body.organizationId);
-      }
-    }
-  );
 
   // -------------------------------------------------------------------------
   // Exceptions
@@ -369,6 +311,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
         actor: auditActor(request),
         metadata: { exception: 'added', exceptionId: exception.id },
       });
+      await trySamples(id, body.organizationId);
 
       return reply.code(201).send({ exception });
     }
@@ -397,6 +340,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
       actor: auditActor(request),
       metadata: { exception: 'removed', exceptionId },
     });
+    await trySamples(id, organizationId);
 
     return reply.send({ success: true });
   });

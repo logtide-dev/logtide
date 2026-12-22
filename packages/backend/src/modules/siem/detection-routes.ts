@@ -30,6 +30,8 @@ export const detectionFilterSchema = z.object({
   entityType: z.enum(ENTITY_TYPES).optional(),
   entityValue: z.string().min(1).max(500).optional(),
   withoutIncident: z.enum(['true', 'false']).optional(),
+  /** true: only what rules in test found. Those are never in the other answer. */
+  test: z.enum(['true', 'false']).optional(),
   from: z.coerce.date().optional(),
   to: z.coerce.date().optional(),
   offset: z.coerce.number().int().min(0).default(0),
@@ -78,6 +80,7 @@ function filtersOf(query: z.infer<typeof detectionFilterSchema>): DetectionFilte
         ? { type: query.entityType, value: query.entityValue }
         : undefined,
     withoutIncident: query.withoutIncident === 'true',
+    test: query.test === 'true',
     from: query.from ?? new Date((query.to ?? new Date()).getTime() - DEFAULT_DAYS * DAY_MS),
     to: query.to,
   };

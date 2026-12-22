@@ -6,13 +6,13 @@ import { isStale, planRuleUpgrade } from './rule-upgrade.js';
 import { matchesLogsource, viewOf, mappedLog, type LogsourceContext, type MappedLog } from './logsource/resolver.js';
 import { loadLogsourceResolver } from './logsource/mapping-service.js';
 import type { StoredLogRecord } from '@logtide/reservoir';
-import type { ParsedSigmaRule } from './types.js';
+import { RUNNING_STATES, type ParsedSigmaRule } from './types.js';
 
 /** Matched values longer than this are cut in matched_fields. */
 const MATCHED_VALUE_MAX = 2000;
 
 /** A rule as the engine runs it. */
-export type EngineRule = ParsedSigmaRule & { quiet?: boolean; projectId?: string | null };
+export type EngineRule = ParsedSigmaRule & { quiet?: boolean; projectId?: string | null; test?: boolean };
 
 /** Told about a rule that could not be evaluated, or only in part. */
 export type OnRuleError = (ruleId: string, message: string) => void;
@@ -46,6 +46,8 @@ export interface MatchedRule {
   matchedFields?: Record<string, any>; // Fields that triggered the match
   /** The rule is in its quiet period: record, but open nothing and notify nobody. */
   quiet?: boolean;
+  /** The rule is in test: its detections are kept apart and count nowhere. */
+  test?: boolean;
   /** Matched fields the log carries under another name, by the rule's name. */
   aliased?: Record<string, any>;
 }
@@ -162,6 +164,7 @@ export class SigmaDetectionEngine {
         matchedFields,
         ...(Object.keys(aliased).length > 0 ? { aliased } : {}),
         ...(quiet ? { quiet: true } : {}),
+        ...((rule as EngineRule).test ? { test: true } : {}),
       };
     } catch (error) {
       // Count or log the error, and let callers continue with other rules
@@ -195,7 +198,7 @@ export class SigmaDetectionEngine {
   }
 
   /**
-   * Load active Sigma rules from database
+   * Load the Sigma rules that run, in production and in test
    */
   static async loadActiveRules(
     organizationId: string,
@@ -217,7 +220,7 @@ export class SigmaDetectionEngine {
       .selectAll()
       .where('organization_id', '=', organizationId)
       .where('conversion_status', 'in', ['success', 'partial'])
-      .where('enabled', '=', true);
+      .where('state', 'in', RUNNING_STATES);
 
     // Filter by project if specified
     if (projectId) {
@@ -267,6 +270,7 @@ export class SigmaDetectionEngine {
         detection: (upgrade?.detection ?? rule.detection) as any,
         tags: (rule as any).tags || undefined,
         ...(quiet ? { quiet: true } : {}),
+        ...(rule.state === 'test' ? { test: true } : {}),
       };
     });
   }
