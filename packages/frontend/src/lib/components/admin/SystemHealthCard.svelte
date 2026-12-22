@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Component, Snippet } from 'svelte';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
+  import { markListPanel } from '$lib/components/app/list-panel';
   import { Button } from '$lib/components/ui/button';
   import { Skeleton } from '$lib/components/ui/skeleton';
   import { Card, CardContent, CardHeader, CardTitle } from '$lib/components/ui/card';
@@ -31,6 +32,9 @@
     headerExtra,
     children,
   }: Props = $props();
+
+  // A table in the card looks as in a ListPanel.
+  markListPanel();
 </script>
 
 <Card>
