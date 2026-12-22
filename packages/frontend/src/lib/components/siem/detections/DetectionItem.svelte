@@ -39,7 +39,9 @@
 			<span class="min-w-0 break-words text-sm font-medium">{d.ruleTitle}</span>
 			<span class="ml-auto text-xs text-muted-foreground"><Timestamp value={at} showZone /></span>
 		</div>
-		<p class="mt-1 line-clamp-2 break-all font-mono text-xs text-muted-foreground">{d.logMessage}</p>
+		{#if !open}
+			<p class="mt-1 line-clamp-2 break-all font-mono text-xs text-muted-foreground">{d.logMessage}</p>
+		{/if}
 		<div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
 			<a class="max-w-full truncate font-mono text-primary-text hover:underline" href={detectionsHref({ service: d.service })}>
 				{d.service}
