@@ -19,6 +19,7 @@ const NEW = [
   'histogram',
   'facets',
   'discoverMetadataKeys',
+  'getServiceActivity',
   'getOperationStats',
   'getLatencyHistogram',
   'listSessions',

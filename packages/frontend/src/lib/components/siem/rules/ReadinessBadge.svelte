@@ -15,6 +15,7 @@
   const DOT: Record<ReadinessKey, string> = {
     can_match: 'bg-success',
     missing_fields: 'bg-warning',
+    unknown: 'border border-muted-foreground',
     no_logs: 'bg-muted-foreground',
     not_supported: 'bg-destructive',
     unchecked: 'border border-muted-foreground',

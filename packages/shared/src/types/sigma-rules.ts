@@ -31,8 +31,21 @@ export interface SigmaSupportProblem {
   path: string;
 }
 
-/** Whether a rule can match the logs of the last 7 days. An indication, not a promise. */
-export type SigmaReadinessState = 'can_match' | 'missing_fields' | 'no_logs' | 'not_supported';
+/**
+ * Whether a rule can match the logs of the last 7 days, best first. An
+ * indication, not a promise. The only list: a new state goes here and in the
+ * CHECK of sigma_rule_readiness, and the tests name every other place.
+ */
+export const SIGMA_READINESS_STATES = [
+  'can_match',
+  'missing_fields',
+  /** A service it may read from was not looked at yet, or could not be: tried again later. */
+  'unknown',
+  'no_logs',
+  'not_supported',
+] as const;
+
+export type SigmaReadinessState = (typeof SIGMA_READINESS_STATES)[number];
 
 export interface SigmaRuleReadinessSummary {
   /** The best state over the projects looked at. */
@@ -75,6 +88,7 @@ export interface SigmaRuleListItem {
   logsource: Record<string, unknown>;
   detection: Record<string, unknown>;
   emailRecipients: string[] | null;
+  /** An address set by an earlier version. It is never called: it can be made a channel. */
   webhookUrl: string | null;
   alertRuleId: string | null;
   conversionStatus: 'success' | 'partial' | 'failed' | null;
@@ -132,6 +146,8 @@ export interface SigmaRuleMatching {
 }
 
 export interface SigmaRuleDetail extends SigmaRuleListItem {
+  /** Other rules with the same `webhookUrl`. */
+  sameWebhookRules?: number;
   yaml: string;
   yamlReconstructed: boolean;
   editable: boolean;

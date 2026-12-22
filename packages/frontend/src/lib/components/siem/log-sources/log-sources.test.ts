@@ -33,6 +33,7 @@ beforeEach(() => {
   h.listMappings.mockResolvedValue({ mappings: [mapping] });
   h.suggestions.mockResolvedValue({
     suggestions: [{ service: 'nginx-prod', kind: 'nginx', reason: 'service_name', targets: [{ category: 'webserver' }] }],
+    complete: true,
   });
   h.previewImpact.mockResolvedValue({
     rulesWoken: 2, detections: 7, sampleLogs: 500, services: ['nginx-prod'], truncated: false,
@@ -87,6 +88,12 @@ describe('log source suggestions', () => {
     h.successWithAction.mock.calls[0][1].onClick();
     await waitFor(() => expect(h.createMappings).toHaveBeenCalled());
     expect(h.createMappings.mock.calls[0][0]).toMatchObject({ servicePattern: 'edge*', quietHours: 5 });
+  });
+
+  it('says when the services could not all be looked at in time', async () => {
+    h.suggestions.mockResolvedValue({ suggestions: [], complete: false });
+    render(ServiceMappings, props);
+    expect(await screen.findByText(/Not every service could be looked at in time/)).toBeInTheDocument();
   });
 
   it('gives members the list without controls or suggestions', async () => {

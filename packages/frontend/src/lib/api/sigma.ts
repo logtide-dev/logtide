@@ -30,7 +30,6 @@ export interface ImportSigmaRuleParams {
     organizationId: string;
     projectId?: string;
     emailRecipients?: string[];
-    webhookUrl?: string;
     channelIds?: string[];
 }
 
@@ -101,7 +100,6 @@ export interface SyncSigmaParams {
     limit?: number;
     autoCreateAlerts?: boolean;
     emailRecipients?: string[];
-    webhookUrl?: string;
     channelIds?: string[];
 }
 

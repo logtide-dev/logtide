@@ -63,6 +63,7 @@ export type ConformanceSubject = Pick<
   | 'facets'
   | 'sampleLogs'
   | 'discoverMetadataKeys'
+  | 'getServiceActivity'
   | 'topValues'
   | 'distinct'
   | 'ingestMetrics'
