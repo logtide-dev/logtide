@@ -4,6 +4,7 @@ import {
   TLP_LEVELS,
   outgoingView,
   quoteFieldValue,
+  withoutNames,
 } from '@logtide/shared';
 import type {
   DetectionEvent,
@@ -357,7 +358,8 @@ export function buildPublishToStatusPageUrl(
   incident: Pick<
     IncidentListItem,
     'id' | 'projectId' | 'title' | 'severity' | 'description' | 'monitorId' | 'tlp'
-  >
+  >,
+  withheldNames: string[] = []
 ): string {
   // A status page is public: nothing of a TLP:RED incident is filled in for it.
   const view = outgoingView(incident, 'external');
@@ -367,9 +369,9 @@ export function buildPublishToStatusPageUrl(
   p.set('tab', 'status-updates');
   p.set('create', '1');
   if (incident.projectId) p.set('project', incident.projectId);
-  p.set('title', view.restricted ? '' : view.title);
+  p.set('title', view.restricted ? '' : withoutNames(view.title, withheldNames));
   p.set('severity', severity);
-  p.set('message', view.restricted ? '' : (view.description ?? ''));
+  p.set('message', view.restricted ? '' : withoutNames(view.description ?? '', withheldNames));
   if (incident.monitorId) p.set('monitorIds', incident.monitorId);
   p.set('sourceIncidentId', incident.id);
   return `/dashboard/uptime?${p.toString()}`;

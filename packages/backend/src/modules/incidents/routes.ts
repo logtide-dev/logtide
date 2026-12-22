@@ -19,7 +19,9 @@ import {
   type IncidentDetailResponse,
   type IncidentSortKey,
   createExceptionSchema,
+  withoutNames,
 } from '@logtide/shared';
+import { hiddenNames } from './hidden-names.js';
 import { auditTargetOf, findSources } from '../siem/detection-source-lookup.js';
 import { db } from '../../database/index.js';
 import { authenticate } from '../auth/middleware.js';
@@ -556,8 +558,12 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
         sourceEvents ?? []
       );
 
+      const text = `${incident.title}\n${incident.description ?? ''}`;
+      const withheldNames = (await hiddenNames(organizationId)).filter((name) => withoutNames(text, [name]) !== text);
+
       const response: IncidentDetailResponse = {
         incident,
+        ...(withheldNames.length > 0 && { withheldNames }),
         detections,
         detectionSummary,
         comments: comments ?? [],

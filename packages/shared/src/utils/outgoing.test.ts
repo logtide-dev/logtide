@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { outgoingView, RESTRICTED_TITLE } from './outgoing.js';
+import { outgoingView, RESTRICTED_TITLE, withoutNames } from './outgoing.js';
 import { stricterTlp, suggestedPriority, TLP_LEVELS } from '../types/incident.js';
 
 const incident = {
@@ -36,5 +36,16 @@ describe('outgoingView', () => {
     );
     expect(stricterTlp(null, 'GREEN')).toBe('GREEN');
     expect(stricterTlp('AMBER', 'RED')).toBe('RED');
+  });
+});
+
+describe('withoutNames', () => {
+  it('leaves out whole names, in any case, and only those', () => {
+    const cut = (text: string, ...names: string[]) => withoutNames(text, names);
+    expect(cut('Login on WEB-1 from 10.0.0.1.', 'web-1', '10.0.0.1')).toBe('Login on [name withheld] from [name withheld].');
+    expect(cut('web-10, my-web-1, 10.0.0.12 and 110.0.0.1', 'web-1', '10.0.0.1')).toBe('web-10, my-web-1, 10.0.0.12 and 110.0.0.1');
+    expect(cut('web-1.example.com', 'web-1', 'web-1.example.com')).toBe('[name withheld]');
+    expect(cut('a (b) $1 c+', '(b)', 'c+')).toBe('a [name withheld] $1 [name withheld]');
+    expect(cut('nothing here', '', 'x')).toBe('nothing here');
   });
 });

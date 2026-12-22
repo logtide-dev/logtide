@@ -129,6 +129,8 @@ export interface IncidentMetricAlertDetail {
 
 export interface IncidentDetailResponse {
   incident: IncidentListItem;
+  /** Names in its title or description that a TLP:RED incident is about: left out of what is published. */
+  withheldNames?: string[];
   /** The newest 50; the others come from `/incidents/:id/detections`. */
   detections: DetectionEvent[];
   /** Counted over all of them. */

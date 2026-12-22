@@ -13,7 +13,8 @@ import {
 import { notifyOnCallTargets, notifyMessagingTargets } from '../../modules/notification-channels/dispatch.js';
 import { createQueue } from '../connection.js';
 import { generateIncidentEmail, generateRestrictedIncidentEmail, getFrontendUrl } from '../../lib/email-templates.js';
-import { RESTRICTED_TITLE } from '@logtide/shared';
+import { RESTRICTED_TITLE, withoutNames } from '@logtide/shared';
+import { hiddenNames } from '../../modules/incidents/hidden-names.js';
 import { restrictedIncident, restrictedNotice, type IncidentRefs } from '../../modules/incidents/outgoing.js';
 import { highestSeverity } from '../../modules/siem/grouping/thresholds.js';
 import { webhookDispatcher, buildEnvelope } from '../../modules/webhooks/index.js';
@@ -168,12 +169,27 @@ async function withoutRestricted(job: IncidentNotificationJob): Promise<{ job: I
   };
 }
 
+/** The texts without the names a RED incident is about: rules of external tools can spell them. */
+function withoutHidden(job: IncidentNotificationJob, names: string[]): IncidentNotificationJob {
+  if (names.length === 0) return job;
+  const cut = (text: string) => withoutNames(text, names);
+  return {
+    ...job,
+    title: cut(job.title),
+    description: job.description && cut(job.description),
+    affectedServices: job.affectedServices?.map(cut) ?? null,
+    ...(job.incidents && { incidents: job.incidents.map((i) => ({ ...i, title: cut(i.title) })) }),
+  };
+}
+
 /**
  * Process incident notification job
  */
 export async function processIncidentNotification(job: IJob<IncidentNotificationJob>): Promise<void> {
   console.log(`[IncidentNotification] Processing notification for ${job.data.incidentId ? `incident ${job.data.incidentId}` : 'a summary'}`);
-  const { job: data, about } = await withoutRestricted(job.data);
+  // What members see in the app, and what leaves LogTide.
+  const { job: inside, about } = await withoutRestricted(job.data);
+  const data = withoutHidden(inside, await hiddenNames(inside.organizationId));
 
   // Get organization details
   const org = await db
@@ -233,13 +249,13 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
     const notificationPromises = members.map((member) =>
       notificationsService.createNotification({
         userId: member.id,
-        title: data.title,
+        title: inside.title,
         message:
-          data.external
-            ? `Incident [${severityLabels[data.severity]}]`
-            : data.kind === undefined
-            ? `Security Incident [${severityLabels[data.severity]}]`
-            : (data.description ?? `Security Incident [${severityLabels[data.severity]}]`),
+          inside.external
+            ? `Incident [${severityLabels[inside.severity]}]`
+            : inside.kind === undefined
+            ? `Security Incident [${severityLabels[inside.severity]}]`
+            : (inside.description ?? `Security Incident [${severityLabels[inside.severity]}]`),
         type: 'alert',
         organizationId: data.organizationId,
         metadata: {

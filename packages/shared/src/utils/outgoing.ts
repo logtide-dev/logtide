@@ -79,3 +79,19 @@ export function outgoingView(incident: OutgoingIncident, audience: OutgoingAudie
     affectedServices: incident.affectedServices ?? null,
   };
 }
+
+/** What stands in a message for the name of somebody a TLP:RED incident is about. */
+export const WITHHELD_NAME = '[name withheld]';
+
+/** The text without these names, wherever they stand on their own ("web-1", not "web-10"). */
+export function withoutNames(text: string, names: readonly string[]): string {
+  const lower = text.toLowerCase();
+  const found = names.filter((name) => name.length > 1 && lower.includes(name.toLowerCase()));
+  // The longest first: one name can be a part of another.
+  return found
+    .sort((a, b) => b.length - a.length)
+    .reduce((out, name) => {
+      const literal = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return out.replace(new RegExp(`(?<![\\p{L}\\p{N}_-])${literal}(?![\\p{L}\\p{N}_-])`, 'giu'), WITHHELD_NAME);
+    }, text);
+}

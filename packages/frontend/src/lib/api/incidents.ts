@@ -62,6 +62,8 @@ export interface InboxFilters {
 
 export interface IncidentDetail {
   incident: IncidentListItem;
+  /** Names that may not be published: a TLP:RED incident is about them. */
+  withheldNames?: string[];
   /** The newest ones only; `detectionSummary` counts them all. */
   detections: DetectionEvent[];
   detectionSummary?: IncidentDetectionSummary;

@@ -63,6 +63,7 @@
 	let history = $state<IncidentHistoryEntry[]>([]);
 	let sourceEvents = $state<IncidentSourceEvent[]>([]);
 	let metricAlert = $state<IncidentMetricAlertDetail | null>(null);
+	let withheldNames = $state<string[]>([]);
 	let members = $state<OrganizationMemberWithUser[]>([]);
 	let rule = $state<AlertRule | null>(null);
 	let loading = $state(true);
@@ -141,6 +142,7 @@
 			history = detail.history;
 			sourceEvents = detail.sourceEvents;
 			metricAlert = detail.metricAlert;
+			withheldNames = detail.withheldNames ?? [];
 			siemStore.seedIncidents([detail.incident]);
 			if (!opts.silent && detail.incident.source === 'alert') {
 				await loadRule(org, detail.incident.alertRuleId);
@@ -312,7 +314,7 @@
 	}
 
 	function publish() {
-		if (incident) void goto(buildPublishToStatusPageUrl(incident));
+		if (incident) void goto(buildPublishToStatusPageUrl(incident, withheldNames));
 	}
 
 	async function exportPdf() {

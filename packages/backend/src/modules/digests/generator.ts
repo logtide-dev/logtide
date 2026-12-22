@@ -17,11 +17,12 @@ import { QueryTimeoutError } from '@logtide/reservoir';
 // and costs nothing while the usage section is disabled (the default).
 import { getUsageBreakdown } from '../metering/breakdown.js';
 import { hub } from '@logtide/core';
-import { DIGEST_SECTION_DEFAULTS, LOG_LEVELS } from '@logtide/shared';
+import { DIGEST_SECTION_DEFAULTS, LOG_LEVELS, withoutNames } from '@logtide/shared';
 import type { DigestSections } from '@logtide/shared';
 import { config } from '../../config/index.js';
 import { capabilities } from '../../capabilities/index.js';
 import { generateDigestEmail } from '../../lib/email-templates.js';
+import { hiddenNames } from '../incidents/hidden-names.js';
 import { restrictedNotice } from '../incidents/outgoing.js';
 import { estimatedFlag, isEstimated } from '../traces/estimated.js';
 import type { DigestJobPayload } from './scheduler.js';
@@ -498,10 +499,12 @@ export class DigestGeneratorService {
       .where('source', 'in', SECURITY_INCIDENT_SOURCES)
       .executeTakeFirst();
 
+    // The title of a rule of an external tool can spell whom a RED incident is about.
+    const names = await hiddenNames(organizationId);
     return {
       totalDetections: Number(totalRow?.count ?? 0),
       topRules: topRules.map((r) => ({
-        ruleTitle: r.rule_title,
+        ruleTitle: withoutNames(r.rule_title, names),
         severity: r.severity,
         count: Number(r.count),
       })),
