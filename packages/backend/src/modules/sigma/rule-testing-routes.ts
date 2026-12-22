@@ -155,7 +155,8 @@ export async function ruleTestingRoutes(fastify: FastifyInstance) {
   // -------------------------------------------------------------------------
 
   /** Tries a rule that is not saved on some logs. Nothing is stored. */
-  fastify.post('/api/v1/sigma/samples/try', write, handled(async (request) => {
+  // Twenty sample logs of 64 KB and the rule.
+  fastify.post('/api/v1/sigma/samples/try', { ...write, bodyLimit: 4 * 1024 * 1024 }, handled(async (request) => {
     const body = unsavedTryBody.parse(request.body);
     await authorize(request, body.organizationId, 'member');
     const project = await ownProject(body.projectId, body.organizationId);

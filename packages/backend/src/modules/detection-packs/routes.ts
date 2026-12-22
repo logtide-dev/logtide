@@ -6,6 +6,7 @@ import { detectionPacksService, DetectionPackChannelsError } from './service.js'
 import { getPackById } from './pack-definitions.js';
 import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
+import { boundedRecord, channelIdsSchema, emailRecipientsSchema } from '../../utils/input-limits.js';
 
 const organizationsService = new OrganizationsService();
 
@@ -15,21 +16,23 @@ const thresholdOverrideSchema = z.object({
   webhookEnabled: z.boolean().optional(),
 });
 
+const thresholdsSchema = boundedRecord(thresholdOverrideSchema, 100, 'At most 100 thresholds');
+
 const enablePackSchema = z.object({
   organizationId: z.string().guid(),
-  customThresholds: z.record(z.string(), thresholdOverrideSchema).optional(),
+  customThresholds: thresholdsSchema.optional(),
   /** @deprecated Use channelIds instead */
-  emailRecipients: z.array(z.string().email()).optional(),
+  emailRecipients: emailRecipientsSchema.optional(),
   /** Ignored, whatever it holds: old clients still send it. */
   webhookUrl: z.unknown().optional(),
-  channelIds: z.array(z.string().guid()).optional(),
+  channelIds: channelIdsSchema.optional(),
   /** Start in test: the rules record detections apart and notify nobody. */
   startInTest: z.boolean().optional(),
 });
 
 const updateThresholdsSchema = z.object({
   organizationId: z.string().guid(),
-  customThresholds: z.record(z.string(), thresholdOverrideSchema),
+  customThresholds: thresholdsSchema,
 });
 
 const packIdSchema = z.object({

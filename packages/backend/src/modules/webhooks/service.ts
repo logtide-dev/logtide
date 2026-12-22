@@ -8,6 +8,9 @@ import type { WebhookDeliveriesTable, WebhookDeliveryAttemptsTable } from '../..
 import { reduceUrlToHost } from '../notification-channels/serialize.js';
 import { deliverySecrets, redactText } from './redact.js';
 
+/** Headers up to this size are read with a page of deliveries. */
+const LIST_HEADER_BYTES = 32 * 1024;
+
 export type DeliveryRow = Selectable<WebhookDeliveriesTable>;
 export type DeliveryAttemptRow = Selectable<WebhookDeliveryAttemptsTable>;
 
@@ -290,9 +293,32 @@ export const webhookDeliveryService = {
   },
 
   async listDeliveries(organizationId: string, opts: ListOptions): Promise<DeliveryRow[]> {
+    // A page is many rows, so it leaves headers and payloads in the database:
+    // a single delivery is read whole by getDelivery. What scrubbing the stored
+    // error needs comes along, only for the rows that have one; with headers too
+    // large for that, the error is left to the single delivery too.
+    const scrubbable = sql<boolean>`octet_length(coalesce(metadata->>'headers', '')) <= ${LIST_HEADER_BYTES}`;
     let q = db
       .selectFrom('webhook_deliveries')
-      .selectAll()
+      .select([
+        'id',
+        'organization_id',
+        'event_type',
+        'event_id',
+        'url',
+        'status',
+        'attempt_count',
+        'max_attempts',
+        'next_attempt_at',
+        'created_at',
+        'updated_at',
+        sql<string | null>`CASE WHEN ${scrubbable} THEN last_error END`.as('last_error'),
+        sql<Record<string, unknown> | null>`(metadata - 'headers' - 'payload') || jsonb_strip_nulls(jsonb_build_object(
+          'headers', CASE WHEN last_error IS NOT NULL AND ${scrubbable} THEN metadata->'headers' END,
+          'payload', CASE WHEN last_error IS NOT NULL AND metadata->'payload'->'routing_key' IS NOT NULL
+            THEN jsonb_build_object('routing_key', metadata->'payload'->'routing_key') END
+        ))`.as('metadata'),
+      ])
       .where('organization_id', '=', organizationId);
     if (opts.status) q = q.where('status', '=', opts.status);
     if (opts.channelId) q = q.where(sql<boolean>`metadata->>'channelId' = ${opts.channelId}`);

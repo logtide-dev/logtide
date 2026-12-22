@@ -29,6 +29,7 @@ import { toAlertHistoryView, toAlertRuleView } from '../alert-views.js';
 import { asToolError, inOrganization, runTool } from '../output.js';
 import { toChannelView } from '../views/channels.js';
 import { projectIdArg } from './logs.js';
+import { MAX_CHANNEL_IDS } from '../../../utils/input-limits.js';
 
 /** Reachable project ids grouped by organization. */
 function projectsByOrganization(projects: { id: string; organizationId: string }[]): Map<string, string[]> {
@@ -136,7 +137,7 @@ const ruleFields = {
   name: z.string().min(1).max(200),
   enabled: z.boolean().optional(),
   service: z.string().max(100).nullable().optional(),
-  level: z.array(z.enum(LOG_LEVELS)).min(1).optional().describe('Log rules: levels to count. Required unless alertType is metric or span.'),
+  level: z.array(z.enum(LOG_LEVELS)).min(1).max(LOG_LEVELS.length).optional().describe('Log rules: levels to count. Required unless alertType is metric or span.'),
   threshold: z.number().int().min(1).optional().describe('Log rules: count that fires the alert. Required unless alertType is metric or span.'),
   timeWindow: z.number().int().min(1).optional().describe('Log rules: window in minutes. Required unless alertType is metric or span.'),
   alertType: z.enum(['threshold', 'rate_of_change', 'metric', 'span']).optional().describe('Default threshold. A metric rule needs metricConfig, a span rule needs spanConfig and a projectId.'),
@@ -145,7 +146,7 @@ const ruleFields = {
   minBaselineValue: z.number().int().min(0).nullable().optional(),
   cooldownMinutes: z.number().int().min(5).max(1440).nullable().optional(),
   sustainedMinutes: z.number().int().min(1).max(60).nullable().optional(),
-  channelIds: z.array(z.string().uuid()).optional().describe('Notification channel ids from list_notification_channels. Replaces the current set on update.'),
+  channelIds: z.array(z.string().uuid()).max(MAX_CHANNEL_IDS).optional().describe('Notification channel ids from list_notification_channels. Replaces the current set on update.'),
   // Not metadataFiltersSchema: its default([]) would make a partial update wipe the stored filters.
   metadataFilters: z.array(metadataFilterSchema).max(10).optional(),
   query: z.string().max(2000).nullable().optional(),

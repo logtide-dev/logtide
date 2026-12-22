@@ -407,6 +407,7 @@ export function isProjectVariable(v: DashboardVariable): v is DashboardProjectVa
 
 export const DASHBOARD_VARIABLE_NAME_RE = /^[a-z][a-z0-9_]{0,31}$/;
 export const DASHBOARD_MAX_VARIABLES = 5;
+export const DASHBOARD_MAX_PANELS = 100;
 
 export interface DashboardDocument {
   schema_version: number;

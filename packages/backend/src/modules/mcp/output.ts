@@ -9,6 +9,7 @@ import { InvalidMonitorIdsError } from '../monitoring/component-links.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 import { QueryTimeoutError, RegexNotSupportedError } from '@logtide/reservoir';
 import { QUERY_TIMEOUT_MESSAGE } from '../traces/query-errors.js';
+import { DashboardLimitError } from '../custom-dashboards/limits.js';
 
 /** Longest from/to window a tool accepts (same cap as the log explorer). */
 export { EXPLORER_MAX_RANGE_MS as MAX_RANGE_MS } from '../query/explorer-routes.js';
@@ -101,7 +102,8 @@ export async function asToolError<T>(body: () => Promise<T>): Promise<T> {
       err instanceof AlertRuleChannelError ||
       err instanceof MaintenanceProjectError ||
       err instanceof InvalidMonitorIdsError ||
-      err instanceof CapabilityError
+      err instanceof CapabilityError ||
+      err instanceof DashboardLimitError
     ) {
       throw new McpToolError(err.message);
     }

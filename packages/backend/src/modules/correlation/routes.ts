@@ -133,8 +133,8 @@ export default async function correlationRoutes(fastify: FastifyInstance) {
           properties: {
             projectId: { type: 'string' },
             referenceTime: { type: 'string', format: 'date-time' },
-            timeWindowMinutes: { type: 'number', default: 15 },
-            limit: { type: 'number', default: 100 },
+            timeWindowMinutes: { type: 'number', default: 15, maximum: 10080 },
+            limit: { type: 'number', default: 100, maximum: 1000 },
           },
         },
       },

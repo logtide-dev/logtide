@@ -36,12 +36,12 @@ const organizationsService = new OrganizationsService();
 const createProjectSchema = z.object({
   organizationId: z.string().guid('Invalid organization ID'),
   name: z.string().min(1, 'Name is required').max(100, 'Name too long'),
-  description: z.string().optional(),
+  description: z.string().max(5000).optional(),
 });
 
 const updateProjectSchema = z.object({
   name: z.string().min(1).max(100).optional(),
-  description: z.string().nullable().optional(),
+  description: z.string().max(5000).nullable().optional(),
   slug: z.string().min(2).max(50).optional(),
   statusPageVisibility: z.enum(['disabled', 'public', 'password', 'members_only']).optional(),
   statusPagePassword: z.string().min(STATUS_PAGE_PASSWORD_MIN_LENGTH).max(128).optional(),

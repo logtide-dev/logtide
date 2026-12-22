@@ -16,12 +16,19 @@ const FIRST_INSTANT = Date.UTC(1970, 0, 1);
 const LAST_INSTANT = Date.UTC(2200, 0, 1) - 1;
 const chartable = (at: number) => at >= FIRST_INSTANT && at <= LAST_INSTANT;
 
+// One formatter for each zone the runtime knows. A zone can be written in many
+// ways, so the spellings only point at it, and only so many are remembered.
 const formatters = new Map<string, Intl.DateTimeFormat>();
+const spellings = new Map<string, Intl.DateTimeFormat>();
+const MAX_SPELLINGS = 2000;
+
+/** How many formatters and spellings are held. */
+export const zoneCacheSizes = () => ({ formatters: formatters.size, spellings: spellings.size });
 
 function formatterFor(zone: string): Intl.DateTimeFormat {
-  let fmt = formatters.get(zone);
+  let fmt = spellings.get(zone);
   if (!fmt) {
-    fmt = new Intl.DateTimeFormat('en-US', {
+    const made = new Intl.DateTimeFormat('en-US', {
       timeZone: zone,
       hourCycle: 'h23',
       year: 'numeric',
@@ -31,7 +38,11 @@ function formatterFor(zone: string): Intl.DateTimeFormat {
       minute: '2-digit',
       second: '2-digit',
     });
-    formatters.set(zone, fmt);
+    const { timeZone } = made.resolvedOptions();
+    fmt = formatters.get(timeZone) ?? made;
+    formatters.set(timeZone, fmt);
+    if (spellings.size >= MAX_SPELLINGS) spellings.clear();
+    spellings.set(zone, fmt);
   }
   return fmt;
 }

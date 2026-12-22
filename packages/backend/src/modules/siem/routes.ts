@@ -73,7 +73,7 @@ export async function siemRoutes(fastify: FastifyInstance) {
             ...windowFields,
             severity: z.preprocess(
               (v) => (typeof v === 'string' ? [v] : v),
-              z.array(z.enum(SEVERITIES)).optional()
+              z.array(z.enum(SEVERITIES)).max(SEVERITIES.length).optional()
             ),
           })
           .refine(windowIsValid, WINDOW_ERROR)

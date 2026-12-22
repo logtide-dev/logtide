@@ -13,13 +13,13 @@ const organizationsService = new OrganizationsService();
 
 const createOrganizationSchema = z.object({
   name: z.string().min(1, 'Name is required').max(255, 'Name too long'),
-  description: z.string().optional(),
+  description: z.string().max(5000).optional(),
 });
 
 const updateOrganizationSchema = z.object({
   name: z.string().min(1).max(255).optional(),
   slug: z.string().min(2).max(50).optional(),
-  description: z.string().optional(),
+  description: z.string().max(5000).optional(),
 });
 
 const organizationIdSchema = z.object({
@@ -27,7 +27,7 @@ const organizationIdSchema = z.object({
 });
 
 const organizationSlugSchema = z.object({
-  slug: z.string().min(1, 'Slug is required'),
+  slug: z.string().min(1, 'Slug is required').max(100),
 });
 
 const memberIdSchema = z.object({

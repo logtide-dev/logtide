@@ -45,7 +45,7 @@ export const spanAlertConfigSchema = z
   .object({
     measure: z.enum(SPAN_ALERT_MEASURES as unknown as [string, ...string[]]),
     filters: filtersSchema.default({}),
-    groupBy: z.array(z.string()).default([]),
+    groupBy: z.array(z.string().max(300)).max(20).default([]),
     condition: z.enum(METRIC_ALERT_CONDITIONS as unknown as [string, ...string[]]),
     threshold: z.number().finite(),
     window: z.enum(METRIC_ALERT_WINDOWS as unknown as [string, ...string[]]),

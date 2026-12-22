@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Syslog in RFC 5424 and in the forward format of rsyslog was read wrong** (wrong host and time, text cut at the first colon), and RFC 3164 lines without a colon after the program lost part of their text. The format is now read line by line, and a line that matches none arrives whole. With the `logging` profile, take `fluent-bit.conf`, `parsers.conf` and `map_syslog_level.lua` together from this version and recreate the `fluent-bit` container: replacing the compose file does not update them.
+### Changed
+- **Size limits on what a request may carry**: a JSON body is at most 1 MB (10 MB for a single log and for receivers, 4 MB to save or import a dashboard; batch ingestion and OTLP keep their own limits; routes of extensions under `/api/v1/ext/` also start at 1 MB and declare a larger `bodyLimit` if they need one). A dashboard holds at most 100 panels, a panel 200 alert rules or monitors, and an imported dashboard is at most 1 MB of YAML (2 MB with its aliases written out); pipeline and Sigma YAML are limited the same way. A SigmaHQ synchronization takes 200 categories and 5,000 rules. A destination or rule has at most 50 email recipients and 100 channels, a webhook 50 headers. The correlation API returns at most 1,000 events over at most 7 days. Dashboards already over a limit still open and can be saved as they are or smaller; other items over a new limit can be read, and must be brought under it to be saved.
+- **Dashboard panels load a few at a time**: at most 5 per request and 8 per organization.
+- **The webhook delivery list** (`GET /api/v1/webhooks/deliveries`) no longer returns headers and payloads; a single delivery still does.
 
 
 ## [1.9.3] - 2026-12-21
