@@ -287,7 +287,7 @@ const EDGE_CASES: Case[] = [
   { q: '~("café?")', expected: [1, 2] },
   { q: '~("^café*$")', expected: [1, 2] },
   { q: '-~("café?")', expected: edgeExcept(1, 2) },
-  { q: '~("a東?")', expected: [3, 4] },
+  { q: '~("a東?")', expected: [1, 2, 3, 4, 8, 9] },
   { q: '~i("CAF😀{0,2}")', expected: [1, 2] },
   { q: '~("^caf(é){0,2}$")', expected: [1, 2] },
   // A hostname is a string.
@@ -311,7 +311,8 @@ const matchable = (log: LogRecord): MatchableLog => ({
   message: log.message,
   level: log.level,
   service: log.service,
-  hostname: (log.metadata?.hostname as string | undefined) ?? null,
+  // A hostname is a string, as ingestion and live tail read it.
+  hostname: typeof log.metadata?.hostname === 'string' ? log.metadata.hostname : null,
   traceId: log.traceId ?? null,
   sessionId: log.sessionId ?? null,
   spanId: log.spanId ?? null,
