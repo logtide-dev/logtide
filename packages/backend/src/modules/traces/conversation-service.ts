@@ -2,8 +2,10 @@ import { spanConversation, type ConversationMessage, type ConversationSpan } fro
 import {
   SPAN_CONVERSATION_ATTRIBUTE,
   SPAN_CONVERSATION_CALL_OPERATIONS,
+  SPAN_CONVERSATIONS_MAX_CANDIDATES,
   conversationIdOf,
   isModelCall,
+  type SpanConversation,
   type SpanConversationSortBy,
   type SpanConversationTurn,
   type SpanTokenUsage,
@@ -25,6 +27,10 @@ export const TURN_TOOLS_MAX = 50;
 const TRACE_READ_CONCURRENCY = 8;
 /** Conversations whose first message one preview read looks for (the longest `in` list of a metadata filter). */
 const PREVIEW_IDS_PER_READ = 50;
+/** Calls one preview read returns; a group whose calls do not fit is read again in halves. */
+const PREVIEW_READ_LIMIT = 500;
+/** Preview reads running at the same time. */
+const PREVIEW_READ_CONCURRENCY = 4;
 
 export interface ConversationListQuery {
   /** One project, or several: one conversation per id across them. */
@@ -33,6 +39,9 @@ export interface ConversationListQuery {
   to: Date;
   service?: string | string[];
   q?: string;
+  hasService?: string;
+  model?: string;
+  hasErrors?: boolean;
   sortBy?: SpanConversationSortBy;
   sortOrder?: 'asc' | 'desc';
   limit: number;
@@ -56,6 +65,15 @@ export interface ConversationListItem {
   firstProjectId: string;
   /** Null when the cost could not be read. */
   cost: Cost | null;
+}
+
+export interface ConversationListBody {
+  conversations: ConversationListItem[];
+  total: number;
+  /** A search that could not look at every conversation: there may be more matches. */
+  totalAtLeast?: boolean;
+  /** How many of the most recently active conversations had their first message searched, when not all did. */
+  messagesSearched?: number;
 }
 
 export interface ConversationTurnsQuery {
@@ -175,6 +193,17 @@ async function mapPool<T, R>(items: T[], limit: number, fn: (item: T, index: num
   return out;
 }
 
+/** The order of getSpanConversations, for the conversations a search keeps: the sort key, then the id in byte order. */
+function compareConversations(sortBy: SpanConversationSortBy, sortOrder: 'asc' | 'desc') {
+  const key = (c: SpanConversation): number =>
+    sortBy === 'lastAt' ? c.lastAt.getTime() : sortBy === 'tokens' ? c.inputTokens + c.outputTokens : c[sortBy];
+  const direction = sortOrder === 'asc' ? 1 : -1;
+  return (a: SpanConversation, b: SpanConversation): number =>
+    direction * (key(a) - key(b)) || Buffer.compare(Buffer.from(a.id), Buffer.from(b.id));
+}
+
+const oneLine = (value: string): string => value.replace(/\s+/g, ' ').trim();
+
 const startOrder = (a: SpanRecord, b: SpanRecord): number =>
   new Date(a.start_time).getTime() - new Date(b.start_time).getTime() || (a.span_id < b.span_id ? -1 : a.span_id > b.span_id ? 1 : 0);
 
@@ -276,85 +305,158 @@ function describeTurn(conversationId: string, spans: SpanRecord[], turn: SpanCon
 export class ConversationsService {
   /**
    * The conversations of a page with the first user message of each. The
-   * messages come from one read of the spans of the first traces per 50
+   * messages come from reads of the spans of the first traces per 50
    * conversations (the reservoir reads spans by trace id in one call); a read
    * that fails, or a conversation whose messages are not there, gives a null
    * preview and never fails the list.
+   *
+   * With `q` see search().
    */
-  async list(query: ConversationListQuery): Promise<{ conversations: ConversationListItem[]; total: number }> {
-    const result = await reservoir.getSpanConversations({
-      projectId: query.projectId,
-      from: query.from,
-      to: query.to,
-      service: query.service,
-      search: query.q,
-      sortBy: query.sortBy,
-      sortOrder: query.sortOrder,
-      limit: query.limit,
-      offset: query.offset,
-    });
-    const previews = await this.previews(
-      query,
-      result.conversations.map((c) => ({ id: c.id, traceId: c.firstTraceId, projectId: c.firstProjectId })),
-    ).catch(() => new Map<string, string>());
+  async list(query: ConversationListQuery): Promise<ConversationListBody> {
+    const q = query.q ? oneLine(query.q) : '';
+    let found: { conversations: SpanConversation[]; total: number; totalAtLeast?: boolean; messagesSearched?: number };
+    let messages: Map<string, string>;
+    if (q) {
+      ({ messages, ...found } = await this.search(query, q));
+    } else {
+      found = await reservoir.getSpanConversations({
+        ...this.filtersOf(query),
+        sortBy: query.sortBy,
+        sortOrder: query.sortOrder,
+        limit: query.limit,
+        offset: query.offset,
+      });
+      messages = await this.firstMessages(query, found.conversations).catch(() => new Map<string, string>());
+    }
     const usage = await pricedUsage({
       projectId: query.projectId,
       from: query.from,
       to: query.to,
       service: query.service,
-      conversationIds: result.conversations.map((c) => c.id),
+      conversationIds: found.conversations.map((c) => c.id),
       groupByTrace: false,
     });
     return {
-      conversations: result.conversations.map((c) => ({
-        id: c.id,
-        turns: c.turns,
-        calls: c.calls,
-        inputTokens: c.inputTokens,
-        outputTokens: c.outputTokens,
-        errors: c.errors,
-        firstAt: c.firstAt.toISOString(),
-        lastAt: c.lastAt.toISOString(),
-        sampled: c.sampled,
-        preview: previews.get(c.id) ?? null,
-        projectIds: c.projectIds,
-        firstProjectId: c.firstProjectId,
-        cost: sampledCost(costFor(usage, (row) => row.conversationId === c.id), c.sampled),
-      })),
-      total: result.total,
+      conversations: found.conversations.map((c) => {
+        const message = messages.get(c.id);
+        return {
+          id: c.id,
+          turns: c.turns,
+          calls: c.calls,
+          inputTokens: c.inputTokens,
+          outputTokens: c.outputTokens,
+          errors: c.errors,
+          firstAt: c.firstAt.toISOString(),
+          lastAt: c.lastAt.toISOString(),
+          sampled: c.sampled,
+          preview: message ? cut(message, PREVIEW_MAX_CHARS).text : null,
+          projectIds: c.projectIds,
+          firstProjectId: c.firstProjectId,
+          cost: sampledCost(costFor(usage, (row) => row.conversationId === c.id), c.sampled),
+        };
+      }),
+      total: found.total,
+      ...(found.totalAtLeast ? { totalAtLeast: true } : {}),
+      ...(found.messagesSearched ? { messagesSearched: found.messagesSearched } : {}),
     };
   }
 
-  private async previews(
+  private filtersOf(query: ConversationListQuery) {
+    return {
+      projectId: query.projectId,
+      from: query.from,
+      to: query.to,
+      service: query.service,
+      hasService: query.hasService,
+      model: query.model,
+      hasErrors: query.hasErrors,
+    };
+  }
+
+  /**
+   * The conversations whose id contains `q`, over the whole range, and those
+   * whose first user message does, among the most recently active
+   * SPAN_CONVERSATIONS_MAX_CANDIDATES. The messages are read and matched here,
+   * with the parser that shows them, so the three engines answer alike.
+   */
+  private async search(query: ConversationListQuery, q: string) {
+    const recent = { ...this.filtersOf(query), sortBy: 'lastAt' as const, limit: SPAN_CONVERSATIONS_MAX_CANDIDATES };
+    const [byId, candidates] = await Promise.all([
+      reservoir.getSpanConversations({ ...recent, search: query.q }),
+      reservoir.getSpanConversations(recent),
+    ]);
+    const messages = await this.firstMessages(query, candidates.conversations);
+    const needle = q.toLowerCase();
+    const matches = new Map(byId.conversations.map((c) => [c.id, c]));
+    for (const c of candidates.conversations) {
+      if (messages.get(c.id)?.toLowerCase().includes(needle)) matches.set(c.id, c);
+    }
+    const sorted = [...matches.values()].sort(compareConversations(query.sortBy ?? 'lastAt', query.sortOrder ?? 'desc'));
+    const conversations = sorted.slice(query.offset, query.offset + query.limit);
+    // An id match older than the candidates has no message yet.
+    const read = new Set(candidates.conversations.map((c) => c.id));
+    const older = await this.firstMessages(query, conversations.filter((c) => !read.has(c.id)))
+      .catch(() => new Map<string, string>());
+    const capped = candidates.total > candidates.conversations.length;
+    return {
+      conversations,
+      total: sorted.length,
+      messages: new Map([...messages, ...older]),
+      messagesSearched: capped ? candidates.conversations.length : undefined,
+      totalAtLeast: capped || byId.total > byId.conversations.length,
+    };
+  }
+
+  /** The services and models the list can be filtered by. */
+  async filters(query: Pick<ConversationListQuery, 'projectId' | 'from' | 'to'>): Promise<{ services: string[]; models: string[] }> {
+    const [services, models] = await Promise.all([
+      tracesService.getServices(query.projectId, query.from),
+      reservoir.getSpanModels(query),
+    ]);
+    return { services, models: [...new Set(models.map((m) => m.model))].sort() };
+  }
+
+  /** The whole first user message of each conversation that has one, on one line. */
+  private async firstMessages(
     query: Pick<ConversationListQuery, 'projectId' | 'from' | 'to'>,
-    firsts: Array<{ id: string; traceId: string; projectId: string }>,
+    conversations: SpanConversation[],
   ): Promise<Map<string, string>> {
     const out = new Map<string, string>();
-    const readable = firsts.filter((f) => f.id.length <= 1000);
-    for (let at = 0; at < readable.length; at += PREVIEW_IDS_PER_READ) {
-      const group = readable.slice(at, at + PREVIEW_IDS_PER_READ);
+    const readable = conversations.filter((c) => c.id.length <= 1000);
+    const groups: SpanConversation[][] = [];
+    for (let at = 0; at < readable.length; at += PREVIEW_IDS_PER_READ) groups.push(readable.slice(at, at + PREVIEW_IDS_PER_READ));
+
+    const read = async (group: SpanConversation[]): Promise<void> => {
       const { spans } = await reservoir.querySpans({
         projectId: query.projectId,
-        traceId: [...new Set(group.map((f) => f.traceId))],
+        traceId: [...new Set(group.map((c) => c.firstTraceId))],
         from: query.from,
         to: query.to,
         attributeFilters: [
-          { key: SPAN_CONVERSATION_ATTRIBUTE, op: 'in', values: group.map((f) => f.id), include_missing: false },
+          { key: SPAN_CONVERSATION_ATTRIBUTE, op: 'in', values: group.map((c) => c.id), include_missing: false },
           { key: 'gen_ai.operation.name', op: 'in', values: [...SPAN_CONVERSATION_CALL_OPERATIONS], include_missing: false },
         ],
         sortBy: 'start_time',
         sortOrder: 'asc',
-        limit: Math.min(500, group.length * 4),
+        limit: PREVIEW_READ_LIMIT,
       });
       // The first turn is a (project, trace): the same trace id in another project is not it.
-      const first = new Map(group.map((f) => [f.id, `${f.projectId}\n${f.traceId}`]));
+      const first = new Map(group.map((c) => [c.id, `${c.firstProjectId}\n${c.firstTraceId}`]));
       for (const span of spans) {
         const id = conversationIdOf(span.attributes);
         if (id === null || out.has(id) || first.get(id) !== `${span.projectId}\n${span.traceId}`) continue;
         const message = firstUserText({ attributes: span.attributes, events: span.events });
-        if (message) out.set(id, cut(message, PREVIEW_MAX_CHARS).text);
+        if (message) out.set(id, message);
       }
-    }
+      if (spans.length < PREVIEW_READ_LIMIT || group.length === 1) return;
+      const rest = group.filter((c) => !out.has(c.id));
+      if (rest.length === 0) return;
+      const half = Math.ceil(rest.length / 2);
+      await read(rest.slice(0, half));
+      if (rest.length > half) await read(rest.slice(half));
+    };
+
+    await mapPool(groups, PREVIEW_READ_CONCURRENCY, read);
     return out;
   }
 

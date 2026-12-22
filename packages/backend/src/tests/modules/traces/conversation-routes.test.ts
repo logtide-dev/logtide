@@ -147,6 +147,62 @@ describe('Conversation routes', () => {
       expect(await ids({ q: '' })).toHaveLength(3);
     });
 
+    it('searches the first user message as well as the id, over the other filters', async () => {
+      const ask = (text: string) => ({ 'gen_ai.input.messages': messages(['system', 'refund policy'], ['user', text]) });
+      await call(0, 'one', 't1', ask('Where is  my\n REFUND?'));
+      await call(1, 'one', 't1b', ask('second turn about shipping'));
+      await call(2, 'two', 't2', ask(`${'x '.repeat(300)}needle at the end`));
+      await call(3, 'refund-id', 't3', ask('hello'), { statusCode: 'ERROR' });
+      await call(4, 'four', 't4');
+      const found = async (query: Record<string, unknown>) => {
+        const res = (await list(query).expect(200)).body;
+        return { ids: res.conversations.map((c: any) => c.id), total: res.total, capped: res.messagesSearched };
+      };
+      expect(await found({ q: 'my refund' })).toEqual({ ids: ['one'], total: 1, capped: undefined });
+      expect(await found({ q: 'Refund' })).toEqual({ ids: ['refund-id', 'one'], total: 2, capped: undefined });
+      expect((await found({ q: 'needle AT' })).ids).toEqual(['two']);
+      // Only the first message: a later turn and the system prompt are not it.
+      expect((await found({ q: 'shipping' })).ids).toEqual([]);
+      expect((await found({ q: 'policy' })).ids).toEqual([]);
+      expect((await found({ q: 'refund', hasErrors: true })).ids).toEqual(['refund-id']);
+      expect(await found({ q: 'refund', sortBy: 'turns', limit: 1 })).toEqual({ ids: ['one'], total: 2, capped: undefined });
+      expect((await found({ q: 'refund', sortBy: 'turns', limit: 1, offset: 1 })).ids).toEqual(['refund-id']);
+      const [row] = (await list({ q: 'needle' }).expect(200)).body.conversations;
+      expect(row.preview).toBe('x '.repeat(100));
+      expect(row.cost).toEqual(expect.any(Object));
+    });
+
+    it('says how many messages it searched when there are more conversations', async () => {
+      await call(0, 'alpha', 'ta', { 'gen_ai.input.messages': messages(['user', 'hello']) });
+      const real = reservoir.getSpanConversations.bind(reservoir);
+      vi.spyOn(reservoir, 'getSpanConversations').mockImplementation(async (p) => ({ ...(await real(p)), total: 900 }));
+      const res = (await list({ q: 'hello' }).expect(200)).body;
+      expect(res.messagesSearched).toBe(500);
+      expect(res.totalAtLeast).toBe(true);
+    });
+
+    it('finds the first message of every conversation when the first turns have many calls', async () => {
+      for (let i = 0; i < 260; i++) await call(0, 'busy', 'tbusy', {});
+      for (let i = 0; i < 260; i++) await call(1, 'busy2', 'tbusy2', {});
+      await call(2, 'quiet', 'tq', { 'gen_ai.input.messages': messages(['user', 'find me']) });
+      const res = (await list({ q: 'find me' }).expect(200)).body;
+      expect(res.conversations.map((c: any) => c.id)).toEqual(['quiet']);
+    });
+
+    it('filters by service, model and errors, and sorts by model calls', async () => {
+      await call(0, 'a', 'ta', { 'gen_ai.request.model': 'm1' }, { serviceName: 'web' });
+      await call(1, 'a', 'ta', {}, { serviceName: 'worker' });
+      await call(2, 'b', 'tb', { 'gen_ai.request.model': 'm2' }, { statusCode: 'ERROR', serviceName: 'web' });
+      const ids = async (q: Record<string, unknown>) => (await list(q).expect(200)).body.conversations.map((c: any) => c.id);
+      expect(await ids({ hasService: 'worker' })).toEqual(['a']);
+      expect((await list({ hasService: 'worker' }).expect(200)).body.conversations[0].calls).toBe(2);
+      expect(await ids({ model: 'm2' })).toEqual(['b']);
+      expect(await ids({ hasErrors: true })).toEqual(['b']);
+      expect(await ids({ sortBy: 'calls' })).toEqual(['a', 'b']);
+      const res = await request(app.server).get('/api/v1/spans/conversations/filters').query(win() as any).set('x-api-key', key).expect(200);
+      expect(res.body).toEqual({ services: ['web', 'worker'], models: ['m1', 'm2'] });
+    });
+
     it('restricts the spans read to the services asked for', async () => {
       await call(0, 'alpha', 't1', {}, { serviceName: 'api' });
       await span(1, { traceId: 't1', serviceName: 'worker', attributes: { [CONV]: 'alpha', 'gen_ai.operation.name': 'execute_tool' }, statusCode: 'ERROR' });
