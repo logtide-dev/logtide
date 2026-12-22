@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { QueryTimeoutError } from '@logtide/reservoir';
 import { db } from '../../../database/connection.js';
 import { reservoir } from '../../../database/reservoir.js';
+import { hooks } from '../../../hooks/index.js';
 import { databaseStore } from '../../../modules/alerts/log-pass.js';
 import { alertsService } from '../../../modules/alerts/service.js';
 import { nextTry, roundOf } from '../../../modules/alerts/slow-rounds.js';
@@ -32,7 +33,10 @@ async function slowRules(count: number, minute: number, o: Parameters<typeof cre
 }
 
 beforeEach(() => void vi.spyOn(console, 'error').mockImplementation(() => {}));
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  hooks.clear();
+  vi.restoreAllMocks();
+});
 
 describe('who is next', () => {
   const rule = (id: string, organization: string, round: number, workedAt = 0) => ({
@@ -114,5 +118,52 @@ describe('the line in the database', () => {
     });
     await alertsService.checkAlertRules({ now: at(DAY) });
     expect(read).toEqual([false, true, true, true]);
+  });
+
+  it.each(['threshold', 'rate_of_change'] as const)('a slow %s rule on a project of another organization reads nothing and tells nobody', async (alertType) => {
+    const DAY = 20 * 24 * 60;
+    const other = await createTestContext();
+    const { ids } = await slowRules(1, DAY, {
+      projectId: other.project.id, alertType,
+      ...(alertType === 'rate_of_change' && { baselineType: 'rolling_7d_avg', deviationMultiplier: 2, minBaselineValue: 1 }),
+    });
+    const count = vi.spyOn(reservoir, 'count').mockResolvedValue({ count: 100 });
+    const read = vi.spyOn(databaseStore, 'projectsOf');
+    expect(await alertsService.checkAlertRules({ now: at(DAY) })).toEqual([]);
+    expect(count).not.toHaveBeenCalled();
+    // Once for the pass, once at the try.
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(await getRuleRow(ids[0])).toMatchObject({ state: 'ok', consecutive_timeouts: 0, last_error: null });
+  });
+
+  it('a slow rule a hook holds back is asked for once a pass, and does not stop the line', async () => {
+    const DAY = 40 * 24 * 60;
+    const held = await slowRules(1, DAY);
+    await slowRules(1, DAY);
+    const asked = vi.fn();
+    hooks.register('beforeAlertEvaluation', async (ctx) => {
+      if (ctx.ruleId !== held.ids[0]) return;
+      asked();
+      throw new Error('over the limit');
+    });
+    const count = vi.spyOn(reservoir, 'count').mockResolvedValue({ count: 0 });
+    await alertsService.checkAlertRules({ now: at(DAY) });
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(count).toHaveBeenCalledTimes(1);
+  });
+
+  it('healthy rules share one read of the projects', async () => {
+    const DAY = 30 * 24 * 60;
+    for (let i = 0; i < 3; i++) {
+      const ctx = await createTestContext();
+      for (let r = 0; r < 4; r++) {
+        await createTestAlertRule({ organizationId: ctx.organization.id, projectId: r % 2 ? ctx.project.id : null, name: `r${r}`, threshold: 1, timeWindow: 5, level: ['error'] });
+      }
+    }
+    const count = vi.spyOn(reservoir, 'count').mockResolvedValue({ count: 0 });
+    const read = vi.spyOn(databaseStore, 'projectsOf');
+    await alertsService.checkAlertRules({ now: at(DAY) });
+    expect(count).toHaveBeenCalledTimes(12);
+    expect(read).toHaveBeenCalledTimes(1);
   });
 });

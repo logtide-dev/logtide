@@ -16,7 +16,7 @@ import {
 } from '../../../modules/alerts/checks-state.js';
 import { LogAlertPass, type PassStore } from '../../../modules/alerts/log-pass.js';
 import { failureOf, QUERY_FAILURE_TEXTS } from '../../../modules/alerts/rule-health.js';
-import { roundOf, type OutageWatch } from '../../../modules/alerts/slow-rounds.js';
+import { roundOf } from '../../../modules/alerts/slow-rounds.js';
 import type { AlertChecksNotificationData, AlertEvaluationResult } from '../../../modules/alerts/types.js';
 import { alertNotificationJobKey } from '../../../queue/jobs/alert-evaluation.js';
 
@@ -82,13 +82,12 @@ beforeAll(() => {
   vi.stubGlobal('Date', SimDate);
   vi.stubGlobal('setTimeout', later);
   vi.stubGlobal('clearTimeout', (id: number) => void (timers = timers.filter((t) => t.id !== id)));
-  vi.spyOn(performance, 'now').mockImplementation(() => clock - T0);
-  vi.spyOn(console, 'error').mockImplementation(() => {});
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  // No spies: they would keep every call of thousands of runs.
+  vi.stubGlobal('performance', { now: () => clock - T0 });
+  vi.stubGlobal('console', { ...console, error: () => {}, warn: () => {} });
 });
 afterAll(() => {
   vi.unstubAllGlobals();
-  vi.restoreAllMocks();
 });
 
 // ---------------------------------------------------------------------------
@@ -153,7 +152,7 @@ class World {
   private lock: { worker: Worker; users: number } | null = null;
   private lastRound = new Map<string, number>();
   /** For each rule in line and due: how often each other rule was started since it waits. */
-  private overtaken = new Map<string, Map<string, number>>();
+  private overtaken = new Map<string, { since: string; by: Map<string, number> }>();
 
   // What people see
   readonly accepted = new Set<string>();
@@ -209,7 +208,7 @@ class World {
     /** A dead process does nothing any more: what it was doing never comes back. */
     const alive = <A extends unknown[], T>(work: (...args: A) => T) =>
       async (...args: A): Promise<Awaited<T>> => {
-        if (!worker.alive) return new Promise(() => {});
+        if (!worker.alive) return this.never();
         await Promise.resolve();
         return await work(...args);
       };
@@ -232,7 +231,7 @@ class World {
       })),
       rule: alive((listed) => this.enabled().find((r) => r.id === listed.id)),
       startTry: alive((listed, round) => this.startTry(worker, listed, round)),
-      projectsOf: alive((organization) => [`p-${organization}`]),
+      projectsOf: alive((organizations) => new Map(organizations.map((id) => [id, [`p-${id}`]]))),
       failed: alive((rule, err, at, pause) => {
         const row = this.rows.get(rule.id);
         if (!row?.enabled || row.updated_at !== rule.updated_at) return;
@@ -259,11 +258,26 @@ class World {
     this.workers.push(worker);
     const tick = () => {
       if (!worker.alive) return;
-      void worker.pass.run({ evaluate: alive((rule, _projects, _at, worked) => this.evaluate(rule, worked)), deliver: alive((results) => this.deliver(worker, results)) });
+      void worker.pass.run({ evaluate: alive((rule, _projects, _at, worked) => this.evaluate(rule, worked)), deliver: alive((results) => this.deliver(worker, results)) }).catch(() => {});
       later(tick, MINUTE);
     };
     later(tick, this.rng.int(0, 59_000));
     return worker;
+  }
+
+  private readonly lost: Array<(reason: Error) => void> = [];
+  private over = false;
+
+  /** What a dead process was doing. It ends with the world, or the memory of thousands would fill up. */
+  private never<T>(): Promise<T> {
+    if (this.over) return Promise.reject(new Error('over'));
+    return new Promise((_, reject) => void this.lost.push(reject));
+  }
+
+  end() {
+    this.over = true;
+    for (const worker of this.workers) worker.alive = false;
+    for (const reject of this.lost) reject(new Error('over'));
   }
 
   killWorker(worker: Worker) {
@@ -298,9 +312,9 @@ class World {
     const row = this.rows.get(listed.id);
     if (!row?.enabled || row.consecutive_timeouts === 0 || roundOf(row) >= round) return undefined;
     const now = new Date(clock + worker.offset);
-    // Those an outage marked are for the lanes, not for the line.
-    const { outage } = worker.pass as unknown as { outage: OutageWatch };
-    const due = this.enabled().filter((r) => r.consecutive_timeouts > 0 && pauseIsOver(r, now, 2) && minuteIsOver(r, now) && !outage.marked(r, now));
+    // After an outage a lane may have it right now.
+    const { running } = worker.pass as unknown as { running: Set<string> };
+    const due = this.enabled().filter((r) => r.consecutive_timeouts > 0 && pauseIsOver(r, now, 2) && minuteIsOver(r, now) && !running.has(r.id));
     const last = Math.max(0, ...this.enabled().map(roundOf));
     // 1: a round is over only when everybody had the try.
     const passedOver = due.filter((r) => roundOf(r) < last);
@@ -309,13 +323,15 @@ class World {
     if ((this.lastRound.get(row.id) ?? 0) >= round) this.fail(`${row.id} tried twice in round ${round}`);
     this.lastRound.set(row.id, round);
     // 1, seen from who waits: while it does, nobody goes more than once in the rest of this round and once in the next.
-    for (const id of [...this.overtaken.keys()]) if (!due.some((r) => r.id === id)) this.overtaken.delete(id);
     for (const other of due) {
       if (other.id === row.id) continue;
-      const by = this.overtaken.get(other.id) ?? new Map<string, number>();
+      const since = `${other.last_error_at?.getTime()} ${other.updated_at.getTime()}`;
+      const known = this.overtaken.get(other.id);
+      const by = known?.since === since ? known.by : new Map<string, number>();
       by.set(row.id, (by.get(row.id) ?? 0) + 1);
-      if (by.get(row.id)! > 2) this.fail(`${other.id} waits while ${row.id} is tried for the ${by.get(row.id)}th time`);
-      this.overtaken.set(other.id, by);
+      // By the clocks of two workers minutes apart a rule can be due for one and not for the other.
+      if (by.get(row.id)! > (this.clockMoved ? 4 : 2)) this.fail(`${other.id} waits while ${row.id} is tried for the ${by.get(row.id)}th time`);
+      this.overtaken.set(other.id, { since, by });
     }
     this.overtaken.delete(row.id);
     this.tries++;
@@ -336,7 +352,7 @@ class World {
       if (dies) {
         this.killWorker(worker);
         this.startWorker();
-        await new Promise(() => {});
+        await this.never();
       }
     } finally {
       this.handingOver--;
@@ -498,9 +514,12 @@ async function simulate(seed: number): Promise<World> {
   }
   if (world.told.size > 0) world.fail(`never told that these work again: ${[...world.told.keys()]}`);
   if (world.incidents.size > 0) world.fail(`incidents open at the end: ${[...world.incidents]}`);
-  for (const worker of world.workers) worker.alive = false;
+  world.end();
+  for (let i = 0; i < 5; i++) await settle();
+  // Waits nobody ended: the reads of the dead.
+  for (const timer of timers.splice(0)) timer.run();
+  for (let i = 0; i < 5; i++) await settle();
   timers = [];
-  await settle();
   return world;
 }
 

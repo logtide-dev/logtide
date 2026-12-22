@@ -58,7 +58,7 @@ const SLACK_MS = 2 * MINUTE_MS;
 
 /**
  * Notices the end of an outage: several rules timed out with no answer of the storage in between,
- * then it answers. The rules that began to fail in that time are not slow, and need no line.
+ * then it answers. The rules that began to fail in that time are not slow, and need not wait in line.
  */
 export class OutageWatch {
   private readonly timedOut = new Set<string>();

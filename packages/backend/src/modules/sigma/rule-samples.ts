@@ -15,6 +15,7 @@ import {
 import { db } from '../../database/connection.js';
 import { reservoir } from '../../database/reservoir.js';
 import { piiMaskingService } from '../pii-masking/service.js';
+import { projectsService } from '../projects/service.js';
 import { loadEntityContext } from '../siem/grouping/context.js';
 import { createLogReader } from '../siem/grouping/reader.js';
 import { SigmaDetectionEngine, type LogEntry } from './detection-engine.js';
@@ -23,6 +24,8 @@ import { sigmaExceptionsService } from './exceptions-service.js';
 import { loadLogsourceResolver } from './logsource/mapping-service.js';
 import { mappedLog } from './logsource/resolver.js';
 import { loadPreviewTarget } from './preview-service.js';
+import { Refused } from './refused.js';
+import { tryRule } from './rule-trials.js';
 import type { ParsedSigmaRule } from './types.js';
 
 /** Trying the samples of a rule stops after this long. */
@@ -98,7 +101,7 @@ export interface SampleOutcome {
   excepted: boolean;
 }
 
-/** Runs one rule on some logs, with the mappings and proxies of the project of each. */
+/** Runs one rule on some logs, with the mappings and proxies of the project of each. Only in the thread that tries rules. */
 export async function evaluateSamples(
   organizationId: string,
   rule: ParsedSigmaRule,
@@ -209,8 +212,81 @@ export async function sampleCounts(ruleId: string, organizationId: string): Prom
   return { total: row?.total ?? 0, failing: row?.failing ?? 0 };
 }
 
-/** Tries every sample on the rule as it is now and keeps the outcomes. */
-export async function trySamples(ruleId: string, organizationId: string): Promise<SigmaRuleSampleCounts> {
+/** Shared by the rules of one synchronization: once there is no turn, it does not wait for one again. */
+export interface SampleRun {
+  full: boolean;
+}
+
+/**
+ * Tries every sample on the rule as it is now and keeps the outcomes. After a
+ * change of the rule it never fails: samples there was no turn for are left as
+ * not tried, and tryLeftSamples gets to them. `asked`: trying them is the
+ * request itself, which can be refused.
+ */
+export async function trySamples(
+  ruleId: string,
+  organizationId: string,
+  { asked = false, run }: { asked?: boolean; run?: SampleRun } = {}
+): Promise<SigmaRuleSampleCounts> {
+  const { total } = await sampleCounts(ruleId, organizationId);
+  if (total === 0) return { total: 0, failing: 0 };
+  const write = (columns: { last_matched: null; last_error: string | null; last_checked_at: Date | null }) =>
+    db
+      .updateTable('sigma_rule_samples')
+      .set(columns)
+      .where('organization_id', '=', organizationId)
+      .where('sigma_rule_id', '=', ruleId)
+      .execute();
+  if (!run?.full) {
+    try {
+      return await tryRule(organizationId, 'storedSamples', { organizationId, ruleId });
+    } catch (error) {
+      if (asked) throw error;
+      if (error instanceof Refused && error.status === 429) {
+        if (run) run.full = true;
+      } else {
+        console.error(`[Sigma] The samples of rule ${ruleId} were not tried:`, error);
+        if (error instanceof Refused) {
+          // The thread gave up on them, and would again: that is the outcome.
+          await write({ last_matched: null, last_error: error.message, last_checked_at: new Date() });
+          return { total, failing: total };
+        }
+      }
+    }
+  }
+  // What they said was about the rule as it was before.
+  await write({ last_matched: null, last_error: null, last_checked_at: null });
+  return { total, failing: 0 };
+}
+
+/**
+ * Tries the samples left behind, a rule of each organization at a time. One
+ * without a turn is left for the next call.
+ */
+export async function tryLeftSamples(limitMs = 20_000): Promise<void> {
+  // One just added is being tried by its own request.
+  const { rows } = await sql<{ organization_id: string; sigma_rule_id: string }>`
+    SELECT organization_id, sigma_rule_id
+    FROM (
+      SELECT organization_id, sigma_rule_id, row_number() OVER (PARTITION BY organization_id ORDER BY random()) AS place
+      FROM sigma_rule_samples
+      WHERE last_checked_at IS NULL AND created_at < now() - interval '1 minute'
+      GROUP BY organization_id, sigma_rule_id
+    ) waiting
+    ORDER BY place, random()
+    LIMIT 200`.execute(db);
+  const runs = new Map<string, SampleRun>();
+  const deadline = Date.now() + limitMs;
+  for (const { organization_id: organizationId, sigma_rule_id: ruleId } of rows) {
+    if (Date.now() >= deadline) return;
+    const run = runs.get(organizationId) ?? { full: false };
+    runs.set(organizationId, run);
+    if (!run.full) await trySamples(ruleId, organizationId, { run });
+  }
+}
+
+/** The same, here: only in the thread that tries rules. */
+export async function tryStoredSamples(ruleId: string, organizationId: string): Promise<SigmaRuleSampleCounts> {
   const samples = await listSamples(ruleId, organizationId);
   if (samples.length === 0) return { total: 0, failing: 0 };
   const target = await loadPreviewTarget(ruleId, organizationId);
@@ -248,12 +324,13 @@ export interface NewSample {
   projectId?: string | null;
 }
 
-/** The caller has checked that projectId belongs to the organization. */
 export async function addSample(input: NewSample): Promise<SigmaRuleSample> {
   const { ruleId, organizationId } = input;
   const target = await loadPreviewTarget(ruleId, organizationId);
   if (!target) throw new RuleSampleError('Sigma rule not found', 404);
-  const projectId = input.projectId ?? target.projectId;
+  // Only projects of the organization count.
+  const wanted = input.projectId ?? target.projectId;
+  const projectId = wanted && (await projectsService.projectBelongsToOrg(wanted, organizationId)) ? wanted : null;
 
   let log: SigmaSampleLog;
   if (input.logId) {

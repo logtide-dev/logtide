@@ -113,8 +113,11 @@ export interface Checks {
   tells?: number;
   /** The on-call incident of the organization was opened for this rule, among others, and nobody closed it yet. */
   paged?: boolean;
-  /** A message offered to the queue, first at `at`. It stays until its outcome is known, whatever the rule does. */
-  sending?: { kind: MessageKind; at: string; refused?: boolean };
+  /**
+   * A message offered to the queue, first at `at`. It stays until its outcome is known, whatever the rule does.
+   * `lost`: the outcome of an earlier offer never came, so people may have it even if this one is refused.
+   */
+  sending?: { kind: MessageKind; at: string; refused?: boolean; lost?: boolean };
 }
 
 export function checksOf(rule: Pick<Rule, 'metadata'>): Checks {
@@ -314,7 +317,11 @@ export function nextMessage(rules: ToldRule[], now: Date): { message: AlertCheck
   const checksNow = (rule: ToldRule) => writes.get(rule) ?? checksOf(rule);
   const openWithout = (about: ToldRule[]) => rules.filter((rule) => !about.includes(rule) && isOpen(checksNow(rule))).length;
   const offer = (kind: MessageKind, about: ToldRule[], at: string) => {
-    for (const rule of about) writes.set(rule, { ...checksNow(rule), sending: { kind, at } });
+    for (const rule of about) {
+      const earlier = checksOf(rule).sending;
+      const lost = earlier !== undefined && !earlier.refused;
+      writes.set(rule, { ...checksNow(rule), sending: { kind, at, ...(lost && { lost }) } });
+    }
     const others = openWithout(about);
     return { message: message(kind, about, now, at, kind === 'checks_failing' ? others + about.length : others), writes };
   };
@@ -359,7 +366,7 @@ export function afterOffer(rules: ToldRule[], offered: AlertChecksNotificationDa
     let checks = checksOf(rule);
     const { sending } = checks;
     if (about.has(rule.id) && sending && sending.kind === offered.kind && sending.at === offered.at) {
-      checks = taken ? afterMessage(checks, sending.kind, sending.at, now) : { ...checks, sending: { ...sending, refused: true } };
+      checks = taken ? afterMessage(checks, sending.kind, sending.at, now) : { ...checks, sending: { ...sending, refused: !sending.lost } };
     }
     // It closed the incident.
     if (taken && offered.kind !== 'checks_failing' && offered.still_failing === 0 && checks.paged) {

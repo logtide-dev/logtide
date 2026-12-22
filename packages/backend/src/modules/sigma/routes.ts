@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { SigmaService } from './service.js';
 import { sigmaSyncService } from './sync-service.js';
+import { projectsService } from '../projects/service.js';
 import { MITREMapper } from './mitre-mapper.js';
 import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
@@ -48,6 +49,11 @@ const RULE_ADMIN_ERROR = 'Only organization owners and admins can change Sigma r
 /**
  * Sigma Rules API Routes
  */
+/** The project a request names belongs to its organization, or it names none. */
+async function isOwnProject({ organizationId, projectId }: { organizationId: string; projectId?: string }): Promise<boolean> {
+  return projectId === undefined || projectsService.projectBelongsToOrg(projectId, organizationId);
+}
+
 export async function sigmaRoutes(fastify: FastifyInstance) {
   // All routes require authentication
   fastify.addHook('onRequest', authenticate);
@@ -120,6 +126,7 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
         if (!(await organizationsService.isOwnerOrAdmin(body.organizationId, request.user.id))) {
           return reply.code(403).send({ error: RULE_ADMIN_ERROR });
         }
+        if (!(await isOwnProject(body))) return reply.code(404).send({ error: 'Project not found' });
 
         try {
           assertYamlWithinLimit(body.yaml);
@@ -669,6 +676,7 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
         if (!(await organizationsService.isOwnerOrAdmin(body.organizationId, request.user.id))) {
           return reply.code(403).send({ error: RULE_ADMIN_ERROR });
         }
+        if (!(await isOwnProject(body))) return reply.code(404).send({ error: 'Project not found' });
 
         console.log(`[Sigma Sync API] Starting sync for organization ${body.organizationId}`);
 

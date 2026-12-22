@@ -921,6 +921,40 @@ describe('first notice of an incident that goes on from a labelled one', () => {
     expect(await hiddenNames(orgId, said)).toEqual([]);
   });
 
+  it('nor the piece of it that a title cut at its full length still shows', async () => {
+    const host = `${CANARY}-${'h'.repeat(110)}.corp.example`.toLowerCase();
+    const { opened } = await detect('critical', { host }, 'probe');
+    await incidentsService.update(opened[0], orgId, { tlp: 'RED' }, ctx.user.id);
+    for (const kept of [1, 6, 60, host.length - 1]) {
+      const other = (await insertIncident({ organizationId: orgId, title: 'x', source: 'sigma' })).id;
+      // As titleFor makes it: a long rule name decides where the host is cut.
+      const start = 'Very long rule name of a repository '.repeat(14).slice(0, 497 - ' on '.length - kept);
+      const title = `${start} on ${host.slice(0, kept)}...`;
+      expect(title).toHaveLength(500);
+      expect(await hiddenNames(orgId, [title])).toEqual([host]);
+      const base = { organizationId: orgId, severity: 'high', affectedServices: null };
+      const notices = [
+        { ...base, incidentId: other, title, description: `Rules: ${title}, Port scan.` },
+        { ...base, incidentId: other, title: 'x', kind: 'updated', noticeId: `n${kept}`, description: `New in this incident: ${title}, the risk score of host ${host} reached its threshold.` },
+        { ...base, incidentId: null, title: '1 more incident', kind: 'summary', noticeId: `s${kept}`, description: null, incidents: [{ id: other, title }] },
+      ];
+      for (const notice of notices) {
+        net.requests.length = 0;
+        net.mails.length = 0;
+        await processIncidentNotification(job(notice));
+        await deliver();
+        const reached = net.requests.map((r) => new URL(r.url).host);
+        for (const one of ALL_HOSTS) expect(reached).toContain(one);
+        expect(net.mails.length).toBeGreaterThan(0);
+        expect(sent()).toContain('[name withheld]');
+        expect(sent()).not.toMatch(LEAKS);
+        expect(sent()).not.toMatch(/ on c+\.{3}|h{10}/);
+      }
+    }
+    // Another name before a cut is nobody's business here.
+    expect(await hiddenNames(orgId, ['Very long rule name on somebody...'])).toEqual([]);
+  });
+
   it('a monitor that goes down again', async () => {
     const monitor = await createTestMonitor({ organizationId: orgId, projectId: ctx.project.id, name: `${CANARY} api` });
     const down = async () =>

@@ -33,7 +33,8 @@ type Checks = {
   told?: boolean;
   toldAt?: string;
   tells?: number;
-  sending?: { kind: string; at: string };
+  paged?: boolean;
+  sending?: { kind: string; at: string; refused?: boolean };
 };
 const failingFor = (minutes: number, o: Checks = {}): Checks => ({ failingSince: ago(minutes), blind: blind(minutes), ...o });
 const rule = (id: string, checks: Checks, o: { last_error?: string | null; snoozed_until?: Date | null } = {}) => ({
@@ -215,11 +216,41 @@ describe('what is told about the rules in the database', () => {
     expect(await nobodyWaits(organization.id)).toBe(false);
   });
 
-  it('a refused "works again" of a rule that fails again is told from the start', async () => {
+  it('a rule that fails again after a refused "works again" is still told, and nobody hears it twice', async () => {
     const { organization, rule: r } = await failingRule({
-      ...failingFor(20), told: true, toldAt: ago(30), tells: 1, sending: { kind: 'checks_recovered', at: ago(5), refused: true } as Checks['sending'],
+      ...failingFor(20), told: true, paged: true, toldAt: ago(30), tells: 1, sending: { kind: 'checks_recovered', at: ago(5), refused: true },
     }, { last_error_at: new Date(ago(1)) });
-    expect(await claim(organization.id, NOW)).toMatchObject([{ kind: 'checks_failing', rules: [{ id: r.id }] }]);
+    expect(await claim(organization.id, NOW)).toEqual([]);
+    expect(await checksNow(r.id)).not.toHaveProperty('sending');
+    await recordRuleSuccess(await getRuleRow(r.id), later(1));
+    expect((await claim(organization.id, later(6))).map((m) => m.kind)).toEqual(['checks_recovered']);
+  });
+
+  it('a message people may have is not forgotten when the queue refuses to take it again', async () => {
+    const { organization, rule: r } = await failingRule(failingFor(20), { last_error_at: new Date(ago(1)) });
+    // Taken, but the worker went away before it knew.
+    await claim(organization.id, NOW);
+    const [again] = await claim(organization.id, later(1));
+    await settle(again, false, later(1));
+    await recordRuleSuccess(await getRuleRow(r.id), later(2));
+    expect(await claim(organization.id, later(3))).toEqual([]);
+    expect((await claim(organization.id, later(9))).map((m) => m.kind)).toEqual(['checks_recovered']);
+  });
+
+  it('an incident whose last failing message was dropped is closed when the rule works', async () => {
+    const { organization, rule: r } = await failingRule(failingFor(20), { last_error_at: new Date(ago(1)) });
+    const [offered] = await claim(organization.id, NOW);
+    await settle(offered, true, NOW);
+    await forgetChecksMessage(offered);
+    await recordRuleSuccess(await getRuleRow(r.id), later(1));
+    const [closing] = await claim(organization.id, later(2));
+    expect(closing).toMatchObject({ kind: 'checks_stopped', still_failing: 0, rules: [{ id: r.id }] });
+    // Offered until the queue has it, then never again.
+    await settle(closing, false, later(2));
+    const [again] = await claim(organization.id, later(3));
+    expect(again.kind).toBe('checks_stopped');
+    await settle(again, true, later(3));
+    expect(await claim(organization.id, later(4))).toEqual([]);
   });
 
   it('a message dropped as too old is told anew when it is still true', async () => {

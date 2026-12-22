@@ -14,7 +14,7 @@ import { recordDetections } from '../../modules/siem/grouping/record.js';
 import { groupDetections } from '../../modules/siem/grouping/group.js';
 import { afterGrouping } from '../../modules/siem/grouping/after.js';
 import { toldByIncident } from '../../modules/siem/grouping/notify.js';
-import { claimRuleNotice, inNewCriticalIncident, releaseRuleNotice } from '../../modules/siem/grouping/rule-notice.js';
+import { claimRuleNotice, releaseRuleNotice, urgentDetections } from '../../modules/siem/grouping/rule-notice.js';
 
 
 export interface SigmaDetectionData {
@@ -219,7 +219,7 @@ export async function processSigmaDetection(job: any) {
       for (const id of outcome.muted) silenced.add(id);
       await afterGrouping(data.organizationId, outcome);
       told = await toldByIncident(data.organizationId, detectionIds);
-      urgent = await inNewCriticalIncident(data.organizationId, detectionIds, outcome.opened);
+      urgent = await urgentDetections(data.organizationId, detectionIds, outcome.opened);
     } catch (error) {
       console.error('[SigmaDetection] Error grouping detections, left for the recovery job:', error);
     }
@@ -324,7 +324,7 @@ export async function processSigmaDetection(job: any) {
         // Per-rule cooldown: a busy service can match the same rule in most
         // ingest requests, which would mail the owners once per request.
         // Detection events are still recorded for every match.
-        // A new critical incident is always told.
+        // A rise in severity and what is critical and new in an incident are always told.
         const now = new Date(Date.now());
         const turn = await claimRuleNotice(data.organizationId, sigmaRule.id, now, {
           always: matches.some((m) => urgent.has(detectionOf.get(m) ?? '')),

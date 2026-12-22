@@ -41,7 +41,7 @@ import type { AlertEvaluationResult } from './types.js';
  *   slow query therefore delays the rules of its own organization only.
  * - Rules that timed out last time leave the lane for the line of slow rules, which works in
  *   rounds on few places (slow-rounds.ts). When the storage comes back after an outage, the
- *   rules that only failed since then go straight back to the lane of their organization.
+ *   lanes try the rules that only failed since then too: whoever gets to one first.
  * - A few rules run at a time over all organizations, bounded by the database pool. Quick
  *   ones share a place, or an organization would wait once for each of them.
  * - A lane and the line start no rule after 50 s; the next pass goes on.
@@ -51,7 +51,10 @@ import type { AlertEvaluationResult } from './types.js';
 
 type Rule = Selectable<AlertRulesTable>;
 
-/** Evaluates one rule; `projectIds` are the projects of its organization, for organization-wide log rules. */
+/**
+ * Evaluates one rule; `projectIds` are the projects of its organization, for log rules. One whose
+ * own project is not among them counts nothing.
+ */
 export type EvaluateLogRule = (
   rule: Rule,
   projectIds: string[],
@@ -84,7 +87,8 @@ export interface PassStore {
   rule(listed: Rule): Promise<Rule | undefined>;
   /** Writes `round` on a slow rule that had no try in it yet, and returns the rule as it is now. */
   startTry(listed: Rule, round: number): Promise<Rule | undefined>;
-  projectsOf(organizationId: string): Promise<string[]>;
+  /** The projects of each of these organizations. */
+  projectsOf(organizationIds: string[]): Promise<Map<string, string[]>>;
   failed(rule: Rule, err: unknown, at: Date, longestPause: number): Promise<void>;
   worked(rule: Rule, at: Date): Promise<void>;
   gap(rule: Rule, gap: { from: string; to: string }): Promise<void>;
@@ -132,11 +136,17 @@ export class LogAlertPass {
   private slowRunners = 0;
   private readonly choosing = new Slots(1);
   private readonly slowBusy = new Set<string>();
+  /** Rules in line that could not be evaluated in this pass, because a hook said no: not again before the next. */
+  private readonly passedBy = new Set<string>();
   /** Time each organization had in the round `round`. It only gives the order inside it. */
   private used = { round: 0, ms: new Map<string, number>() };
 
+  /** Rules being evaluated: the line and a lane may both want one after an outage. */
+  private readonly running = new Set<string>();
   private readonly outage = new OutageWatch();
   private latest: PassOptions | null = null;
+  /** The projects of every organization with a log rule, read in one query at the start of a pass, for the lanes. */
+  private projects = { readAt: -Infinity, of: new Map<string, string[]>() };
   private firstPassAt: number | null = null;
   /** Rules a hook keeps from being evaluated: that nobody checks them is what somebody wants. */
   private readonly heldBack = new Set<string>();
@@ -155,10 +165,14 @@ export class LogAlertPass {
     this.warnAboutOldLanes();
     const results = await this.store.exclusive(async () => {
       this.latest = options;
+      this.passedBy.clear();
       const rules = await this.store.rules();
       const now = this.now();
       this.outage.begin(rules, now);
       await this.noteUnreached(rules, now);
+      const readAt = performance.now();
+      const withLogRules = new Set(rules.filter((rule) => !readsMinutes(rule)).map((rule) => rule.organization_id));
+      this.projects = { readAt, of: await this.store.projectsOf([...withLogRules]) };
 
       const byOrganization = new Map<string, Rule[]>();
       for (const rule of rules) {
@@ -166,7 +180,7 @@ export class LogAlertPass {
         if (own) own.push(rule);
         else byOrganization.set(rule.organization_id, [rule]);
       }
-      const slowRules = rules.some((rule) => this.isSlow(rule, now));
+      const slowRules = rules.some((rule) => rule.consecutive_timeouts > 0);
       const line = Array.from({ length: slowRules ? this.slowPlaces - this.slowRunners : 0 }, () => this.runLine());
       const lanes = [...byOrganization].map(([id, own]) => this.runOrganization(id, own));
       return (await Promise.all([...lanes, ...line])).flat();
@@ -179,6 +193,7 @@ export class LogAlertPass {
     return this.latest?.now ?? this.clock();
   }
 
+  /** Whether a lane leaves the rule to the line. */
   private isSlow(rule: Rule, now: Date): boolean {
     return rule.consecutive_timeouts > 0 && !this.outage.marked(rule, now);
   }
@@ -201,8 +216,8 @@ export class LogAlertPass {
 
   /**
    * Rules with no error on them, and that no lane got to for as long as people are told after. They
-   * fail since their last check (or since they were switched on), so the message comes now. Not before this process ran passes for
-   * as long: after a stop of all workers every rule is late.
+   * fail since their last check, or since they were switched on, so the message comes now. Not before
+   * this process ran passes for as long: after a stop of all workers every rule is late.
    */
   private async noteUnreached(rules: Rule[], now: Date): Promise<void> {
     const patience = TELL_AFTER_MINUTES * MINUTE_MS;
@@ -264,9 +279,8 @@ export class LogAlertPass {
               // Checked at its own turn: the lane can take most of a minute to get here.
               if (!this.isDue(listed, at)) return undefined;
               const rule = await this.store.rule(listed);
-              // What turned slow meanwhile is for the line: never both at a time.
               return rule && !this.isSlow(rule, at) && this.isDue(rule, at) ? rule : undefined;
-            }, done);
+            }, false, done);
             failed ||= outcome === 'failed';
           } while (outcome !== 'failed' && waiting.length > 0 && performance.now() - heldSince < LANE_HOLD_MS);
         });
@@ -307,7 +321,7 @@ export class LogAlertPass {
     const { round } = this.used;
     const since = performance.now();
     try {
-      await this.attempt(rule, results, async () => rule);
+      if ((await this.attempt(rule, results, async () => rule, true)) === 'skipped') this.passedBy.add(rule.id);
     } finally {
       this.slowBusy.delete(rule.organization_id);
       if (this.used.round === round) {
@@ -323,7 +337,7 @@ export class LogAlertPass {
     for (let refused = 0; refused < 10; refused++) {
       const now = this.now();
       const { rules, lastRound } = await this.store.slowRules();
-      const due = rules.filter((rule) => this.isSlow(rule, now) && this.isDue(rule, now));
+      const due = rules.filter((rule) => !this.running.has(rule.id) && !this.passedBy.has(rule.id) && this.isDue(rule, now));
       if (this.used.round !== lastRound) this.used = { round: lastRound, ms: new Map() };
       const next = nextTry(due, lastRound, this.slowBusy, this.used.ms);
       if (!next) return undefined;
@@ -346,44 +360,66 @@ export class LogAlertPass {
     listed: Rule,
     results: AlertEvaluationResult[],
     take: (at: Date) => Promise<Rule | undefined>,
+    inLine: boolean,
     done: Evaluated[] = []
   ): Promise<Outcome> {
     return untilHandedOver(async () => {
-      if (evaluationsStopped()) return 'skipped';
-      const at = this.now();
-      let rule = await take(at);
-      if (!rule) return 'skipped';
-      if (!(await hookAllowsEvaluation(rule))) {
-        this.heldBack.add(rule.id);
-        return 'skipped';
-      }
-      this.heldBack.delete(rule.id);
-      // A metric rule writes the time of each window itself, and so does a success after a failure.
-      const written = readsMinutes(rule) || hasFailure(rule);
+      if (evaluationsStopped() || this.running.has(listed.id)) return 'skipped';
+      this.running.add(listed.id);
       try {
-        for (const time of readsMinutes(rule) ? dueWindows(rule, at) : [at]) {
-          // The next window goes on from what the one before wrote.
-          rule ??= await this.store.rule(listed);
-          if (!rule) break;
-          await this.evaluateAt(rule, time, results);
-          rule = undefined;
-        }
-      } catch (err) {
-        if (err instanceof StoppedError) return 'skipped';
-        console.error(`[Alerts] Rule ${listed.id} skipped, evaluation failed:`, err);
-        if (asQueryTimeout(err, 0)) this.outage.timeout(listed.id);
-        if (rule) await this.store.failed(rule, err, at, longestPause(rule));
-        return 'failed';
+        return await this.evaluateNow(listed, results, take, inLine, done);
+      } finally {
+        this.running.delete(listed.id);
       }
-      if (!written) done.push({ id: listed.id, at });
-      return 'worked';
     });
   }
 
-  private async evaluateAt(rule: Rule, at: Date, results: AlertEvaluationResult[]): Promise<void> {
+  private async evaluateNow(
+    listed: Rule,
+    results: AlertEvaluationResult[],
+    take: (at: Date) => Promise<Rule | undefined>,
+    inLine: boolean,
+    done: Evaluated[]
+  ): Promise<Outcome> {
+    const at = this.now();
+    let rule = await take(at);
+    if (!rule) return 'skipped';
+    if (!(await hookAllowsEvaluation(rule))) {
+      this.heldBack.add(rule.id);
+      return 'skipped';
+    }
+    this.heldBack.delete(rule.id);
+    // A metric rule writes the time of each window itself, and so does a success after a failure.
+    const written = readsMinutes(rule) || hasFailure(rule);
+    try {
+      for (const time of readsMinutes(rule) ? dueWindows(rule, at) : [at]) {
+        // The next window goes on from what the one before wrote.
+        rule ??= await this.store.rule(listed);
+        if (!rule) break;
+        await this.evaluateAt(rule, await this.projectsFor(rule, inLine), time, results);
+        rule = undefined;
+      }
+    } catch (err) {
+      if (err instanceof StoppedError) return 'skipped';
+      console.error(`[Alerts] Rule ${listed.id} skipped, evaluation failed:`, err);
+      if (asQueryTimeout(err, 0)) this.outage.timeout(listed.id);
+      if (rule) await this.store.failed(rule, err, at, longestPause(rule));
+      return 'failed';
+    }
+    if (!written) done.push({ id: listed.id, at });
+    return 'worked';
+  }
+
+  /** The projects of the organization of a log rule. In line they are read at the try, in a lane they are a minute old at most. */
+  private async projectsFor(rule: Rule, inLine: boolean): Promise<string[]> {
+    if (readsMinutes(rule)) return [];
+    const read = this.projects.of.get(rule.organization_id);
+    if (read && !inLine && performance.now() - this.projects.readAt < MINUTE_MS) return read;
+    return (await this.store.projectsOf([rule.organization_id])).get(rule.organization_id) ?? [];
+  }
+
+  private async evaluateAt(rule: Rule, projectIds: string[], at: Date, results: AlertEvaluationResult[]): Promise<void> {
     const { evaluate, deliver } = this.latest!;
-    const orgWide = !rule.project_id && !readsMinutes(rule);
-    const projectIds = orgWide ? await this.store.projectsOf(rule.organization_id) : [];
     const found = await evaluate(rule, projectIds, at, () => this.outage.answer(this.now()));
     if (hasFailure(rule)) await this.store.worked(rule, at);
     const gap = rule.alert_type === 'threshold' ? logsLost(rule, at) : null;
@@ -438,9 +474,12 @@ export const databaseStore: PassStore = {
       .where(sql<boolean>`COALESCE((metadata->>'slowRound')::int, 0) < ${round}::int`)
       .returningAll()
       .executeTakeFirst(),
-  async projectsOf(organizationId) {
-    const rows = await db.selectFrom('projects').select('id').where('organization_id', '=', organizationId).execute();
-    return rows.map((row) => row.id);
+  async projectsOf(organizationIds) {
+    const projects = new Map(organizationIds.map((id): [string, string[]] => [id, []]));
+    if (organizationIds.length === 0) return projects;
+    const rows = await db.selectFrom('projects').select(['id', 'organization_id']).where('organization_id', 'in', organizationIds).execute();
+    for (const row of rows) projects.get(row.organization_id)!.push(row.id);
+    return projects;
   },
   failed: (rule, err, at, pause) => recordRuleFailure(rule, err, at, QUERY_FAILURE_TEXTS, pause),
   worked: recordRuleSuccess,

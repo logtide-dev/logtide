@@ -158,8 +158,8 @@
         </p>
         {#if entity.partial}
           <p class="text-sm font-medium">
-            Partial: this entity has too many detections to read them all, so only the newest 20,000 are counted here. The
-            number is not exact, and only a critical detection opens an incident.
+            Partial: the database did not answer in time for all of this entity's detections, so only the newest 20,000 are
+            counted here. The number is not exact, and only a critical detection opens an incident.
           </p>
         {/if}
         {#if entity.pointsElsewhere}
@@ -170,7 +170,11 @@
         {#if entity.excluded}
           <p class="text-sm">This entity is excluded: its score opens no incident.</p>
         {/if}
-        <ScoreTrend history={entity.history} threshold={entity.threshold} />
+        {#if entity.history.length > 0}
+          <ScoreTrend history={entity.history} threshold={entity.threshold} />
+        {:else}
+          <p class="text-sm text-muted-foreground">Too many detections to draw the trend.</p>
+        {/if}
         <p class="text-sm text-muted-foreground">Counting since <Timestamp value={entity.countingFrom} precision="minute" />.</p>
         {#if entity.incidents.length > 0}
           <ul class="text-sm" aria-label="Incidents">

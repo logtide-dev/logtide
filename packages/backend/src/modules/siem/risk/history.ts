@@ -16,7 +16,7 @@ import { sourceId, sourceIdOf, sourceOf, type DetectionSource } from '../detecti
 import { publicAddressKey, riskKey } from '../grouping/key.js';
 import { fileIntegrityOnly } from '../grouping/store.js';
 import { MUTE_MS } from '../grouping/thresholds.js';
-import { HISTORY_HOURS } from './score.js';
+import { FILE_CHANGE_RULE, HISTORY_HOURS } from './score.js';
 import type { EntityType, ScoredDetection } from './types.js';
 
 const HOUR_MS = 3_600_000;
@@ -64,7 +64,7 @@ export interface IncidentFacts {
 }
 
 /** From the history, which the database writes at every status change. */
-const DISMISSED_AT = sql<Date | null>`CASE WHEN i.status = 'false_positive' THEN coalesce(
+export const DISMISSED_AT = sql<Date | null>`CASE WHEN i.status = 'false_positive' THEN coalesce(
   (SELECT max(h.created_at) FROM incident_history h
    WHERE h.incident_id = i.id AND h.action = 'status_change' AND h.new_value = 'false_positive'),
   i.updated_at) END`;
@@ -76,7 +76,6 @@ const BY_SCORE = sql<boolean>`EXISTS (
     AND h.action = 'created' AND h.metadata ->> 'reason' = 'risk_score')`;
 
 /** One rule for the score, whatever Wazuh calls them: a package update changes hundreds of files. */
-const FILE_CHANGE_RULE = 'wazuh-file-change';
 
 /**
  * Detections of the window, newest first. With `entities`, only the ones that
@@ -287,12 +286,58 @@ export interface EntityHistory {
   manual: ManualReset[];
 }
 
+export interface OwnIncident {
+  id: string;
+  facts: IncidentFacts;
+}
+
+/** What the incidents, keys and manual resets of an entity say about its detections. */
+export interface Standing {
+  own: Set<string>;
+  resets: Date[];
+  manual: ManualReset[];
+  /** What was recorded up to here counts nothing: an incident of its own was a false positive. */
+  dismissed: number;
+  mutes: KeyFacts['mutes'];
+}
+
 /**
- * Puts the rows of one entity, newest first, together with what resets and
- * mutes it. An incident is the entity's own when the score opened it for the
- * entity, when it holds the key of its address, or when one of its detections
- * is mainly about the entity. Any other only names it.
+ * An incident is the entity's own when the score opened it for the entity, when
+ * it holds the key of its address, or when one of its detections is mainly
+ * about the entity (`primary`). Any other only names it.
  */
+export function standingOf(
+  projectId: string | null,
+  entity: EntityRef,
+  primary: OwnIncident[],
+  keys: Map<string, KeyFacts>,
+  manual: Map<string, ManualReset[]>,
+  since: Date
+): Standing {
+  const [risk, address] = ownKeys(entity).map((key) => keys.get(factsId(projectId, key)));
+  const mine = manual.get(factsId(projectId, entityId(entity))) ?? [];
+  const owned: OwnIncident[] = [
+    ...(risk?.incidents.filter((i) => i.byScore) ?? []).map((i) => ({ id: i.id, facts: i })),
+    ...(address?.incidents ?? []).map((i) => ({ id: i.id, facts: i })),
+    ...primary,
+  ];
+  const resets = [since, ...mine.map((r) => r.at)];
+  let dismissed = -Infinity;
+  for (const { facts } of owned) {
+    const closed = closedAt(facts);
+    if (closed) resets.push(closed);
+    if (facts.dismissedAt) dismissed = Math.max(dismissed, facts.dismissedAt.getTime());
+  }
+  return {
+    own: new Set(owned.map((o) => o.id)),
+    resets,
+    manual: mine,
+    dismissed,
+    mutes: [...(risk?.mutes ?? []), ...(address?.mutes ?? [])],
+  };
+}
+
+/** Puts the rows of one entity, newest first, together with what resets and mutes it. */
 export function entityHistory(
   projectId: string | null,
   entity: EntityRef,
@@ -302,24 +347,9 @@ export function entityHistory(
   since: Date
 ): EntityHistory {
   const id = entityId(entity);
-  const [risk, address] = ownKeys(entity).map((key) => keys.get(factsId(projectId, key)));
-  const mine = manual.get(factsId(projectId, id)) ?? [];
-
-  const owned: { id: string; facts: IncidentFacts }[] = [
-    ...(risk?.incidents.filter((i) => i.byScore) ?? []).map((i) => ({ id: i.id, facts: i })),
-    ...(address?.incidents ?? []).map((i) => ({ id: i.id, facts: i })),
-    ...rows.flatMap((r) => (r.primary === id && r.incidentId ? [{ id: r.incidentId, facts: r.incident! }] : [])),
-  ];
-  const own = new Set(owned.map((o) => o.id));
-  const resets = [since, ...mine.map((r) => r.at)];
-  let dismissed = -Infinity;
-  for (const { facts } of owned) {
-    const closed = closedAt(facts);
-    if (closed) resets.push(closed);
-    if (facts.dismissedAt) dismissed = Math.max(dismissed, facts.dismissedAt.getTime());
-  }
-
-  const mutes = [...(risk?.mutes ?? []), ...(address?.mutes ?? [])];
+  const primary = rows.flatMap((r) => (r.primary === id && r.incidentId ? [{ id: r.incidentId, facts: r.incident! }] : []));
+  const standing = standingOf(projectId, entity, primary, keys, manual, since);
+  const { own, dismissed, mutes } = standing;
   const counts = rows.map((row) => {
     const { detection, incident, incidentId } = row;
     const at = detection.recordedAt.getTime();
@@ -341,8 +371,8 @@ export function entityHistory(
     detections: counts.map((c) => c.shown),
     opening: counts.map((c) => c.opening),
     own,
-    resets,
-    manual: mine,
+    resets: standing.resets,
+    manual: standing.manual,
   };
 }
 
