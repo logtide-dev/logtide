@@ -435,6 +435,7 @@ export interface SigmaFieldAliasesTable {
   aliases: Generated<string[]>;
   quiet_aliases: Generated<string[]>;
   quiet_until: Generated<Timestamp | null>;
+  removed_at: Generated<Timestamp | null>;
   created_by: Generated<string | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;

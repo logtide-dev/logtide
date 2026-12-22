@@ -162,6 +162,9 @@ CREATE TABLE IF NOT EXISTS sigma_field_aliases (
   -- Names added recently, quiet until quiet_until like a new mapping.
   quiet_aliases TEXT[] NOT NULL DEFAULT '{}',
   quiet_until TIMESTAMPTZ NULL,
+  -- Deleted by hand, but the names it held back are quiet until quiet_until:
+  -- "aliases" are then the ones that were in use and are not quiet.
+  removed_at TIMESTAMPTZ NULL,
   created_by UUID NULL REFERENCES users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

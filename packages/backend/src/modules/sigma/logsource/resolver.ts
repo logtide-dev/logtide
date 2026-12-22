@@ -43,6 +43,11 @@ export interface AliasRow {
   quietUntil: Date | null;
   servicePattern: string | null;
   projectScoped: boolean;
+  /**
+   * Deleted by hand: the row says nothing any more, but until `quietUntil` the
+   * names that came back with it gone (the ones not in `aliases`) are quiet.
+   */
+  removed?: boolean;
 }
 
 export type LogsourceResolver = (service: string) => ServiceContext | undefined;
@@ -77,12 +82,14 @@ export function createResolver(mappings: MappingRow[], aliases: AliasRow[], now:
       ...(m.service ? { service: m.service } : {}),
     } as LogsourceTarget,
   }));
-  const aliasRows = aliases.map((a) => ({
+  const allAliases = aliases.map((a) => ({
     ...a,
     matches: a.servicePattern === null ? () => true : patternMatcher(a.servicePattern),
     specificity: (a.projectScoped ? 2 : 0) + (a.servicePattern === null ? 0 : 1),
     quiet: !!a.quietUntil && a.quietUntil.getTime() > now.getTime(),
   }));
+  const aliasRows = allAliases.filter((a) => !a.removed);
+  const removedRows = allAliases.filter((a) => a.removed && a.quiet);
   const cache = new Map<string, ServiceContext | undefined>();
 
   const build = (service: string, matching: typeof rows, matureOnly: boolean): LogsourceContext => {
@@ -97,6 +104,14 @@ export function createResolver(mappings: MappingRow[], aliases: AliasRow[], now:
       else if (row.specificity === current.specificity) current.names = [...new Set([...current.names, ...names])];
     }
     for (const [field, { names }] of best) builtIn.aliases.set(field, names);
+    if (matureOnly) {
+      for (const row of removedRows) {
+        // A more specific row decided before, and still does.
+        if (!row.matches(service) || row.specificity < (best.get(row.field)?.specificity ?? 0)) continue;
+        const names = builtIn.aliases.get(row.field);
+        if (names) builtIn.aliases.set(row.field, names.filter((n) => row.aliases.includes(n)));
+      }
+    }
     return { mappings: targets, aliases: builtIn.aliases, wrappers: builtIn.wrappers };
   };
 
@@ -107,7 +122,7 @@ export function createResolver(mappings: MappingRow[], aliases: AliasRow[], now:
     if (matching.length > 0) {
       const full = build(service, matching, false);
       const mature = matching.filter((r) => !r.quiet);
-      const pending = mature.length < matching.length || aliasRows.some((a) => a.quiet && a.matches(service));
+      const pending = mature.length < matching.length || [...aliasRows, ...removedRows].some((a) => a.quiet && a.matches(service));
       context = {
         full,
         mature: !pending ? full : mature.length > 0 ? build(service, mature, true) : null,
