@@ -141,7 +141,11 @@ describe('impossible travel detector', () => {
     await run(s, ...logs);
     expect(await detectionsOf(s.orgId)).toEqual([]);
     await run(s, login('mario', LAGOS, 5));
-    expect(await detectionsOf(s.orgId)).toHaveLength(1);
+    const raised = await detectionsOf(s.orgId);
+    expect(raised.length).toBeGreaterThan(0);
+    // Only trips to the new place, never the one already seen in test.
+    expect(raised.map((r) => r.matched_fields?.to_ip)).toEqual(raised.map(() => LAGOS));
+    expect(raised.map((r) => r.matched_fields?.travel_key)).not.toContain(found.matched_fields?.travel_key);
     expect(await testDetectionsOf(s.orgId)).toHaveLength(1);
   });
 

@@ -206,6 +206,16 @@ describe('detail view helpers', () => {
     expect(describeHistoryEntry({ ...row, action: 'assignment_change', newValue: null })).toBe('Assignee removed');
   });
 
+  it('describeHistoryEntry says where an inherited label comes from', async () => {
+    const { describeHistoryEntry } = await import('./incident-model');
+    const row = { action: 'tlp_change', fieldName: 'tlp', oldValue: null, newValue: 'RED' };
+    const inherited = (from: string) => describeHistoryEntry({ ...row, metadata: { reason: 'inherited', from } });
+    expect(inherited('previous')).toBe('TLP:RED inherited from the previous incident');
+    expect(inherited('split')).toBe('TLP:RED inherited from the incident its detections were in');
+    expect(inherited('linked')).toBe('TLP:RED inherited from an incident about the same entity');
+    expect(describeHistoryEntry({ ...row, metadata: null })).toBe('TLP changed from not set to TLP:RED');
+  });
+
   it('describeHistoryEntry names why a source resolved an incident', async () => {
     const { describeHistoryEntry } = await import('./incident-model');
     const row = { action: 'status_change', fieldName: null, oldValue: 'open', newValue: 'resolved' };

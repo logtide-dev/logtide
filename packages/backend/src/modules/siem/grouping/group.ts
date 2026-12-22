@@ -15,6 +15,7 @@ import type { Severity } from '@logtide/shared';
 import { db } from '../../../database/connection.js';
 import type { PendingNoticeRow } from '../../../database/types.js';
 import { withIncidentActor } from '../../incidents/actor.js';
+import { inheritedLabel, noteInheritedLabel } from '../../incidents/inherited-label.js';
 import { isHashedValue } from './address.js';
 import { crowdOf, describeRules, summarize, titleFor, withDetections } from './aggregate.js';
 import { SOURCE_COLUMNS, sourceIdOf, sourceIdSql, type SourceColumns } from '../detection-source.js';
@@ -664,6 +665,7 @@ async function open(
   const publicAddress = isPublicAddressKey(key);
   const traces = new Set(rows.map((r) => r.trace_id));
   const notice: PendingNoticeRow = { id: randomUUID(), kind: 'opened' };
+  const label = await inheritedLabel(trx, scope.organizationId, [{ from: 'previous', ids: [previous?.incident_id] }]);
   await trx
     .insertInto('incidents')
     .values({
@@ -677,6 +679,7 @@ async function open(
       trace_id: traces.size === 1 ? [...traces][0] : null,
       detection_count: rows.length,
       previous_incident_id: previous?.incident_id ?? null,
+      tlp: label?.tlp ?? null,
       pending_notice: JSON.stringify(notice),
       ...facts,
     })
@@ -693,6 +696,7 @@ async function open(
       metadata: { reason: 'source_event', ...(previous?.incident_id && { previousIncidentId: previous.incident_id }) },
     })
     .execute();
+  await noteInheritedLabel(trx, id, label);
 
   const taken = await claim(trx, scope, id, rows);
   if (taken.length !== rows.length) throw new RetryTransaction();

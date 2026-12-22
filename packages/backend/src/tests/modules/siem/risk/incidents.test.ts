@@ -1,6 +1,9 @@
 /** When the score opens or joins an incident, and what counts towards it. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../../../../database/index.js';
+import { entitiesOf } from '../../../../modules/siem/grouping/entity.js';
+import { groupDetections } from '../../../../modules/siem/grouping/group.js';
+import { recordDetections } from '../../../../modules/siem/grouping/record.js';
 import { incidentsService } from '../../../../modules/incidents/service.js';
 import { createFromDetections, deleteIncident } from '../../../../modules/siem/incident-actions.js';
 import { recoverPending } from '../../../../modules/siem/grouping/recover.js';
@@ -192,8 +195,6 @@ describe('risk score incidents', () => {
       .values({ organization_id: s.orgId, project_id: s.projectId, type: 'impossible_travel', name: 'Travel', state: 'test' })
       .returning('id')
       .executeTakeFirstOrThrow();
-    const { recordDetections } = await import('../../../../modules/siem/grouping/record.js');
-    const { entitiesOf } = await import('../../../../modules/siem/grouping/entity.js');
     const log = { id: crypto.randomUUID(), service: 'sshd', level: 'info', message: 'login', metadata: { host: 'web-1' }, time: new Date() };
     const { ids } = await recordDetections({
       organizationId: s.orgId, projectId: s.projectId, logs: [log],
@@ -262,6 +263,41 @@ describe('risk score incidents', () => {
     }
     expect(results[0]).toBeGreaterThan(0);
     expect(results[1]).toBe(results[0]);
+  });
+
+  it('takes the alerts of an external security tool, and leaves monitoring tools out', async () => {
+    const s = await setup();
+    await enable(s);
+    // An incident of a monitoring tool about the same host is not the entity's.
+    const monitoring = await db
+      .insertInto('incidents')
+      .values({ organization_id: s.orgId, project_id: s.projectId, title: 'Grafana: web-1 down', severity: 'critical', source: 'external' })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    expect((await score(s, 'host', 'web-1')).score).toBe(0);
+
+    const receiver = await db
+      .insertInto('receivers')
+      .values({ project_id: s.projectId, name: 'Wazuh', adapter_type: 'wazuh', token_hash: crypto.randomUUID() })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const wazuh = await db
+      .insertInto('external_rules')
+      .values({ organization_id: s.orgId, project_id: s.projectId, receiver_id: receiver.id, external_id: '5710', title: 'Rootkit', severity: 'critical' })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const log = { id: crypto.randomUUID(), service: 'wazuh', level: 'error', message: 'rootkit', metadata: { host: 'web-1' }, time: new Date() };
+    const { ids } = await recordDetections({
+      organizationId: s.orgId, projectId: s.projectId, logs: [log],
+      matches: [{ logIndex: 0, source: { kind: 'external', externalRuleId: wazuh.id }, ruleTitle: 'Rootkit', ruleLevel: 'critical' }],
+      entities: () => entitiesOf(log, { proxies: [] }),
+    });
+    await groupDetections(ids.filter((id): id is string => id !== null), s.orgId);
+    expect((await score(s, 'host', 'web-1')).score).toBe(100);
+    const [key] = await riskKeys(s.orgId);
+    expect(key.grouping_key).toBe('risk:host:web-1');
+    expect(key.incident_id).not.toBe(monitoring.id);
+    expect(await incidentsOf(s.orgId)).toHaveLength(2);
   });
 
   it('a long or hostile name is one entity like any other', async () => {
