@@ -170,6 +170,77 @@ describe('compliance routes', () => {
     expect((await decide([{ ruleId: r.id, control: 'A.8.5', status: 'confirmed' }])).statusCode).toBe(403);
   });
 
+  const incidentStatus = (status: 'open' | 'false_positive') =>
+    db.updateTable('incidents').set({ status }).where('organization_id', '=', mine.organization.id).execute();
+
+  it('leaves false positives out of the evidence and counts them apart', async () => {
+    const r = await rule(mine, 'Brute force', { sigmaId: 'pack-auth-security-failed-login-attempts' });
+    await found(mine, r.id);
+    await incidentStatus('false_positive');
+
+    expect(control(await report(), 'A.8.5')).toMatchObject({
+      detections: 0,
+      incidentsOpen: 0,
+      incidentsClosed: 0,
+      incidentsFalsePositive: 1,
+      meanSecondsToClose: null,
+    });
+  });
+
+  it('never counts what a rule found in test', async () => {
+    const r = await rule(mine, 'Brute force', { sigmaId: 'pack-auth-security-failed-login-attempts' });
+    await db
+      .insertInto('test_detections')
+      .values({
+        organization_id: mine.organization.id,
+        project_id: mine.project.id,
+        sigma_rule_id: r.id,
+        log_id: crypto.randomUUID(),
+        severity: 'high',
+        rule_title: 'Brute force',
+        service: 'api',
+        log_level: 'error',
+        log_message: 'message',
+      })
+      .execute();
+
+    expect(control(await report(), 'A.8.5').detections).toBe(0);
+  });
+
+  it('says from when evidence exists, and whose it is', async () => {
+    await rule(mine, 'Rule');
+    const year = await get(
+      `/api/v1/compliance/iso27001?organizationId=${mine.organization.id}&from=${new Date(Date.now() - 365 * 86_400_000).toISOString()}&to=${new Date().toISOString()}`
+    );
+    const body = year.json();
+    const kept = Date.now() - 180 * 86_400_000;
+    expect(Math.abs(new Date(body.evidenceFrom).getTime() - kept)).toBeLessThan(60_000);
+    expect(body).toMatchObject({ organizationName: mine.organization.name, projectName: null });
+    expect((await report()).evidenceFrom).toBe((await report()).from);
+
+    const csv = (
+      await get(
+        `/api/v1/compliance/iso27001/export?organizationId=${mine.organization.id}&projectId=${mine.project.id}`
+      )
+    ).body;
+    expect(csv).toContain(`Organization: ${mine.organization.name}`);
+    expect(csv).toContain(`Project: ${mine.project.name}`);
+    expect(csv).toContain('Evidence from ');
+  });
+
+  it('writes the totals of a control once, not on every rule', async () => {
+    const first = await rule(mine, 'A first', { sigmaId: 'pack-auth-security-failed-login-attempts' });
+    await rule(mine, 'B second', { sigmaId: 'pack-auth-security-brute-force-detection' });
+    await found(mine, first.id);
+
+    const lines = (await get(`/api/v1/compliance/iso27001/export?organizationId=${mine.organization.id}`)).body
+      .split('\r\n')
+      .filter((l) => l.startsWith('"A.8.5"'));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('"A first","production","confirmed","1","0","1","2.0","0"');
+    expect(lines[1]).toContain('"B second","production","confirmed","","","","",""');
+  });
+
   it('writes the disclaimer and neutralizes formulas in the CSV export', async () => {
     await rule(mine, '=HYPERLINK("http://evil.example")');
     const response = await get(`/api/v1/compliance/iso27001/export?organizationId=${mine.organization.id}`);

@@ -11,6 +11,7 @@ import { sql } from 'kysely';
 import {
   COMPLIANCE_DISCLAIMER,
   COMPLIANCE_FRAMEWORKS,
+  DETECTION_RETENTION_DAYS,
   techniqueIdsFromTags,
   type ComplianceControl,
   type ComplianceFrameworkId,
@@ -108,21 +109,30 @@ interface RuleEvidence {
 /** Detections and incidents of each rule in the period. */
 async function loadEvidence(query: ReportQuery, ruleIds: string[]) {
   const evidence = new Map<string, RuleEvidence>();
-  const incidents = new Map<string, { closed: boolean; secondsToClose: number | null }>();
+  const incidents = new Map<
+    string,
+    { falsePositive: boolean; closed: boolean; secondsToClose: number | null }
+  >();
   if (ruleIds.length === 0) return { evidence, incidents };
 
+  // What rules in test find is in a table of its own, so it cannot get here.
   let detections = db
     .selectFrom('detection_events')
+    .leftJoin('incidents', (join) =>
+      join
+        .onRef('incidents.id', '=', 'detection_events.incident_id')
+        .onRef('incidents.organization_id', '=', 'detection_events.organization_id')
+    )
     .select([
       'sigma_rule_id',
-      sql<number>`count(*)::int`.as('count'),
+      sql<number>`count(*) FILTER (WHERE incidents.status IS DISTINCT FROM 'false_positive')::int`.as('count'),
       sql<string[] | null>`array_agg(DISTINCT incident_id) FILTER (WHERE incident_id IS NOT NULL)`.as('incidents'),
     ])
-    .where('organization_id', '=', query.organizationId)
+    .where('detection_events.organization_id', '=', query.organizationId)
     .where('time', '>=', query.from)
     .where('time', '<=', query.to)
     .where('sigma_rule_id', '=', sql<string>`ANY(${ruleIds}::uuid[])`);
-  if (query.projectId) detections = detections.where('project_id', '=', query.projectId);
+  if (query.projectId) detections = detections.where('detection_events.project_id', '=', query.projectId);
 
   for (const row of await detections.groupBy('sigma_rule_id').execute()) {
     evidence.set(row.sigma_rule_id, { detections: row.count, incidents: row.incidents ?? [] });
@@ -137,8 +147,9 @@ async function loadEvidence(query: ReportQuery, ruleIds: string[]) {
       .where('id', '=', sql<string>`ANY(${ids}::uuid[])`)
       .execute();
     for (const row of rows) {
-      const closed = row.status === 'resolved' || row.status === 'false_positive';
+      const closed = row.status === 'resolved';
       incidents.set(row.id, {
+        falsePositive: row.status === 'false_positive',
         closed,
         secondsToClose:
           closed && row.resolved_at
@@ -152,14 +163,24 @@ async function loadEvidence(query: ReportQuery, ruleIds: string[]) {
 
 export async function getComplianceReport(query: ReportQuery): Promise<ComplianceReport> {
   const rules = await loadRules(query.organizationId, query.projectId);
-  const [byControl, organization] = await Promise.all([
+  const [byControl, organization, project] = await Promise.all([
     loadTags(query, rules),
     db
       .selectFrom('organizations')
-      .select(['retention_days', 'audit_retention_days'])
+      .select(['name', 'retention_days', 'audit_retention_days'])
       .where('id', '=', query.organizationId)
       .executeTakeFirstOrThrow(),
+    query.projectId
+      ? db
+          .selectFrom('projects')
+          .select('name')
+          .where('id', '=', query.projectId)
+          .where('organization_id', '=', query.organizationId)
+          .executeTakeFirst()
+      : undefined,
   ]);
+  const kept = new Date(Date.now() - DETECTION_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+  const evidenceFrom = query.from > kept ? query.from : kept;
   const confirmed = new Set(
     [...byControl.values()].flatMap((list) => list.filter((r) => r.status === 'confirmed').map((r) => r.ruleId))
   );
@@ -175,7 +196,8 @@ export async function getComplianceReport(query: ReportQuery): Promise<Complianc
       detections += found?.detections ?? 0;
       for (const id of found?.incidents ?? []) if (incidents.has(id)) own.add(id);
     }
-    const states = [...own].map((id) => incidents.get(id)!);
+    const all = [...own].map((id) => incidents.get(id)!);
+    const states = all.filter((s) => !s.falsePositive);
     const times = states.map((s) => s.secondsToClose).filter((s): s is number => s !== null);
     return {
       id: mapping.id,
@@ -184,6 +206,7 @@ export async function getComplianceReport(query: ReportQuery): Promise<Complianc
       detections,
       incidentsOpen: states.filter((s) => !s.closed).length,
       incidentsClosed: states.filter((s) => s.closed).length,
+      incidentsFalsePositive: all.length - states.length,
       meanSecondsToClose: times.length ? Math.round(times.reduce((a, b) => a + b, 0) / times.length) : null,
     };
   });
@@ -196,6 +219,9 @@ export async function getComplianceReport(query: ReportQuery): Promise<Complianc
     rules: rules.map((r) => ({ id: r.id, title: r.title })),
     from: query.from.toISOString(),
     to: query.to.toISOString(),
+    evidenceFrom: evidenceFrom.toISOString(),
+    organizationName: organization.name,
+    projectName: project?.name ?? null,
     logRetentionDays: organization.retention_days,
     auditRetentionDays: organization.audit_retention_days,
   };
@@ -211,6 +237,7 @@ const CSV_HEADER = [
   'control open incidents',
   'control closed incidents',
   'control mean hours to close',
+  'control false positives',
 ];
 
 /** One line per control and rule; the disclaimer opens the file. */
@@ -219,6 +246,11 @@ export function reportCsv(report: ComplianceReport): string {
   const lines = [
     line([report.disclaimer]),
     line([`${report.name}, ${report.from} to ${report.to}`]),
+    line([`Organization: ${report.organizationName}`]),
+    line([`Project: ${report.projectName ?? 'All projects'}`]),
+    line([
+      `Evidence from ${report.evidenceFrom}. Detections are kept ${DETECTION_RETENTION_DAYS} days.`,
+    ]),
     line([
       `Logs kept ${report.logRetentionDays} days. Audit log on, ${
         report.auditRetentionDays ? `kept ${report.auditRetentionDays} days` : 'not cut by age'
@@ -232,10 +264,19 @@ export function reportCsv(report: ComplianceReport): string {
       String(c.incidentsOpen),
       String(c.incidentsClosed),
       c.meanSecondsToClose === null ? '' : (c.meanSecondsToClose / 3600).toFixed(1),
+      String(c.incidentsFalsePositive),
     ];
-    for (const rule of c.rules.length ? c.rules : [null]) {
+    // Totals are of the control: written once, so that a sum stays right.
+    for (const [i, rule] of (c.rules.length ? c.rules : [null]).entries()) {
       lines.push(
-        line([c.id, c.description, rule?.title ?? '', rule?.state ?? '', rule?.status ?? '', ...totals])
+        line([
+          c.id,
+          c.description,
+          rule?.title ?? '',
+          rule?.state ?? '',
+          rule?.status ?? '',
+          ...(i === 0 ? totals : totals.map(() => '')),
+        ])
       );
     }
   }
