@@ -165,7 +165,7 @@
       {/snippet}
     </EmptyState>
   {:else if !result}
-    <div role="status" class="space-y-2">
+    <div role="status" class="min-h-[70vh] space-y-2">
       <span class="text-sm text-muted-foreground">Grouping a sample of the logs...</span>
       {#each [1, 2, 3, 4, 5] as row (row)}
         <Skeleton class="h-9 w-full" />
