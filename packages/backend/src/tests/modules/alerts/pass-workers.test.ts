@@ -135,8 +135,9 @@ describe('several workers', () => {
 
 describe('after an outage', () => {
   it('healthy rules are checked again soon, whatever the number of rules that never work', async () => {
-    // One slow query is 30 s in 60 ms, and a pass starts every 120 ms: 500 times faster than real.
-    const SLOW_MS = 60;
+    // 75 times faster than real: a slow query is 30 s in 400 ms, a pass starts every 800 ms. Any faster
+    // and the time the database really takes would count for minutes.
+    const SLOW_MS = 400;
     const scenes = async (count: number, name: string) => {
       const all: Array<Awaited<ReturnType<typeof logRule>>> = [];
       for (let i = 0; i < count; i++) all.push(await logRule({ name }));
