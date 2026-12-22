@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, fireEvent, cleanup } from '@testing-library/svelte';
+import { goto } from '$app/navigation';
 import { displayPreferences } from '$lib/stores/display-preferences';
 import { severityTone } from '$lib/utils/severity';
+
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 import SeverityBadge from '../shared/SeverityBadge.svelte';
 import TopThreatsCompact from './TopThreatsCompact.svelte';
@@ -73,6 +76,15 @@ describe('RecentEventsTable', () => {
 		expect(time.getAttribute('datetime')).toBe('2026-03-05T21:07:09.047Z');
 		expect(time.textContent).toBe('Mar 5, 21:07:09');
 		expect(time.getAttribute('title')).toContain('UTC');
+	});
+});
+
+describe('RecentEventsTable view all', () => {
+	it('opens the security detections', async () => {
+		const event = { id: 'e1', time: '2026-03-05T21:07:09.047Z', ruleTitle: 'R', service: 'api', severity: 'low' } as never;
+		const { getByRole } = render(RecentEventsTable, { props: { events: [event] } });
+		await fireEvent.click(getByRole('button', { name: /View all/ }));
+		expect(goto).toHaveBeenCalledWith('/dashboard/security/detections?category=security');
 	});
 });
 

@@ -45,6 +45,8 @@ describe('nav-items', () => {
       'Hardware',
       'Overview',
       'Rules',
+      'Coverage',
+      'Compliance',
       'Projects',
       'Settings',
       'Docs',
