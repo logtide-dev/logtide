@@ -423,3 +423,40 @@ describe('a burst of new places in one go', () => {
     }
   });
 });
+
+describe('places that each come with many coordinates', () => {
+  it('stay cheap to compare, usual ones too', () => {
+    const signIns = Array.from({ length: 20_000 }, (_, i) => {
+      const at = new Date(time(0, '00:00').getTime() + i * 1000);
+      return signIn('milan', 0, '00:00', {
+        id: `c${String(i).padStart(5, '0')}`,
+        at,
+        recordedAt: at,
+        ip: null,
+        place: {
+          countryCode: 'XX',
+          city: `town ${i % 200}`,
+          lat: (((i % 200) * 37) % 160) - 80 + (i % 997) / 2000,
+          lon: (((i % 200) * 101) % 360) - 180,
+          accuracyKm: 5,
+        },
+      });
+    });
+    const started = performance.now();
+    const result = evaluateTravel({
+      userKey: 'mario',
+      signIns,
+      fresh: [signIns[signIns.length - 1].id],
+      ipUses: [],
+      confirmedPairs: [],
+      alertedPairs: [],
+      excludedUsers: [],
+      pendingAddresses: [],
+      attackAddresses: [],
+      userAttacked: false,
+    });
+    expect(performance.now() - started).toBeLessThan(8_000);
+    expect(result.crowded).toBe(true);
+    expect(result.alerts.length).toBeGreaterThan(0);
+  }, 30_000);
+});

@@ -14,6 +14,7 @@ export const CONFIRMATION_DAYS = 180;
 export const MAX_PLACES = 200;
 /** Coordinates and radius vary within a place: this many of them are compared at once. */
 const MAX_SPOTS = 2 * MAX_PLACES;
+const SPOTS_OF_USUAL = 3;
 /** Alerts of one judgment of one user. */
 export const MAX_ALERTS = 500;
 /** Of the places before the new sign-ins: this many of the most used and of the latest always stay. */
@@ -103,6 +104,25 @@ function fewerPlaces(signIns: SignIn[], fresh: Set<string>, usual: Set<string>):
 }
 
 /**
+ * Brings the compared spots back down, a good many at once so that this is not
+ * done for each sign-in. A usual place keeps its latest few spots whatever else
+ * is seen; of the rest, those used longest ago go.
+ */
+function forgetSpots(lastAt: Map<string, { signIn: SignIn; place: string }>, usual: Set<string>): void {
+  const kept = new Map<string, number>();
+  const others: string[] = [];
+  const latestFirst = [...lastAt].sort(([, x], [, y]) => y.signIn.at.getTime() - x.signIn.at.getTime());
+  for (const [spot, { place }] of latestFirst) {
+    const n = kept.get(place) ?? 0;
+    if (usual.has(place) && n < SPOTS_OF_USUAL) kept.set(place, n + 1);
+    // Further spots of a usual place go like any other.
+    else others.push(spot);
+  }
+  const room = Math.max(0, MAX_PLACES + MAX_PLACES / 2 - (lastAt.size - others.length));
+  for (const spot of others.slice(room)) lastAt.delete(spot);
+}
+
+/**
  * Every pair of places of one user that the sign-ins show, at a possible speed
  * or not. Each sign-in is compared with the latest one before it at every other
  * spot: that is the shortest time, so if it is possible the older ones are too.
@@ -173,11 +193,7 @@ function* observe(
     const spot = `${here}|${b.lat}|${b.lon}|${b.accuracyKm}`;
     lastAt.set(spot, { signIn: to, place: here });
     if (lastAt.size > MAX_SPOTS) {
-      // Those used longest ago go, a good many at once so that this is not done for each sign-in.
-      const oldest = [...lastAt]
-        .filter(([, x]) => !usual.has(x.place))
-        .sort(([, x], [, y]) => x.signIn.at.getTime() - y.signIn.at.getTime());
-      for (const [key] of oldest.slice(0, lastAt.size - MAX_PLACES - MAX_PLACES / 2)) lastAt.delete(key);
+      forgetSpots(lastAt, usual);
       crowded = true;
     }
   }
