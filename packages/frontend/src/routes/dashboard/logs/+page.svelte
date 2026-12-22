@@ -45,6 +45,7 @@
   } from "$lib/api/logs";
   import type { TotalAccuracy } from "$lib/api/logs";
   import { totalPrefix } from "$lib/utils/total-prefix";
+  import TotalText from "$lib/components/app/TotalText.svelte";
   import { correlationAPI, type IdentifierMatch } from "$lib/api/correlation";
   import type { SavedSearch, SavedSearchState } from "$lib/api/saved-searches";
   import PageHeader from "$lib/components/app/PageHeader.svelte";
@@ -1560,7 +1561,7 @@
       <div class="flex items-center justify-between gap-2 border-b px-3 py-2 md:flex-wrap">
         <div class="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           {#if resultsState === "results" || (live && rows.length > 0)}
-            <span class="font-medium">{countText}</span>
+            <span class="font-medium"><TotalText text={countText} accuracy={shownAccuracy} /></span>
           {/if}
           {#if live}
             <span class="text-muted-foreground">Newest first, up to {liveLimit.toLocaleString("en-US")} kept</span>

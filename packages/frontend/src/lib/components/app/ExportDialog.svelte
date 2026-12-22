@@ -4,6 +4,7 @@
 	import { displayPreferences } from "$lib/stores/display-preferences";
 	import { toCsv } from "$lib/utils/csv";
 	import { totalPrefix } from "$lib/utils/total-prefix";
+	import TotalText from "./TotalText.svelte";
 	import type { TotalAccuracy } from "$lib/api/logs";
 	import { formatRange } from "$lib/utils/datetime";
 	import * as Dialog from "$lib/components/ui/dialog";
@@ -177,7 +178,7 @@
 					{/if}
 					<div class="mt-2 flex justify-between gap-4 border-t pt-1 font-medium">
 						<dt>Total matching</dt>
-						<dd>{totalPrefix(totalAccuracy)}{countLabel(total)}</dd>
+						<dd><TotalText text={totalPrefix(totalAccuracy) + countLabel(total)} accuracy={totalAccuracy} /></dd>
 					</div>
 				</dl>
 			</div>
