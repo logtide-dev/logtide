@@ -147,6 +147,8 @@ describe('metric sources', () => {
   beforeEach(async () => {
     vi.restoreAllMocks();
     resetMetricSources();
+    // The timer left by an earlier test would write a heartbeat at any moment (with nothing to write it is alive).
+    await stopMetricSources();
     await db.deleteFrom('metric_sources_state').execute();
     await db.deleteFrom('metric_source_holes').execute();
     now = Date.now();
@@ -168,6 +170,8 @@ describe('metric sources', () => {
   afterAll(async () => {
     vi.restoreAllMocks();
     resetMetricSources();
+    // The timer left by an earlier test would write a heartbeat at any moment (with nothing to write it is alive).
+    await stopMetricSources();
     await db.deleteFrom('metric_sources_state').execute();
   });
 
