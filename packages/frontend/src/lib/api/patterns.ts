@@ -119,8 +119,8 @@ class PatternsAPI {
     });
   }
 
-  async testPattern(pattern: string, text: string): Promise<PatternTestResult> {
-    const url = `${getApiBaseUrl()}/patterns/test`;
+  async testPattern(organizationId: string, pattern: string, text: string): Promise<PatternTestResult> {
+    const url = `${getApiBaseUrl()}/patterns/test${this.orgQuery(organizationId)}`;
     const response = await this.fetch<{ success: boolean; data: PatternTestResult }>(url, {
       method: 'POST',
       body: JSON.stringify({ pattern, text }),
