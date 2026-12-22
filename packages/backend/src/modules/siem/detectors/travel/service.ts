@@ -17,7 +17,7 @@ import { recordDetections, type RecordedMatch } from '../../grouping/record.js';
 import { lockIncidents, RetryTransaction, withRetries } from '../../grouping/store.js';
 import type { DetectionEntity } from '../../grouping/entity.js';
 import { travelConfigSchema, type TravelConfig } from './config.js';
-import { evaluateTravel } from './evaluate.js';
+import { evaluateTravelInTurns, MAX_PLACES } from './evaluate.js';
 import { comparableIp, ipMatcher, isNotPublic, pairKey, userKey } from './places.js';
 import { signInReader, type ExtractedSignIn, type PlaceLookup, type SignInLog } from './signins.js';
 import type { IpUse, SignIn, TravelAlert, TravelResult } from './types.js';
@@ -37,6 +37,8 @@ const PROPOSAL_BUCKET_S = 3_600;
 /** An account with more sign-ins than this in 30 days is a machine: admins are told to exclude it. */
 export const BUSY_SIGN_INS = 20_000;
 const INSERT_ROWS = 1_000;
+/** Alerts a job keeps for a detector without incidents before it tells them. */
+const HELD_ALERTS = 1_000;
 
 /** Some users could not be judged or told: the logs to run again. */
 export class SignInsNotDone extends Error {
@@ -116,14 +118,28 @@ export async function processSignIns(batch: SignInBatch, lookup: PlaceLookup = g
     // A detector without incidents tells once all are judged, to say how many an address hit.
     const later: Raised[] = [];
     const laterLogs = new Map<string, string[]>();
+    const tellLater = async () => {
+      try {
+        await follow(detector, batch.organizationId, later);
+      } catch (error) {
+        console.error(`[Travel] Channels not told (detector ${detector.id}):`, error);
+        const users = error instanceof NotTold ? error.users : laterLogs.keys();
+        for (const user of users) for (const id of laterLogs.get(user) ?? []) failed.add(id);
+        cause = error;
+      }
+      later.length = 0;
+      laterLogs.clear();
+    };
     for (const [user, signIns] of await extract(detector, batch.logs, lookup)) {
       try {
-        const raised = await processUser(detector, batch, user, signIns);
+        const raised = await inTurn(batch.organizationId, () => processUser(detector, batch, user, signIns));
         if (detector.opensIncident) {
           await follow(detector, batch.organizationId, raised);
         } else if (raised.length > 0) {
           later.push(...raised);
           laterLogs.set(user, signIns.map((s) => s.logId));
+          // What a job holds does not grow with the users it names.
+          if (later.length >= HELD_ALERTS) await tellLater();
         }
       } catch (error) {
         console.error(`[Travel] Sign-ins of one user not judged (detector ${detector.id}):`, error);
@@ -131,14 +147,7 @@ export async function processSignIns(batch: SignInBatch, lookup: PlaceLookup = g
         cause = error;
       }
     }
-    try {
-      await follow(detector, batch.organizationId, later);
-    } catch (error) {
-      console.error(`[Travel] Channels not told (detector ${detector.id}):`, error);
-      const users = error instanceof NotTold ? error.users : laterLogs.keys();
-      for (const user of users) for (const id of laterLogs.get(user) ?? []) failed.add(id);
-      cause = error;
-    }
+    await tellLater();
   }
   // The other users are done. Running these again stores and raises nothing twice.
   if (failed.size > 0) throw new SignInsNotDone(failed, cause);
@@ -152,6 +161,23 @@ class NotTold extends Error {
   ) {
     super('Channel notices not delivered');
   }
+}
+
+/** What waits for its turn, by organization. */
+const turns = new Map<string, Promise<unknown>>();
+
+/**
+ * One judgment at a time for each organization in this process: what it holds
+ * in memory does not grow with the jobs the organization has in the queue.
+ */
+function inTurn<T>(organizationId: string, run: () => Promise<T>): Promise<T> {
+  const next = (turns.get(organizationId) ?? Promise.resolve()).then(run, run);
+  const settled = next.catch(() => undefined);
+  turns.set(organizationId, settled);
+  void settled.then(() => {
+    if (turns.get(organizationId) === settled) turns.delete(organizationId);
+  });
+  return next;
 }
 
 interface Raised {
@@ -229,6 +255,7 @@ async function processUser(
   const { organizationId, projectId } = batch;
   const detectorId = detector.id;
   let busy = 0;
+  let crowded = false;
 
   const raised = await db.transaction().execute(async (trx) => {
     await sql`SELECT set_config('lock_timeout', '30s', true)`.execute(trx);
@@ -258,18 +285,16 @@ async function processUser(
         .execute();
     }
 
-    // First use of each address and how busy the account is, without reading its sign-ins.
+    // How busy the account is, without reading its sign-ins.
     const since = new Date(Date.now() - HISTORY_DAYS * DAY_MS);
-    const byAddress = await trx
+    const { n: total } = await trx
       .selectFrom('detector_logins')
-      .select(['ip', sql<Date>`min(log_time)`.as('first'), sql<number>`count(*)::int`.as('n')])
+      .select(sql<number>`count(*)::int`.as('n'))
       .where('organization_id', '=', organizationId)
       .where('detector_id', '=', detectorId)
       .where('user_key', '=', user)
       .where('log_time', '>', since)
-      .groupBy('ip')
-      .execute();
-    const total = byAddress.reduce((sum, row) => sum + row.n, 0);
+      .executeTakeFirstOrThrow();
     if (total === 0) return [];
     if (total > BUSY_SIGN_INS) busy = total;
 
@@ -290,6 +315,19 @@ async function processUser(
     if (signIns.length === 0) return [];
 
     const ips = [...new Set(signIns.flatMap((s) => (s.ip ? [s.ip] : [])))];
+    // When this user first used each of these addresses, in the whole history.
+    const firstUses = ips.length
+      ? await trx
+          .selectFrom('detector_logins')
+          .select(['ip', sql<Date>`min(log_time)`.as('first')])
+          .where('organization_id', '=', organizationId)
+          .where('detector_id', '=', detectorId)
+          .where('user_key', '=', user)
+          .where('ip', '=', sql<string>`ANY(${ips}::text[])`)
+          .where('log_time', '>', since)
+          .groupBy('ip')
+          .execute()
+      : [];
     // One row per address, user and day is enough to count who shares an address.
     const uses = ips.length
       ? await trx
@@ -321,12 +359,18 @@ async function processUser(
       .where('organization_id', '=', organizationId)
       .where('detector_id', '=', detectorId)
       .where('user_key', '=', user)
+      // Confirmed first: those silence, the rest only keeps a pair from being proposed.
+      .orderBy(sql`status = 'confirmed'`, 'desc')
+      .orderBy('updated_at', 'desc')
+      .limit(MAX_ROWS)
       .execute();
     const addresses = await trx
       .selectFrom('detector_addresses')
       .select(['ip', 'status'])
       .where('organization_id', '=', organizationId)
       .where('detector_id', '=', detectorId)
+      // Of the proposals waiting, only those about an address judged now.
+      .where((eb) => eb.or([eb('status', '!=', 'pending'), eb('ip', '=', sql<string>`ANY(${ips}::text[])`)]))
       .execute();
     const marked = (status: string) => addresses.filter((a) => a.status === status).map((a) => a.ip);
     const settings = await trx
@@ -339,7 +383,7 @@ async function processUser(
     const input = {
       userKey: user,
       ipUses,
-      firstUses: byAddress.flatMap((row) => (row.ip ? [{ ip: row.ip, at: new Date(row.first) }] : [])),
+      firstUses: firstUses.map((row) => ({ ip: row.ip!, at: new Date(row.first) })),
       confirmedPairs: places
         .filter((p) => p.status === 'confirmed' && p.expires_at)
         .map((p) => ({ pairKey: pairKey(p.place_a, p.place_b), expiresAt: new Date(p.expires_at!) })),
@@ -355,20 +399,24 @@ async function processUser(
         officeRanges: [...detector.config.officeRanges, ...marked('office')],
       },
     };
-    const result = evaluateTravel({ ...input, signIns, fresh: freshIds });
+    const result = await evaluateTravelInTurns({ ...input, signIns, fresh: freshIds });
+    crowded = result.crowded;
     // Pairs to propose need the whole 30 days, read more coarsely. Not worth it for a machine.
-    result.proposals = busy
-      ? []
-      : evaluateTravel({
-          ...input,
-          signIns: await storedSignIns(trx, detector, user, {
-            from: since,
-            to: new Date(Date.now() + DAY_MS),
-            bucketSeconds: PROPOSAL_BUCKET_S,
-            fresh: [],
-          }),
-          fresh: [],
-        }).proposals;
+    result.proposals =
+      busy || crowded
+        ? []
+        : (
+            await evaluateTravelInTurns({
+              ...input,
+              signIns: await storedSignIns(trx, detector, user, {
+                from: since,
+                to: new Date(Date.now() + DAY_MS),
+                bucketSeconds: PROPOSAL_BUCKET_S,
+                fresh: [],
+              }),
+              fresh: [],
+            })
+          ).proposals;
 
     await storePlaces(trx, detector, user, result);
 
@@ -397,8 +445,11 @@ async function processUser(
   });
 
   // Not part of the judgment: a failure here must not run it again.
-  if (busy) {
-    await tellBusyAccount(detector, user, busy).catch((error) =>
+  if (busy || crowded) {
+    const seen = crowded
+      ? `signed in from more places at once than the ${MAX_PLACES} a judgment compares`
+      : `signed in ${busy} times in ${HISTORY_DAYS} days`;
+    await tellBusyAccount(detector, user, seen).catch((error) =>
       console.error(`[Travel] Admins not told about a busy account (detector ${detectorId}):`, error),
     );
   }
@@ -414,7 +465,7 @@ async function processUser(
 }
 
 /** Tells owners and admins, once a day, about an account that looks like a machine. */
-async function tellBusyAccount(detector: ActiveDetector, user: string, signIns: number): Promise<void> {
+async function tellBusyAccount(detector: ActiveDetector, user: string, seen: string): Promise<void> {
   const about = `${detector.id}:${user}`;
   const told = await db
     .selectFrom('notifications')
@@ -438,7 +489,7 @@ async function tellBusyAccount(detector: ActiveDetector, user: string, signIns: 
       type: 'monitoring',
       title: `${RULE_TITLE}: ${user} signs in very often`,
       message:
-        `${user} signed in ${signIns} times in ${HISTORY_DAYS} days. First check who is signing in and from where: ` +
+        `${user} ${seen}. First check who is signing in and from where: ` +
         'somebody who has the password can cause this. If it is a service account, you can add it to the excluded users of the detector.',
       organizationId: detector.organizationId,
       metadata: { detectorId: detector.id, busyAccount: about },

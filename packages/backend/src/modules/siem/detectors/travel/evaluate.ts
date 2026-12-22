@@ -10,6 +10,14 @@ export const DEFAULT_SETTINGS: TravelSettings = {
 };
 export const PROPOSAL_DAYS = 3;
 export const CONFIRMATION_DAYS = 180;
+/** Distinct places of one user that are judged at once. A person, with VPN exits, stays far below. */
+export const MAX_PLACES = 200;
+/** Coordinates and radius vary within a place: this many of them are compared at once. */
+const MAX_SPOTS = 2 * MAX_PLACES;
+/** Alerts of one judgment of one user. */
+export const MAX_ALERTS = 500;
+/** Sign-ins compared before other work gets a turn. */
+const SLICE = 250;
 
 /** Shown to users next to the detector. */
 export const TRAVEL_LIMITS =
@@ -27,24 +35,70 @@ interface Violation extends Omit<TravelAlert, 'key' | 'userKey' | 'aboutIp' | 'u
 interface PairHistory {
   /** Days on which the pair was seen at a possible speed. */
   clean: Set<string>;
-  violations: Violation[];
+  /** Seen at an impossible speed at least once. */
+  impossible: boolean;
+  /** One of those involves a new sign-in. */
+  fresh: boolean;
+  /** The violation that stands for each day, of those no confirmation excuses. */
+  days: Map<string, Violation>;
 }
 
 const byTime = (a: SignIn, b: SignIn) => a.at.getTime() - b.at.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const utcDay = (date: Date) => date.toISOString().slice(0, 10);
 
 /**
+ * The sign-ins of at most MAX_PLACES places, or null when there are no more:
+ * half of the places are the most used ones, the rest those with new sign-ins
+ * and then the latest.
+ */
+function fewerPlaces(signIns: SignIn[], fresh: Set<string>): SignIn[] | null {
+  const places = new Map<string, { n: number; latest: number; fresh: boolean }>();
+  for (const s of signIns) {
+    const key = placeKey(s.place!);
+    let place = places.get(key);
+    if (!place) places.set(key, (place = { n: 0, latest: 0, fresh: false }));
+    place.n++;
+    place.latest = Math.max(place.latest, s.at.getTime());
+    place.fresh ||= fresh.has(s.id);
+  }
+  if (places.size <= MAX_PLACES) return null;
+  const all = [...places];
+  const kept = new Set(
+    all
+      .sort(([, a], [, b]) => b.n - a.n || b.latest - a.latest)
+      .slice(0, MAX_PLACES / 2)
+      .map(([key]) => key),
+  );
+  for (const [key] of all.sort(([, a], [, b]) => Number(b.fresh) - Number(a.fresh) || b.latest - a.latest)) {
+    if (kept.size >= MAX_PLACES) break;
+    kept.add(key);
+  }
+  return signIns.filter((s) => kept.has(placeKey(s.place!)));
+}
+
+/**
  * Every pair of places of one user that the sign-ins show, at a possible speed
  * or not. Each sign-in is compared with the latest one before it at every other
  * spot: that is the shortest time, so if it is possible the older ones are too.
+ *
+ * Yields between slices. Returns the pairs, and whether there were more spots
+ * than are compared.
  */
-function observe(signIns: SignIn[], fresh: Set<string>, settings: TravelSettings): Map<string, PairHistory> {
+function* observe(
+  signIns: SignIn[],
+  fresh: Set<string>,
+  settings: TravelSettings,
+  excusedUntil: Map<string, number>,
+): Generator<void, { pairs: Map<string, PairHistory>; crowded: boolean }> {
   // No two places on earth are further apart in time than this.
   const windowMs = (HALF_EARTH_KM / settings.maxSpeedKmh) * HOUR_MS;
   const lastAt = new Map<string, { signIn: SignIn; place: string }>();
   const pairs = new Map<string, PairHistory>();
+  let crowded = false;
+  let seen = 0;
 
   for (const to of signIns) {
+    if (++seen % SLICE === 0) yield;
     const b = to.place!;
     const here = placeKey(b);
     for (const [spot, last] of lastAt) {
@@ -62,26 +116,44 @@ function observe(signIns: SignIn[], fresh: Set<string>, settings: TravelSettings
 
       const key = pairKey(last.place, here);
       let pair = pairs.get(key);
-      if (!pair) pairs.set(key, (pair = { clean: new Set(), violations: [] }));
+      if (!pair) pairs.set(key, (pair = { clean: new Set(), impossible: false, fresh: false, days: new Map() }));
       const speed = ms === 0 ? null : effective / (ms / HOUR_MS);
       if (speed !== null && speed <= settings.maxSpeedKmh) {
         pair.clean.add(utcDay(to.at));
-      } else {
-        pair.violations.push({
-          pairKey: key,
-          day: utcDay(to.at),
-          from: last.signIn,
-          to,
-          distanceKm: distance,
-          effectiveKm: effective,
-          speedKmh: speed,
-          fresh: fresh.has(to.id) || fresh.has(last.signIn.id),
-        });
+        continue;
       }
+      pair.impossible = true;
+      const isFresh = fresh.has(to.id) || fresh.has(last.signIn.id);
+      pair.fresh ||= isFresh;
+      if (to.at.getTime() <= (excusedUntil.get(key) ?? -Infinity)) continue;
+      // By day: the earliest, and the fastest among those of one sign-in, stands for it.
+      const day = utcDay(to.at);
+      const kept = pair.days.get(day);
+      if (kept && (kept.to !== to || (kept.speedKmh ?? Infinity) >= (speed ?? Infinity))) continue;
+      pair.days.set(day, {
+        pairKey: key,
+        day,
+        from: last.signIn,
+        to,
+        distanceKm: distance,
+        effectiveKm: effective,
+        speedKmh: speed,
+        fresh: isFresh,
+      });
     }
-    lastAt.set(`${here}|${b.lat}|${b.lon}|${b.accuracyKm}`, { signIn: to, place: here });
+    const spot = `${here}|${b.lat}|${b.lon}|${b.accuracyKm}`;
+    lastAt.set(spot, { signIn: to, place: here });
+    if (lastAt.size > MAX_SPOTS) {
+      // The one used longest ago goes.
+      let oldest = spot;
+      for (const [key, last] of lastAt) {
+        if (last.signIn.at.getTime() < lastAt.get(oldest)!.signIn.at.getTime()) oldest = key;
+      }
+      lastAt.delete(oldest);
+      crowded = true;
+    }
   }
-  return pairs;
+  return { pairs, crowded };
 }
 
 /**
@@ -132,9 +204,27 @@ function addressOf(
  * without a notice, opening it with one if it does not exist yet.
  */
 export function evaluateTravel(input: TravelInput): TravelResult {
+  const judging = judge(input);
+  let step = judging.next();
+  while (!step.done) step = judging.next();
+  return step.value;
+}
+
+/** The same judgment, letting requests and other jobs run while it lasts. */
+export async function evaluateTravelInTurns(input: TravelInput): Promise<TravelResult> {
+  const judging = judge(input);
+  let step = judging.next();
+  while (!step.done) {
+    await new Promise((resolve) => setImmediate(resolve));
+    step = judging.next();
+  }
+  return step.value;
+}
+
+function* judge(input: TravelInput): Generator<void, TravelResult> {
   const settings = { ...DEFAULT_SETTINGS, ...input.settings };
   const all = [...new Map(input.signIns.map((s) => [s.id, s])).values()].sort(byTime);
-  const result: TravelResult = { alerts: [], proposals: [], addressProposals: [], skipped: [] };
+  const result: TravelResult = { alerts: [], proposals: [], addressProposals: [], skipped: [], crowded: false };
   if (input.excludedUsers.some((u) => userKey(u) === input.userKey)) {
     result.skipped = all.map((s) => ({ id: s.id, reason: 'excluded_user' }));
     return result;
@@ -150,26 +240,20 @@ export function evaluateTravel(input: TravelInput): TravelResult {
 
   const confirmed = new Map(input.confirmedPairs.map((c) => [c.pairKey, c.expiresAt.getTime()]));
   const alerted = new Set(input.alertedPairs);
-  const violations: Violation[] = [];
-  for (const [key, pair] of observe(usable, new Set(input.fresh), settings)) {
-    const expires = confirmed.get(key) ?? -Infinity;
+  const fresh = new Set(input.fresh);
+  const thinned = fewerPlaces(usable, fresh);
+  const observed = yield* observe(thinned ?? usable, fresh, settings, confirmed);
+  result.crowded = thinned !== null || observed.crowded;
 
-    if (pair.violations.some((v) => v.fresh)) {
-      // By day, then the earliest and fastest: it stands for the day.
-      const inOrder = [...pair.violations].sort(
-        (a, b) => byTime(a.to, b.to) || (b.speedKmh ?? Infinity) - (a.speedKmh ?? Infinity),
-      );
-      const days = new Set<string>();
-      for (const violation of inOrder) {
-        if (violation.to.at.getTime() <= expires || days.has(violation.day)) continue;
-        days.add(violation.day);
-        violations.push(violation);
-      }
-    }
+  let violations: Violation[] = [];
+  for (const [key, pair] of observed.pairs) {
+    const expires = confirmed.get(key) ?? -Infinity;
+    if (pair.fresh) for (const violation of pair.days.values()) violations.push(violation);
 
     const clean = [...pair.clean].sort();
     const stillConfirmed = clean.length > 0 && Date.parse(clean[clean.length - 1]) <= expires;
-    if (!pair.violations.length && !alerted.has(key) && !stillConfirmed && clean.length >= PROPOSAL_DAYS) {
+    // With places left out, what was never seen impossible may have been.
+    if (!result.crowded && !pair.impossible && !alerted.has(key) && !stillConfirmed && clean.length >= PROPOSAL_DAYS) {
       result.proposals.push({ pairKey: key, dates: clean });
     }
   }
@@ -201,6 +285,10 @@ export function evaluateTravel(input: TravelInput): TravelResult {
 
   // In a fixed order, so that the same one is first about its address.
   violations.sort((a, b) => byTime(a.to, b.to) || (a.pairKey < b.pairKey ? -1 : 1));
+  if (violations.length > MAX_ALERTS) {
+    violations = violations.slice(-MAX_ALERTS);
+    result.crowded = true;
+  }
   const raised = new Set<string>();
   const context = { firstUse, users, isOffice, pending, attack };
   for (const { fresh: _fresh, ...violation } of violations) {

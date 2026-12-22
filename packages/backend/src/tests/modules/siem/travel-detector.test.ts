@@ -13,6 +13,7 @@ import { reservoir } from '../../../database/reservoir.js';
 import { build } from '../../../server.js';
 import { previewTravel } from '../../../modules/siem/detectors/travel/analyst.js';
 import { SIGN_IN_DEFINITIONS } from '../../../modules/siem/detectors/travel/definitions.js';
+import { MAX_ALERTS } from '../../../modules/siem/detectors/travel/evaluate.js';
 import { cleanTravelData } from '../../../modules/siem/detectors/travel/retention.js';
 import { processSignIns } from '../../../modules/siem/detectors/travel/service.js';
 import type { PlaceLookup, SignInLog } from '../../../modules/siem/detectors/travel/signins.js';
@@ -384,6 +385,34 @@ describe('impossible travel under strain', () => {
     expect(busy).toHaveLength(1);
     expect(busy[0].message).toContain('First check who is signing in and from where');
   }, 120_000);
+
+  it('judges an account seen in thousands of places on some of them, and tells the admins', async () => {
+    const s = await setup();
+    const d = await detector(s);
+    await sql`
+      INSERT INTO detector_logins (organization_id, project_id, detector_id, user_key, ip, place, country, latitude, longitude, accuracy_km, log_id, log_time)
+      SELECT ${s.orgId}, ${s.projectId}, ${d.id}, 'mario', NULL, 'town ' || i, 'XX', (i * 37) % 160 - 80, (i * 101) % 360 - 180, 5,
+        gen_random_uuid(), now() - make_interval(secs => i)
+      FROM generate_series(1, 20000) i`.execute(db);
+    await run(s, login('mario', SINGAPORE, 0));
+    const detections = await detectionsOf(s.orgId);
+    expect(detections.length).toBeGreaterThan(0);
+    expect(detections.length).toBeLessThanOrEqual(MAX_ALERTS);
+    const told = await db.selectFrom('notifications').selectAll().where('organization_id', '=', s.orgId).execute();
+    const about = told.filter((n) => n.title.includes('signs in very often'));
+    expect(about).toHaveLength(1);
+    expect(about[0].message).toContain('more places at once');
+  }, 120_000);
+
+  it('runs one trial at a time for an organization', async () => {
+    const s = await setup();
+    const [first, second] = await Promise.allSettled([
+      previewTravel(s.orgId, { config: config() }, lookup),
+      previewTravel(s.orgId, { config: config() }, lookup),
+    ]);
+    expect([first.status, second.status]).toEqual(['fulfilled', 'rejected']);
+    await expect(previewTravel(s.orgId, { config: config() }, lookup)).resolves.toBeDefined();
+  });
 
   it('deletes a sign-in dated in the future with the others', async () => {
     const s = await setup();

@@ -106,5 +106,7 @@ export interface TravelResult {
    * those three users share within seven days.
    */
   addressProposals: { ip: string; users: number }[];
+  /** More places, or alerts, than one judgment takes: the account looks like a machine. */
+  crowded: boolean;
   skipped: { id: string; reason: SkipReason }[];
 }
