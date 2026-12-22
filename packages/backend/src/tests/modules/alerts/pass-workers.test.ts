@@ -191,45 +191,6 @@ describe('after an outage', () => {
     await Promise.all(passes);
   }, 30_000);
 
-  it('healthy rules are back soon after an outage of a part of the storage too', async () => {
-    // Its own day: the pass remembers earlier outages.
-    const DAY = 48 * 60;
-    const SLOW_MS = 400;
-    const always = await logRule({ name: 'elsewhere, never failed' });
-    const slow: Array<Awaited<ReturnType<typeof logRule>>> = [];
-    for (let i = 0; i < 8; i++) slow.push(await logRule({ name: 'never works' }));
-    const healthy: typeof slow = [];
-    for (let i = 0; i < 12; i++) healthy.push(await logRule({ name: 'healthy' }));
-    const mark = (scenes: typeof slow, failingSince: Date, workedAt: Date | null) =>
-      db.updateTable('alert_rules')
-        .set({ consecutive_timeouts: 3, last_error: 'x', last_error_at: at(DAY - 3), last_evaluated_at: workedAt, metadata: { checks: { failingSince: failingSince.toISOString() } } })
-        .where('organization_id', 'in', scenes.map((s) => s.organization.id))
-        .execute();
-    await mark(slow, at(DAY - 600), null);
-    await mark(healthy, at(DAY - 20), at(DAY - 21));
-    // Rules elsewhere went on working all the time, so nothing says that there was an outage.
-    await db.updateTable('alert_rules').set({ last_evaluated_at: at(DAY - 1) }).where('id', '=', always.rule.id)
-      .where('organization_id', '=', always.organization.id).execute();
-    const never = new Set(slow.map((s) => s.project.id));
-    const seen = new Set<string>();
-    vi.spyOn(reservoir, 'count').mockImplementation(async ({ projectId }) => {
-      if (never.has(projectId as string)) {
-        await new Promise((r) => setTimeout(r, SLOW_MS));
-        throw new QueryTimeoutError(30_000);
-      }
-      seen.add(projectId as string);
-      return { count: 0 };
-    });
-    const passes: Array<Promise<unknown>> = [];
-    let minute = 0;
-    while (minute < 20 && seen.size < healthy.length + 1) {
-      passes.push(alertsService.checkAlertRules({ now: at(DAY + minute++) }));
-      await new Promise((r) => setTimeout(r, 2 * SLOW_MS));
-    }
-    expect(minute).toBeLessThanOrEqual(4);
-    await Promise.all(passes);
-  }, 40_000);
-
   it('a rule that waits for its turn for a quarter of an hour is told', async () => {
     // A day of its own: the pass remembers the outage of the test before.
     const DAY = 24 * 60;

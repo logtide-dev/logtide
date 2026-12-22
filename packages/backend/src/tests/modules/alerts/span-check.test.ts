@@ -226,7 +226,8 @@ describe('span alert pass', () => {
     for (const { scope } of rules) {
       const seen = windows.get(scope.projectId)!;
       expect(seen).toEqual(seen.map((_, i) => seen[0] + i));
-      expect(seen.length).toBeGreaterThanOrEqual(8);
+      // The first pass can reach a new rule only after the minute changed.
+      expect(seen.length).toBeGreaterThanOrEqual(7);
     }
   });
 

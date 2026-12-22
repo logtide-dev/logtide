@@ -288,16 +288,16 @@ describe('metric rule evaluation (ungrouped)', () => {
     expect(await run(NOW)).toHaveLength(1);
 
     values = {};
-    // Streak starts at minute 6; the 10th run at minute 66 reaches 10 evaluations and 60 minutes.
-    for (let i = 1; i <= 9; i++) {
-      expect(await run(plus(NOW, i * 6))).toEqual([]);
+    // Streak starts at minute 1 and reaches 60 minutes at minute 61, long after 10 evaluations.
+    for (let minute = 1; minute <= 60; minute++) {
+      expect(await run(plus(NOW, minute))).toEqual([]);
     }
     expect(await instances(rule.id, organization.id)).toMatchObject([
-      { state: 'firing', no_data_evaluations: 9 },
+      { state: 'firing', no_data_evaluations: 60 },
     ]);
     expect(resolveSpy).not.toHaveBeenCalled();
 
-    const out = await run(plus(NOW, 66));
+    const out = await run(plus(NOW, 61));
     expect(out).toEqual([
       expect.objectContaining({
         kind: 'resolved',
@@ -504,7 +504,7 @@ describe('metric rule evaluation (grouped)', () => {
 
     // Without the partial warning the same absence is no data again.
     warnings = [];
-    await run(plus(NOW, 96));
+    await run(plus(NOW, 91));
     expect(await instances(rule.id, organization.id)).toMatchObject([
       { group_key: 'host.name=web-1', no_data_evaluations: 1 },
       { group_key: 'host.name=web-2', no_data_evaluations: 0 },
