@@ -11,6 +11,7 @@ import type {
     SigmaRuleListQuery,
     SigmaRulePreviewResult,
   SigmaRuleState,
+  SigmaSupportProblem,
 } from '@logtide/shared';
 
 /** Error carrying the HTTP status so callers can tell a 429 from a 400. */
@@ -275,6 +276,9 @@ export class SigmaAPI {
         valid: boolean;
         errors: string[];
         warnings: string[];
+        /** False: the rule can be saved, but the engine cannot run it. Absent when not valid. */
+        supported?: boolean;
+        problems?: SigmaSupportProblem[];
         summary?: { title: string; level?: string; status?: string; tags: string[] };
     }> {
         return this.request('/api/v1/sigma/validate', {

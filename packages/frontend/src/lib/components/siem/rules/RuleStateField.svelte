@@ -22,3 +22,7 @@
   options={statesFor(rule).map(({ value, label }) => ({ value, label }))}
   onValueChange={(v) => onChange(v as SigmaRuleState)}
 />
+<!-- Why Test and Production are not in the list. -->
+{#if cannotRun(rule)}
+  <span class="block text-xs text-muted-foreground">Cannot run: Draft or Off only</span>
+{/if}

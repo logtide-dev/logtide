@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { MAX_RULE_YAML_BYTES } from '@logtide/shared';
+  import { MAX_RULE_YAML_BYTES, type SigmaSupportProblem } from '@logtide/shared';
   import { sigmaAPI } from '$lib/api/sigma';
   import { toastStore } from '$lib/stores/toast';
   import * as Dialog from '$lib/components/ui/dialog';
@@ -10,6 +10,7 @@
   import { ChannelSelector } from '$lib/components/notification-channels';
   import WillNotify from '$lib/components/notification-channels/WillNotify.svelte';
   import UnsavedRuleTry from './UnsavedRuleTry.svelte';
+  import UnsupportedNotice from './UnsupportedNotice.svelte';
 
   interface Props {
     open: boolean;
@@ -21,6 +22,8 @@
     valid: boolean;
     errors: string[];
     warnings: string[];
+    supported?: boolean;
+    problems?: SigmaSupportProblem[];
     summary?: { title: string; level?: string; status?: string; tags: string[] };
   };
 
@@ -39,6 +42,11 @@
   const canSubmit = $derived(
     yaml.trim().length > 0 && !tooLarge && !validating && !submitting && validation?.valid === true,
   );
+
+  /** Valid Sigma the engine cannot run: saved, never run. */
+  const cannotRun = $derived(validation?.valid === true && validation.supported === false);
+  /** The parser's way of saying the file holds more than one rule. */
+  const severalRules = $derived(validation?.errors.some((e) => e.includes('expected a single document')) ?? false);
 
   // Reopening starts from a clean form.
   $effect(() => {
@@ -109,7 +117,7 @@
         // Written here, it alerts nobody until somebody says so.
         state: 'draft',
       });
-      toastStore.success('Rule imported as a draft');
+      toastStore.success(cannotRun ? 'Rule saved as a draft. It does not run.' : 'Rule imported as a draft');
       open = false;
       onImported(res.sigmaRule.id);
     } catch (e) {
@@ -161,7 +169,12 @@
             <Spinner size="sm" /> Checking rule
           </p>
         {:else if validation}
-          {#if validation.valid}
+          {#if cannotRun}
+            <UnsupportedNotice
+              problems={validation.problems ?? []}
+              consequence="It can be saved as a draft, but it does not run and cannot be moved to Test or Production."
+            />
+          {:else if validation.valid}
             <p class="text-success-text">
               {#if validation.summary}
                 Valid rule: {validation.summary.title}{validation.summary.level
@@ -172,16 +185,28 @@
               {/if}
             </p>
           {/if}
-          {#each validation.errors as err (err)}
-            <p class="text-destructive-text">{err}</p>
-          {/each}
+          {#if severalRules}
+            <p class="text-destructive-text">
+              This file has several rules, and LogTide imports one at a time: paste them one by one. To keep many
+              rules together, add their repository under
+              <a class="underline underline-offset-2" href="/dashboard/security/rules/sources">Rule sources</a>.
+            </p>
+          {:else}
+            {#each validation.errors as err (err)}
+              <p class="text-destructive-text">{err}</p>
+            {/each}
+          {/if}
           {#each validation.warnings as warn (warn)}
             <p class="text-warning-text">{warn}</p>
           {/each}
         {/if}
       </div>
 
-      {#if validation?.valid && !validating}
+      {#if cannotRun && !validating}
+        <p class="text-sm text-muted-foreground">
+          There is nothing to try: LogTide cannot run this rule, on your history or on a log.
+        </p>
+      {:else if validation?.valid && !validating}
         <UnsavedRuleTry {organizationId} {yaml} />
       {/if}
 
@@ -201,7 +226,7 @@
       <Button variant="outline" onclick={() => (open = false)} disabled={submitting}>Cancel</Button>
       <Button onclick={submit} disabled={!canSubmit}>
         {#if submitting}<Spinner size="sm" class="mr-2" />{/if}
-        Import rule
+        {cannotRun ? 'Save as draft, it will not run' : 'Import rule'}
       </Button>
     </Dialog.Footer>
   </Dialog.Content>
