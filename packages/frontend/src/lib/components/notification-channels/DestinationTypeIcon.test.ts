@@ -22,4 +22,12 @@ describe('DestinationTypeIcon', () => {
       unmount();
     }
   });
+
+  it('draws every vendor in its own mark', () => {
+    for (const [type, brand] of [['telegram', 'telegram'], ['pushover', 'pushover'], ['ntfy', 'ntfy'], ['jsm', 'jirasm']]) {
+      const { container, unmount } = render(DestinationTypeIcon, { props: { type: type as never } });
+      expect(container.querySelector(`[data-brand="${brand}"]`), type).not.toBeNull();
+      unmount();
+    }
+  });
 });

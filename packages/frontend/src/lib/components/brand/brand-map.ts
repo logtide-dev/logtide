@@ -67,6 +67,10 @@ const CHANNELS: Record<string, BrandSlug> = {
   teams: 'microsoftteams',
   discord: 'discord',
   pagerduty: 'pagerduty',
+  telegram: 'telegram',
+  pushover: 'pushover',
+  ntfy: 'ntfy',
+  jsm: 'jirasm',
 };
 
 /** Notification channel destination types; email and webhook have no brand. */
