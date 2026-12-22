@@ -5,6 +5,8 @@ export type DataTableColumn<T> = {
   header: string;
   sortable?: boolean;
   class?: string;
+  /** Holds switches or buttons: a click that misses one does not open the row. Always so for `actions`. */
+  controls?: boolean;
   cell: Snippet<[T]>;
 };
 

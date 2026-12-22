@@ -16,6 +16,8 @@
     noun?: [string, string];
     /** Text of the bar in place of the count. */
     title?: string;
+    /** In place of the count, for a page whose lists need a heading element. */
+    heading?: Snippet;
     /** Quiet text next to the count. */
     note?: string;
     loading?: boolean;
@@ -33,6 +35,7 @@
     count = null,
     noun = ['result', 'results'],
     title,
+    heading,
     note,
     loading = false,
     controls,
@@ -44,7 +47,7 @@
   markListPanel();
 
   const many = $derived(noun[1].charAt(0).toUpperCase() + noun[1].slice(1));
-  const heading = $derived.by(() => {
+  const text = $derived.by(() => {
     if (title) return title;
     if (loading && !count) return `Loading ${noun[1]}`;
     if (count === null) return many;
@@ -54,7 +57,11 @@
 
 <section aria-label={label} class="min-w-0 rounded-lg border bg-card text-card-foreground">
   <div class="flex min-h-12 flex-wrap items-center gap-x-3 gap-y-2 border-b px-3 py-2 text-sm">
-    <span class="font-medium tabular-nums" data-testid="list-count">{heading}</span>
+    {#if heading}
+      {@render heading()}
+    {:else}
+      <span class="font-medium tabular-nums" data-testid="list-count">{text}</span>
+    {/if}
     {#if note}<span class="text-muted-foreground">{note}</span>{/if}
     {#if controls}
       <div class="ml-auto flex flex-wrap items-center gap-2">{@render controls()}</div>

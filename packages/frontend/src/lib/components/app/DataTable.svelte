@@ -31,9 +31,9 @@
     rowLabel?: (row: T) => string;
     /**
      * Makes the whole row a link to this URL (links and controls inside keep their own click).
-     * Keep a link in one of the first two cells: it is the one for the keyboard and screen readers.
+     * A row without one does not open. Keep a link in one of the first two cells: it is the one for the keyboard and screen readers.
      */
-    rowHref?: (row: T) => string;
+    rowHref?: (row: T) => string | undefined;
     /** Called before a row opens its rowHref (e.g. to remember list state). */
     onRowOpen?: (row: T) => void;
     /** Whole-row click action for rows that do not navigate (ignored when rowHref is set). */
@@ -71,7 +71,9 @@
 
   let listEl = $state<HTMLElement | null>(null);
 
+  /** Some rows open something: the table keeps a place for the chevron. */
   const rowClickable = $derived(!!rowHref || !!onRowClick);
+  const opens = (row: T) => (rowHref ? !!rowHref(row) : !!onRowClick);
 
   // `data-row-controls`: a cell of small controls, where a click that misses one must not open the row.
   const INTERACTIVE =
@@ -91,8 +93,9 @@
       if (event.type === 'click') onRowClick?.(row);
       return;
     }
-    onRowOpen?.(row);
     const href = rowHref(row);
+    if (!href) return;
+    onRowOpen?.(row);
     if (event.ctrlKey || event.metaKey || event.button === 1) {
       window.open(href, '_blank', 'noopener');
     } else {
@@ -167,9 +170,10 @@
 
 <!-- A real link under the content: middle click, Ctrl click and the link menu are the browser's own. -->
 {#snippet rowLink(row: T)}
-  {#if rowHref}
+  {@const href = rowHref?.(row)}
+  {#if href}
     <a
-      href={rowHref(row)}
+      {href}
       data-row-link
       class="absolute inset-0"
       tabindex="-1"
@@ -231,7 +235,7 @@
           <!-- The row click is a mouse shortcut; keyboard users reach the same page through the link inside the row. -->
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
           <li
-            class="flex items-start gap-3 border-b px-3 py-3 last:border-b-0 {selectedSet.has(key) ? 'bg-muted/50' : ''} {rowClickable ? 'cursor-pointer active:bg-muted/50' : ''}"
+            class="flex items-start gap-3 border-b px-3 py-3 last:border-b-0 {selectedSet.has(key) ? 'bg-muted/50' : ''} {opens(row) ? 'cursor-pointer active:bg-muted/50' : ''}"
             onclick={(e) => openRow(e, row)}
           >
             {#if selectable}
@@ -246,7 +250,7 @@
               {@render rowLink(row)}
               <div class={rowHref ? OVER_LINK : undefined}>{@render mobileRow(row)}</div>
             </div>
-            {#if rowClickable}
+            {#if opens(row)}
               <ChevronRight class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             {/if}
           </li>
@@ -324,9 +328,9 @@
         {@const key = rowKey(row)}
         <Table.Row
           data-list-row
-          data-list-open={rowClickable ? '' : undefined}
+          data-list-open={opens(row) ? '' : undefined}
           data-state={selectedSet.has(key) || rowActive?.(row) ? 'selected' : undefined}
-          class={rowClickable ? 'group/row cursor-pointer hover:bg-muted' : undefined}
+          class={opens(row) ? 'group/row cursor-pointer hover:bg-muted' : undefined}
           onclick={(e: MouseEvent) => openRow(e, row)}
           onauxclick={(e: MouseEvent) => openRow(e, row)}
         >
@@ -340,13 +344,14 @@
             </Table.Cell>
           {/if}
           {#each columns as col (col.key)}
-            {#if rowHref && col.key !== 'actions'}
+            {@const controls = col.controls || col.key === 'actions'}
+            {#if rowHref && !controls}
               <Table.Cell class="relative {cellPadding} {columnClass(col)}">
                 {@render rowLink(row)}
                 <div class={OVER_LINK}>{@render col.cell(row)}</div>
               </Table.Cell>
             {:else}
-              <Table.Cell class="{cellPadding} {columnClass(col)}" data-row-controls={col.key === 'actions' ? '' : undefined}>
+              <Table.Cell class="{cellPadding} {columnClass(col)}" data-row-controls={controls ? '' : undefined}>
                 {@render col.cell(row)}
               </Table.Cell>
             {/if}
@@ -354,9 +359,11 @@
           {#if rowClickable}
             <Table.Cell class="relative w-8 px-2 {dense ? 'py-1' : ''}" aria-hidden="true">
               {@render rowLink(row)}
-              <ChevronRight
-                class="pointer-events-none relative size-4 text-muted-foreground transition-transform group-hover/row:translate-x-0.5 group-hover/row:text-foreground"
-              />
+              {#if opens(row)}
+                <ChevronRight
+                  class="pointer-events-none relative size-4 text-muted-foreground transition-transform group-hover/row:translate-x-0.5 group-hover/row:text-foreground"
+                />
+              {/if}
             </Table.Cell>
           {/if}
         </Table.Row>
