@@ -22,6 +22,14 @@ export abstract class BaseExceptionParser {
   abstract parse(message: string): ParsedException | null;
 
   /**
+   * A long line with another kind of line break inside. No trace has one, and
+   * reading it as a frame can take very long: it is not a frame.
+   */
+  protected isBroken(line: string): boolean {
+    return line.length > 2_000 && /[\r\u2028\u2029]/.test(line);
+  }
+
+  /**
    * Normalize stack trace for fingerprinting
    * Removes dynamic values (line numbers, memory addresses, etc.)
    * Returns a stable string that's the same for identical exception types
