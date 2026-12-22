@@ -59,17 +59,20 @@ function firstText(metadata: Record<string, unknown> | undefined, paths: string[
   return null;
 }
 
+/** `isMaskingLabel` without its type guard, which would leave `never` behind. */
+const isLabel = (value: string): boolean => isMaskingLabel(value);
+
 /** A name that identifies somebody: a hash does, a redaction does not. */
 function readableUser(raw: string | null): string | null {
   if (!raw || raw.length > MAX_USER) return null;
-  if (isMaskingLabel(raw)) return raw.startsWith('[HASH:') ? raw : null;
+  if (isLabel(raw)) return raw.startsWith('[HASH:') ? raw : null;
   return containsMaskingLabel(raw) || raw.includes('***') ? null : raw;
 }
 
 /** An address, the hash written in its place, or null. */
 function readableIp(raw: string | null): string | null {
   if (!raw) return null;
-  if (isMaskingLabel(raw)) return raw.startsWith('[HASH:') ? raw : null;
+  if (isLabel(raw)) return raw.startsWith('[HASH:') ? raw : null;
   const ip = normalizeIp(raw);
   return isIP(ip) ? ip : null;
 }
