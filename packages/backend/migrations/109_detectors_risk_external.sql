@@ -22,6 +22,9 @@
 -- Fail fast behind a long query instead of queueing every read and write of
 -- these tables behind the lock; the migration runs again at the next start.
 SET LOCAL lock_timeout = '10s';
+-- The statement limit of the pool (30 s) is for requests: indexes on a large
+-- detection_events take longer.
+SET LOCAL statement_timeout = 0;
 
 -- ----------------------------------------------------------------------------
 -- Detectors
@@ -328,3 +331,4 @@ END
 $$;
 
 SET LOCAL lock_timeout TO DEFAULT;
+SET LOCAL statement_timeout TO DEFAULT;

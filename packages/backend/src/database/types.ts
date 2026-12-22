@@ -882,6 +882,8 @@ export interface IncidentsTable {
   merged_into_incident_id: Generated<string | null>;
   manual_severity: Generated<Severity | null>;
   notified_at: Generated<Timestamp | null>;
+  /** Detections it had when people were last told. */
+  notified_count: Generated<number | null>;
   pending_notice: ColumnType<PendingNoticeRow | null, string | null | undefined, string | null>;
   // Migration 108: case fields. Priority null = the one proposed from the severity.
   priority: Generated<'P1' | 'P2' | 'P3' | 'P4' | null>;
