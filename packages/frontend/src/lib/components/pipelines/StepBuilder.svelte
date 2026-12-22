@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { PipelineStep } from '$lib/api/log-pipeline';
+  import { MAX_PIPELINE_STEPS, type PipelineStep } from '$lib/api/log-pipeline';
   import StepConfig from './StepConfig.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
   import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '$lib/components/ui/select';
@@ -57,6 +57,12 @@
 </script>
 
 <div class="space-y-3">
+  {#if steps.length > MAX_PIPELINE_STEPS}
+    <p class="text-sm text-destructive-text" role="alert">
+      This pipeline has {steps.length} steps. Only the first {MAX_PIPELINE_STEPS} run.
+      {#if !readonly}Remove {steps.length - MAX_PIPELINE_STEPS} to save changes.{/if}
+    </p>
+  {/if}
   {#if steps.length === 0}
     <p class="text-sm text-muted-foreground py-4 text-center">{readonly ? 'This pipeline has no steps.' : 'No steps yet. Add a step below.'}</p>
   {:else}
@@ -125,7 +131,12 @@
           <SelectItem value="geoip">GeoIP</SelectItem>
         </SelectContent>
       </Select>
-      <Button variant="outline" class="gap-2" onclick={() => addStep(newStepType)}>
+      <Button
+        variant="outline"
+        class="gap-2"
+        onclick={() => addStep(newStepType)}
+        disabled={steps.length >= MAX_PIPELINE_STEPS}
+      >
         <Plus class="w-4 h-4" />
         Add step
       </Button>

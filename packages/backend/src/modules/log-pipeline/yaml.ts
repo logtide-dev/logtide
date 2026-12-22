@@ -1,6 +1,7 @@
 import yaml from 'js-yaml';
-import { z } from 'zod';
-import { stepSchema, STEP_TYPES, PARSERS } from './step-schema.js';
+import type { z } from 'zod';
+import { stepsSchema, STEP_TYPES, PARSERS } from './step-schema.js';
+import { MAX_DESCRIPTION_LENGTH, MAX_YAML_LENGTH } from './limits.js';
 import type { PipelineStep } from './types.js';
 
 export interface ParsedPipelineYaml {
@@ -12,6 +13,7 @@ export interface ParsedPipelineYaml {
 
 /** Reads and validates the YAML of a pipeline. Throws with a message fit for the user. */
 export function parsePipelineYaml(yamlText: string): ParsedPipelineYaml {
+  if (yamlText.length > MAX_YAML_LENGTH) throw new Error('The YAML file is too large');
   let doc: unknown;
   try {
     doc = yaml.load(yamlText);
@@ -23,8 +25,13 @@ export function parsePipelineYaml(yamlText: string): ParsedPipelineYaml {
   if (!Array.isArray(steps)) throw new Error('Pipeline YAML must have a "steps" array');
 
   // The same schema as the create route.
-  const parsed = z.array(stepSchema).safeParse(steps);
+  const parsed = stepsSchema.safeParse(steps);
   if (!parsed.success) throw new Error(`Invalid pipeline steps: ${describe(parsed.error.issues[0], steps)}`);
+
+  if (name && String(name).length > 200) throw new Error('The pipeline name is longer than 200 characters');
+  if (typeof description === 'string' && description.length > MAX_DESCRIPTION_LENGTH) {
+    throw new Error(`The description is longer than ${MAX_DESCRIPTION_LENGTH} characters`);
+  }
 
   return {
     ...(name ? { name: String(name) } : {}),

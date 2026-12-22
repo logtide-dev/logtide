@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Pipelines have a size**: at most 50 steps, patterns of 4,096 characters and field names of 256. A pipeline saved with more steps is shown whole and runs its first 50; its page says so.
 - **Large ingestion requests share the server**: the logs of a request are read in turns with the other requests. A request takes at most 100,000 logs (413 with how to split it). An answer lists the first 100 invalid logs and gives their number in `rejectedCount`, and the rest of a request with 10,000 invalid logs that are more than nine in ten is not read.
 - **The size of an answer read from another server is bounded** (webhooks and notification channels, HTTP monitors, identity providers, threat lists, release checks), counted after decompression. A body assertion of a monitor looks at the first megabyte of the answer.
 

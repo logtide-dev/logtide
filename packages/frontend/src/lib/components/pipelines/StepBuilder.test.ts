@@ -22,4 +22,18 @@ describe('StepBuilder', () => {
     expect([first.value, second.value]).toEqual(['a %{WORD:x}', 'b %{WORD:y}']);
     expect(first.id).not.toBe(second.id);
   });
+
+  it('shows every step of a pipeline saved with more than run, and says which do', () => {
+    const many = Array.from({ length: 52 }, () => ({ type: 'parser', parser: 'nginx' })) as never;
+    render(StepBuilder, { steps: many, onChange: vi.fn() });
+    expect(screen.getByRole('alert')).toHaveTextContent('has 52 steps. Only the first 50 run. Remove 2 to save changes.');
+    expect(screen.getByText(/Step 52 - Parser/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /add step/i })).toBeDisabled();
+  });
+
+  it('says nothing about a pipeline of ordinary length', () => {
+    render(StepBuilder, { steps, onChange: vi.fn() });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: /add step/i })).toBeEnabled();
+  });
 });

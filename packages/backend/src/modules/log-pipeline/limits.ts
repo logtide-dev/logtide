@@ -1,5 +1,17 @@
 import { availableParallelism } from 'node:os';
 
+/**
+ * Steps of one pipeline. Real ones have a few. A pipeline saved with more
+ * before the limit is read and shown whole, and runs its first MAX_STEPS.
+ */
+export const MAX_STEPS = 50;
+export const MAX_PATTERN_LENGTH = 4096;
+/** Field names a step reads or writes. */
+export const MAX_FIELD_LENGTH = 256;
+export const MAX_DESCRIPTION_LENGTH = 4096;
+/** Fifty steps with the longest patterns fit. */
+export const MAX_YAML_LENGTH = 256 * 1024;
+
 /** One value against one grok pattern. Past it the pattern is suspended. */
 export const VALUE_BUDGET_MS = 100;
 

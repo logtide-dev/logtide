@@ -19,6 +19,7 @@ import { BatchClock } from './batch-clock.js';
 import { storableFields } from './field-values.js';
 import {
   MAX_CONSECUTIVE_TIMEOUTS,
+  MAX_STEPS,
   QUEUE_WAIT_MS,
   SUSPEND_MS,
 } from './limits.js';
@@ -63,7 +64,8 @@ export class PipelineExecutor {
     steps: PipelineStep[],
     opts: ExecuteOptions
   ): Promise<BatchResult> {
-    return new BatchRun(logs, structuredClone(steps), opts).run();
+    // Pipelines saved before the limit can hold more steps than it: those do not run.
+    return new BatchRun(logs, structuredClone(steps.slice(0, MAX_STEPS)), opts).run();
   }
 }
 
@@ -71,6 +73,8 @@ export class PipelineExecutor {
 class BatchRun {
   private readonly results: BatchLogResult[];
   private readonly failures: StepFailure[] = [];
+  /** The entries of `failures` by step and reason. */
+  private readonly failureAt = new Map<string, StepFailure>();
 
   private readonly clock = new BatchClock();
 
@@ -92,6 +96,8 @@ class BatchRun {
 
     for (let stepIndex = 0; stepIndex < this.steps.length; stepIndex++) {
       const step = this.steps[stepIndex];
+      // Also between steps that fail at once: they alone would never give way.
+      if (this.clock.isTurnOver()) await this.clock.giveWay();
       for (const result of this.results) result.steps.push({ extracted: {} });
 
       if (step.type === 'grok') {
@@ -257,9 +263,7 @@ class BatchRun {
 
   private fail(i: number, stepIndex: number, reason: StepFailure['reason'], message: string): void {
     this.results[i].steps[stepIndex].error = message;
-    const known = this.failures.find((f) => f.stepIndex === stepIndex && f.reason === reason);
-    if (known) known.count++;
-    else this.failures.push({ stepIndex, reason, count: 1, message });
+    countFailure(this.failures, this.failureAt, stepIndex, reason, message);
   }
 
   private failAll(stepIndex: number, reason: StepFailure['reason'], message: string): void {
@@ -288,6 +292,25 @@ export function grokFailure(outcome: GrokBatchResult['outcome']): [StepFailure['
   if (outcome === 'timeout') return ['timeout', SLOW_PATTERN];
   if (outcome === 'suspended') return ['timeout', SUSPENDED_PATTERN];
   return ['error', 'The pattern could not be run on this value'];
+}
+
+/** One entry per step and reason, found without going through them all. */
+export function countFailure(
+  failures: StepFailure[],
+  index: Map<string, StepFailure>,
+  stepIndex: number,
+  reason: StepFailure['reason'],
+  message: string
+): void {
+  const key = `${stepIndex} ${reason}`;
+  const known = index.get(key);
+  if (known) {
+    known.count++;
+    return;
+  }
+  const failure = { stepIndex, reason, count: 1, message };
+  index.set(key, failure);
+  failures.push(failure);
 }
 
 export function errorText(err: unknown): string {
