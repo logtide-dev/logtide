@@ -1,8 +1,11 @@
+import { WITHHELD_NAME, withoutNames } from '@logtide/shared';
 import { db } from '../../database/connection.js';
 import { formatEmailDate, generateAlertChecksEmail, getFrontendUrl } from '../../lib/email-templates.js';
 import { countToldFailing, forgetChecksMessage } from '../../modules/alerts/rule-health.js';
 import type { AlertChecksNotificationData } from '../../modules/alerts/types.js';
-import { notifyMessagingTargets, notifyOnCallTargets } from '../../modules/notification-channels/dispatch.js';
+import { hiddenNames } from '../../modules/incidents/hidden-names.js';
+import { restrictedAlertRules } from '../../modules/incidents/outgoing.js';
+import { notifyMessagingTargets, notifyOnCallTargets, type OnCallNotify } from '../../modules/notification-channels/dispatch.js';
 import { notificationChannelsService } from '../../modules/notification-channels/index.js';
 import {
   resolveChannelsForEvent,
@@ -22,6 +25,8 @@ import { buildEnvelope, webhookDispatcher } from '../../modules/webhooks/index.j
  * - PagerDuty and Jira Service Management as one low severity incident per organization. When no
  *   rule fails any more it is closed on every on-call channel: the rule that opened it on one may have recovered, been
  *   turned off or changed its channels before the last one did. A resolve of nothing is ignored.
+ * Outside the app a rule whose last incident is TLP:RED has no name, no error and no state,
+ * and the others lose the names a RED incident is about.
  */
 
 type CheckedRule = AlertChecksNotificationData['rules'][number];
@@ -34,6 +39,8 @@ const MAX_LISTED = 20;
  * this long they say nothing true any more.
  */
 const TOO_OLD_MS = 60 * 60_000;
+/** For the TLP label: a rule, not an incident. Names are cut before. */
+const ABOUT_NO_INCIDENT = {};
 
 /** A destination and the rules that go there. */
 interface Destination<T> {
@@ -89,19 +96,41 @@ const inOneText = (copy: ChecksCopy, rules: CheckedRule[]) =>
 
 const incidentKey = (organizationId: string) => `alert-checks:${organizationId}`;
 
-/** Closes the incident on every on-call channel of the organization. */
-async function closeIncident(organizationId: string, copy: ChecksCopy, message: string): Promise<void> {
-  const all = await notificationChannelsService.getChannels(organizationId, { enabledOnly: true });
-  await notifyOnCallTargets(toDeliveryTargets(all).onCall, {
+/** The rules as they may leave: without the names a restricted incident hides. */
+async function outsideView(organizationId: string, rules: CheckedRule[]): Promise<CheckedRule[]> {
+  const red = await restrictedAlertRules(organizationId, rules.map((rule) => rule.id));
+  const names = await hiddenNames(organizationId, rules.flatMap((rule) => [rule.name, rule.error]));
+  return rules.map((rule) =>
+    red.has(rule.id)
+      ? { ...rule, name: WITHHELD_NAME, error: null, firing: false }
+      : { ...rule, name: withoutNames(rule.name, names), error: rule.error && withoutNames(rule.error, names) }
+  );
+}
+
+/** The one on-call incident of an organization; `rules` as they may leave (outsideView). */
+function onCallMessage(organizationId: string, kind: AlertChecksNotificationData['kind'], rules: CheckedRule[]): OnCallNotify {
+  const copy = checksCopy(kind, rules);
+  return {
     organizationId,
-    action: 'resolve',
+    about: ABOUT_NO_INCIDENT,
+    action: kind === 'checks_failing' ? 'trigger' : 'resolve',
     dedupKey: incidentKey(organizationId),
     eventType: 'channel.notification',
     summary: copy.title,
     severity: 'low',
     link: `${getFrontendUrl()}${ALERTS_PATH}`,
-    details: { message, rules: copy.lines },
-  });
+    details: { message: inOneText(copy, rules), rules: copy.lines },
+  };
+}
+
+/** Closes the incident on every on-call channel of the organization. */
+async function closeIncident(
+  organizationId: string,
+  kind: 'checks_recovered' | 'checks_stopped',
+  rules: CheckedRule[]
+): Promise<void> {
+  const all = await notificationChannelsService.getChannels(organizationId, { enabledOnly: true });
+  await notifyOnCallTargets(toDeliveryTargets(all).onCall, onCallMessage(organizationId, kind, rules));
 }
 
 /** Tells nobody. Rules that still fail are told anew, and an incident nothing justifies any more is closed. */
@@ -109,8 +138,7 @@ async function dropOld(data: AlertChecksNotificationData): Promise<void> {
   console.warn(`Alert checks message of ${data.offered_at} is too old, not sent`);
   await forgetChecksMessage(data);
   if (data.kind === 'checks_failing' || (await countToldFailing(data.organization_id)) > 0) return;
-  const copy = checksCopy(data.kind, data.rules);
-  await closeIncident(data.organization_id, copy, inOneText(copy, data.rules));
+  await closeIncident(data.organization_id, data.kind, await outsideView(data.organization_id, data.rules));
 }
 
 export async function processAlertChecks(data: AlertChecksNotificationData, sendMail: SendMail): Promise<void> {
@@ -137,7 +165,8 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
     data.rules.map((rule) => rule.id),
     organizationId
   );
-  for (const rule of data.rules) {
+  const outside = await outsideView(organizationId, data.rules);
+  for (const rule of outside) {
     const routing = await resolveChannelsForEvent({
       organizationId,
       eventType: 'alert',
@@ -163,23 +192,12 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
   const failing = data.kind === 'checks_failing';
   const action = failing ? 'trigger' : 'resolve';
   const dedupKey = incidentKey(organizationId);
-  if (failing) {
+  if (data.kind === 'checks_failing') {
     for (const { target, rules } of onCall.values()) {
-      const copy = checksCopy(data.kind, rules);
-      await notifyOnCallTargets([target], {
-        organizationId,
-        action,
-        dedupKey,
-        eventType: 'channel.notification',
-        summary: copy.title,
-        severity: 'low',
-        link,
-        details: { message: inOneText(copy, rules), rules: copy.lines },
-      });
+      await notifyOnCallTargets([target], onCallMessage(organizationId, data.kind, rules));
     }
   } else if (data.still_failing === 0) {
-    const copy = checksCopy(data.kind, data.rules);
-    await closeIncident(organizationId, copy, inOneText(copy, data.rules));
+    await closeIncident(organizationId, data.kind, outside);
   }
   if (data.kind === 'checks_stopped') return;
 
@@ -209,6 +227,7 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
     const copy = checksCopy(data.kind, rules);
     await notifyMessagingTargets([target], {
       organizationId,
+      about: ABOUT_NO_INCIDENT,
       eventType: 'channel.notification',
       eventKey: `alert-checks:${organizationId}:${data.kind}:${data.at}`,
       message: {
@@ -231,6 +250,7 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
       webhookDispatcher.enqueue({
         url: target.url,
         organizationId,
+        about: ABOUT_NO_INCIDENT,
         eventType: 'channel.notification',
         eventId: `alert-checks:${organizationId}:${data.kind}:${data.at}:${target.url}`,
         channelId: target.channelId,

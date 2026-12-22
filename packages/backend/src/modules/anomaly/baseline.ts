@@ -11,6 +11,7 @@
 import { WINDOW_MS, type Baseline, type Window } from './types.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
 const SLOTS_PER_DAY = DAY_MS / WINDOW_MS;
 const SLOTS_PER_HOUR = 4;
 
@@ -77,6 +78,26 @@ export function localSlot(at: Date, tz: string): { day: number; slot: number } {
   const local = at.getTime() + zoneOffset(at.getTime(), tz);
   const day = Math.floor(local / DAY_MS);
   return { day, slot: Math.floor((local - day * DAY_MS) / WINDOW_MS) };
+}
+
+/**
+ * The parts of the past a judgement of the window at `at` reads: the same local
+ * hour on each of the last five weeks of days (the hour of the last four weeks,
+ * the last seven days, and what was usual on each of those). Half open, in ms.
+ * The share of windows written also counts, and is kept apart, by local day.
+ */
+export function neededRanges(at: Date, tz: string): [number, number][] {
+  const { day, slot } = localSlot(at, tz);
+  const hourStart = Math.floor(slot / SLOTS_PER_HOUR) * HOUR_MS;
+  const ranges: [number, number][] = [];
+  for (let back = 0; back <= REFERENCE_WEEKS * 7 + LEVEL_DAYS; back++) {
+    const local = (day - back) * DAY_MS + hourStart;
+    // On the days around a clock change both offsets apply.
+    for (const offset of new Set([zoneOffset(local - DAY_MS, tz), zoneOffset(local + DAY_MS, tz)])) {
+      ranges.push([local - offset, local - offset + HOUR_MS]);
+    }
+  }
+  return ranges;
 }
 
 export function emptyHistory(tz: string): History {

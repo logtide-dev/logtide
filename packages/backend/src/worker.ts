@@ -11,7 +11,13 @@ import { processAlertNotification, sendAlertMail } from './queue/jobs/alert-noti
 import { logAlertCheckFailure, queueAlertResults, singleFlight } from './queue/jobs/alert-pass.js';
 import { createSignInWorker } from './queue/jobs/signin-detection.js';
 import { cleanTravelData } from './modules/siem/detectors/travel/retention.js';
+import { cleanRiskData } from './modules/siem/risk/retention.js';
 import { runVolumePass } from './modules/siem/detectors/volume/job.js';
+import {
+  deliverVolumeNotice,
+  VOLUME_NOTICE_QUEUE,
+  type VolumeNotice,
+} from './modules/siem/detectors/volume/notify.js';
 import { processSigmaDetection, type SigmaDetectionData } from './queue/jobs/sigma-detection.js';
 import { processIncidentAutoGrouping } from './queue/jobs/incident-autogrouping.js';
 import { processInvitationEmail, type InvitationEmailData } from './queue/jobs/invitation-email.js';
@@ -89,6 +95,11 @@ const sigmaWorker = createWorker<SigmaDetectionData>('sigma-detection', async (j
 
 // Sign-ins for the impossible travel detectors, apart from the Sigma job
 const signInWorker = createSignInWorker();
+
+// Notices of the log volume detectors
+const volumeNoticeWorker = createWorker<VolumeNotice>(VOLUME_NOTICE_QUEUE, async (job) => {
+  await deliverVolumeNotice(job.data);
+});
 
 // Create worker for incident auto-grouping
 const autoGroupWorker = createWorker('incident-autogrouping', async (job) => {
@@ -656,6 +667,12 @@ async function runRetentionCleanup() {
         console.error('[Worker] Retention of sign-in data failed:', error);
       }
 
+      try {
+        await cleanRiskData();
+      } catch (error) {
+        console.error('[Worker] Retention of risk resets failed:', error);
+      }
+
       // Log any failures
       for (const result of summary.results.filter(r => r.error)) {
         console.error(`Retention failed for org ${result.organizationName}: ${result.error}`);
@@ -1203,6 +1220,7 @@ async function gracefulShutdown(signal: string) {
     await Promise.all(extensionWorkers.map((w) => w.close()));
     await sigmaWorker.close();
     await signInWorker.close();
+    await volumeNoticeWorker.close();
     await autoGroupWorker.close();
     await invitationWorker.close();
     await incidentNotificationWorker.close();

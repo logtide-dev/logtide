@@ -114,6 +114,25 @@ describe('new detector', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Start in Test' })).not.toBeDisabled());
   });
 
+  it('shows the two refusals of the server where the person pressed', async () => {
+    at('?type=log_volume');
+    h.services.mockResolvedValue({ previewBatch: 25, services: [{ projectId: 'p1', projectName: 'Shop', service: 'api' }] });
+    h.preview.mockRejectedValueOnce(new Error('A preview is already running, wait for it'));
+    h.create.mockRejectedValue(new Error('An organization can have at most 20 detectors'));
+    render(Page);
+    await fireEvent.click(await screen.findByRole('button', { name: /Try the next 1/ }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('already running'));
+    // Trying again works.
+    h.preview.mockResolvedValue({
+      services: [{ projectId: 'p1', service: 'api', historyDays: 30, enough: true, alerts: 0, episodes: [], recommended: true, reason: 'steady', silence: 'told' }],
+      remaining: 0,
+    });
+    await fireEvent.click(screen.getByRole('button', { name: /Try the next 1/ }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Choose the 1 recommended' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Start in Test' }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('at most 20 detectors'));
+  });
+
   it('refuses members', () => {
     as('member');
     at('?type=log_volume');

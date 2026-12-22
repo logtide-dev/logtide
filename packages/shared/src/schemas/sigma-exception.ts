@@ -50,6 +50,8 @@ export const createExceptionSchema = z.object({
     .refine((v) => new Date(v).getTime() > Date.now(), {
       message: 'Expiry must be in the future',
     })
+    // Null: never. Left out: EXCEPTION_DAYS from now.
+    .nullable()
     .optional(),
 });
 
@@ -57,7 +59,7 @@ export const createExceptionSchema = z.object({
 export const updateExceptionSchema = z.object({
   conditions: conditionsSchema.optional(),
   reason: z.string().max(500).nullable().optional(),
-  expiresAt: createExceptionSchema.shape.expiresAt.unwrap().nullable().optional(),
+  expiresAt: createExceptionSchema.shape.expiresAt,
 });
 
 export type UpdateExceptionInput = z.infer<typeof updateExceptionSchema>;

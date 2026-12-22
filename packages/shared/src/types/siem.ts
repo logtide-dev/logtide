@@ -78,6 +78,28 @@ export interface DetectionGroup extends DetectionGroupRef {
   latestDetectionId: string;
 }
 
+/** An address many clients seem to come through; only an admin can say it is a proxy. */
+export interface ProxySuggestion {
+  /** What to add to the proxies: the address, or the range of the provider. */
+  entry: string;
+  provider: string | null;
+  /** Different public addresses forwarded by it in the last 7 days. */
+  clients: number;
+  detections: number;
+  lastSeen: string;
+}
+
+/** What marking an incident as false positive, without exceptions, silences for 24 hours. */
+export interface IncidentMuteEffect {
+  /** Addresses, users and hosts already in the incident. New ones are not silenced. */
+  entities: number;
+  rules: number;
+  /** Set once it was marked. */
+  until: string | null;
+  /** Detections stored since then that opened nothing and told nobody. */
+  silenced: number;
+}
+
 /** What an incident holds, counted over all its detections. */
 export interface IncidentDetectionSummary {
   total: number;

@@ -8,6 +8,7 @@
 		DetectionEvent,
 		IncidentComment,
 		IncidentDetectionSummary,
+		IncidentMuteEffect,
 		IncidentHistoryEntry,
 		IncidentListItem,
 		IncidentMetricAlertDetail,
@@ -39,6 +40,7 @@
 	import CaseFieldsPanel from '$lib/components/siem/incidents/CaseFieldsPanel.svelte';
 	import TlpBadge from '$lib/components/siem/incidents/TlpBadge.svelte';
 	import { Card, CardContent, CardHeader, CardTitle } from '$lib/components/ui/card';
+	import Timestamp from '$lib/components/app/Timestamp.svelte';
 	import FalsePositiveDialog from '$lib/components/siem/incidents/FalsePositiveDialog.svelte';
 	import IncidentDetailActions from '$lib/components/siem/incidents/IncidentDetailActions.svelte';
 	import {
@@ -71,6 +73,7 @@
 	let loadError = $state('');
 	let busy = $state(false);
 	let summary = $state.raw<IncidentDetectionSummary | undefined>(undefined);
+	let mute = $state.raw<IncidentMuteEffect | null>(null);
 	let editOpen = $state(false);
 	let mergeOpen = $state(false);
 	/** The newer incident that holds the key, when reopening was refused. */
@@ -138,6 +141,7 @@
 			incident = detail.incident;
 			detections = detail.detections;
 			summary = detail.detectionSummary;
+			mute = detail.mute ?? null;
 			comments = detail.comments;
 			history = detail.history;
 			sourceEvents = detail.sourceEvents;
@@ -175,6 +179,7 @@
 			incident = null;
 			rule = null;
 			summary = undefined;
+			mute = null;
 			editOpen = false;
 			mergeOpen = false;
 			falsePositiveOpen = false;
@@ -429,6 +434,18 @@
 				</a>
 			</p>
 		{/if}
+		{#if incident.status === 'false_positive' && mute?.until}
+			<p class="mb-4 rounded-lg border bg-muted/50 px-4 py-3 text-sm" role="status">
+				{mute.silenced.toLocaleString('en-US')}
+				{mute.silenced === 1 ? 'detection was' : 'detections were'} silenced since this was marked as false positive.
+				{#if new Date(mute.until).getTime() > Date.now()}
+					Its {mute.rules === 1 ? 'rule stays' : 'rules stay'} silent for the same addresses, users and hosts until
+					<Timestamp value={mute.until} precision="minute" />.
+				{:else}
+					They are no longer silenced.
+				{/if}
+			</p>
+		{/if}
 		{#if incident.previousIncidentId}
 			<p class="mb-4 text-sm text-muted-foreground">
 				The same attacker had an earlier incident.
@@ -529,6 +546,7 @@
 		organizationId={orgId}
 		incidentId={incident.id}
 		ruleCount={summary?.rules.length}
+		{mute}
 		canAddExceptions={canEditRules}
 		onDone={marked}
 	/>

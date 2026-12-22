@@ -98,6 +98,34 @@ describe('telling the receivers of alerts about failing rules', () => {
     expect(inApp[0].metadata).toMatchObject({ link: '/dashboard/alerts' });
   });
 
+  it('does not name outside the rule a TLP:RED incident comes from', async () => {
+    const { organization, a, b, data } = await scene();
+    await db.insertInto('incidents')
+      .values({ organization_id: organization.id, title: 'x', severity: 'high', status: 'resolved', source: 'alert', alert_rule_id: b.id, tlp: 'RED' })
+      .execute();
+    await channel(organization.id, 'email', { recipients: ['both@example.com'] }, [a.id, b.id]);
+    await channel(organization.id, 'webhook', { url: 'https://example.com/hook' }, [b.id]);
+    await channel(organization.id, 'pagerduty', { routingKey: 'k'.repeat(32) }, [a.id, b.id]);
+    await channel(organization.id, 'ntfy', { serverUrl: 'https://ntfy.example.com', topic: 't' }, [a.id, b.id]);
+
+    for (const kind of ['checks_failing', 'checks_recovered'] as const) {
+      await processAlertChecks(data(kind, 0), sendMail);
+      const out = JSON.stringify([enqueue.mock.calls, sendMail.mock.calls]);
+      expect(enqueue.mock.calls.length).toBeGreaterThanOrEqual(3);
+      expect(sendMail).toHaveBeenCalledTimes(1);
+      expect(out).not.toContain('Rule b');
+      expect(out).not.toMatch(/firing/i);
+      // The other rule, and that one more has the problem, are still told.
+      expect(out).toContain('Rule a');
+      expect(out).toContain('2 alert rules');
+      expect(out).toContain('[name withheld]');
+      enqueue.mockClear();
+      sendMail.mockClear();
+    }
+    const inApp = await db.selectFrom('notifications').select('message').where('organization_id', '=', organization.id).execute();
+    expect(inApp.some((n) => n.message?.includes('Rule b'))).toBe(true);
+  });
+
   it('keeps the PagerDuty incident open until no rule fails', async () => {
     const { organization, a, b, data } = await scene();
     await channel(organization.id, 'pagerduty', { routingKey: 'k'.repeat(32) }, [a.id, b.id]);

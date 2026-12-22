@@ -141,6 +141,8 @@ describe('detector page', () => {
       ],
       hold: null,
       unreadableSince: null,
+      lastPassAt: new Date().toISOString(),
+      lastReceivingAt: new Date().toISOString(),
       retention: { days: 7, shorterThanHistory: true },
     });
     render(Page);

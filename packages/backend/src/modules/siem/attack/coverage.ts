@@ -17,6 +17,7 @@ import type {
   CoverageReason,
   CoverageState,
   CoverageSummary,
+  SigmaReadinessState,
   TechniqueCoverage,
 } from '@logtide/shared';
 
@@ -28,7 +29,7 @@ export interface CoverageRule {
   /** False when the engine cannot evaluate the rule. */
   supported: boolean;
   /** "Can it match", null when it was not computed yet. */
-  readiness: 'can_match' | 'missing_fields' | 'no_logs' | 'not_supported' | null;
+  readiness: SigmaReadinessState | null;
   /** As stored, old identifiers too. */
   techniques: readonly string[];
   /** A permanent exception suppresses everything the rule finds. */
@@ -71,7 +72,8 @@ function ruleCoverage(rule: CoverageRule): { state: CoverageState; reason?: Cove
   if (rule.readiness === 'can_match') {
     return rule.muted ? { state: 'limited', reason: 'excepted' } : { state: 'covered' };
   }
-  return { state: 'limited', reason: rule.readiness ?? 'readiness_unknown' };
+  if (rule.readiness === null || rule.readiness === 'unknown') return { state: 'limited', reason: 'readiness_unknown' };
+  return { state: 'limited', reason: rule.readiness };
 }
 
 /** The best state of a set of rules, and why it is not better. */

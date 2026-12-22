@@ -1,14 +1,17 @@
-import type { SigmaReadinessState, SigmaRuleListItem } from '@logtide/shared';
+import { SIGMA_READINESS_STATES, type SigmaReadinessState, type SigmaRuleListItem } from '@logtide/shared';
 import { describeLogsource } from '../shared/plain-logsource';
 
 export type ReadinessKey = SigmaReadinessState | 'unchecked';
 
-export const READINESS_STATES: Array<{ value: SigmaReadinessState; label: string }> = [
-  { value: 'can_match', label: 'Can match' },
-  { value: 'missing_fields', label: 'Missing fields' },
-  { value: 'no_logs', label: 'No matching logs' },
-  { value: 'not_supported', label: 'Not supported' },
-];
+const LABEL: Record<SigmaReadinessState, string> = {
+  can_match: 'Can match',
+  missing_fields: 'Missing fields',
+  unknown: 'Not known yet',
+  no_logs: 'No matching logs',
+  not_supported: 'Not supported',
+};
+
+export const READINESS_STATES = SIGMA_READINESS_STATES.map((value) => ({ value, label: LABEL[value] }));
 
 export interface ReadinessView {
   key: ReadinessKey;
@@ -66,6 +69,13 @@ export function readinessView(rule: Rule): ReadinessView {
         what: 'The right kind of logs arrive, but they lack fields this rule reads.',
         fix: 'If your logs carry these under another name, add that name under Field names. Otherwise send the fields from the source, for example with a log pipeline.',
         link: { href: '/dashboard/security/log-sources?tab=fields', label: 'Open field names' },
+      };
+    case 'unknown':
+      return {
+        ...base,
+        key,
+        label,
+        what: 'A service this rule may read from has not been looked at yet, or could not be read. LogTide tries again by itself.',
       };
     case 'no_logs':
       return {

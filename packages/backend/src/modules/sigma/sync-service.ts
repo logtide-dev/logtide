@@ -41,7 +41,6 @@ export interface SyncOptions {
   limit?: number; // Max rules to import
   autoCreateAlerts?: boolean; // Create alert rules automatically
   emailRecipients?: string[];
-  webhookUrl?: string;
   onProgress?: (current: number, total: number, ruleName: string) => void;
   /**
    * What to do when the org's sigma.max_active_rules limit would be exceeded.
@@ -100,7 +99,6 @@ export class SigmaSyncService {
       limit,
       autoCreateAlerts = true,
       emailRecipients = [],
-      webhookUrl,
       onProgress,
       onLimitExceeded = 'abort',
       initialState = 'test',
@@ -334,7 +332,6 @@ export class SigmaSyncService {
               organizationId,
               projectId,
               emailRecipients,
-              webhookUrl,
             });
 
             conversionNotes = conversion.conversionNotes;
@@ -361,7 +358,6 @@ export class SigmaSyncService {
                   threshold: conversion.alertRule.threshold,
                   time_window: conversion.alertRule.timeWindow,
                   email_recipients: conversion.alertRule.emailRecipients,
-                  webhook_url: conversion.alertRule.webhookUrl || null,
                   metadata: conversion.alertRule.metadata || null,
                 })
                 .returning(['id'])
@@ -389,7 +385,7 @@ export class SigmaSyncService {
                   status: sigmaRule.status || null,
                   logsource: JSON.parse(JSON.stringify(sigmaRule.logsource)),
                   detection: JSON.parse(JSON.stringify(sigmaRule.detection)),
-                  ...(hasAlertRule ? {} : { email_recipients: emailRecipients, webhook_url: webhookUrl || null }),
+                  ...(hasAlertRule ? {} : { email_recipients: emailRecipients }),
                   tags: sigmaRule.tags || null,
                   mitre_tactics: mitre.tactics.length > 0 ? mitre.tactics : null,
                   mitre_techniques: mitre.techniques.length > 0 ? mitre.techniques : null,
@@ -459,7 +455,6 @@ export class SigmaSyncService {
                   logsource: JSON.parse(JSON.stringify(sigmaRule.logsource)),
                   detection: JSON.parse(JSON.stringify(sigmaRule.detection)),
                   email_recipients: emailRecipients,
-                  webhook_url: webhookUrl || null,
                   tags: sigmaRule.tags || null,
                   mitre_tactics: mitre.tactics.length > 0 ? mitre.tactics : null,
                   mitre_techniques: mitre.techniques.length > 0 ? mitre.techniques : null,

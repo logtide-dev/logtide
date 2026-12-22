@@ -53,6 +53,8 @@ import type { Contribution } from './types.js';
 export interface RiskOutcome {
   opened: string[];
   updated: string[];
+  /** Entities whose evaluation threw. */
+  failed: number;
   addresses: Map<string, Set<string>>;
 }
 
@@ -60,15 +62,25 @@ export interface RiskOutcome {
 const ORDER = { ip: 0, user: 1, host: 2 } as const;
 const MAX_LOCKS = 200;
 
-export async function evaluateRisk(organizationId: string, detectionIds: string[]): Promise<RiskOutcome> {
-  const outcome: RiskOutcome = { opened: [], updated: [], addresses: new Map() };
+/** A computation slower than this buys its entity a pause, twenty times as long. */
+const SLOW_MS = 200;
+const MAX_PAUSE_MS = 60_000;
+/** Until when each slow entity of this process is left to the recovery job. */
+const pausedUntil = new Map<string, number>();
+
+export async function evaluateRisk(
+  organizationId: string,
+  detectionIds: string[],
+  opts: { sweep?: boolean } = {}
+): Promise<RiskOutcome> {
+  const outcome: RiskOutcome = { opened: [], updated: [], failed: 0, addresses: new Map() };
   if (detectionIds.length === 0) return outcome;
   const settings = await loadRiskSettings(db, organizationId);
   if (!settings.entitiesSince && !settings.usersSince) return outcome;
 
   const rows = await db
     .selectFrom('detection_events')
-    .select(['id', 'project_id', 'entities', 'time'])
+    .select(['id', 'project_id', 'entities', 'time', 'severity'])
     .where('organization_id', '=', organizationId)
     .where('id', '=', sql<string>`ANY(${detectionIds}::uuid[])`)
     .where('category', '=', 'security')
@@ -82,8 +94,10 @@ export async function evaluateRisk(organizationId: string, detectionIds: string[
       const since = scoredSince(settings, entity.type);
       if (!since || new Date(row.time) <= since) continue;
       const id = factsId(row.project_id, entityId(entity));
-      const known = wanted.get(id) ?? { projectId: row.project_id, entity, ids: [] };
+      const known = wanted.get(id) ?? { projectId: row.project_id, entity, ids: [], urgent: false };
       known.ids.push(row.id);
+      // A critical one opens at once, whatever the computation costs.
+      known.urgent ||= row.severity === 'critical';
       wanted.set(id, known);
     }
   }
@@ -93,12 +107,15 @@ export async function evaluateRisk(organizationId: string, detectionIds: string[
   const ordered = [...wanted.keys()]
     .sort((a, b) => ORDER[wanted.get(a)!.entity.type] - ORDER[wanted.get(b)!.entity.type] || (a < b ? -1 : 1))
     .map((id) => wanted.get(id)!);
-  for (const { projectId, entity, ids } of ordered) {
+  for (const { projectId, entity, ids, urgent } of ordered) {
     const standing = standingOf(entity.type, entity.value);
     if (standing.excluded) continue;
     try {
-      await withRetries(() => evaluateEntity({ organizationId, projectId }, entity, ids, standing, outcome));
+      const scope = { organizationId, projectId };
+      const now = urgent || opts.sweep === true;
+      await withRetries(() => evaluateEntity(scope, entity, ids, standing, outcome, now));
     } catch (error) {
+      outcome.failed++;
       // The recovery job looks at recent detections again.
       console.error('[RiskScore] An entity was not evaluated:', error instanceof Error ? error.message : error);
     }
@@ -113,6 +130,7 @@ interface Wanted {
   entity: EntityRef;
   /** Its detections among the ones just stored. */
   ids: string[];
+  urgent: boolean;
 }
 
 async function read(
@@ -143,7 +161,13 @@ function locksOf(scope: Scope, history: EntityHistory): string[] {
   return [...keys].map((key) => lockName(scope, key));
 }
 
-const freeRows = (trx: Trx, scope: Scope, ids: string[]): Promise<DetectionRow[]> =>
+/**
+ * The ones the score may move into an incident: free, and grouped by this very
+ * entity. What rule grouping keeps for somebody else (another attacker on the
+ * same host) stays where it is, so that it opens and tells as it would without
+ * the score.
+ */
+const freeRows = (trx: Trx, scope: Scope, entity: EntityRef, ids: string[]): Promise<DetectionRow[]> =>
   ids.length === 0
     ? Promise.resolve([])
     : trx
@@ -152,6 +176,8 @@ const freeRows = (trx: Trx, scope: Scope, ids: string[]): Promise<DetectionRow[]
         .where('organization_id', '=', scope.organizationId)
         .where('id', '=', sql<string>`ANY(${ids}::uuid[])`)
         .where('incident_id', 'is', null)
+        .where('primary_entity_type', '=', entity.type)
+        .where('primary_entity_value', '=', entity.value)
         .orderBy('time')
         .execute();
 
@@ -176,7 +202,8 @@ async function evaluateEntity(
   entity: EntityRef,
   ids: string[],
   standing: Standing,
-  outcome: RiskOutcome
+  outcome: RiskOutcome,
+  now: boolean
 ): Promise<void> {
   let step: Decision | null;
   if (await ownIncident(db, scope, entity)) {
@@ -186,8 +213,14 @@ async function evaluateEntity(
     const settings = await loadRiskSettings(db, scope.organizationId);
     const since = scoredSince(settings, entity.type);
     if (!since) return;
+    const name = `${scope.organizationId}|${factsId(scope.projectId, entityId(entity))}`;
+    if (!now && (pausedUntil.get(name) ?? 0) > Date.now()) return;
     // Without locks first: most entities are far from their threshold.
+    const started = Date.now();
     const first = await read(db, scope, entity, since);
+    const took = Date.now() - started;
+    if (took > SLOW_MS) pausedUntil.set(name, Date.now() + Math.min(MAX_PAUSE_MS, took * 20));
+    else pausedUntil.delete(name);
     if (!opensNow(first.history.detections, first.at, first.history.resets, standing.threshold)) return;
     step = await transaction(scope, entity, async (trx, stillSince) => {
       const locks = locksOf(scope, first.history);
@@ -207,11 +240,11 @@ async function evaluateEntity(
 
 function join(scope: Scope, entity: EntityRef, ids: string[]): Promise<Decision | null> {
   return transaction(scope, entity, async (trx) => {
-    const before = await freeRows(trx, scope, ids);
+    const before = await freeRows(trx, scope, entity, ids);
     const keys = [...ownKeys(entity), ...before.flatMap((r) => r.grouping_key ?? [])].slice(0, MAX_LOCKS);
     await lockNames(trx, keys.map((key) => lockName(scope, key)));
     const target = await ownIncident(trx, scope, entity);
-    const rows = await freeRows(trx, scope, before.map((r) => r.id));
+    const rows = await freeRows(trx, scope, entity, before.map((r) => r.id));
     // Closed meanwhile: start again and look at the score.
     if (!target) throw new RetryTransaction();
     if (rows.length === 0) return null;
@@ -289,7 +322,8 @@ async function decide(
     return null;
   }
 
-  const rows = await freeRows(trx, scope, parts.filter((p) => !p.row.incidentId).map((p) => p.row.detection.id));
+  const free = parts.filter((p) => !p.row.incidentId).map((p) => p.row.detection.id);
+  const rows = await freeRows(trx, scope, history.entity, free);
   if (target) {
     const incident = (await lockIncidents(trx, scope.organizationId, [target])).get(target);
     if (!incident || !isActive(incident.status)) throw new RetryTransaction();
@@ -311,12 +345,7 @@ async function decide(
  * instead of opening another one.
  */
 async function takeKeys(trx: Trx, scope: Scope, entity: EntityRef, incidentId: string, rows: DetectionRow[]): Promise<void> {
-  const [risk, ...address] = ownKeys(entity);
-  const id = entityId(entity);
-  const mine = rows
-    .filter((r) => `${r.primary_entity_type}:${r.primary_entity_value}` === id && r.grouping_key)
-    .map((r) => r.grouping_key!);
-  const keys = [...new Set([risk, ...address, ...mine])].slice(0, MAX_LOCKS);
+  const keys = [...new Set([...ownKeys(entity), ...rows.flatMap((r) => r.grouping_key ?? [])])].slice(0, MAX_LOCKS);
   const live = await liveKeys(trx, scope, keys);
   const now = new Date();
   for (const key of keys) {
@@ -402,6 +431,10 @@ async function openIncident(
 /** Detections this recent are looked at again, in case a worker stopped before evaluating them. */
 const SWEEP_MS = 15 * 60_000;
 const SWEEP_LIMIT = 5_000;
+/** Kept between two sweeps, for detections stored while one was running. */
+const SWEEP_OVERLAP_MS = 60_000;
+/** Up to when this process has looked, by organization. */
+const sweptUntil = new Map<string, number>();
 
 export async function sweepRisk(before: Date): Promise<{ organizationId: string; outcome: RiskOutcome }[]> {
   // tenant-scope-ok: finds the organizations that turned the score on, each one is then handled on its own
@@ -413,17 +446,21 @@ export async function sweepRisk(before: Date): Promise<{ organizationId: string;
   const outcomes: { organizationId: string; outcome: RiskOutcome }[] = [];
   for (const { organization_id: organizationId } of orgs.rows) {
     try {
+      const from = Math.max(before.getTime() - SWEEP_MS, (sweptUntil.get(organizationId) ?? 0) - SWEEP_OVERLAP_MS);
       const recent = await db
         .selectFrom('detection_events')
         .select('id')
         .where('organization_id', '=', organizationId)
-        .where('time', '>', new Date(before.getTime() - SWEEP_MS))
+        .where('time', '>', new Date(from))
         .where('time', '<', before)
         .where('grouping_state', 'in', ['apart', 'grouped'])
         .orderBy('time', 'desc')
         .limit(SWEEP_LIMIT)
         .execute();
-      outcomes.push({ organizationId, outcome: await evaluateRisk(organizationId, recent.map((r) => r.id)) });
+      const outcome = await evaluateRisk(organizationId, recent.map((r) => r.id), { sweep: true });
+      // What failed is looked at again.
+      if (outcome.failed === 0) sweptUntil.set(organizationId, before.getTime());
+      outcomes.push({ organizationId, outcome });
     } catch (error) {
       console.error(`[RiskScore] Organization ${organizationId} left for the next run:`, error);
     }

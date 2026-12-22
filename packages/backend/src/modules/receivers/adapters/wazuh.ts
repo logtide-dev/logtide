@@ -19,6 +19,22 @@ export interface WazuhDetection {
   occurredAt: string;
   /** The log of the same result this detection is about. */
   logIndex: number;
+  /**
+   * File integrity monitoring: a package update changes files on every machine.
+   * Below high these count towards an incident and join one, but alone open none.
+   */
+  fileIntegrity: boolean;
+}
+
+/**
+ * What makes one alert that alert, however often it is posted: the integration
+ * retries after a timeout or a 5xx. Null when the alert does not say.
+ */
+export function wazuhIdentity(payload: Record<string, unknown>): string | null {
+  const { id, timestamp } = payload;
+  if (typeof id !== 'string' || !id || typeof timestamp !== 'string' || !timestamp) return null;
+  const manager = record(payload.manager).name;
+  return JSON.stringify([typeof manager === 'string' ? manager : '', id, timestamp]);
 }
 
 export type WazuhResult =
@@ -253,6 +269,7 @@ export const wazuhAdapter = (
             host: host ?? null,
             occurredAt: time,
             logIndex: 0,
+            fileIntegrity: Array.isArray(rule.groups) && rule.groups.includes('syscheck'),
           },
         ];
   return { kind: 'logs', logs: [log], detections };

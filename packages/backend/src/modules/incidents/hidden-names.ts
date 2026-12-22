@@ -7,7 +7,7 @@
 import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
 
-/** RED incidents looked at, the latest first, and detections of each. */
+/** RED incidents looked at, the latest first, and detections and keys of each. */
 const RED_INCIDENTS = 100;
 const DETECTIONS_EACH = 1_000;
 
@@ -24,8 +24,8 @@ export async function hiddenNames(organizationId: string, texts: (string | null 
       SELECT id, created_at FROM incidents
       WHERE organization_id = ${organizationId} AND tlp = 'RED'
       ORDER BY last_event_at DESC LIMIT ${RED_INCIDENTS}
-    ), named AS (
-      SELECT e.type, e.value, max(red.created_at) AS at
+    ), about AS (
+      SELECT red.created_at, e.type, e.value
       FROM red
       CROSS JOIN LATERAL (
         SELECT d.entities FROM detection_events d
@@ -33,10 +33,24 @@ export async function hiddenNames(organizationId: string, texts: (string | null 
         ORDER BY d.time DESC LIMIT ${DETECTIONS_EACH}
       ) found
       CROSS JOIN LATERAL jsonb_to_recordset(found.entities) AS e(type text, value text)
-      WHERE e.type IN ('ip', 'user', 'host') AND length(e.value) > 1
+      UNION ALL
+      -- One the risk score opened can hold no detection: its keys say whom it is about.
+      SELECT red.created_at, k.part[1], k.part[2]
+      FROM red
+      CROSS JOIN LATERAL (
+        SELECT regexp_match(g.grouping_key, '^(?:risk:|rule:[0-9a-f-]+:)?(ip|user|host):(.+)$') AS part
+        FROM incident_grouping_keys g
+        WHERE g.organization_id = ${organizationId} AND g.incident_id = red.id
+        ORDER BY g.created_at DESC LIMIT ${DETECTIONS_EACH}
+      ) k
+      WHERE k.part IS NOT NULL
+    ), named AS (
+      SELECT a.type, a.value, max(a.created_at) AS at
+      FROM about a
+      WHERE a.type IN ('ip', 'user', 'host') AND length(a.value) > 1
         -- Only what the message says: nearly always nothing.
-        AND strpos(${text}, lower(e.value)) > 0
-      GROUP BY e.type, e.value
+        AND strpos(${text}, lower(a.value)) > 0
+      GROUP BY a.type, a.value
     )
     SELECT DISTINCT n.value FROM named n
     WHERE NOT EXISTS (

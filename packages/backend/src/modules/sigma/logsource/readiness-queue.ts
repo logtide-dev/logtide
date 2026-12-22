@@ -14,6 +14,7 @@ export async function requestReadiness(organizationId: string, projectId?: strin
     .insertInto('sigma_readiness_state')
     .columns(['project_id', 'organization_id', 'requested_at'])
     .expression(projects)
-    .onConflict((oc) => oc.column('project_id').doUpdateSet((eb) => ({ requested_at: eb.ref('excluded.requested_at') })))
+    .onConflict((oc) => oc.column('project_id')
+      .doUpdateSet((eb) => ({ requested_at: eb.ref('excluded.requested_at'), failures: 0 })))
     .execute();
 }

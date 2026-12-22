@@ -473,10 +473,9 @@ describe('SigmaSyncService - extra methods', () => {
         selection: { categories: ['linux'] },
         autoCreateAlerts: true,
         emailRecipients: ['first@example.com'],
-        webhookUrl: 'https://example.com/first',
       });
 
-      const before = await db.selectFrom('alert_rules').select(['id', 'email_recipients', 'webhook_url']).where('organization_id', '=', orgId).execute();
+      const before = await db.selectFrom('alert_rules').select(['id', 'email_recipients']).where('organization_id', '=', orgId).execute();
       expect(before).toHaveLength(1);
 
       // new upstream commit, resync with different recipients
@@ -485,14 +484,12 @@ describe('SigmaSyncService - extra methods', () => {
         selection: { categories: ['linux'] },
         autoCreateAlerts: true,
         emailRecipients: ['second@example.com'],
-        webhookUrl: 'https://example.com/second',
       });
 
-      const after = await db.selectFrom('alert_rules').select(['id', 'email_recipients', 'webhook_url']).where('organization_id', '=', orgId).execute();
+      const after = await db.selectFrom('alert_rules').select(['id', 'email_recipients']).where('organization_id', '=', orgId).execute();
       expect(after).toHaveLength(1);
       expect(after[0].id).toBe(before[0].id);
       expect(after[0].email_recipients).toEqual(['first@example.com']);
-      expect(after[0].webhook_url).toBe('https://example.com/first');
 
       const rule = await db.selectFrom('sigma_rules').select(['alert_rule_id', 'sigmahq_commit']).where('sigmahq_path', '=', 'rules/linux/resync.yml').executeTakeFirstOrThrow();
       expect(rule.alert_rule_id).toBe(before[0].id);
