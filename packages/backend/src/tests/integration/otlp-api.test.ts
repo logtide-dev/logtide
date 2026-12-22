@@ -1228,12 +1228,12 @@ describe('OTLP API', () => {
 
         // Force the real masking loop to fail on the span carrying the marker.
         const svc = piiMaskingService as unknown as {
-          maskSpanAttributes: (attrs: Record<string, unknown>, ruleSet: unknown) => void;
+          maskSpanAttributes: (attrs: Record<string, unknown>, ...rest: unknown[]) => void;
         };
         const original = svc.maskSpanAttributes.bind(piiMaskingService);
-        vi.spyOn(svc, 'maskSpanAttributes').mockImplementation((attrs, ruleSet) => {
+        vi.spyOn(svc, 'maskSpanAttributes').mockImplementation((attrs, ...rest) => {
           if ('force.fail' in attrs) throw new Error('forced masking failure');
-          return original(attrs, ruleSet);
+          return original(attrs, ...rest);
         });
 
         const response = await request(app.server)
