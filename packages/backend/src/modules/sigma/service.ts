@@ -393,6 +393,7 @@ export class SigmaService {
       await db
         .deleteFrom('alert_rules')
         .where('id', '=', rule.alertRuleId)
+        .where('organization_id', '=', organizationId)
         .execute();
     }
 

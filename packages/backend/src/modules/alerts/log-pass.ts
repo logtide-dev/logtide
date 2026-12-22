@@ -45,7 +45,7 @@ import type { AlertChecksNotificationData, AlertEvaluationResult } from './types
 
 type Rule = Selectable<AlertRulesTable>;
 
-/** Evaluates one rule; `projectIds` are the projects of its organization, for organization-wide log rules. */
+/** Evaluates one rule; `projectIds` are the projects of its organization, for log rules. */
 export type EvaluateLogRule = (
   rule: Rule,
   projectIds: string[],
@@ -167,7 +167,7 @@ export async function runLogAlertPass(options: PassOptions): Promise<AlertEvalua
       .where('alert_type', '!=', 'span')
       .orderBy('id')
       .execute();
-    const projects = await projectsOfOrgWideRules(rules);
+    const projects = await projectsOfLogRules(rules);
     const now = (options.now ?? new Date()).getTime();
     if (answeredAt === 0 || answeredAt > now + OUTAGE_SLACK_MS) {
       // Just started, or the clock was moved back: the rules know when the storage answered last.
@@ -194,10 +194,10 @@ export async function runLogAlertPass(options: PassOptions): Promise<AlertEvalua
   return results ?? [];
 }
 
-/** The projects of every organization with an organization-wide log rule, in one query. */
-async function projectsOfOrgWideRules(rules: Rule[]): Promise<Map<string, string[]>> {
+/** The projects of every organization with a log rule, in one query. */
+async function projectsOfLogRules(rules: Rule[]): Promise<Map<string, string[]>> {
   const projects = new Map<string, string[]>();
-  const ids = [...new Set(rules.filter((r) => !r.project_id && !usesInstances(r.alert_type)).map((r) => r.organization_id))];
+  const ids = [...new Set(rules.filter((r) => !usesInstances(r.alert_type)).map((r) => r.organization_id))];
   if (ids.length === 0) return projects;
   const rows = await db.selectFrom('projects').select(['id', 'organization_id']).where('organization_id', 'in', ids).execute();
   for (const id of ids) projects.set(id, []);

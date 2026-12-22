@@ -15,6 +15,7 @@ import {
 import { db } from '../../database/connection.js';
 import { reservoir } from '../../database/reservoir.js';
 import { piiMaskingService } from '../pii-masking/service.js';
+import { projectsService } from '../projects/service.js';
 import { loadEntityContext } from '../siem/grouping/context.js';
 import { createLogReader } from '../siem/grouping/reader.js';
 import { SigmaDetectionEngine, type LogEntry } from './detection-engine.js';
@@ -323,12 +324,13 @@ export interface NewSample {
   projectId?: string | null;
 }
 
-/** The caller has checked that projectId belongs to the organization. */
 export async function addSample(input: NewSample): Promise<SigmaRuleSample> {
   const { ruleId, organizationId } = input;
   const target = await loadPreviewTarget(ruleId, organizationId);
   if (!target) throw new RuleSampleError('Sigma rule not found', 404);
-  const projectId = input.projectId ?? target.projectId;
+  // Only projects of the organization count.
+  const wanted = input.projectId ?? target.projectId;
+  const projectId = wanted && (await projectsService.projectBelongsToOrg(wanted, organizationId)) ? wanted : null;
 
   let log: SigmaSampleLog;
   if (input.logId) {
