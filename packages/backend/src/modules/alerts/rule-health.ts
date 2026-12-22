@@ -108,13 +108,13 @@ export async function keepSustainedChecks(rule: Pick<Rule, 'id' | 'organization_
  */
 async function changeRule(
   rule: Pick<Rule, 'id' | 'organization_id' | 'updated_at'>,
-  change: (row: Pick<Rule, 'metadata' | 'last_error_at'>) => Updateable<AlertRulesTable>
+  change: (row: Pick<Rule, 'metadata' | 'last_error_at' | 'last_evaluated_at' | 'updated_at'>) => Updateable<AlertRulesTable>
 ): Promise<void> {
   try {
     await db.transaction().execute(async (trx) => {
       const row = await trx
         .selectFrom('alert_rules')
-        .select(['metadata', 'last_error_at', 'updated_at'])
+        .select(['metadata', 'last_error_at', 'last_evaluated_at', 'updated_at'])
         .where('id', '=', rule.id)
         .where('organization_id', '=', rule.organization_id)
         .where('enabled', '=', true)

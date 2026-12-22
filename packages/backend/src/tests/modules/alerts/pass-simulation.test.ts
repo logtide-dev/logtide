@@ -3,17 +3,20 @@ import type { Selectable } from 'kysely';
 import { QueryTimeoutError } from '@logtide/reservoir';
 import type { AlertRulesTable } from '../../../database/types.js';
 import {
+  afterDrop,
   afterFailure,
   afterStop,
   afterSuccess,
   checksOf,
+  minuteIsOver,
+  noneOpen,
   pauseIsOver,
   withChecks,
   type ToldRule,
 } from '../../../modules/alerts/checks-state.js';
 import { LogAlertPass, type PassStore } from '../../../modules/alerts/log-pass.js';
 import { failureOf, QUERY_FAILURE_TEXTS } from '../../../modules/alerts/rule-health.js';
-import { roundOf } from '../../../modules/alerts/slow-rounds.js';
+import { roundOf, type OutageWatch } from '../../../modules/alerts/slow-rounds.js';
 import type { AlertChecksNotificationData, AlertEvaluationResult } from '../../../modules/alerts/types.js';
 import { alertNotificationJobKey } from '../../../queue/jobs/alert-evaluation.js';
 
@@ -108,7 +111,8 @@ function random(seed: number) {
   };
 }
 
-type Kind = 'quick' | 'slow' | 'flaky';
+/** `heavy` ones work, and take almost as long as a slow one: a lane of many needs many minutes. */
+type Kind = 'quick' | 'slow' | 'flaky' | 'heavy';
 interface Span {
   from: number;
   to: number;
@@ -127,6 +131,7 @@ interface Worker {
 class World {
   readonly rng: ReturnType<typeof random>;
   readonly rows = new Map<string, Rule>();
+  private created = 0;
   readonly kinds = new Map<string, Kind>();
   readonly workers: Worker[] = [];
   readonly violations: string[] = [];
@@ -134,6 +139,13 @@ class World {
   errors: Span[] = [];
   queueDown: Span[] = [];
   queueSlow: Span[] = [];
+  /** Nobody takes messages off the queue: they come late, or are dropped as too old. */
+  readersDown: Span[] = [];
+  deaths = false;
+  private queued: AlertChecksNotificationData[] = [];
+  drops = 0;
+  /** Rules people were not told about because the message was dropped: a younger "works again" may still reach them. */
+  private readonly droppedFor = new Set<string>();
   calm = false;
   clockMoved = false;
   died = false;
@@ -152,6 +164,7 @@ class World {
   private readonly untold = new Map<string, number>();
   private readonly checkedAt = new Map<string, number>();
   private readonly toldLast = new Map<string, number>();
+  private readonly switchedAt = new Map<string, number>();
   private handingOver = 0;
   private healthyMinutes = 0;
   tries = 0;
@@ -164,6 +177,7 @@ class World {
     for (let o = 0; o < organizations; o++) {
       for (let r = 0; r < this.rng.int(1, 5); r++) this.addRule(`o${o}`, this.rng.chance(slowShare) ? 'slow' : this.rng.chance(0.2) ? 'flaky' : 'quick');
     }
+    if (this.rng.chance(0.1)) for (let r = 0; r < 80; r++) this.addRule('heavy', 'heavy');
   }
 
   fail(what: string) {
@@ -171,7 +185,7 @@ class World {
   }
 
   addRule(organization: string, kind: Kind) {
-    const id = `r${String(this.rows.size + 1).padStart(2, '0')}`;
+    const id = `r${String(++this.created).padStart(2, '0')}`;
     this.kinds.set(id, kind);
     this.checkedAt.set(id, clock);
     this.rows.set(id, {
@@ -245,7 +259,7 @@ class World {
     this.workers.push(worker);
     const tick = () => {
       if (!worker.alive) return;
-      void worker.pass.run({ evaluate: alive((rule, _projects, _at, worked) => this.evaluate(rule, worked)), deliver: alive((results) => this.deliver(results)) });
+      void worker.pass.run({ evaluate: alive((rule, _projects, _at, worked) => this.evaluate(rule, worked)), deliver: alive((results) => this.deliver(worker, results)) });
       later(tick, MINUTE);
     };
     later(tick, this.rng.int(0, 59_000));
@@ -271,7 +285,8 @@ class World {
       throw new QueryTimeoutError(30_000);
     }
     if (broken) throw new Error('down');
-    if (this.rng.chance(0.1)) await sleep(this.rng.int(10, 2_000));
+    if (kind === 'heavy' && !this.calm) await sleep(25_000);
+    else if (this.rng.chance(0.1)) await sleep(this.rng.int(10, 2_000));
     worked();
     if (this.rows.get(rule.id)?.enabled) this.checkedAt.set(rule.id, clock);
     return [];
@@ -283,7 +298,9 @@ class World {
     const row = this.rows.get(listed.id);
     if (!row?.enabled || row.consecutive_timeouts === 0 || roundOf(row) >= round) return undefined;
     const now = new Date(clock + worker.offset);
-    const due = this.enabled().filter((r) => r.consecutive_timeouts > 0 && pauseIsOver(r, now, 2));
+    // Those an outage marked are for the lanes, not for the line.
+    const { outage } = worker.pass as unknown as { outage: OutageWatch };
+    const due = this.enabled().filter((r) => r.consecutive_timeouts > 0 && pauseIsOver(r, now, 2) && minuteIsOver(r, now) && !outage.marked(r, now));
     const last = Math.max(0, ...this.enabled().map(roundOf));
     // 1: a round is over only when everybody had the try.
     const passedOver = due.filter((r) => roundOf(r) < last);
@@ -308,25 +325,59 @@ class World {
 
   // --- the queue and who reads it
 
-  private async deliver(results: AlertEvaluationResult[]): Promise<void> {
+  private async deliver(worker: Worker, results: AlertEvaluationResult[]): Promise<void> {
     this.handingOver++;
     try {
       if (inside(this.queueSlow)) await sleep(this.rng.int(1_000, 25_000));
       if (inside(this.queueDown)) throw new Error('queue down');
-      for (const result of results) if ('rules' in result) this.receive(result);
+      // The worst moments to die: just before the queue has it, and just after.
+      const dies = this.deaths && this.rng.chance(0.2);
+      if (!dies || this.rng.chance(0.7)) for (const result of results) if ('rules' in result) this.enqueue(result);
+      if (dies) {
+        this.killWorker(worker);
+        this.startWorker();
+        await new Promise(() => {});
+      }
     } finally {
       this.handingOver--;
     }
   }
 
-  receive(message: AlertChecksNotificationData) {
+  enqueue(message: AlertChecksNotificationData) {
     const key = alertNotificationJobKey(message);
     if (this.accepted.has(key)) return;
     this.accepted.add(key);
+    this.queued.push(message);
+    this.readQueue();
+  }
+
+  /** What queue/jobs/alert-checks.ts does with them. */
+  readQueue() {
+    if (inside(this.readersDown)) return;
+    for (const message of this.queued.splice(0)) {
+      if (clock - Date.parse(message.offered_at) <= 60 * MINUTE) {
+        this.receive(message);
+        continue;
+      }
+      this.drops++;
+      const rules = this.enabled().filter((r) => r.organization_id === message.organization_id) as ToldRule[];
+      for (const [rule, checks] of afterDrop(rules, message)) this.write(rule.id, { metadata: withChecks(rule.metadata, checks) });
+      if (message.kind === 'checks_failing') {
+        for (const { id } of message.rules) this.droppedFor.add(id);
+        continue;
+      }
+      for (const { id } of message.rules) this.told.delete(id);
+      if (noneOpen(rules)) this.incidents.delete(message.organization_id);
+    }
+  }
+
+  private receive(message: AlertChecksNotificationData) {
     this.messages++;
     if (message.kind === 'checks_failing') {
       this.incidents.add(message.organization_id);
       for (const { id } of message.rules) {
+        // Nobody waits for a rule that was switched off since, and what is on again has started anew.
+        if (!this.rows.get(id)?.enabled || Date.parse(message.at) < (this.switchedAt.get(id) ?? 0) + 5_000) continue;
         // 4: once. A worker that dies before it noted that the queue has the message may repeat it.
         if (this.told.has(id) && !this.died) this.fail(`${id} told twice that it fails`);
         this.told.set(id, clock);
@@ -335,7 +386,7 @@ class World {
       return;
     }
     if (message.kind === 'checks_recovered') {
-      for (const { id } of message.rules) if (!this.told.delete(id) && !this.died) this.fail(`${id} works again, but nobody was told that it failed`);
+      for (const { id } of message.rules) if (!this.told.delete(id) && !this.died && !this.droppedFor.has(id) && (this.switchedAt.get(id) ?? 0) + 5_000 < Date.parse(message.at)) this.fail(`${id} works again, but nobody was told that it failed`);
     }
     if (message.still_failing === 0) this.incidents.delete(message.organization_id);
   }
@@ -355,10 +406,11 @@ class World {
       const { checks: _checks, ...rest } = (rule.metadata ?? {}) as Record<string, unknown>;
       this.write(rule.id, { enabled: false, state: 'ok', last_error: null, last_error_at: null, consecutive_timeouts: 0, metadata: rest, updated_at: new Date() });
       this.told.delete(rule.id);
+      this.switchedAt.set(rule.id, clock);
       const others = this.enabled().filter((r) => r.organization_id === rule.organization_id) as ToldRule[];
       const { message, writes } = afterStop(rule as ToldRule, others.slice(0, 1), new Date());
       for (const [other, checks] of writes) this.write(other.id, { metadata: withChecks(other.metadata, checks) });
-      if (message) this.receive(message);
+      if (message) this.enqueue(message);
       if (action === 'delete') this.rows.delete(rule.id);
     } else {
       this.write(rule.id, { enabled: true, last_evaluated_at: null, updated_at: new Date() });
@@ -369,7 +421,8 @@ class World {
   // --- once a minute
 
   look() {
-    const working = this.workers.some((w) => w.alive) && !inside(this.queueDown) && !inside(this.queueSlow) && this.handingOver === 0;
+    this.readQueue();
+    const working = !inside(this.readersDown) && this.workers.some((w) => w.alive) && !inside(this.queueDown) && !inside(this.queueSlow) && this.handingOver === 0;
     this.healthyMinutes = working ? this.healthyMinutes + 1 : 0;
     // 5: the incident is open exactly while somebody who was told waits. A pass may be needed to close it.
     const waiting = new Set([...this.told.keys()].map((id) => this.rows.get(id)!.organization_id));
@@ -406,7 +459,9 @@ async function simulate(seed: number): Promise<World> {
   if (rng.chance(0.4)) world.queueSlow.push(span(20));
   for (let i = rng.int(1, 2); i > 0; i--) world.startWorker();
   const users = rng.chance(0.6);
+  if (rng.chance(0.3)) world.readersDown.push(span(120));
   const deaths = rng.chance(0.5);
+  world.deaths = deaths;
   const clocks = rng.chance(0.3);
 
   for (let minute = 1; minute <= minutes; minute++) {
@@ -426,6 +481,8 @@ async function simulate(seed: number): Promise<World> {
 
   // A quiet end: everything works, and there is time for the longest wait before "works again".
   world.calm = true;
+  world.deaths = false;
+  world.readersDown = [];
   world.outages = [];
   world.errors = [];
   world.queueDown = [];
@@ -453,13 +510,16 @@ describe('random hours of the alert pass', () => {
     const failed: string[] = [];
     let tries = 0;
     let messages = 0;
+    let drops = 0;
     for (const seed of seeds) {
       const world = await simulate(seed);
       tries += world.tries;
       messages += world.messages;
+      drops += world.drops;
       if (world.violations.length > 0) failed.push(`seed ${seed}: ${world.violations.join('; ')}`);
       if (failed.length >= 10) break;
     }
+    process.stdout.write(`seeds ${seeds[0]} to ${seeds[seeds.length - 1]}: ${tries} tries in line, ${messages} messages, ${drops} dropped, ${failed.length} failed\n`);
     expect(failed).toEqual([]);
     // They did happen.
     if (ONLY === null) {

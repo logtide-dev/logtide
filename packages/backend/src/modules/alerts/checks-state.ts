@@ -173,14 +173,16 @@ type Outcome = Pick<Rule, 'last_error' | 'last_error_at' | 'consecutive_timeouts
 
 /** The columns of a rule after an attempt of `now` that failed. */
 export function afterFailure(
-  row: Pick<Rule, 'metadata' | 'last_error_at'>,
+  row: Pick<Rule, 'metadata' | 'last_error_at' | 'last_evaluated_at' | 'updated_at'>,
   now: Date,
   failure: { message: string; timeouts: number; longestPause?: number }
 ): Outcome {
   const { okSince: _worked, ...checks } = checksOf(row);
   const minute = minuteOf(now.getTime());
-  // Failing in a row: nothing was checked since the failure before either.
-  const from = checks.failingSince && row.last_error_at ? Math.min(minute, minuteOf(timeOf(row.last_error_at))) : minute;
+  // Nothing was checked before either: since the failure before, the last check, or since it was switched on.
+  const checked = timeOf(row.last_evaluated_at);
+  const before = timeOf(row.last_error_at) || (checked ? checked + MINUTE_MS : timeOf(row.updated_at));
+  const from = Math.min(minute, minuteOf(before));
   const to = minute + pauseMinutes(failure.timeouts, failure.longestPause) - 1;
   checks.failingSince ??= now.toISOString();
   checks.blind = addBlind(checks.blind ?? [], from, to, minute);
@@ -327,7 +329,9 @@ export function nextMessage(rules: ToldRule[], now: Date): { message: AlertCheck
     const again: ToldRule[] = [];
     for (const rule of before) {
       const { sending, ...checks } = checksOf(rule);
-      if (sending!.kind === kind && sending!.at === at && isTrue(checks, kind)) again.push(rule);
+      // "Works again" with an unknown outcome is offered also when the rule fails again: people may wait for it.
+      const wanted = isTrue(checks, kind) || (kind === 'checks_recovered' && !sending!.refused);
+      if (sending!.kind === kind && sending!.at === at && wanted) again.push(rule);
       // Refused: nobody has it, and it is no longer true. Not known: as if they had it.
       else writes.set(rule, sending!.refused ? checks : afterMessage(checks, sending!.kind, sending!.at, now));
     }

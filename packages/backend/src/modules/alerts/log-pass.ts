@@ -200,7 +200,7 @@ export class LogAlertPass {
   }
 
   /**
-   * Rules that never failed, and that no lane got to for as long as people are told after. They
+   * Rules with no error on them, and that no lane got to for as long as people are told after. They
    * fail since their last check (or since they were switched on), so the message comes now. Not before this process ran passes for
    * as long: after a stop of all workers every rule is late.
    */
@@ -210,7 +210,7 @@ export class LogAlertPass {
     if (now.getTime() - this.firstPassAt < patience) return;
     for (const rule of rules) {
       const last = lastAttempt(rule) || timeOf(rule.updated_at);
-      if (hasFailure(rule) || this.heldBack.has(rule.id) || now.getTime() - last < patience) continue;
+      if (rule.last_error !== null || this.heldBack.has(rule.id) || now.getTime() - last < patience) continue;
       await this.store.failed(rule, new RangeError(NOT_REACHED_TEXT), new Date(last), 1);
     }
   }
@@ -320,7 +320,7 @@ export class LogAlertPass {
 
   /** Everything is read now, so what was marked, edited or switched off since counts. */
   private async chooseNext(): Promise<Rule | undefined> {
-    for (;;) {
+    for (let refused = 0; refused < 10; refused++) {
       const now = this.now();
       const { rules, lastRound } = await this.store.slowRules();
       const due = rules.filter((rule) => this.isSlow(rule, now) && this.isDue(rule, now));
@@ -334,6 +334,7 @@ export class LogAlertPass {
       this.slowBusy.add(rule.organization_id);
       return rule;
     }
+    return undefined;
   }
 
   // -------------------------------------------------------------------------
