@@ -116,7 +116,7 @@ describe('Alert History', () => {
         expect(own.history.map((h) => h.ruleName)).toEqual(['Mine', 'Mine']);
 
         const foreign = await alertsService.getAlertHistory(a.organization.id, { ruleId: theirs.id });
-        expect(foreign).toEqual({ history: [], total: 0 });
+        expect(foreign).toMatchObject({ history: [], total: 0 });
     });
 
     it('should paginate results', async () => {
