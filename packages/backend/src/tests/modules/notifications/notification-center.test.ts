@@ -22,8 +22,11 @@ describe('notification bell and "all notifications"', () => {
   let other: Awaited<ReturnType<typeof createTestContext>>;
   let token: string;
 
-  const call = (method: 'GET' | 'DELETE', url: string) =>
-    app.inject({ method, url: `/api/v1/notifications${url}`, headers: { authorization: `Bearer ${token}` } });
+  const call = (method: 'GET' | 'DELETE' | 'PUT' | 'POST', url: string, payload?: object) =>
+    app.inject({ method, url: `/api/v1/notifications${url}`, headers: { authorization: `Bearer ${token}` }, payload });
+
+  const titles = async (read: boolean) =>
+    (await db.selectFrom('notifications').select('title').where('read', '=', read).orderBy('title').execute()).map((n) => n.title);
 
   const notify = (ctx: typeof mine, type: 'alert' | 'system', title: string, organizationId?: string) =>
     notificationsService.createNotification({
@@ -165,5 +168,94 @@ describe('notification bell and "all notifications"', () => {
     expect(res.statusCode).toBe(204);
     const left = await db.selectFrom('notifications').select('title').orderBy('title').execute();
     expect(left.map((n) => n.title)).toEqual(['b', 'theirs']);
+  });
+
+  it('counts only the unread ones in the unread view, and the unread ones of the filters', async () => {
+    const read = await notify(mine, 'alert', 'read');
+    await notify(mine, 'alert', 'unread');
+    await notify(mine, 'system', 'other type');
+    await call('PUT', `/${read.id}/read`);
+
+    const all = (await call('GET', '?type=alert')).json();
+    expect(all).toMatchObject({ total: 2, matchingUnread: 1, unreadCount: 2 });
+    const unread = (await call('GET', '?type=alert&unreadOnly=true')).json();
+    expect(unread).toMatchObject({ total: 1, matchingUnread: 1, unreadCount: 2 });
+  });
+
+  it('marks as read only what the filters match', async () => {
+    await join(mine.user.id, other.organization.id);
+    await notify(mine, 'alert', 'a');
+    await notify(mine, 'system', 'b');
+    await notify(mine, 'alert', 'elsewhere', other.organization.id);
+    await notify(other, 'alert', 'theirs', mine.organization.id);
+
+    const res = await call('PUT', `/read-all?type=alert&organizationId=${mine.organization.id}`, {});
+
+    expect(res.statusCode).toBe(200);
+    expect(await titles(true)).toEqual(['a']);
+  });
+
+  it('leaves unread what arrived after the list was loaded', async () => {
+    await notify(mine, 'alert', 'seen');
+    const newest = (await call('GET', '')).json().newest;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await notify(mine, 'alert', 'arrived later');
+
+    expect((await call('PUT', `/read-all?before=${encodeURIComponent(newest)}`, {})).statusCode).toBe(200);
+
+    expect(await titles(false)).toEqual(['arrived later']);
+  });
+
+  it('marks nothing when a filter is misspelled', async () => {
+    await notify(mine, 'alert', 'a');
+
+    expect((await call('PUT', '/read-all?tpye=alert', {})).statusCode).toBe(400);
+    expect(await titles(false)).toEqual(['a']);
+  });
+
+  it('marks several as read and unread, never those of another user', async () => {
+    const a = await notify(mine, 'alert', 'a');
+    const b = await notify(mine, 'alert', 'b');
+    await notify(mine, 'alert', 'c');
+    const theirs = await notify(other, 'alert', 'theirs', mine.organization.id);
+
+    const res = await call('PUT', '/read', { ids: [a.id, b.id, theirs.id], read: true });
+    expect(res.statusCode).toBe(200);
+    expect(await titles(true)).toEqual(['a', 'b']);
+
+    await call('PUT', '/read', { ids: [b.id], read: false });
+    expect(await titles(true)).toEqual(['a']);
+  });
+
+  it('deletes several, never those of another user', async () => {
+    const a = await notify(mine, 'alert', 'a');
+    const b = await notify(mine, 'alert', 'b');
+    await notify(mine, 'alert', 'c');
+    const theirs = await notify(other, 'alert', 'theirs', mine.organization.id);
+
+    expect((await call('POST', '/delete', { ids: [a.id, b.id, theirs.id] })).statusCode).toBe(204);
+
+    expect(await titles(false)).toEqual(['c', 'theirs']);
+  });
+
+  it('refuses a missing, empty or malformed list of ids', async () => {
+    await notify(mine, 'alert', 'a');
+
+    for (const body of [{}, { ids: [] }, { ids: ['1'] }]) {
+      expect((await call('PUT', '/read', { ...body, read: true })).statusCode).toBe(400);
+      expect((await call('POST', '/delete', body)).statusCode).toBe(400);
+    }
+    expect(await titles(false)).toEqual(['a']);
+  });
+
+  it('deletes only the unread ones when asked from the unread view', async () => {
+    const read = await notify(mine, 'alert', 'read');
+    await notify(mine, 'alert', 'unread');
+    await call('PUT', `/${read.id}/read`);
+
+    expect((await call('DELETE', '/all?unreadOnly=true')).statusCode).toBe(204);
+
+    expect(await titles(true)).toEqual(['read']);
+    expect(await titles(false)).toEqual([]);
   });
 });
