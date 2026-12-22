@@ -48,7 +48,7 @@ describe('the thread that reads a source', () => {
   it('answers with a code, for damaged packages and for private addresses', async () => {
     await expect(readSource({ type: 'package', archive: Buffer.from('not a zip, but long enough to look') })).rejects.toMatchObject({ code: 'BAD_PACKAGE' });
     const target = { url: 'https://127.0.0.1/rules.git', branch: null, folder: '', credentials: { username: 'u', token: 'SECRETTOKEN' } };
-    const error = await readSource({ type: 'git', target, pinned: null, known: [], allowPrivate: false }).catch((e) => e);
+    const error = await readSource({ type: 'git', target, pinned: null, known: [], allowPrivate: false, memoryBytes: Infinity }).catch((e) => e);
     expect(error.code).toBe('BLOCKED');
     expect(`${error.stack}${JSON.stringify(error)}`).not.toContain('SECRETTOKEN');
   });

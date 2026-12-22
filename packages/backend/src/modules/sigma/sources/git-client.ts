@@ -9,6 +9,7 @@ import * as git from 'isomorphic-git';
 import { SourceError } from './errors.js';
 import { GitHttp, type SendRequest, type SourceCredentials } from './git-http.js';
 import { SOURCE_LIMITS, type SourceLimits } from './limits.js';
+import { memoryToRead } from './memory.js';
 import { createMemoryFs } from './memory-fs.js';
 import { scanPack } from './pack.js';
 import type { RawFile } from './rule-files.js';
@@ -45,7 +46,9 @@ export async function readGitRepository(
   const { pinned = null, known = [], limits = SOURCE_LIMITS } = options;
   const http = new GitHttp({ url: target.url, credentials: target.credentials, limits, send: options.send });
   const fs = createMemoryFs((path, data) => {
-    if (path.endsWith('.pack')) scanPack(data, limits);
+    if (!path.endsWith('.pack')) return;
+    const summary = scanPack(data, limits);
+    if (memoryToRead(data.length, summary) > limits.memoryBytes) throw new SourceError('NOT_ENOUGH_MEMORY');
   });
   const repository = { fs, gitdir: GITDIR, cache: {} };
 

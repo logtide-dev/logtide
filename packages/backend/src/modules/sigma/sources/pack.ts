@@ -12,6 +12,8 @@ export interface PackSummary {
   objects: number;
   inflatedBytes: number;
   largestBytes: number;
+  /** Of inflatedBytes, what is made by applying deltas. */
+  fromDeltasBytes: number;
 }
 
 const OFS_DELTA = 6;
@@ -33,6 +35,7 @@ export function scanPack(
   let position = HEADER_BYTES;
   let inflatedBytes = 0;
   let largestBytes = 0;
+  let fromDeltasBytes = 0;
   const next = (): number => {
     if (position >= end) throw new SourceError('BAD_REPOSITORY');
     return pack[position++];
@@ -66,12 +69,13 @@ export function scanPack(
     if (type === OFS_DELTA || type === REF_DELTA) {
       size = deltaResultSize(data);
       if (size > limits.objectBytes) throw new SourceError('REPOSITORY_TOO_LARGE');
+      fromDeltasBytes += size;
     }
     inflatedBytes += size;
     largestBytes = Math.max(largestBytes, size);
     if (inflatedBytes > limits.inflatedBytes) throw new SourceError('REPOSITORY_TOO_LARGE');
   }
-  return { objects, inflatedBytes, largestBytes };
+  return { objects, inflatedBytes, largestBytes, fromDeltasBytes };
 }
 
 /** Never writes more than the length the object declares. */

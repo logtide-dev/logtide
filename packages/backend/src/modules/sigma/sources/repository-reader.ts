@@ -1,6 +1,7 @@
 import { config } from '../../../config/index.js';
 import { credentialsFor } from './credentials.js';
 import { SourceError } from './errors.js';
+import { availableMemory } from './memory.js';
 import { readSource } from './run-worker.js';
 import type { SourceReader } from './reading.js';
 
@@ -14,5 +15,6 @@ export const readRepository: SourceReader = async (row, known) => {
     pinned: row.pinned_commit,
     known,
     allowPrivate: config.SIGMA_REPOSITORIES_ALLOW_PRIVATE,
+    memoryBytes: availableMemory(),
   });
 };

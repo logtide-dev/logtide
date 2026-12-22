@@ -17,6 +17,7 @@ export const SOURCE_ERRORS = {
   FOLDER_NOT_FOUND: 'The folder does not exist in the repository at this commit.',
   DOWNLOAD_TOO_LARGE: 'The repository is larger than 50 MB. Keep the rules in a repository of their own.',
   REPOSITORY_TOO_LARGE: 'The repository is too large to read. Keep the rules in a repository of their own.',
+  NOT_ENOUGH_MEMORY: 'The worker has too little free memory to read a repository of this size. Keep the rules in a smaller repository, or give the worker more memory: with 1 GB it can read any repository within the limits.',
   TOO_MANY_FILES: 'The folder holds more than 5,000 rules. Choose a folder with fewer, or connect several.',
   TOO_SLOW: 'The server sent the repository too slowly.',
   TIMEOUT: 'The synchronization took longer than 5 minutes.',
@@ -33,7 +34,7 @@ export type SourceErrorCode = keyof typeof SOURCE_ERRORS;
 
 /** They may go away by themselves: tried again soon, and told only when they last. */
 const TRANSIENT: ReadonlySet<SourceErrorCode> = new Set([
-  'NETWORK', 'SERVER_ERROR', 'TOO_SLOW', 'TIMEOUT', 'RELEASE_UNAVAILABLE', 'INTERNAL',
+  'NETWORK', 'SERVER_ERROR', 'NOT_ENOUGH_MEMORY', 'TOO_SLOW', 'TIMEOUT', 'RELEASE_UNAVAILABLE', 'INTERNAL',
 ]);
 
 export function isTransient(code: SourceErrorCode): boolean {

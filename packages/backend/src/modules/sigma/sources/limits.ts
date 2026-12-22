@@ -7,6 +7,8 @@
 const MB = 2 ** 20;
 
 export interface SourceLimits {
+  /** Memory it may take (memory.ts). Infinity: not known, not checked. */
+  memoryBytes: number;
   /** Bytes received, answers of every request together. */
   downloadBytes: number;
   /** The list of branches and tags. */
@@ -34,6 +36,7 @@ export interface SourceLimits {
 }
 
 export const SOURCE_LIMITS: SourceLimits = {
+  memoryBytes: Infinity,
   downloadBytes: 50 * MB,
   refsBytes: 16 * MB,
   objectBytes: 16 * MB,

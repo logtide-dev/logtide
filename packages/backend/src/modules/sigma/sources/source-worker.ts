@@ -14,7 +14,7 @@ import { readRuleFiles, type SourceRules } from './rule-files.js';
 import { readZip } from './zip.js';
 
 export type SourceTask =
-  | { type: 'git'; target: GitTarget; pinned: string | null; known: string[]; allowPrivate: boolean }
+  | { type: 'git'; target: GitTarget; pinned: string | null; known: string[]; allowPrivate: boolean; memoryBytes: number }
   | { type: 'package'; archive: Uint8Array };
 
 /** `rules` is null when the commit is one already known. */
@@ -29,6 +29,7 @@ async function run(task: SourceTask): Promise<SourceContent> {
   if (task.type === 'git') {
     const { commit, content } = await readGitRepository(task.target, {
       send: guardedSend(task.allowPrivate), pinned: task.pinned, known: task.known,
+      limits: { ...SOURCE_LIMITS, memoryBytes: task.memoryBytes },
     });
     return { commit, rules: content && rulesOf(content.files) };
   }

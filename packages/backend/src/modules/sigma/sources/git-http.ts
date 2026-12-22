@@ -7,6 +7,7 @@
 import { safeFetch, SsrfBlockedError } from '../../../utils/ssrf-guard.js';
 import { SourceError, type SourceErrorCode } from './errors.js';
 import type { SourceLimits } from './limits.js';
+import { memoryToDownload } from './memory.js';
 import { filterPackets } from './packets.js';
 
 export interface SourceCredentials {
@@ -138,6 +139,7 @@ export class GitHttp {
       here += chunk.length;
       this.received += chunk.length;
       this.windowBytes += chunk.length;
+      if (memoryToDownload(this.received) > this.options.limits.memoryBytes) throw new SourceError('NOT_ENOUGH_MEMORY');
       if (here > limit) throw new SourceError(tooLarge);
       if (this.received > this.options.limits.downloadBytes) throw new SourceError('DOWNLOAD_TOO_LARGE');
       yield chunk;
