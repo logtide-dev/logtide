@@ -172,24 +172,24 @@
 	/>
 	</div>
 
-	<div class="flex items-center gap-2 max-md:w-full">
-		<label class="flex items-center gap-1 text-xs text-muted-foreground max-md:flex-1">
+	<div class="flex items-center gap-2 max-md:w-full max-md:flex-col max-md:items-stretch">
+		<label class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground max-md:[&>input]:flex-1">
 			From
 			<Input
 				type="date"
 				aria-label="Created from"
-				class="h-8 w-36 max-md:h-11 max-md:w-full"
+				class="h-8 w-36 min-w-0 focus-within:ring-2 focus-within:ring-ring max-md:h-11 max-md:w-full"
 				value={from ?? ''}
 				max={to}
 				onchange={(e) => onChange({ from: e.currentTarget.value || undefined })}
 			/>
 		</label>
-		<label class="flex items-center gap-1 text-xs text-muted-foreground max-md:flex-1">
+		<label class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground max-md:[&>input]:flex-1">
 			To
 			<Input
 				type="date"
 				aria-label="Created until"
-				class="h-8 w-36 max-md:h-11 max-md:w-full"
+				class="h-8 w-36 min-w-0 focus-within:ring-2 focus-within:ring-ring max-md:h-11 max-md:w-full"
 				value={to ?? ''}
 				min={from}
 				onchange={(e) => onChange({ to: e.currentTarget.value || undefined })}
