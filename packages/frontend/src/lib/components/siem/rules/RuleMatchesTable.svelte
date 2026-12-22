@@ -7,6 +7,7 @@
   import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import { logLink } from '$lib/components/siem/shared/log-link';
+  import { Button } from '$lib/components/ui/button';
 
   interface Props {
     matches: DetectionEvent[];
@@ -14,9 +15,11 @@
     loading: boolean;
     onPage: (offset: number) => void;
     pageSize?: number;
+    /** Given to owners and admins: keeps the log of a match as a sample of the rule. */
+    onSample?: (match: DetectionEvent, shouldMatch: boolean) => void;
   }
 
-  let { matches, total, loading, onPage, pageSize = 20 }: Props = $props();
+  let { matches, total, loading, onPage, pageSize = 20, onSample }: Props = $props();
 
   let pageNumber = $state(1);
 
@@ -34,6 +37,7 @@
     { key: 'severity', header: 'Severity', cell: snip(severityCell) },
     { key: 'incident', header: 'Incident', cell: snip(incidentCell) },
     { key: 'log', header: 'Log', cell: snip(logCell) },
+    ...(onSample ? [{ key: 'sample', header: 'Sample', cell: snip(sampleCell) }] : []),
   ]);
 </script>
 
@@ -49,6 +53,9 @@
       {#if m.incidentId}{@render incidentCell(m)}{/if}
       {#if m.logId}{@render logCell(m)}{/if}
     </div>
+  {/if}
+  {#if onSample && m.logId && m.projectId}
+    <div class="mt-2">{@render sampleCell(m)}</div>
   {/if}
 {/snippet}
 
@@ -86,6 +93,34 @@
     >
       View log
     </a>
+  {:else}
+    <span class="text-muted-foreground">-</span>
+  {/if}
+{/snippet}
+
+{#snippet sampleCell(m: DetectionEvent)}
+  <!-- A sample is made from the stored log, which belongs to a project. -->
+  {#if m.logId && m.projectId}
+    <span class="flex flex-wrap gap-2">
+      <Button
+        variant="outline"
+        size="sm"
+        class="max-md:h-11"
+        aria-label="Save as a sample that must match: {m.logMessage}"
+        onclick={() => onSample?.(m, true)}
+      >
+        Must match
+      </Button>
+      <Button
+        variant="outline"
+        size="sm"
+        class="max-md:h-11"
+        aria-label="Save as a sample that must not match: {m.logMessage}"
+        onclick={() => onSample?.(m, false)}
+      >
+        Must not
+      </Button>
+    </span>
   {:else}
     <span class="text-muted-foreground">-</span>
   {/if}
