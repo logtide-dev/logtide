@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { MAX_PIPELINE_STEPS, type PipelineStep } from '$lib/api/log-pipeline';
+  import type { PipelineStep } from '$lib/api/log-pipeline';
+  import { MAX_PIPELINE_STEPS } from './limits';
   import StepConfig from './StepConfig.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
   import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '$lib/components/ui/select';
