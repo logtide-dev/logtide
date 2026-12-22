@@ -18,6 +18,7 @@ import { auditLogService } from '../audit-log/index.js';
 import { db } from '../../database/connection.js';
 import { assertStrongPassword, WeakPasswordError } from '../../lib/password-policy.js';
 import { getOtlpGrpcState } from '../otlp/grpc/state.js';
+import { hasIgnoredProxy } from '../../utils/ignored-proxy.js';
 import { sendTestEmail } from '../../lib/mailer.js';
 import { getEmailStatus, scrubEmailError } from '../../lib/email-status.js';
 
@@ -225,7 +226,7 @@ export async function adminRoutes(fastify: FastifyInstance) {
             try {
                 const stats = await adminService.getHealthStats();
                 // Of the instance that answers.
-                return reply.send({ ...stats, otlpGrpc: getOtlpGrpcState() });
+                return reply.send({ ...stats, otlpGrpc: getOtlpGrpcState(), ignoredProxy: hasIgnoredProxy() });
             } catch (error) {
                 console.error('Error getting health stats:', error);
                 return reply.status(500).send({
