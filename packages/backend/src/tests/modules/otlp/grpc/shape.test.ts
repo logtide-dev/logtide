@@ -15,8 +15,8 @@ describe('shape of an export', () => {
     const bytes = encode(collector.logs.v1.ExportLogsServiceRequest, {
       resourceLogs: [{ resource: {}, scopeLogs: [{ logRecords: [{ body: { stringValue: 'a' }, attributes }, {}] }] }],
     });
-    // resource logs, resource, scope logs, 2 records, body, and 6 of the attribute
-    expect(measureExport('logs', bytes, NONE)).toEqual({ records: 2, messages: 12 });
+    // resource logs, resource, scope logs, 2 records, body, and 7 of the attribute
+    expect(measureExport('logs', bytes, NONE)).toEqual({ records: 2, messages: 13 });
   });
 
   it('counts spans, with events and links', () => {

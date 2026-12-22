@@ -292,6 +292,8 @@ describe('OTLP gRPC server', () => {
       deadline: Date.now() + 1000,
     });
     expect(second.code).toBe(grpc.status.DEADLINE_EXCEEDED);
+    // For the server to see the call end.
+    await wait(300);
     open();
     expect((await first).code).toBe(grpc.status.OK);
     await until(() => server.stats().requests === 0);

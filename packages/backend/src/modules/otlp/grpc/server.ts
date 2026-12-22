@@ -80,7 +80,7 @@ const MAX_MESSAGES = 1_000_000;
 /** Bytes of messages received and not yet answered. */
 const MAX_HELD_BYTES = 2 * MAX_MESSAGE_BYTES;
 /** Cost of the exports processed at once: their bytes and their messages decoded. */
-const PROCESSING_BUDGET = 2 * MAX_MESSAGE_BYTES;
+const PROCESSING_BUDGET = MAX_MESSAGE_BYTES;
 const MESSAGE_COST = 256;
 /** Within the 10 seconds an SDK waits for an answer. */
 const TURN_WAIT_MS = 5000;
