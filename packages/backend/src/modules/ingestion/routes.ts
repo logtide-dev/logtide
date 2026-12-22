@@ -1,7 +1,7 @@
 import type { FastifyPluginAsync } from 'fastify';
-import { performance } from 'node:perf_hooks';
-import { setImmediate as nextTurn } from 'node:timers/promises';
 import { ingestRequestSchema, logSchema, type LogInput } from '@logtide/shared';
+import { takingTurns } from '../../utils/turns.js';
+import { assertParseable, needsCounting } from '../../utils/json-bounds.js';
 import { ingestionService, type IngestRejection } from './service.js';
 import { config } from '../../config/index.js';
 import { requireFullAccess } from '../auth/guards.js';
@@ -20,19 +20,6 @@ const MAX_BATCH_LOGS = 1000;
 const MAX_LISTED_INVALID = 100;
 /** A request whose first this many logs are all invalid is not read further. */
 const INVALID_BEFORE_GIVING_UP = 10_000;
-/** Longest stretch a long request keeps the others waiting while its logs are read. */
-const SLICE_MS = 10;
-
-/** Gives way to other requests once the current stretch has lasted long enough. */
-const takingTurns = () => {
-  let since = performance.now();
-  return async () => {
-    if (performance.now() - since < SLICE_MS) return;
-    await nextTurn();
-    since = performance.now();
-  };
-};
-
 const tooManyLogs = () =>
   Object.assign(
     new Error(
@@ -57,7 +44,8 @@ const parseNdjson = async (body: string): Promise<object[]> => {
   const turn = takingTurns();
   let seen = 0;
   for (const line of linesOf(body)) {
-    if (++seen % 64 === 0) await turn();
+    // A line can be a megabyte: the clock is looked at after each long one.
+    if (++seen % 64 === 0 || line.length > 10_000) await turn();
     if (!line.trim()) continue;
     if (logs.length >= MAX_LOGS_PER_REQUEST) throw tooManyLogs();
     if (Buffer.byteLength(line, 'utf8') > MAX_LINE_BYTES) {
@@ -403,7 +391,9 @@ const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
     err.statusCode === 413 ? err : Object.assign(new Error(`Invalid ${kind}: ${err.message}`), { statusCode: 400 });
 
   fastify.addContentTypeParser('application/x-ndjson', { parseAs: 'string' }, (_req, body, done) => {
-    parseNdjson(body.toString()).then(
+    const text = body.toString();
+    const parsed = needsCounting(text) ? assertParseable(text).then(() => parseNdjson(text)) : parseNdjson(text);
+    parsed.then(
       (logs) => done(null, { _ndjsonLogs: logs }),
       (err) => done(unreadable('NDJSON', err), undefined)
     );
@@ -418,12 +408,16 @@ const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
       const bodyStr = body?.toString()?.trim() || '';
       // Empty body - return empty object (Fastify 5 compatibility)
       if (!bodyStr) return done(null, {});
+      const large = needsCounting(bodyStr);
       // One line, as serialisers write it: parsed at once.
-      if (!bodyStr.includes('\n')) return done(null, JSON.parse(bodyStr));
-      // NDJSON disguised as JSON: parsed line by line, with the same size guard
-      looksLikeNdjson(bodyStr)
-        .then(async (ndjson) => (ndjson ? { _ndjsonLogs: await parseNdjson(bodyStr) } : JSON.parse(bodyStr)))
-        .then((value) => done(null, value), failed);
+      if (!large && !bodyStr.includes('\n')) return done(null, JSON.parse(bodyStr));
+      const read = async () => {
+        if (large) await assertParseable(bodyStr);
+        // NDJSON disguised as JSON: parsed line by line, with the same size guard
+        if (await looksLikeNdjson(bodyStr)) return { _ndjsonLogs: await parseNdjson(bodyStr) };
+        return JSON.parse(bodyStr);
+      };
+      read().then((value) => done(null, value), failed);
     } catch (err) {
       failed(err);
     }
