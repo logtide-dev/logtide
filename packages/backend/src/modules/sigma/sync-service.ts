@@ -107,7 +107,7 @@ export class SigmaSyncService {
     } = options;
 
     console.log(`[SigmaSync] Starting sync for organization ${organizationId}`);
-    console.log(`[SigmaSync] Category: ${category || 'N/A'}, Selection: ${selection ? JSON.stringify(selection) : 'N/A'}, Limit: ${limit || 'NONE'}`);
+    console.log(`[SigmaSync] Category: ${category || 'N/A'}, Selection: ${selection ? `${selection.categories?.length ?? 0} categories, ${selection.rules?.length ?? 0} rules` : 'N/A'}, Limit: ${limit || 'NONE'}`);
 
     const result: SyncResult = {
       success: true,
@@ -151,6 +151,8 @@ export class SigmaSyncService {
 
       // Fetch rules from SigmaHQ
       let ruleFiles: SigmaRuleFile[] = [];
+      // Each path once, taken as it is read: an entry repeated costs nothing more.
+      const picked = new Map<string, SigmaRuleFile>();
 
       // New: Granular selection (categories + individual rules)
       if (selection && (selection.categories?.length || selection.rules?.length)) {
@@ -158,24 +160,27 @@ export class SigmaSyncService {
 
         // 1. Fetch all rules from selected categories
         if (selection.categories && selection.categories.length > 0) {
-          console.log(`[SigmaSync] Fetching ${selection.categories.length} categories`);
-          for (const cat of selection.categories) {
+          const categories = new Set(selection.categories);
+          console.log(`[SigmaSync] Fetching ${categories.size} categories`);
+          for (const cat of categories) {
             const catRules = await sigmahqClient.fetchRulesByCategory(cat);
             console.log(`[SigmaSync] Category ${cat}: ${catRules.length} rules`);
-            ruleFiles.push(...catRules);
+            for (const rule of catRules) picked.set(rule.path, rule);
           }
         }
 
         // 2. Fetch individual rules
         if (selection.rules && selection.rules.length > 0) {
-          console.log(`[SigmaSync] Adding ${selection.rules.length} individual rules`);
-          for (const rulePath of selection.rules) {
+          const rules = new Set(selection.rules);
+          console.log(`[SigmaSync] Adding ${rules.size} individual rules`);
+          for (const rulePath of rules) {
             // Create SigmaRuleFile object from path
             const fileName = rulePath.split('/').pop() || rulePath;
             const relativePath = rulePath.replace(/^rules\//, '');
             const categoryName = relativePath.split('/').slice(0, -1).join('/');
 
-            ruleFiles.push({
+            if (picked.has(rulePath)) continue;
+            picked.set(rulePath, {
               path: rulePath,
               name: fileName,
               category: categoryName,
@@ -185,15 +190,7 @@ export class SigmaSyncService {
           }
         }
 
-        // Remove duplicates (same path)
-        const uniquePaths = new Set<string>();
-        ruleFiles = ruleFiles.filter((rule) => {
-          if (uniquePaths.has(rule.path)) {
-            return false;
-          }
-          uniquePaths.add(rule.path);
-          return true;
-        });
+        ruleFiles = [...picked.values()];
       } else if (category) {
         // Legacy: Single category
         console.log(`[SigmaSync] Fetching rules from category: ${category}`);
