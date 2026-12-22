@@ -43,7 +43,7 @@ import { incidentsCsv } from '../../../modules/incidents/csv.js';
 import { viewIncidentDetail } from '../../../modules/mcp/views/security.js';
 import { restrictedContext } from '../../../modules/incidents/outgoing.js';
 import { EmailProvider } from '../../../modules/notification-channels/providers/email-provider.js';
-import { notifyVolume } from '../../../modules/siem/detectors/volume/notify.js';
+import { deliverVolumeNotice } from '../../../modules/siem/detectors/volume/notify.js';
 import { createFromDetections, deleteIncident, mergeIncidents } from '../../../modules/siem/incident-actions.js';
 import { hiddenNames } from '../../../modules/incidents/hidden-names.js';
 import { saveRiskSettings } from '../../../modules/siem/risk/settings.js';
@@ -540,7 +540,7 @@ describe('notices of the rules behind a RED incident', () => {
     const id = await incident('RED');
     const { data } = await sigmaDetection(id);
     const [detectionId] = (data as { detection_ids: string[] }).detection_ids;
-    await notifyVolume({
+    await deliverVolumeNotice({
       organizationId: orgId,
       detectorId: crypto.randomUUID(),
       projectId: ctx.project.id,
@@ -561,7 +561,7 @@ describe('notices of the rules behind a RED incident', () => {
     expect(context).toMatchObject({ eventType: 'incident', restricted: true });
     expect(context.severity).toBeUndefined();
     expect(await new EmailProvider().send(context, { recipients: ['soc@example.com'] })).toMatchObject({ success: true });
-    await notifyVolume({
+    await deliverVolumeNotice({
       organizationId: orgId, detectorId: crypto.randomUUID(), projectId: null, severity: 'low', channelIds: [], action: 'trigger',
       key: 'k', title: CANARY, message: CANARY, detectionId: (await sigmaDetection(id)).data.detection_ids[0],
     });
