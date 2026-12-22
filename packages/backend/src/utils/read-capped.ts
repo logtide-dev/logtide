@@ -43,6 +43,38 @@ export async function readWhole(response: Response, maxBytes: number): Promise<B
   return data;
 }
 
+/**
+ * Looks for a text in the body as it arrives, keeping none of it but the few
+ * characters a match could span two chunks with, over at most `maxBytes`.
+ */
+export async function findInBody(
+  response: Response,
+  text: string,
+  maxBytes: number
+): Promise<{ found: boolean; truncated: boolean }> {
+  const reader = response.body?.getReader();
+  if (!reader) return { found: text === '', truncated: false };
+  const decoder = new TextDecoder();
+  let tail = '';
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    const truncated = !done && size + value.byteLength > maxBytes;
+    const chunk = done
+      ? decoder.decode()
+      : decoder.decode(truncated ? value.subarray(0, maxBytes - size) : value, { stream: true });
+    const seen = tail + chunk;
+    const found = seen.includes(text);
+    if (found || truncated) {
+      await reader.cancel().catch(() => {});
+      return { found, truncated: !found };
+    }
+    if (done) return { found: false, truncated: false };
+    size += value.byteLength;
+    tail = text.length > 1 ? seen.slice(1 - text.length) : '';
+  }
+}
+
 /** Lets go of a body nobody is going to read. */
 export function discardBody(response: Response): void {
   void response.body?.cancel().catch(() => {});

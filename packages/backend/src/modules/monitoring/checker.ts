@@ -7,10 +7,12 @@ import type { Database } from '../../database/types.js';
 import type { IReservoir } from '@logtide/reservoir';
 import type { CheckResult, HttpConfig, ErrorCode, DnsCheckConfig } from './types.js';
 import { safeFetch, resolveAndValidateHost, isBlockedAddress, SsrfBlockedError } from '../../utils/ssrf-guard.js';
-import { readCapped, discardBody } from '../../utils/read-capped.js';
+import { readCapped, discardBody, findInBody } from '../../utils/read-capped.js';
 
-/** A body assertion looks at this much of the answer. */
-const ASSERTION_BODY_MAX = 1024 * 1024;
+/** How far into an answer a "contains" assertion looks. */
+const SEARCH_BODY_MAX = 10 * 1024 * 1024;
+/** Read for a pattern, which is tried on its first 10,000 characters. */
+const PATTERN_BODY_MAX = 64 * 1024;
 
 /**
  * HTTP/HTTPS health check.
@@ -59,11 +61,15 @@ export async function runHttpCheck(
     if (!bodyAssertion) {
       discardBody(response);
     } else {
-      const body = (await readCapped(response, ASSERTION_BODY_MAX)).data.toString('utf8');
       let passes: boolean;
       if (bodyAssertion.type === 'contains') {
-        passes = body.includes(bodyAssertion.value);
+        const { found, truncated } = await findInBody(response, bodyAssertion.value, SEARCH_BODY_MAX);
+        if (truncated) {
+          return { status: 'down', responseTimeMs, statusCode, errorCode: 'text_not_in_first_10mb' };
+        }
+        passes = found;
       } else {
+        const body = (await readCapped(response, PATTERN_BODY_MAX)).data.toString('utf8');
         // Limit body size and pattern length to mitigate ReDoS, and reject
         // patterns flagged as unsafe by safe-regex2 (catastrophic backtracking).
         const safeBody = body.slice(0, 10000);

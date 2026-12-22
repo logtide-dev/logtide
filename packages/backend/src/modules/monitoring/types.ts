@@ -9,6 +9,7 @@ export type ErrorCode =
   | 'connection_refused'
   | 'ssl_error'
   | 'http_error'
+  | 'text_not_in_first_10mb'
   | 'no_heartbeat'
   | 'blocked'
   | 'cert_expiring'

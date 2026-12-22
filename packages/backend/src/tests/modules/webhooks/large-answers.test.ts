@@ -7,6 +7,7 @@ vi.mock('../../../queue/connection.js', () => ({ createQueue: () => ({ add: vi.f
 import { deliverOnce } from '../../../modules/webhooks/dispatcher.js';
 import { runHttpCheck } from '../../../modules/monitoring/checker.js';
 import { boundedFetch } from '../../../modules/auth/providers/oidc-provider.js';
+import { findInBody } from '../../../utils/read-capped.js';
 import { __setSafeFetchImpl } from '../../../utils/ssrf-guard.js';
 
 const CHUNK = 16 * 1024;
@@ -96,7 +97,8 @@ describe('the answer of a webhook', () => {
 describe('the body a monitor looks into', () => {
   let server: http.Server;
   let base: string;
-  const big = gzipSync(Buffer.from('first-marker ' + ' '.repeat(32 * 1024 * 1024) + ' last-marker'));
+  const mb = (n: number) => ' '.repeat(n * 1024 * 1024);
+  const big = gzipSync(Buffer.from('first-marker ' + mb(3) + 'third-megabyte' + mb(29) + ' last-marker'));
 
   beforeAll(async () => {
     server = http.createServer((_req, res) => {
@@ -113,9 +115,24 @@ describe('the body a monitor looks into', () => {
 
   const check = (value: string) => runHttpCheck(base, 20, { bodyAssertion: { type: 'contains', value } }, true);
 
-  it('is its first megabyte, counted after inflating', async () => {
+  it('is searched up to 10 MB, counted after inflating', async () => {
     expect((await check('first-marker')).status).toBe('up');
-    expect((await check('last-marker')).status).toBe('down');
+    expect((await check('third-megabyte')).status).toBe('up');
+    expect(await check('last-marker')).toMatchObject({ status: 'down', errorCode: 'text_not_in_first_10mb' });
+  });
+
+  it('is searched across the pieces it arrives in', async () => {
+    const pieces = ['<html>..</ht', 'm', 'l>'];
+    const response = new Response(
+      new ReadableStream({
+        pull(controller) {
+          const piece = pieces.shift();
+          if (piece === undefined) controller.close();
+          else controller.enqueue(new TextEncoder().encode(piece));
+        },
+      })
+    );
+    await expect(findInBody(response, '</html>', 1024)).resolves.toEqual({ found: true, truncated: false });
   });
 });
 
