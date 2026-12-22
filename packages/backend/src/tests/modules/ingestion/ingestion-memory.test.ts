@@ -56,6 +56,6 @@ describe('ingestion and the memory of the server', () => {
   it('refuses a batch this server could never hold, saying to split it', async () => {
     const res = await post(new Array(20_000).fill(good));
     expect(res.statusCode).toBe(413);
-    expect(res.json().error).toContain('smaller batches');
+    expect(res.json().message).toContain('smaller batches');
   });
 });

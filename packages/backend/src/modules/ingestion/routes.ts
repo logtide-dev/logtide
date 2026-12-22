@@ -1,9 +1,7 @@
-import type { FastifyPluginAsync } from 'fastify';
+import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { ingestRequestSchema, logSchema, type LogInput } from '@logtide/shared';
 import { takingTurns } from '../../utils/turns.js';
-import { assertParseable, needsCounting } from '../../utils/json-bounds.js';
-import { boundBodies } from '../otlp/bound.js';
-import { exportCost } from '../otlp/memory-budget.js';
+import { boundBodies, jsonText } from '../otlp/bound.js';
 import { ingestionService, type IngestRejection } from './service.js';
 import { config } from '../../config/index.js';
 import { requireFullAccess } from '../auth/guards.js';
@@ -380,63 +378,38 @@ const ingestEach = async (
   };
 };
 
-/** Logs in a body, whatever its form. */
-const logsIn = (body: any): number => {
-  if (Array.isArray(body?._ndjsonLogs)) return body._ndjsonLogs.length;
-  if (Array.isArray(body?.logs)) return body.logs.length;
-  if (!Array.isArray(body)) return 1;
-  return body.reduce((sum: number, item: any) => sum + (Array.isArray(item?.logs) ? item.logs.length : 1), 0);
-};
-
-/** A large batch gets the time it needs at 100 KB a second, within two minutes. */
-const receiveMs = (length: number) => Math.min(Math.max(30_000, length / 100), 120_000);
-
 const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
-  // Takes part in the memory budget of the exports: a full server answers 503
-  // with Retry-After and the sender keeps its logs.
-  boundBodies(
-    fastify,
-    (request, body) => {
-      const logs = logsIn(body);
-      return exportCost(Number(request.headers['content-length']) || 0, { records: logs, messages: logs * 4 });
-    },
-    { receiveMs }
-  );
+  // Takes part in the memory budget: a full server answers 503 with Retry-After
+  // and the sender keeps its logs.
+  boundBodies(fastify);
+
+  const unreadable = (kind: string, err: any): Error & { statusCode?: number } =>
+    err.statusCode === 413 || err.statusCode === 503
+      ? err
+      : Object.assign(new Error(`Invalid ${kind}: ${err.message}`), { statusCode: 400 });
 
   // Add parser for Fluent Bit's NDJSON format (application/x-ndjson)
-  const unreadable = (kind: string, err: any): Error & { statusCode?: number } =>
-    err.statusCode === 413 ? err : Object.assign(new Error(`Invalid ${kind}: ${err.message}`), { statusCode: 400 });
-
-  fastify.addContentTypeParser('application/x-ndjson', { parseAs: 'string' }, (_req, body, done) => {
-    const text = body.toString();
-    const parsed = needsCounting(text) ? assertParseable(text).then(() => parseNdjson(text)) : parseNdjson(text);
-    parsed.then(
-      (logs) => done(null, { _ndjsonLogs: logs }),
-      (err) => done(unreadable('NDJSON', err), undefined)
-    );
+  fastify.addContentTypeParser('application/x-ndjson', { parseAs: 'buffer' }, async (request: FastifyRequest, body: Buffer) => {
+    try {
+      return { _ndjsonLogs: await parseNdjson(await jsonText(request, body)) };
+    } catch (err) {
+      throw unreadable('NDJSON', err);
+    }
   });
 
   // Override default JSON parser to handle NDJSON disguised as application/json
   // Fluent Bit sometimes sends json_lines with application/json content-type
   fastify.removeContentTypeParser('application/json');
-  fastify.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
-    const failed = (err: unknown) => done(unreadable('JSON', err), undefined);
+  fastify.addContentTypeParser('application/json', { parseAs: 'buffer' }, async (request: FastifyRequest, body: Buffer) => {
     try {
-      const bodyStr = body?.toString()?.trim() || '';
+      const text = (await jsonText(request, body)).trim();
       // Empty body - return empty object (Fastify 5 compatibility)
-      if (!bodyStr) return done(null, {});
-      const large = needsCounting(bodyStr);
-      // One line, as serialisers write it: parsed at once.
-      if (!large && !bodyStr.includes('\n')) return done(null, JSON.parse(bodyStr));
-      const read = async () => {
-        if (large) await assertParseable(bodyStr);
-        // NDJSON disguised as JSON: parsed line by line, with the same size guard
-        if (await looksLikeNdjson(bodyStr)) return { _ndjsonLogs: await parseNdjson(bodyStr) };
-        return JSON.parse(bodyStr);
-      };
-      read().then((value) => done(null, value), failed);
+      if (!text) return {};
+      // NDJSON disguised as JSON: parsed line by line, with the same size guard
+      if (text.includes('\n') && (await looksLikeNdjson(text))) return { _ndjsonLogs: await parseNdjson(text) };
+      return JSON.parse(text);
     } catch (err) {
-      failed(err);
+      throw unreadable('JSON', err);
     }
   });
 

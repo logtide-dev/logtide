@@ -14,13 +14,20 @@ export interface Shape {
 }
 
 /** For each message of the OTLP protos: field number to the message it holds. */
-type Schema = { [field: number]: Schema | undefined; record?: true };
+type Schema = {
+  [field: number]: Schema | undefined;
+  record?: true;
+  /** Fields that are lists of 64 bit integers, and the bytes one takes at least. */
+  integers?: { [field: number]: number };
+};
+/** Each becomes an object and a text while it is decoded: half of what a message costs. */
+const PER_INTEGER = 0.5;
 
 const anyValue: Schema = {};
 const keyValue: Schema = { 2: anyValue };
 anyValue[5] = { 1: anyValue };
 anyValue[6] = { 1: keyValue };
-const resource: Schema = { 1: keyValue };
+const resource: Schema = { 1: keyValue, 3: {} };
 const scope: Schema = { 3: keyValue };
 const attributed = (field: number): Schema => ({ [field]: keyValue });
 const exemplar = attributed(7);
@@ -28,8 +35,9 @@ const exemplar = attributed(7);
 const logRecord: Schema = { record: true, 5: anyValue, 6: keyValue };
 const span: Schema = { record: true, 9: keyValue, 11: attributed(3), 13: attributed(4), 15: {} };
 const numberPoint: Schema = { record: true, 5: exemplar, 7: keyValue };
-const histogramPoint: Schema = { record: true, 8: exemplar, 9: keyValue };
-const exponentialPoint: Schema = { record: true, 1: keyValue, 8: {}, 9: {}, 11: exemplar };
+const histogramPoint: Schema = { record: true, integers: { 6: 8 }, 8: exemplar, 9: keyValue };
+const buckets: Schema = { integers: { 2: 1 } };
+const exponentialPoint: Schema = { record: true, 1: keyValue, 8: buckets, 9: buckets, 11: exemplar };
 const summaryPoint: Schema = { record: true, 6: {}, 7: keyValue };
 const metric: Schema = {
   5: { 1: numberPoint },
@@ -63,6 +71,15 @@ export function measureExport(signal: OtlpSignal, message: Buffer, limit: Shape)
         continue;
       }
       const tag = reader.uint32();
+      const integer = schema.integers?.[tag >>> 3];
+      if (integer) {
+        const length = (tag & 7) === 2 ? reader.uint32() : 0;
+        shape.messages += PER_INTEGER * Math.max(1, length / integer);
+        if (length) reader.skip(length);
+        else if ((tag & 7) !== 2) reader.skipType(tag & 7);
+        if (shape.messages > limit.messages) break;
+        continue;
+      }
       const child = (tag & 7) === 2 ? schema[tag >>> 3] : undefined;
       if (!child) {
         reader.skipType(tag & 7);
