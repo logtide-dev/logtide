@@ -101,6 +101,12 @@ export interface SigmaRuleDetail extends SigmaRuleListItem {
   yaml: string;
   yamlReconstructed: boolean;
   editable: boolean;
+  /** Author, source and licence, where the rule has them. */
+  attribution?: {
+    author: string | null;
+    sourceUrl: string | null;
+    license: { name: string; url: string | null } | null;
+  };
 }
 
 export interface SigmaRuleListQuery {

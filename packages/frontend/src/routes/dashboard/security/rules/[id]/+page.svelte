@@ -297,8 +297,32 @@
         <dl class="grid grid-cols-1 gap-x-8 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
           <div>
             <dt class="text-muted-foreground">Author</dt>
-            <dd>{rule.author ?? 'Unknown'}</dd>
+            <dd class="break-words">{rule.attribution?.author ?? rule.author ?? 'Unknown'}</dd>
           </div>
+          {#if rule.attribution?.sourceUrl}
+            <div>
+              <dt class="text-muted-foreground">Source</dt>
+              <dd>
+                <a href={rule.attribution.sourceUrl} target="_blank" rel="noopener noreferrer" class="underline underline-offset-2 hover:text-foreground">
+                  Original rule on SigmaHQ
+                </a>
+              </dd>
+            </div>
+          {/if}
+          {#if rule.attribution?.license}
+            <div>
+              <dt class="text-muted-foreground">Licence</dt>
+              <dd class="break-words">
+                {#if rule.attribution.license.url}
+                  <a href={rule.attribution.license.url} target="_blank" rel="noopener noreferrer" class="underline underline-offset-2 hover:text-foreground">
+                    {rule.attribution.license.name}
+                  </a>
+                {:else}
+                  {rule.attribution.license.name}
+                {/if}
+              </dd>
+            </div>
+          {/if}
           <div>
             <dt class="text-muted-foreground">Date</dt>
             <dd>{rule.date ?? 'Unknown'}</dd>

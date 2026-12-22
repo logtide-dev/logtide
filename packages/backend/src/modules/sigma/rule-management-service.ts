@@ -9,6 +9,7 @@ import { context } from '@logtide/shared/context';
 import { db } from '../../database/index.js';
 import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
 import { storedRuleSupport } from './support-state.js';
+import { ruleAttribution } from './attribution.js';
 import { classifySource, packIdFor, packSigmaIdPatterns, reconstructYaml } from './yaml.js';
 import { readinessByRule, type RuleReadinessSummary } from './logsource/readiness.js';
 import { loadOverrides, toOverride, type OverrideRow } from './override-service.js';
@@ -294,6 +295,7 @@ export class RuleManagementService {
     const item = toListItem(row, hits, exceptions, readiness, overrides);
     return {
       ...item,
+      attribution: ruleAttribution(row),
       yaml: row.raw_yaml ?? reconstructYaml(row),
       yamlReconstructed: row.raw_yaml == null,
       editable: item.source === 'custom',
