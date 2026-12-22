@@ -36,8 +36,7 @@
 	import IncidentSourceBadge from '$lib/components/siem/incidents/IncidentSourceBadge.svelte';
 	import IncidentTimeline from '$lib/components/siem/incidents/IncidentTimeline.svelte';
 	import IncidentSourcePanel from '$lib/components/siem/incidents/IncidentSourcePanel.svelte';
-	import AddExceptionDialog from '$lib/components/siem/shared/AddExceptionDialog.svelte';
-	import { exceptionPrefillFromDetection } from '$lib/components/siem/shared/exception-prefill';
+	import FalsePositiveDialog from '$lib/components/siem/incidents/FalsePositiveDialog.svelte';
 	import IncidentDetailActions from '$lib/components/siem/incidents/IncidentDetailActions.svelte';
 	import {
 		buildMergedTimeline,
@@ -72,12 +71,7 @@
 	let mergeOpen = $state(false);
 	/** The newer incident that holds the key, when reopening was refused. */
 	let conflicting = $state<{ id: string; title: string } | null>(null);
-	let exceptionOpen = $state(false);
-	let exceptionTarget = $state<{
-		ruleId: string;
-		ruleTitle: string;
-		prefill: ReturnType<typeof exceptionPrefillFromDetection>;
-	} | null>(null);
+	let falsePositiveOpen = $state(false);
 
 	const orgId = $derived($currentOrganization?.id ?? null);
 	// Rule exceptions are rule configuration: owners and admins only.
@@ -178,7 +172,7 @@
 			summary = undefined;
 			editOpen = false;
 			mergeOpen = false;
-			exceptionOpen = false;
+			falsePositiveOpen = false;
 			conflicting = null;
 			void loadIncident();
 		});
@@ -257,15 +251,21 @@
 	const acknowledge = () => apply({ status: 'investigating' }, 'Incident acknowledged');
 	const resolve = () => apply({ status: 'resolved' }, 'Incident resolved');
 	const reopen = () => apply({ status: 'open' }, 'Incident reopened');
-	// The incident stays marked even if the exception dialog is dismissed.
-	async function falsePositive() {
-		const ok = await apply({ status: 'false_positive' }, 'Marked as false positive');
-		const d = detections[0];
-		if (ok && d && canEditRules) {
-			// Snapshot, so a silent reload cannot reset the dialog while it is open.
-			exceptionTarget = { ruleId: d.sigmaRuleId, ruleTitle: d.ruleTitle, prefill: exceptionPrefillFromDetection(d) };
-			exceptionOpen = true;
-		}
+	// Nothing changes until the dialog is confirmed.
+	function falsePositive() {
+		falsePositiveOpen = true;
+	}
+
+	function marked(updated: IncidentListItem, exceptions: number) {
+		if (!incident) return;
+		incident = { ...incident, ...updated };
+		siemStore.seedIncidents([incident]);
+		toastStore.success(
+			exceptions === 0
+				? 'Marked as false positive'
+				: `Marked as false positive, ${exceptions} ${exceptions === 1 ? 'exception' : 'exceptions'} added`
+		);
+		void loadIncident({ silent: true });
 	}
 	const assign = (userId: string | null) =>
 		apply({ assigneeId: userId }, userId ? 'Assignee updated' : 'Assignee removed');
@@ -493,12 +493,13 @@
 	/>
 {/if}
 
-{#if orgId && exceptionTarget}
-	<AddExceptionDialog
-		bind:open={exceptionOpen}
+{#if orgId && incident}
+	<FalsePositiveDialog
+		bind:open={falsePositiveOpen}
 		organizationId={orgId}
-		ruleId={exceptionTarget.ruleId}
-		ruleTitle={exceptionTarget.ruleTitle}
-		prefill={exceptionTarget.prefill}
+		incidentId={incident.id}
+		ruleCount={summary?.rules.length}
+		canAddExceptions={canEditRules}
+		onDone={marked}
 	/>
 {/if}

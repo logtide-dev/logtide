@@ -15,6 +15,9 @@ const h = vi.hoisted(() => ({
   merge: vi.fn(),
   createIncident: vi.fn(),
   list: vi.fn(),
+  proposals: vi.fn(),
+  estimate: vi.fn(),
+  markFalsePositive: vi.fn(),
 }));
 
 vi.mock('$app/navigation', () => ({ goto: h.goto }));
@@ -23,7 +26,14 @@ vi.mock('$lib/api/incidents', () => ({
 }));
 vi.mock('$lib/api/detections', async (original) => ({
   ...(await original<typeof import('$lib/api/detections')>()),
-  detectionsAPI: { ofIncident: h.ofIncident, merge: h.merge, createIncident: h.createIncident },
+  detectionsAPI: {
+    ofIncident: h.ofIncident,
+    merge: h.merge,
+    createIncident: h.createIncident,
+    proposals: h.proposals,
+    estimate: h.estimate,
+    markFalsePositive: h.markFalsePositive,
+  },
 }));
 vi.mock('$lib/api/alerts', () => ({ alertsAPI: { getAlertRule: h.getAlertRule } }));
 vi.mock('$lib/api/organizations', () => ({
@@ -165,52 +175,6 @@ describe('incident detail page', () => {
     await waitFor(() => expect(screen.getAllByRole('menuitem').length).toBeGreaterThan(0));
     await fireEvent.click(screen.getByRole('menuitem', { name: 'Unassigned' }));
     await waitFor(() => expect(h.update).toHaveBeenCalledWith('i1', 'org-1', { assigneeId: null }));
-  });
-
-  it('Mark false positive updates status and, with no detections, opens no dialog', async () => {
-    h.update.mockResolvedValue(inc({ status: 'false_positive', updatedAt: '2026-10-22T11:00:00.000Z' }));
-    await renderPage();
-    await fireEvent.click(screen.getByRole('button', { name: 'Mark false positive' }));
-    expect(h.update).toHaveBeenCalledWith('i1', 'org-1', { status: 'false_positive' });
-    await waitFor(() => expect(screen.getByText('False positive')).toBeTruthy());
-    expect(screen.queryByRole('heading', { name: 'Add exception' })).toBeNull();
-  });
-
-  it('false positive on a sigma incident opens Add exception prefilled from the detection', async () => {
-    h.update.mockResolvedValue(inc({ status: 'false_positive', updatedAt: '2026-10-22T11:00:00.000Z' }));
-    h.get.mockResolvedValue({
-      ...detail(),
-      detections: [
-        {
-          id: 'd1',
-          time: '2026-10-22T10:00:00.000Z',
-          organizationId: 'org-1',
-          projectId: 'p1',
-          sigmaRuleId: 'rule-7',
-          logId: 'l1',
-          severity: 'high',
-          ruleTitle: 'Failed logins',
-          ruleDescription: null,
-          mitreTactics: null,
-          mitreTechniques: null,
-          service: 'auth',
-          logLevel: 'error',
-          logMessage: 'bad password',
-          traceId: null,
-          matchedFields: { user: 'bob' },
-          incidentId: 'i1',
-          category: 'security',
-        },
-      ],
-    });
-    await renderPage();
-    await fireEvent.click(screen.getByRole('button', { name: 'Mark false positive' }));
-    expect(await screen.findByRole('heading', { name: 'Add exception' })).toBeTruthy();
-    expect((screen.getByLabelText('Field 1') as HTMLInputElement).value).toBe('service');
-    expect((screen.getByLabelText('Value 1') as HTMLInputElement).value).toBe('auth');
-    expect((screen.getByLabelText('Field 2') as HTMLInputElement).value).toBe('user');
-    expect((screen.getByLabelText('Value 2') as HTMLInputElement).value).toBe('bob');
-    expect(screen.getByRole('dialog').textContent).toContain('"Failed logins"');
   });
 
   it('an SSE incident_updated for this id merges into the page and a burst of detections reloads once, silently', async () => {
@@ -389,5 +353,76 @@ describe('incident detections, links and editing', () => {
     expect(dialog.textContent).toContain('Newer');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Merge incidents' }));
     await waitFor(() => expect(h.merge).toHaveBeenCalledWith('i1', 'org-1', 'i5'));
+  });
+});
+
+const proposal = {
+  ruleId: 'rule-7',
+  ruleTitle: 'Failed logins',
+  count: 12,
+  deleted: false,
+  services: [{ name: 'auth', count: 12 }],
+  entities: [{ type: 'ip', value: '81.2.69.160', count: 12 }],
+  conditions: [
+    { field: 'service', operator: 'in', values: ['auth'] },
+    { field: 'entity.ip', operator: 'in', values: ['81.2.69.160'] },
+  ],
+  estimate: { scanned: 40, excluded: 12, unknown: 0, truncated: false, days: 30 },
+};
+
+describe('false positive dialog', () => {
+  beforeEach(() => {
+    h.proposals.mockResolvedValue({ proposals: [proposal] });
+    h.estimate.mockResolvedValue({ scanned: 40, excluded: 40, unknown: 0, truncated: false, days: 30 });
+    h.markFalsePositive.mockResolvedValue({ incident: inc({ status: 'false_positive' }), exceptions: [{}] });
+  });
+
+  async function openDialog() {
+    await renderPage();
+    await fireEvent.click(screen.getByRole('button', { name: 'Mark false positive' }));
+    return screen.findByRole('dialog');
+  }
+
+  it('changes nothing until confirmed, then marks and creates the exceptions in one call', async () => {
+    const dialog = await openDialog();
+    expect(await within(dialog).findByText(/About 12 of 40 detections/)).toBeTruthy();
+    expect(h.markFalsePositive).not.toHaveBeenCalled();
+    expect(h.update).not.toHaveBeenCalled();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Mark and add 1 exception' }));
+    await waitFor(() =>
+      expect(h.markFalsePositive).toHaveBeenCalledWith('i1', 'org-1', [
+        { ruleId: 'rule-7', conditions: proposal.conditions },
+      ])
+    );
+  });
+
+  it('counts again when a condition is removed', async () => {
+    const dialog = await openDialog();
+    await fireEvent.click(await within(dialog).findByRole('button', { name: 'Remove condition 2, Failed logins' }));
+    expect(await within(dialog).findByText(/About 40 of 40/, undefined, { timeout: 3000 })).toBeTruthy();
+    expect(h.estimate).toHaveBeenCalledWith('org-1', 'rule-7', [proposal.conditions[0]]);
+  });
+
+  it('just marks without exceptions', async () => {
+    const dialog = await openDialog();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Just mark' }));
+    await waitFor(() => expect(h.markFalsePositive).toHaveBeenCalledWith('i1', 'org-1', []));
+  });
+
+  it('a member can only just mark', async () => {
+    organizationStore.clear();
+    organizationStore.setCurrentOrganization({ ...org, role: 'member' as never });
+    const dialog = await openDialog();
+    expect(within(dialog).queryByRole('button', { name: /add/i })).toBeNull();
+    expect(h.proposals).not.toHaveBeenCalled();
+    expect(within(dialog).getByRole('button', { name: 'Just mark' })).toBeTruthy();
+  });
+
+  it('a refused confirmation keeps the dialog and says why', async () => {
+    h.markFalsePositive.mockRejectedValue(new Error('Exception limit reached'));
+    const dialog = await openDialog();
+    await fireEvent.click(await within(dialog).findByRole('button', { name: 'Mark and add 1 exception' }));
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('Exception limit reached');
+    expect(screen.getByRole('dialog')).toBeTruthy();
   });
 });
