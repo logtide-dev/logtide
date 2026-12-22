@@ -8,6 +8,9 @@ import { authenticationService } from '../auth/authentication-service.js';
 import { providerRegistry } from '../auth/providers/index.js';
 import { config } from '../../config/index.js';
 import { keyByIp } from '../../utils/rate-limit-key.js';
+import { limitSignIn, TooManySignInsError } from '../auth/login-throttle.js';
+import { isWrongSignIn } from '../auth/wrong-sign-in.js';
+import { sendSignInNotice } from '../auth/sign-in-notice.js';
 import { isEmailVerificationRequired } from './email-verification-flag.js';
 import { emailVerificationService } from './email-verification.js';
 import { passwordResetService } from './password-reset.js';
@@ -289,7 +292,16 @@ export async function usersRoutes(fastify: FastifyInstance) {
           });
         }
 
-        const { user, session } = await authenticationService.authenticateWithProvider('local', parsedBody);
+        const credentials = parsedBody;
+        const { user, session } = await limitSignIn(
+          {
+            account: credentials.email,
+            ip: request.ip,
+            isWrong: isWrongSignIn,
+            onManyFailures: () => sendSignInNotice(credentials.email),
+          },
+          () => authenticationService.authenticateWithProvider('local', credentials)
+        );
 
         await auditLogService.record({
           action: 'auth.login_succeeded',
@@ -316,6 +328,10 @@ export async function usersRoutes(fastify: FastifyInstance) {
             error: 'Validation error',
             details: error.issues,
           });
+        }
+
+        if (error instanceof TooManySignInsError) {
+          return reply.status(429).header('Retry-After', String(error.retryAfterSeconds)).send({ error: error.message });
         }
 
         if (error instanceof AuthError) {

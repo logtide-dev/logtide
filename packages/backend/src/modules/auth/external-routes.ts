@@ -17,6 +17,8 @@ import { providerService, MASKED_SECRET } from './provider-service.js';
 import { usersService } from '../users/service.js';
 import { config } from '../../config/index.js';
 import { keyByIp } from '../../utils/rate-limit-key.js';
+import { limitSignIn, TooManySignInsError } from './login-throttle.js';
+import { isWrongSignIn } from './wrong-sign-in.js';
 import { settingsService } from '../settings/service.js';
 import { bootstrapService } from '../bootstrap/service.js';
 import { auditLogService } from '../audit-log/service.js';
@@ -196,7 +198,11 @@ export async function publicAuthRoutes(fastify: FastifyInstance) {
           return reply.status(401).send({ error: 'Email and password are required' });
         }
 
-        const result = await authenticationService.authenticateWithProvider(slug, body);
+        // An unknown name and a known one count alike, as at the local sign-in.
+        const result = await limitSignIn(
+          { account: `${slug}/${body.username}`, ip: request.ip, isWrong: isWrongSignIn },
+          () => authenticationService.authenticateWithProvider(slug, body)
+        );
 
         await auditLogService.record({
           action: 'auth.login_succeeded',
@@ -224,6 +230,10 @@ export async function publicAuthRoutes(fastify: FastifyInstance) {
             error: 'Validation error',
             details: error.issues,
           });
+        }
+
+        if (error instanceof TooManySignInsError) {
+          return reply.status(429).header('Retry-After', String(error.retryAfterSeconds)).send({ error: error.message });
         }
 
         if (isLoginDenied(error)) {
