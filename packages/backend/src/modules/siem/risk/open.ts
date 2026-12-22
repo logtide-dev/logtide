@@ -9,6 +9,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
+import { stricterTlp, type Tlp } from '@logtide/shared';
 import { db } from '../../../database/connection.js';
 import { withIncidentActor } from '../../incidents/actor.js';
 import { describeRules, summarize } from '../grouping/aggregate.js';
@@ -371,6 +372,8 @@ async function openIncident(
       pending_notice: JSON.stringify({ id: randomUUID(), kind: 'opened' }),
       ...(facts ?? { time_window_start: null, time_window_end: null }),
       severity: isMoreSevere(worst, 'high') ? worst : 'high',
+      // It names the rules of what made the score, also of incidents closed since: their label stays.
+      tlp: parts.reduce<Tlp | null>((strictest, p) => stricterTlp(strictest, p.row.incident?.tlp ?? null), null),
     })
     .execute();
   await trx

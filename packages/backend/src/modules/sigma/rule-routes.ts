@@ -1,10 +1,10 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { createExceptionSchema, SIGMA_RULE_STATES } from '@logtide/shared';
-import { context } from '@logtide/shared/context';
 import { SigmaService } from './service.js';
 import { sigmaExceptionsService } from './exceptions-service.js';
 import { auditTargetOf, findSources } from '../siem/detection-source-lookup.js';
+import { createExceptionChecked } from '../siem/exception-tools.js';
 import { MAX_BULK_RULES, ruleManagementService } from './rule-management-service.js';
 import { ruleListQuerySchema } from './rule-query.js';
 import { rulesCsv } from './rule-export.js';
@@ -17,7 +17,6 @@ import { listSyncRuns, listSyncEntries, syncEntriesCsv } from './sync-results.js
 import { YamlTooLargeError, assertYamlWithinLimit } from './yaml.js';
 import { OrganizationsService } from '../organizations/service.js';
 import { auditLogService } from '../audit-log/service.js';
-import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
 
 const sigmaService = new SigmaService();
 const organizationsService = new OrganizationsService();
@@ -315,29 +314,14 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
       }
 
       // CapabilityError from the limit check propagates to the global handler.
-      // Serialize count + insert per org so concurrent creates cannot race
-      // past the per-rule cap.
-      const exception = await withLimitLock(
-        body.organizationId,
-        'sigma.exceptions.max_per_rule',
-        async () => {
-          await context.runAsSystem('sigma:exception-limit-check', async () => {
-            await context.with({ organizationId: body.organizationId }, async () => {
-              const count = await sigmaExceptionsService.countForRule(id, body.organizationId);
-              await assertWithinLimit('sigma.exceptions.max_per_rule', count);
-            });
-          });
-
-          return sigmaExceptionsService.create({
-            ruleId: id,
-            organizationId: body.organizationId,
-            conditions: body.conditions,
-            reason: body.reason,
-            expiresAt: body.expiresAt,
-            userId: request.user.id,
-          });
-        }
-      );
+      const exception = await createExceptionChecked({
+        ruleId: id,
+        organizationId: body.organizationId,
+        conditions: body.conditions,
+        reason: body.reason,
+        expiresAt: body.expiresAt,
+        userId: request.user.id,
+      });
 
       await auditLogService.record({
         action: 'rule.updated',

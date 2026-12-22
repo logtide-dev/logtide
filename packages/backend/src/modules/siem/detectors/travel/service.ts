@@ -12,6 +12,7 @@ import { notificationChannelsService } from '../../../notification-channels/serv
 import { afterGrouping } from '../../grouping/after.js';
 import { groupDetections } from '../../grouping/group.js';
 import { recordDetections, type RecordedMatch } from '../../grouping/record.js';
+import { lockIncidents, RetryTransaction, withRetries } from '../../grouping/store.js';
 import type { DetectionEntity } from '../../grouping/entity.js';
 import { travelConfigSchema, type TravelConfig } from './config.js';
 import { evaluateTravel } from './evaluate.js';
@@ -468,15 +469,7 @@ async function followAddresses(
 
   for (const [ip, mine] of byAddress) {
     const ids = mine.map((r) => r.id);
-    await db.transaction().execute(async (trx) => {
-      const row = await trx
-        .selectFrom('detector_addresses')
-        .select(['id', 'last_notice_at'])
-        .where('organization_id', '=', organizationId)
-        .where('detector_id', '=', detector.id)
-        .where('ip', '=', ip)
-        .forUpdate()
-        .executeTakeFirst();
+    await withRetries(() => db.transaction().execute(async (trx) => {
       const placed = await trx
         .selectFrom('detection_events')
         .select('incident_id')
@@ -486,7 +479,18 @@ async function followAddresses(
         .limit(1)
         .executeTakeFirst();
       const incidentId = placed?.incident_id;
-      if (!row || !incidentId) return;
+      if (!incidentId) return;
+      // The incident first, then the address, as merging and deleting incidents do.
+      if (!(await lockIncidents(trx, organizationId, [incidentId])).has(incidentId)) throw new RetryTransaction();
+      const row = await trx
+        .selectFrom('detector_addresses')
+        .select(['id', 'last_notice_at'])
+        .where('organization_id', '=', organizationId)
+        .where('detector_id', '=', detector.id)
+        .where('ip', '=', ip)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!row) return;
 
       const others = await trx
         .selectFrom('detection_events')
@@ -526,7 +530,7 @@ async function followAddresses(
         .where('id', '=', row.id)
         .where('organization_id', '=', organizationId)
         .execute();
-    });
+    }));
   }
 }
 

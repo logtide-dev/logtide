@@ -205,6 +205,19 @@ describe('risk score incidents', () => {
     expect((await score(s, 'host', 'web-1')).score).toBe(0);
   });
 
+  it('keeps the label of the closed incidents whose rules it names', async () => {
+    const s = await setup();
+    await enable(s);
+    const rs = await rules(s, 20);
+    const ids = await batch(s, rs.slice(0, 10).map((rule) => ({ rule, ip: IP, ...host() })));
+    const id = await createFromDetections({ organizationId: s.orgId, detectionIds: ids }, { userId: s.user.id });
+    await db.updateTable('incidents').set({ tlp: 'RED' }).where('id', '=', id).execute();
+    await resolve(s, id);
+    // The same host, reached from elsewhere: what made its score is partly in the RED one.
+    await batch(s, rs.slice(10).map((rule) => ({ rule, ip: '81.2.69.161', ...host() })));
+    expect(await riskIncidents(s.orgId)).toMatchObject([{ title: 'High risk host: web-1', tlp: 'RED' }]);
+  });
+
   it('an incident opened by hand counts for what it holds, and closing it resets', async () => {
     const s = await setup();
     await enable(s);

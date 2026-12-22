@@ -8,7 +8,7 @@ import { csvCell } from './sync-results.js';
 const PAGE = 100;
 
 const HEADER = [
-  'title', 'severity', 'enabled', 'can_match', 'missing_fields', 'source', 'tactics', 'tags',
+  'title', 'severity', 'state', 'enabled', 'can_match', 'ignores_count', 'missing_fields', 'source', 'tactics', 'tags',
   'hits_7d', 'last_fired', 'quiet_until', 'author', 'source_url', 'licence',
 ];
 
@@ -31,8 +31,10 @@ export async function rulesCsv(query: SigmaRuleListOptions): Promise<string> {
         [
           rule.title,
           rule.level,
+          rule.state,
           rule.enabled ? 'yes' : 'no',
-          rule.supported ? (rule.readiness?.state ?? '') : 'not_supported',
+          rule.supported || rule.ignoresCount ? (rule.readiness?.state ?? '') : 'not_supported',
+          rule.ignoresCount ? 'yes' : 'no',
           rule.readiness?.missing.join(' '),
           rule.source,
           rule.mitreTactics?.join(' '),
