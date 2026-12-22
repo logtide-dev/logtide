@@ -89,7 +89,7 @@ test.describe('Alert to incident journey', () => {
     await expect(page.getByRole('heading', { name: new RegExp(ruleName) }).first()).toBeVisible();
 
     await page.getByRole('button', { name: 'Acknowledge' }).click();
-    await expect(page.getByText('Acknowledged', { exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText('Acknowledged', { exact: true }).first()).toBeVisible({ timeout: 15000 });
 
     // Resolving applies immediately, there is no confirmation dialog
     await page.getByRole('button', { name: 'Resolve' }).click();

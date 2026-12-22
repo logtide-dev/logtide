@@ -17,7 +17,6 @@
 	import { SelectField } from '$lib/components/ui/select';
 	import { Input } from '$lib/components/ui/input';
 	import Button from '$lib/components/ui/button/button.svelte';
-	import TlpBadge from './TlpBadge.svelte';
 
 	interface Props {
 		incident: IncidentListItem;
@@ -64,56 +63,52 @@
 	}
 </script>
 
-<section class="space-y-3" aria-label="Case fields">
-	{#if incident.tlp}
-		<TlpBadge tlp={incident.tlp} />
+<!-- Rows of the grid it is put in: a name, and the field. -->
+<div class="contents" role="group" aria-label="Case fields">
+	<span class="text-muted-foreground">Priority</span>
+	<SelectField
+		size="sm"
+		aria-label="Priority"
+		class="w-full max-md:h-11"
+		disabled={busy}
+		value={incident.priority ?? ''}
+		options={priorityOptions}
+		onValueChange={(v) => void save({ priority: (v || null) as IncidentPriority | null })}
+	/>
+
+	<span class="text-muted-foreground"><abbr class="no-underline" title="Traffic Light Protocol: who may know about this incident">TLP</abbr></span>
+	<SelectField
+		size="sm"
+		aria-label="TLP"
+		class="w-full max-md:h-11"
+		disabled={busy}
+		value={incident.tlp ?? ''}
+		options={tlpOptions}
+		onValueChange={(v) => void save({ tlp: (v || null) as Tlp | null })}
+	/>
+	{#if incident.tlp === 'RED'}
+		<p class="col-span-2 text-xs text-muted-foreground">
+			Notifications, exports and reports only say that this incident changed, with a link to it.
+		</p>
 	{/if}
 
-	<div class="grid gap-1">
-		<span class="text-xs font-medium text-muted-foreground">Priority</span>
-		<SelectField
-			aria-label="Priority"
-			class="w-full"
+	<label class="text-muted-foreground" for="case-reference-{uid}">Case reference</label>
+	<form class="flex min-w-0 gap-2" onsubmit={saveReference}>
+		<Input
+			id="case-reference-{uid}"
+			class="h-8 min-w-0 flex-1 px-2 text-xs max-md:h-11 max-md:text-base"
+			bind:value={reference}
+			maxlength={INCIDENT_EXTERNAL_REF_MAX}
+			placeholder="Ticket number or link"
 			disabled={busy}
-			value={incident.priority ?? ''}
-			options={priorityOptions}
-			onValueChange={(v) => void save({ priority: (v || null) as IncidentPriority | null })}
 		/>
-	</div>
-
-	<div class="grid gap-1">
-		<span class="text-xs font-medium text-muted-foreground">TLP</span>
-		<SelectField
-			aria-label="TLP"
-			class="w-full"
-			disabled={busy}
-			value={incident.tlp ?? ''}
-			options={tlpOptions}
-			onValueChange={(v) => void save({ tlp: (v || null) as Tlp | null })}
-		/>
-		{#if incident.tlp === 'RED'}
-			<p class="text-xs text-muted-foreground">
-				Notifications, exports and reports only say that this incident changed, with a link to it.
-			</p>
-		{/if}
-	</div>
-
-	<form class="grid gap-1" onsubmit={saveReference}>
-		<label class="text-xs font-medium text-muted-foreground" for="case-reference-{uid}">Case reference</label>
-		<div class="flex gap-2">
-			<Input
-				id="case-reference-{uid}"
-				bind:value={reference}
-				maxlength={INCIDENT_EXTERNAL_REF_MAX}
-				placeholder="Ticket number or link"
-				disabled={busy}
-			/>
-			<Button type="submit" variant="outline" size="sm" disabled={busy || reference.trim() === stored}>Save</Button>
-		</div>
-		{#if referenceLink}
-			<a class="truncate text-xs underline" href={referenceLink} target="_blank" rel="noopener noreferrer">
-				Open the reference
-			</a>
+		{#if reference.trim() !== stored}
+			<Button type="submit" variant="outline" size="sm" class="h-8 px-2 text-xs max-md:h-11" disabled={busy}>Save</Button>
 		{/if}
 	</form>
-</section>
+	{#if referenceLink}
+		<a class="col-start-2 truncate text-xs text-primary-text hover:underline" href={referenceLink} target="_blank" rel="noopener noreferrer">
+			Open the reference
+		</a>
+	{/if}
+</div>

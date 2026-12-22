@@ -9,6 +9,7 @@ import {
 import type {
   DetectionEvent,
   IncidentComment,
+  IncidentDetectionSummary,
   IncidentHistoryEntry,
   IncidentListItem,
   IncidentPriority,
@@ -505,4 +506,102 @@ export function describeSourceEvent(event: IncidentSourceEvent): string | null {
     if (typeof v === 'string' && v.trim() && v.trim().toLowerCase() !== title) return v.trim();
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// The timeline as it is read
+// ---------------------------------------------------------------------------
+
+export type TimelineRow =
+  | Exclude<TimelineEntry, { kind: 'detection' }>
+  /** Detections of one rule close to each other, newest first. */
+  | { kind: 'detections'; id: string; time: string | Date; detections: DetectionEvent[] };
+
+const FOLD_GAP_MS = 5 * 60 * 1000;
+
+/**
+ * Folds the detections one rule made close to each other. What people did or
+ * said is never jumped over: a fold ends there, so the order stays true.
+ */
+export function foldTimeline(entries: TimelineEntry[], gapMs = FOLD_GAP_MS): TimelineRow[] {
+  const rows: TimelineRow[] = [];
+  const open = new Map<string, DetectionEvent[]>();
+  for (const entry of entries) {
+    if (entry.kind !== 'detection') {
+      open.clear();
+      rows.push(entry);
+      continue;
+    }
+    const d = entry.detection;
+    const fold = open.get(d.ruleId);
+    if (fold && ts(fold[fold.length - 1].time) - ts(d.time) <= gapMs) {
+      fold.push(d);
+      continue;
+    }
+    const detections = [d];
+    open.set(d.ruleId, detections);
+    rows.push({ kind: 'detections', id: entry.id, time: entry.time, detections });
+  }
+  return rows;
+}
+
+/** "in 3 s", "in 5 minutes": how long something went on. */
+export function spanText(from: string | Date, to: string | Date): string {
+  const ms = Math.abs(ts(to) - ts(from));
+  if (ms < 1000) return 'in the same second';
+  if (ms < 60_000) return `in ${Math.round(ms / 1000)} s`;
+  return `in ${formatIncidentDuration(new Date(0), new Date(ms))}`;
+}
+
+const times = (n: number) => (n === 1 ? 'once' : `${n.toLocaleString('en-US')} times`);
+
+function listed(names: string[], max = 3): string {
+  const shown = names.slice(0, max);
+  const more = names.length - shown.length;
+  if (more > 0) return `${shown.join(', ')} and ${more} more`;
+  return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}` : (shown[0] ?? '');
+}
+
+function ruleNoun(rules: IncidentDetectionSummary['rules']): string {
+  const detectors = rules.filter((r) => r.sourceKind === 'detector').length;
+  if (detectors === rules.length) return 'detectors';
+  return detectors > 0 ? 'rules and detectors' : 'rules';
+}
+
+/** What happened, in one or two sentences, from what the incident has. */
+export function incidentStory(
+  incident: Pick<IncidentListItem, 'source' | 'sourceRef' | 'createdAt' | 'resolvedAt' | 'timeWindowStart' | 'timeWindowEnd'>,
+  summary?: IncidentDetectionSummary,
+  events: IncidentSourceEvent[] = []
+): string {
+  const parts: string[] = [];
+  const rules = summary?.rules ?? [];
+  const name = incident.sourceRef?.name ? ` "${incident.sourceRef.name}"` : '';
+  if (summary && rules.length > 0) {
+    const what = rules.length === 1 ? `"${rules[0].title}"` : `${rules.length.toLocaleString('en-US')} ${ruleNoun(rules)}`;
+    const { timeWindowStart: from, timeWindowEnd: to } = incident;
+    const span = summary.total > 1 && from && to ? ` ${spanText(from, to)}` : '';
+    const services = listed(summary.services.map((s) => s.name));
+    parts.push(`${what} fired ${times(summary.total)}${span}${services ? ` on ${services}` : ''}.`);
+  } else if (incident.source === 'alert') parts.push(name ? `The alert${name} fired.` : 'An alert fired.');
+  else if (incident.source === 'monitor') parts.push(name ? `The monitor${name} failed its checks.` : 'A monitor failed its checks.');
+  else if (incident.source === 'hardware') parts.push(name ? `The hardware of${name} needs attention.` : 'The hardware of a host needs attention.');
+  else if (incident.source === 'external') parts.push(name ? `Reported by${name}.` : 'Reported by an external tool.');
+  else if (incident.source === 'manual') parts.push('Opened by hand.');
+  else parts.push('No detections are left in this incident.');
+
+  const newest = [...events].sort((a, b) => ts(b.time) - ts(a.time))[0];
+  const said = newest ? describeSourceEvent(newest) : null;
+  if (said) parts.push(/[.!?]$/.test(said) ? said : `${said}.`);
+  if (incident.resolvedAt) parts.push(`It was over after ${formatIncidentDuration(incident.createdAt, incident.resolvedAt)}.`);
+  return parts.join(' ');
+}
+
+/** The description grouping writes, "Rules: A, B and 2 more.", says nothing the page does not. */
+export function isListOfRules(description: string, titles: string[]): boolean {
+  const list = /^Rules?: (.+)\.$/s.exec(description.trim())?.[1];
+  if (!list || titles.length === 0) return false;
+  let rest = list;
+  for (const title of [...titles].sort((a, b) => b.length - a.length)) rest = rest.split(title).join('');
+  return /^[, ]*(and \d+ more)?$/.test(rest);
 }

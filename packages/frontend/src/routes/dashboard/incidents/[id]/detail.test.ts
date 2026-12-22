@@ -150,7 +150,7 @@ describe('incident detail page', () => {
     h.get.mockResolvedValue(detail({ status: 'investigating' }));
     await renderPage();
     expect(screen.getByText('High')).toBeTruthy();
-    expect(screen.getByText('Acknowledged')).toBeTruthy();
+    expect(screen.getAllByText('Acknowledged').length).toBeGreaterThan(0);
     expect(screen.getByText('Security')).toBeTruthy();
   });
 
@@ -168,7 +168,7 @@ describe('incident detail page', () => {
     h.get.mockResolvedValue(detail({ status: 'investigating', updatedAt: '2026-10-22T11:00:00.000Z' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }));
     expect(h.update).toHaveBeenCalledWith('i1', 'org-1', { status: 'investigating' });
-    await waitFor(() => expect(screen.getByText('Acknowledged')).toBeTruthy());
+    await waitFor(() => expect(screen.getAllByText('Acknowledged').length).toBeGreaterThan(0));
     expect(screen.queryByLabelText('Loading incident')).toBeNull();
     await waitFor(() => expect(h.get.mock.calls.length).toBeGreaterThanOrEqual(2));
   });
@@ -294,6 +294,8 @@ describe('incident detections, links and editing', () => {
     await renderPage();
     expect(screen.getByRole('tab', { name: 'Detections (120)' })).toBeTruthy();
     expect(await screen.findByText('bad password d1')).toBeTruthy();
+    expect(screen.getByText('"Failed logins" fired 120 times on auth.')).toBeTruthy();
+    expect(screen.getByText(/119\s+older detections are/)).toBeTruthy();
     expect(h.ofIncident.mock.calls[0][1]).toMatchObject({ organizationId: 'org-1', limit: 50, offset: 0 });
     expect(screen.getByRole('link', { name: /81\.2\.69\.160/ }).getAttribute('href')).toBe(
       '/dashboard/security/detections?entityType=ip&entity=81.2.69.160'
@@ -303,6 +305,50 @@ describe('incident detections, links and editing', () => {
     expect((await screen.findByRole('menuitem', { name: 'Show logs' })).getAttribute('href')).toContain('/dashboard/logs?');
     await fireEvent.click(screen.getByRole('button', { name: 'Failed logins' }));
     await waitFor(() => expect(h.ofIncident.mock.calls.at(-1)![1]).toMatchObject({ ruleId: 'rule-7' }));
+  });
+
+  it('joins detections, activity and comments in one timeline, which can be narrowed', async () => {
+    const at = (m: number) => `2026-10-22T10:0${m}:00.000Z`;
+    h.get.mockResolvedValue({
+      ...withDetections({}, 3),
+      comments: [{ id: 'c1', userId: 'u1', comment: 'blocked it', createdAt: at(5) }],
+      history: [{ id: 'h1', action: 'created', createdAt: at(0), metadata: null }],
+    });
+    h.ofIncident.mockImplementation(async (_: string, q: { offset: number }) =>
+      q.offset === 0
+        ? { detections: [detection('d3', { time: at(6) }), detection('d2', { time: at(2) })], total: 3 }
+        : { detections: [detection('d1', { time: at(1) })], total: 3 }
+    );
+    await renderPage();
+    await screen.findByText('bad password d3');
+    const timeline = screen.getByRole('region', { name: 'Incident timeline' });
+    const order = () => ['d3', 'blocked it', 'd2', 'Incident created'].map((t) => timeline.textContent!.indexOf(t));
+    expect(order()).toEqual([...order()].sort((a, b) => a - b));
+    expect(order()).not.toContain(-1);
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Show older ones' }));
+    await waitFor(() => expect(h.ofIncident.mock.calls.at(-1)![1]).toMatchObject({ offset: 2, to: '2026-10-22T10:06:00.001Z' }));
+    await screen.findByText(/2 times in 1 minute/);
+    expect(screen.queryByRole('button', { name: 'Show older ones' })).toBeNull();
+
+    // A comment being written is not lost by looking at the detections.
+    await fireEvent.input(screen.getByLabelText('Add a comment'), { target: { value: 'half a thought' } });
+    await fireEvent.click(screen.getByRole('tab', { name: 'Detections (3)' }));
+    await waitFor(() => expect(screen.queryByText('blocked it')).toBeNull());
+    await fireEvent.click(screen.getByRole('tab', { name: 'Comments (1)' }));
+    expect(await screen.findByText('blocked it')).toBeTruthy();
+    expect(screen.queryByText('bad password d3')).toBeNull();
+    expect(screen.getByLabelText('Add a comment')).toHaveValue('half a thought');
+  });
+
+  it('does not repeat the list of rules grouping wrote, and keeps what somebody wrote', async () => {
+    h.get.mockResolvedValue(withDetections({ description: 'Rule: Failed logins.' }));
+    await renderPage();
+    expect(screen.queryByText('Rule: Failed logins.')).toBeNull();
+    cleanup();
+    h.get.mockResolvedValue(withDetections({ description: 'Ada is on it' }));
+    await renderPage();
+    expect(screen.getByText('Ada is on it')).toBeTruthy();
   });
 
   it('does not change the list when detections arrive, until asked', async () => {

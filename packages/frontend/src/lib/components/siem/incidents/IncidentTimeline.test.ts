@@ -15,6 +15,7 @@ const detection = {
   projectId: 'p1',
   logId: 'l1',
   severity: 'high',
+  ruleId: 'r1',
   ruleTitle: 'SSH brute force',
   ruleDescription: null,
   service: 'auth',
@@ -62,7 +63,7 @@ beforeEach(() => addComment.mockReset());
 describe('IncidentTimeline', () => {
   it('merges detection, comment and history entries newest first', () => {
     render(IncidentTimeline, { props: props() });
-    const text = screen.getByRole('list').textContent ?? '';
+    const text = screen.getAllByRole('list')[0].textContent ?? '';
     const iComment = text.indexOf('looking into it');
     const iHistory = text.indexOf('Status changed from Open to Acknowledged');
     const iDetection = text.indexOf('SSH brute force');
@@ -133,9 +134,34 @@ describe('IncidentTimeline', () => {
     await fireEvent.click(screen.getByRole('button', { name: /Show details/ }));
     const link = screen.getByRole('link', { name: /Trace abc123/ }) as HTMLAnchorElement;
     expect(link.getAttribute('href')).toBe('/dashboard/traces/abc123?project=p1');
-    expect((screen.getByRole('link', { name: 'Open log' }) as HTMLAnchorElement).getAttribute('href')).toBe(
+    expect((screen.getByRole('link', { name: 'Open log' }) as HTMLAnchorElement).getAttribute('href')).toContain(
       '/dashboard/logs?logId=l1&project=p1'
     );
+    expect(screen.getByRole('link', { name: 'Open detection' })).toHaveAttribute('href', '/dashboard/security/detections/d1');
+  });
+
+  it('folds what a rule did again and again, and shows and selects each one on request', async () => {
+    const onSelect = vi.fn();
+    const detections = [3, 2, 1, 0].map((s) => ({ ...detection, id: `d${s}`, time: `2026-10-22T10:00:0${s}.000Z` }));
+    render(IncidentTimeline, { props: props({ entries: entries({ detections, comments: [], history: [] }), selected: new Set(['d3']), onSelect }) });
+    expect(screen.getByText('SSH brute force').parentElement).toHaveTextContent('SSH brute force, 4 times in 3 s');
+    const all = screen.getByRole('checkbox', { name: 'Select 4 detections of SSH brute force' });
+    expect(all).toHaveAttribute('aria-checked', 'mixed');
+    await fireEvent.click(all);
+    expect(onSelect).toHaveBeenLastCalledWith(['d3', 'd2', 'd1', 'd0'], true);
+    await fireEvent.click(screen.getByRole('button', { name: /Show each one/ }));
+    const each = screen.getAllByRole('checkbox', { name: 'Select detection of SSH brute force, auth' });
+    expect(each).toHaveLength(4);
+    await fireEvent.click(each[1]);
+    expect(onSelect).toHaveBeenLastCalledWith(['d2'], true);
+  });
+
+  it('says how many older detections are not here, after the last one that is', async () => {
+    const onMore = vi.fn();
+    render(IncidentTimeline, { props: props({ older: { count: 70, busy: false, onMore } }) });
+    expect(screen.getByText(/70\s+older detections are\s+not shown yet/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Show older ones' }));
+    expect(onMore).toHaveBeenCalled();
   });
 
   it('posting a comment calls addComment and onCommentAdded', async () => {
