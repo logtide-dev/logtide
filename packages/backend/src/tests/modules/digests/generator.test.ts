@@ -39,6 +39,9 @@ vi.mock('../../../modules/metering/capability-usage.js', () => ({
   getCapabilityUsage: mockGetCapabilityUsage,
 }));
 
+// Reads the database with raw SQL; tlp-outlets.test.ts covers it in the digest.
+vi.mock('../../../modules/incidents/hidden-names.js', () => ({ hiddenNames: async () => [] }));
+
 vi.mock('../../../database/connection.js', () => ({
     db: {
       selectFrom: vi.fn().mockReturnThis(),
@@ -940,7 +943,8 @@ describe('DigestGeneratorService', () => {
 
     it('keeps the section when the slowest spans run past the time limit, and fails on other errors', async () => {
       const bucket = { time: new Date('2026-08-15T10:00:00.000Z'), spanCount: 10, errorCount: 1, p50: null, p95: null, p99: null };
-      mockDb.execute.mockResolvedValue([{ id: 'project_1' }]);
+      // The same row answers every query, the one for the rules too.
+      mockDb.execute.mockResolvedValue([{ id: 'project_1', rule_title: 'Port Scan' }]);
       mockReservoir.getSpanTimeseries.mockResolvedValue([bucket]);
       const build = () =>
         generator.buildReportData('org_1', 'Test Org', 'daily', { ...DIGEST_SECTION_DEFAULTS, traces: true });

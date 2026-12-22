@@ -66,7 +66,8 @@ import { createTestMonitor, insertIncident } from './fixtures.js';
 
 const CANARY = 'CANARY';
 const ADDRESS = '203.0.113.77';
-const LEAKS = /CANARY|203\.0\.113\.77/;
+// Hosts and users are stored in lower case.
+const LEAKS = /canary|203\.0\.113\.77/i;
 
 const CHANNEL_CONFIGS: Record<string, Record<string, unknown>> = {
   email: { recipients: ['soc@example.com'] },
@@ -652,10 +653,10 @@ describe('first notice of an incident that goes on from a labelled one', () => {
   const entitiesIn = (log: LogEntry) => entitiesOf(log, { proxies: [] });
 
   /** Stores and groups one detection of the attacker, as the Sigma job does. */
-  async function detect(level: string, metadata: Record<string, unknown>) {
+  async function detect(level: string, metadata: Record<string, unknown>, message = `probe from ${ADDRESS}`) {
     const rule = await createTestSigmaRule({ organizationId: orgId, title: `${CANARY} sigma`, level });
     const log = {
-      id: crypto.randomUUID(), service: `${CANARY}-service`, level: 'error', message: `probe from ${ADDRESS}`,
+      id: crypto.randomUUID(), service: `${CANARY}-service`, level: 'error', message,
       metadata, time: new Date(),
     } as unknown as LogEntry;
     const { ids } = await recordDetections({
@@ -745,12 +746,12 @@ describe('first notice of an incident that goes on from a labelled one', () => {
 
   it('the risk score of a host the labelled one was about', async () => {
     await scoreOn();
-    const host = `${CANARY}-host`;
+    const host = `${CANARY}-host`.toLowerCase();
     const { opened } = await detect('critical', { client_ip: ADDRESS, host });
     await close(opened[0]);
-    // Too weak to open anything but the score of the host.
+    // Too weak to open anything but the score of the host, and no address: one in the message would count too.
     const found: string[] = [];
-    for (let i = 0; i < 20; i++) found.push(...(await detect('low', { host })).opened);
+    for (let i = 0; i < 20; i++) found.push(...(await detect('low', { host }, 'probe')).opened);
     const mine = await Promise.all(found.map(row));
     expect(mine.map((i) => i.title)).toEqual([`High risk host: ${host}`]);
     const [risk] = mine;
@@ -829,7 +830,7 @@ describe('first notice of an incident that goes on from a labelled one', () => {
 
     // Another organization is not concerned, and lowering the label ends it.
     const said = [`${host.toUpperCase()} and ${ADDRESS} and ${other}`];
-    expect((await hiddenNames(orgId, said)).sort()).toEqual([ADDRESS, host].sort());
+    expect((await hiddenNames(orgId, said)).sort()).toEqual([ADDRESS, host.toLowerCase()].sort());
     expect(await hiddenNames(orgId, ['Port scan', null])).toEqual([]);
     expect(await hiddenNames((await createTestContext()).organization.id, said)).toEqual([]);
     await incidentsService.update(opened[0], orgId, { tlp: 'AMBER' }, ctx.user.id);
