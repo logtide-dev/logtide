@@ -5,7 +5,7 @@
 // zero filling, ordering, limits and cursor encoding are identical on
 // TimescaleDB, ClickHouse and MongoDB.
 
-import { DISCOVER_MAX_KEYS, LATENCY_HISTOGRAM_BOUNDS_MS } from './constants.js';
+import { DISCOVER_DEFAULT_DEPTH, DISCOVER_MAX_KEYS, LATENCY_HISTOGRAM_BOUNDS_MS } from './constants.js';
 import type {
   LogLevel,
   LogHistogramParams,
@@ -208,24 +208,28 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 /**
- * Key occurrences over sampled metadata: a top-level key whose value is not a
- * plain object counts as itself, a plain-object value counts `parent.child`
- * per child (not expanded further; a child name may itself contain a dot).
+ * Key occurrences over sampled metadata: a key whose value is not a plain
+ * object counts as itself, a plain-object value counts `parent.child` per
+ * child, down to `depth` levels (names may themselves contain a dot).
  * A log counts once per key. Ordered by occurrences desc, then key byte
  * order, cut to DISCOVER_MAX_KEYS.
  */
-export function countMetadataKeys(metadatas: (Record<string, unknown> | null | undefined)[]): MetadataKeyOccurrence[] {
+export function countMetadataKeys(
+  metadatas: (Record<string, unknown> | null | undefined)[],
+  depth: number = DISCOVER_DEFAULT_DEPTH,
+): MetadataKeyOccurrence[] {
   const counts = new Map<string, number>();
   for (const metadata of metadatas) {
     if (!isPlainObject(metadata)) continue;
     const keys = new Set<string>();
-    for (const [key, value] of Object.entries(metadata)) {
-      if (isPlainObject(value)) {
-        for (const child of Object.keys(value)) keys.add(`${key}.${child}`);
+    const walk = (path: string, value: unknown, level: number): void => {
+      if (isPlainObject(value) && level < depth) {
+        for (const [child, inner] of Object.entries(value)) walk(`${path}.${child}`, inner, level + 1);
       } else {
-        keys.add(key);
+        keys.add(path);
       }
-    }
+    };
+    for (const [key, value] of Object.entries(metadata)) walk(key, value, 1);
     for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return [...counts]

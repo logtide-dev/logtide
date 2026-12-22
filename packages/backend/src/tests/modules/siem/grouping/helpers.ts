@@ -61,7 +61,7 @@ export async function record(
       ruleTitle: h.rule.title!,
       ruleLevel: h.severity ?? h.rule.level!,
     })),
-    entities: (i) => entitiesOf(logs[i], opts.context ?? { proxies: [], aliases: new Map() }),
+    entities: (match) => entitiesOf(logs[match.logIndex], opts.context ?? { proxies: [] }),
   });
   if (opts.ago) {
     await db

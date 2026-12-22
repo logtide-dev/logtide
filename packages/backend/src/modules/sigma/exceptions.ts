@@ -45,16 +45,12 @@ const ENTITY_FIELD: Record<string, DetectionEntity['type']> = {
 /** What a condition can look at besides the fields of the log. */
 export interface ExceptionScope {
   entities: DetectionEntity[];
-  /** Other names of a field; the exact one wins. */
-  aliases?: Map<string, string[]>;
 }
 
 function valueOf(flattened: Record<string, any>, field: string, scope: () => ExceptionScope): unknown {
   const type = ENTITY_FIELD[field];
   if (type) return scope().entities.filter((e) => e.type === type).map((e) => e.value);
-  if (flattened[field] !== undefined && flattened[field] !== null) return flattened[field];
-  const alias = scope().aliases?.get(field)?.find((name) => flattened[name] !== undefined);
-  return alias === undefined ? undefined : flattened[alias];
+  return flattened[field];
 }
 
 function conditionMatches(
@@ -104,7 +100,22 @@ export function matchesException(
   return e.conditions.every((cond) => conditionMatches(flattened, cond, known));
 }
 
-export type PartitionableMatch = { logIndex: number } & ({ sigmaRuleId: string } | { source: DetectionSource });
+export type PartitionableMatch = {
+  logIndex: number;
+  /** Fields found under another name, so that exceptions can use the rule's. */
+  aliased?: Record<string, unknown>;
+} & ({ sigmaRuleId: string } | { source: DetectionSource });
+
+/** What an exception compares: the fields as the rule read them, and the entities. */
+export function exceptionInput(
+  reading: { fields: Record<string, any>; all: DetectionEntity[] },
+  match: { aliased?: Record<string, unknown> }
+): { fields: Record<string, any>; scope: ExceptionScope } {
+  return {
+    fields: match.aliased ? { ...reading.fields, ...match.aliased } : reading.fields,
+    scope: { entities: reading.all },
+  };
+}
 
 /**
  * Split matches into kept ones and the per-exception count of suppressed
@@ -116,7 +127,7 @@ export function partitionMatches<M extends PartitionableMatch>(
   logs: LogEntry[],
   exceptions: Map<string, ActiveException[]> | ActiveException[],
   now: Date,
-  entitiesFor?: (logIndex: number) => DetectionEntity[]
+  read?: (match: M) => { fields: Record<string, any>; all: DetectionEntity[] }
 ): { kept: M[]; suppressed: Map<string, number> } {
   const byRule = new Map<string, ActiveException[]>();
   if (exceptions instanceof Map) {
@@ -143,15 +154,15 @@ export function partitionMatches<M extends PartitionableMatch>(
       continue;
     }
 
-    let flat = flatCache.get(match.logIndex);
-    if (!flat) {
-      flat = SigmaDetectionEngine.flatten(logs[match.logIndex]);
-      flatCache.set(match.logIndex, flat);
+    let input: { fields: Record<string, any>; scope?: ExceptionScope };
+    if (read) {
+      input = exceptionInput(read(match), match);
+    } else {
+      let flat = flatCache.get(match.logIndex);
+      if (!flat) flatCache.set(match.logIndex, (flat = SigmaDetectionEngine.flatten(logs[match.logIndex])));
+      input = { fields: match.aliased ? { ...match.aliased, ...flat } : flat };
     }
-    const flatLog = flat;
-
-    const scope = entitiesFor && { entities: entitiesFor(match.logIndex) };
-    const hit = candidates.find((e) => matchesException(flatLog, e, scope));
+    const hit = candidates.find((e) => matchesException(input.fields, e, input.scope));
     if (hit) {
       suppressed.set(hit.id, (suppressed.get(hit.id) ?? 0) + 1);
     } else {

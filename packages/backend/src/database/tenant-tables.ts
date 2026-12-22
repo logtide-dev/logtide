@@ -23,6 +23,7 @@ export const TENANT_TABLES = new Set<string>([
   'sigma_rule_overrides', 'sigma_sync_runs', 'sigma_sync_entries', 'sigma_rule_readiness',
   'detectors', 'detector_logins', 'detector_known_places', 'service_volume_windows', 'external_rules',
   'entity_groups', 'entity_risk_resets', 'organization_detection_settings', 'external_incidents',
+  'sigma_readiness_state',
 ]);
 
 /**

@@ -32,14 +32,10 @@ describe('matchesException', () => {
     expect(inside(undefined, '0.0.0.0/0')).toBe(false);
   });
 
-  it('looks at the entities, given or found in the log, and at aliases after the exact name', () => {
+  it('looks at the entities, given or found in the log', () => {
     const byIp = { conditions: [{ field: 'entity.ip', operator: 'equals' as const, values: ['81.2.69.160'] }] };
     expect(matchesException({ remote_addr: '81.2.69.160' }, byIp)).toBe(true);
     expect(matchesException({ remote_addr: '81.2.69.160' }, byIp, { entities: [] })).toBe(false);
-    const scope = { entities: [], aliases: new Map([['c-ip', ['client_ip']]]) };
-    const aliased = { conditions: [{ field: 'c-ip', operator: 'equals' as const, values: ['1.1.1.1'] }] };
-    expect(matchesException({ client_ip: '1.1.1.1' }, aliased, scope)).toBe(true);
-    expect(matchesException({ client_ip: '1.1.1.1', 'c-ip': '2.2.2.2' }, aliased, scope)).toBe(false);
   });
 
   it('equals is case-insensitive', () => {

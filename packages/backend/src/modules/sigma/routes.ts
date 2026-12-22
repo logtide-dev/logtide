@@ -12,9 +12,12 @@ import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 import { setSigmaRuleEnabledChecked } from './rule-commands.js';
 import { sigmaRuleRoutes } from './rule-routes.js';
+import { logsourceRoutes } from './logsource/routes.js';
+import { overrideRoutes } from './override-routes.js';
 import { ruleManagementService } from './rule-management-service.js';
 import { ruleListQuerySchema } from './rule-query.js';
 import { SigmaParser } from './parser.js';
+import { SigmaRuleUnsupportedError } from './support-state.js';
 import { YamlTooLargeError, assertYamlWithinLimit } from './yaml.js';
 
 const sigmaService = new SigmaService();
@@ -367,7 +370,14 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
       // Update enabled status if provided
       if (body.enabled !== undefined) {
         // The disabled -> enabled cap check lives in the shared command.
-        rule = await setSigmaRuleEnabledChecked(params.id, body.organizationId, body.enabled);
+        try {
+          rule = await setSigmaRuleEnabledChecked(params.id, body.organizationId, body.enabled);
+        } catch (error) {
+          if (error instanceof SigmaRuleUnsupportedError) {
+            return reply.code(409).send({ error: error.message, problems: error.problems });
+          }
+          throw error;
+        }
         if (!rule) {
           return reply.code(404).send({ error: 'Sigma rule not found' });
         }
@@ -973,4 +983,6 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
 
   // Rule management endpoints (exceptions, bulk, detail, preview)
   await fastify.register(sigmaRuleRoutes);
+  await fastify.register(logsourceRoutes);
+  await fastify.register(overrideRoutes);
 }

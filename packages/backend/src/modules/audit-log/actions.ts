@@ -64,6 +64,10 @@ export const AUDIT_ACTIONS = {
   'rule.enabled': 'config_change',
   'rule.disabled': 'config_change',
   'rule.imported': 'config_change',
+  // how services map to Sigma logsources (target.type logsource_mapping | field_alias)
+  'mapping.created': 'config_change',
+  'mapping.updated': 'config_change',
+  'mapping.deleted': 'config_change',
   // log pipelines
   'pipeline.created': 'config_change',
   'pipeline.updated': 'config_change',

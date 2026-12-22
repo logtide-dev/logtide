@@ -18,7 +18,8 @@ describe('SigmaFieldMatcher (modifier edge cases)', () => {
 
         it('matches absent fields when the pattern is false', () => {
             expect(SigmaFieldMatcher.matchSelection({}, { 'user|exists': false })).toBe(true);
-            expect(SigmaFieldMatcher.matchSelection({ user: null }, { 'user|exists': false })).toBe(true);
+            // a field that is there with a null value exists (Sigma: presence, not value)
+            expect(SigmaFieldMatcher.matchSelection({ user: null }, { 'user|exists': false })).toBe(false);
             expect(SigmaFieldMatcher.matchSelection({ user: 'alice' }, { 'user|exists': false })).toBe(false);
         });
 

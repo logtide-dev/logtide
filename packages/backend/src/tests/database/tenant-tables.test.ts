@@ -24,7 +24,7 @@ const ALL_TABLES = [
   'hardware_hosts', 'metric_catalog', 'metric_sources', 'metric_sources_state', 'metric_source_holes', 'domain_expiry_lookups', 'alert_metric_instances', 'access_tokens', 'access_token_projects',
   'issue_integrations', 'project_issue_destinations', 'error_group_issues',
   'incident_grouping_keys', 'sigma_logsource_mappings', 'sigma_field_aliases',
-  'sigma_rule_overrides', 'sigma_sync_runs', 'sigma_sync_entries', 'sigma_rule_readiness',
+  'sigma_rule_overrides', 'sigma_sync_runs', 'sigma_sync_entries', 'sigma_rule_readiness', 'sigma_readiness_state',
   'detectors', 'detector_logins', 'detector_known_places', 'service_volume_windows', 'external_rules',
   'entity_groups', 'entity_risk_resets', 'organization_detection_settings', 'external_incidents',
 ];

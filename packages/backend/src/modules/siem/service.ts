@@ -41,7 +41,7 @@ export class SiemService {
       { service: input.service, message: input.logMessage, metadata: input.matchedFields ?? undefined },
       EMPTY_ENTITY_CONTEXT
     );
-    const counts = (input.category ?? 'security') === 'security';
+    const counts = (input.category ?? 'security') === 'security' && input.groupingState !== 'apart';
     const source: DetectionSource = input.detectorId
       ? { kind: 'detector', detectorId: input.detectorId }
       : input.externalRuleId

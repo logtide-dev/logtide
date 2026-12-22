@@ -104,7 +104,7 @@ async function record(
       mitreTechniques: ['T1110'],
       matchedFields: { client_ip: h.ip ?? IP },
     })),
-    entities: (i) => entitiesOf(logs[i], { proxies: [], aliases: new Map() }),
+    entities: (m) => entitiesOf(logs[m.logIndex], { proxies: [] }),
     job,
   });
   return { ...outcome, logs };
@@ -160,7 +160,7 @@ describe('detections of every source', () => {
         projectId: s.projectId,
         logs,
         matches: KINDS.map((k) => ({ logIndex: 0, source: all[k].source, ruleTitle: all[k].title, ruleLevel: 'high' })),
-        entities: (i) => entitiesOf(logs[i], { proxies: [], aliases: new Map() }),
+        entities: (m) => entitiesOf(logs[m.logIndex], { proxies: [] }),
         job,
       });
     const first = await once();
@@ -307,7 +307,7 @@ describe('detections of every source', () => {
     expect((await record(s, [await inState('draft'), await inState('off')])).ids).toEqual([null, null]);
     // Test stores and tells nobody.
     const test = await record(s, [await inState('test')]);
-    expect(test.quietRules.size).toBe(1);
+    expect(test.silent).toEqual([true]);
     await groupDetections(test.ids as string[], s.orgId);
     // One that only tells its channels opens nothing either.
     await recordAndGroup(s, [await inState('production', { opens_incident: false })]);
