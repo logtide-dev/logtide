@@ -3,6 +3,7 @@ import { db } from '../../../../database/connection.js';
 import type { AnomalyKind } from '../../../anomaly/types.js';
 import { WINDOW_MS } from '../../../anomaly/types.js';
 import { DetectorError } from '../types.js';
+import { loadAlive } from './alive.js';
 import { serviceKey, volumeConfigSchema } from './config.js';
 import { HISTORY_DAYS } from './history.js';
 import { loadStates, type Runtime, type ServiceState } from './store.js';
@@ -28,6 +29,9 @@ export interface VolumeStatusView {
   hold: { reason: 'ingestion' | 'together'; since: string; services: string[] } | null;
   /** Since when counts could not be read. */
   unreadableSince: string | null;
+  lastPassAt: string | null;
+  /** Last sign that logs could be received. Windows without one are not judged. */
+  lastReceivingAt: string | null;
   retention: { days: number; shorterThanHistory: boolean };
 }
 
@@ -58,6 +62,8 @@ export async function volumeStatus(organizationId: string, detectorId: string): 
   const states = await loadStates(organizationId, detectorId);
   const runtime = (detector.runtime ?? {}) as Runtime;
 
+  const lastSign = (await loadAlive()).ranges.at(-1)?.[1];
+
   return {
     services: config.services.map((watched) => {
       const row = states.get(serviceKey(watched));
@@ -78,6 +84,8 @@ export async function volumeStatus(organizationId: string, detectorId: string): 
     }),
     hold: runtime.hold ? { reason: runtime.hold.reason, since: runtime.hold.since, services: runtime.hold.services } : null,
     unreadableSince: runtime.unreadable?.since ?? null,
+    lastPassAt: runtime.lastPassAt ?? null,
+    lastReceivingAt: lastSign ? new Date(lastSign).toISOString() : null,
     retention: { days: detector.retention_days, shorterThanHistory: detector.retention_days < HISTORY_DAYS },
   };
 }

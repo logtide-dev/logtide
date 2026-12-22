@@ -126,6 +126,10 @@ export interface VolumeStatus {
   >;
   hold: { reason: 'ingestion' | 'together'; since: string; services: string[] } | null;
   unreadableSince: string | null;
+  /** When the detector was last judged; null before the first time. */
+  lastPassAt: string | null;
+  /** Last sign that logs could be received: time without one is not judged. */
+  lastReceivingAt: string | null;
   retention: { days: number; shorterThanHistory: boolean };
 }
 

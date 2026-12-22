@@ -357,7 +357,7 @@ async function ownRecipients(data: AlertNotificationData, already: Set<string>):
 }
 
 /** The incidents a notice of a rule is about, for the TLP label. */
-function incidentsBehind(data: AlertNotificationJobData): IncidentRefs {
+function incidentsBehind(data: AlertNotificationData | AlertResolvedNotificationData): IncidentRefs {
   const known = data.kind === 'resolved' ? (data.about_incident_id ?? data.incident_id) : data.incident_id;
   if (data.kind !== 'resolved' && data.event_type === 'sigma') {
     return { detectionIds: data.detection_ids ?? [], ...(known && { incidentIds: [known] }) };
