@@ -553,6 +553,10 @@ export class TimescaleEngine extends StorageEngine {
       this.pool.on('error', (err) => {
         console.error('[TimescaleEngine] Pool error:', err.message);
       });
+      // A connection in use reports a lost server on itself: unheard, the process would end.
+      this.pool.on('connect', (client) => {
+        client.on('error', (err) => console.error('[TimescaleEngine] Connection lost:', err.message));
+      });
     }
   }
 

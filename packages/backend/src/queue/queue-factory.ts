@@ -107,6 +107,9 @@ class QueueSystemManager {
         max: 10, // Separate pool for queue operations
       });
       // Without this handler an idle client error (e.g. DB restart) crashes the process
+      this.pgPool.on('connect', (client) => {
+        client.on('error', (err) => console.error('[Queue] Connection lost:', err.message));
+      });
       this.pgPool.on('error', (err) => {
         console.error('[QueueSystem] Unexpected error on idle PG queue client:', err.message);
       });
