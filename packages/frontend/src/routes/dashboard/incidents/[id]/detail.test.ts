@@ -427,3 +427,24 @@ describe('false positive dialog', () => {
     expect(screen.getByRole('dialog')).toBeTruthy();
   });
 });
+
+describe('incident page, case fields', () => {
+  it('shows the TLP label in the header and saves the case reference', async () => {
+    h.get.mockResolvedValue({
+      incident: inc({ tlp: 'RED' }),
+      detections: [],
+      comments: [],
+      history: [],
+      sourceEvents: [],
+      metricAlert: null,
+    });
+    h.update.mockResolvedValue(inc({ tlp: 'RED', caseReference: 'T-42' }));
+    render(Page);
+
+    expect((await screen.findAllByText('TLP:RED')).length).toBeGreaterThan(0);
+    const field = screen.getByLabelText('Case reference');
+    await fireEvent.input(field, { target: { value: 'T-42' } });
+    await fireEvent.submit(field.closest('form')!);
+    await waitFor(() => expect(h.update).toHaveBeenCalledWith('i1', 'org-1', { caseReference: 'T-42' }));
+  });
+});

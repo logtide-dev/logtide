@@ -36,6 +36,9 @@
 	import IncidentSourceBadge from '$lib/components/siem/incidents/IncidentSourceBadge.svelte';
 	import IncidentTimeline from '$lib/components/siem/incidents/IncidentTimeline.svelte';
 	import IncidentSourcePanel from '$lib/components/siem/incidents/IncidentSourcePanel.svelte';
+	import CaseFieldsPanel from '$lib/components/siem/incidents/CaseFieldsPanel.svelte';
+	import TlpBadge from '$lib/components/siem/incidents/TlpBadge.svelte';
+	import { Card, CardContent, CardHeader, CardTitle } from '$lib/components/ui/card';
 	import FalsePositiveDialog from '$lib/components/siem/incidents/FalsePositiveDialog.svelte';
 	import IncidentDetailActions from '$lib/components/siem/incidents/IncidentDetailActions.svelte';
 	import {
@@ -339,6 +342,14 @@
 		await goto('/dashboard/incidents');
 	}
 
+	function caseUpdated(updated: IncidentListItem) {
+		// The answer may arrive after the analyst moved to another incident.
+		if (!incident || updated.id !== incident.id) return;
+		incident = { ...incident, ...updated };
+		siemStore.seedIncidents([incident]);
+		void loadIncident({ silent: true });
+	}
+
 	function commentAdded(comment: IncidentComment) {
 		comments = [...comments, comment];
 		void loadIncident({ silent: true });
@@ -386,6 +397,9 @@
 				<SeverityBadge kind="severity" value={incident!.severity} />
 				<IncidentStatusBadge status={incident!.status} />
 				<IncidentSourceBadge source={incident!.source} />
+				{#if incident!.tlp}
+					<TlpBadge tlp={incident!.tlp} />
+				{/if}
 			{/snippet}
 			{#snippet actions()}
 				<RefreshControl refresh={autoRefresh} note="This page updates live" />
@@ -458,7 +472,21 @@
 					{@render timeline()}
 				{/if}
 			</div>
-			<IncidentSourcePanel {incident} {members} {rule} {metricAlert} onAssign={assign} />
+			<div class="min-w-0 space-y-6">
+				{#if orgId}
+					<Card>
+						<CardHeader class="pb-3">
+							<CardTitle class="text-base font-semibold">Case</CardTitle>
+						</CardHeader>
+						<CardContent>
+							{#key incident.id}
+								<CaseFieldsPanel {incident} organizationId={orgId} onUpdated={caseUpdated} />
+							{/key}
+						</CardContent>
+					</Card>
+				{/if}
+				<IncidentSourcePanel {incident} {members} {rule} {metricAlert} onAssign={assign} />
+			</div>
 		</div>
 	{/if}
 </div>
