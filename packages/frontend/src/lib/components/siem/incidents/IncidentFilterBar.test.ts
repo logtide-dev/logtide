@@ -3,11 +3,17 @@ import type { ComponentProps } from 'svelte';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 import IncidentFilterBar from './IncidentFilterBar.svelte';
 
+vi.mock('$lib/api/detections', async (original) => ({
+  ...(await original<typeof import('$lib/api/detections')>()),
+  detectionsAPI: { source: vi.fn().mockResolvedValue({ kind: 'sigma', title: 'Failed logins' }) },
+}));
+
 type P = ComponentProps<typeof IncidentFilterBar>;
 type Props = P & { onChange: Mock; onReset: Mock };
 
 function props(over: Partial<P> = {}): Props {
   return {
+    organizationId: 'org-1',
     status: ['open', 'investigating'],
     severity: [],
     source: [],
@@ -53,7 +59,7 @@ describe('IncidentFilterBar', () => {
   it('ruleId chip removable emits ruleId undefined', async () => {
     const p = props({ ruleId: 'rule-1' });
     render(IncidentFilterBar, { props: p });
-    expect(screen.getByText('rule-1')).toBeTruthy();
+    expect(await screen.findByText('Failed logins')).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Remove rule filter' }));
     expect(p.onChange).toHaveBeenCalledWith({ ruleId: undefined });
   });
