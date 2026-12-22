@@ -15,7 +15,7 @@
   import { Label } from '$lib/components/ui/label';
   import { SelectField } from '$lib/components/ui/select';
   import Spinner from '$lib/components/Spinner.svelte';
-  import { RULE_STATES, UPDATE_MODES } from './source-text';
+  import { RULE_STATES, shortCommit, UPDATE_MODES } from './source-text';
 
   interface Props {
     open: boolean;
@@ -36,6 +36,7 @@
   let url = $state('');
   let branch = $state('');
   let folder = $state('');
+  let commit = $state('');
   let projectId = $state('');
   let updateMode = $state<string>('review');
   let initialState = $state<string>('test');
@@ -56,6 +57,7 @@
       url = repository?.url ?? '';
       branch = repository?.branch ?? '';
       folder = repository?.folder ?? '';
+      commit = repository?.pinnedCommit ?? '';
       projectId = repository?.projectId ?? '';
       updateMode = repository?.updateMode ?? 'review';
       initialState = repository?.initialState ?? 'test';
@@ -66,7 +68,8 @@
     });
   });
 
-  const valid = $derived(name.trim().length > 0 && /^https:\/\/\S+$/i.test(url.trim()));
+  const commitValid = $derived(/^([0-9a-f]{40})?$/i.test(commit.trim()));
+  const valid = $derived(name.trim().length > 0 && /^https:\/\/\S+$/i.test(url.trim()) && commitValid);
   const saved = $derived(repository?.credentials ?? null);
 
   async function save() {
@@ -80,6 +83,9 @@
       updateMode: updateMode as SourceUpdateMode,
       initialState: initialState as SourceRuleState,
     };
+    // Sent only when changed: a new address drops the old commit on its own.
+    const pin = commit.trim().toLowerCase() || null;
+    if (repository && pin !== repository.pinnedCommit) input.pinnedCommit = pin;
     if (removeToken) {
       input.token = null;
     } else if (token.trim()) {
@@ -137,6 +143,33 @@
             <Input id="{uid}-folder" bind:value={folder} maxlength={500} placeholder="Whole repository" />
           </div>
         </div>
+
+        {#if repository}
+          <div class="space-y-1">
+            <Label for="{uid}-commit">Stay on commit (optional)</Label>
+            <Input
+              id="{uid}-commit"
+              class="font-mono text-xs"
+              bind:value={commit}
+              maxlength={40}
+              spellcheck={false}
+              autocomplete="off"
+              placeholder="Follow the branch"
+              aria-invalid={!commitValid}
+              aria-describedby="{uid}-commit-help"
+            />
+            <p id="{uid}-commit-help" class="text-xs {commitValid ? 'text-muted-foreground' : 'text-destructive-text'}">
+              {commitValid
+                ? 'With a commit, the rules stay as they are there. Empty it to follow the branch again.'
+                : 'Enter the full id of the commit, 40 characters.'}
+            </p>
+            {#if repository.currentCommit && commit.trim().toLowerCase() !== repository.currentCommit}
+              <Button variant="link" size="sm" class="h-auto p-0 max-md:min-h-11" onclick={() => (commit = repository?.currentCommit ?? '')}>
+                Use the current commit, {shortCommit(repository.currentCommit)}
+              </Button>
+            {/if}
+          </div>
+        {/if}
 
         <fieldset class="space-y-2 rounded-md border p-3">
           <legend class="px-1 text-sm font-medium">Private repository</legend>
