@@ -60,16 +60,17 @@
 		{#each rows as g (groupKey(g))}
 			<li>
 				<a class="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-2 text-sm hover:bg-muted" href={hrefOf(g)} data-sveltekit-noscroll={pages ? 'off' : ''}>
-					<span class="min-w-0 flex-1 truncate">
+					<!-- Who it was is what tells the rows apart: never cut. -->
+					<span class="min-w-0 flex-1 break-all">
 						{#if g.entity && g.entity.type !== 'service'}
 							<span class="text-xs text-muted-foreground">{ENTITY_LABEL[g.entity.type]}</span>
 							<span class="font-mono text-xs">{entityText(g.entity.value)}</span>
-							<span class="text-xs text-muted-foreground">on {g.service}</span>
+							{#if g.service !== group.service}<span class="text-xs text-muted-foreground">on {g.service}</span>{/if}
 						{:else}
 							<span class="font-mono text-xs">{g.service}</span>
 						{/if}
 					</span>
-					<span class="text-xs tabular-nums text-muted-foreground">{count(g.count, 'time')}</span>
+					{#if g.count > 1}<span class="text-xs tabular-nums text-muted-foreground">{count(g.count, 'time')}</span>{/if}
 					<span class="text-xs text-muted-foreground"><Timestamp value={g.to} relative /></span>
 				</a>
 			</li>
