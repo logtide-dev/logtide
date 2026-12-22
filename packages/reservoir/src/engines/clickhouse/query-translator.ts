@@ -116,9 +116,10 @@ export class ClickHouseQueryTranslator extends QueryTranslator {
   }
 
   /**
-   * The count or the rows of a log sample. The windows are literal numbers in
-   * PREWHERE (hundreds of bound parameters would not fit in the request), so
-   * the (project_id, time) key skips what is between them.
+   * The count or the rows of a log sample. The windows are literal numbers
+   * (hundreds of bound parameters would not fit in the request). Inside
+   * indexHint they only let the (project_id, time) key skip granules; a row
+   * is tested with two binary searches, not against every window.
    */
   translateLogSample(
     params: LogFilterParams,
@@ -128,7 +129,18 @@ export class ClickHouseQueryTranslator extends QueryTranslator {
     const { prewhere, where, queryParams } = this.buildLogPredicates(params);
     if (windows) {
       const at = (ms: number): string => `fromUnixTimestamp64Milli(toInt64(${Math.trunc(ms)}))`;
-      prewhere.push(`(${windows.map((w) => `(time >= ${at(w.from)} AND time < ${at(w.to)})`).join(' OR ')})`);
+      // Touching windows are one, so inside one the last start is past the last end.
+      const merged: SampleWindow[] = [];
+      for (const w of windows) {
+        const last = merged[merged.length - 1];
+        if (last && w.from <= last.to) last.to = w.to;
+        else merged.push({ ...w });
+      }
+      const edges = (of: (w: SampleWindow) => number): string =>
+        `CAST([0, ${merged.map((w) => Math.trunc(of(w))).join(', ')}], 'Array(Int64)')`;
+      const ms = 'toUnixTimestamp64Milli(time)';
+      prewhere.push(`indexHint(${merged.map((w) => `(time >= ${at(w.from)} AND time < ${at(w.to)})`).join(' OR ')})`);
+      prewhere.push(`roundDown(${ms}, ${edges((w) => w.from)}) > roundDown(${ms}, ${edges((w) => w.to)})`);
     }
     const filtered =
       `FROM ${this.tableName}${prewhere.length > 0 ? ` PREWHERE ${prewhere.join(' AND ')}` : ''}` +

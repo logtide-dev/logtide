@@ -101,15 +101,19 @@ export async function runLogSample(params: LogSampleParams, source: LogSampleSou
   }
 
   let fraction = volume.rows <= scanLimit ? 1 : scanLimit / volume.rows;
-  let best: { windows: SampleWindow[] | undefined; matched: number; share: number } | undefined;
+  let best: { windows: SampleWindow[] | undefined; matched: number; share: number; rows?: SampledLog[] } | undefined;
   let shrunk = false;
   for (let round = 0; round < MAX_ROUNDS; round++) {
     if (round === MAX_ROUNDS - 1) fraction = 1;
     const windows = fraction < 1 ? sampleWindows(fromMs, toMs, fraction, params.seed) : undefined;
     const share = windows ? windows.reduce((sum, w) => sum + (w.to - w.from), 0) / (toMs - fromMs + 1) : 1;
     let matched: number;
+    let rows: SampledLog[] | undefined;
     try {
-      matched = await source.count(windows);
+      // Over the whole range the rows come first: when they are fewer than
+      // asked there is nothing left to count, and a rare filter is read once.
+      if (!windows) rows = await source.rows(undefined, params.size, params.seed);
+      matched = rows && rows.length < params.size ? rows.length : await source.count(windows);
     } catch (err) {
       if (!asQueryTimeout(err, 0)) throw err;
       // A larger part was too slow: the smaller one already read stands.
@@ -119,13 +123,13 @@ export async function runLogSample(params: LogSampleParams, source: LogSampleSou
       fraction /= 10;
       continue;
     }
-    best = { windows, matched, share };
+    best = { windows, matched, share, rows };
     if (!windows || matched >= params.size / 2) break;
     fraction = Math.min(1, fraction * Math.max(4, params.size / Math.max(matched, 1)));
   }
   const { windows, matched, share } = best!;
 
-  const logs = matched === 0 ? [] : await source.rows(windows, params.size, params.seed);
+  const logs = best!.rows ?? (matched === 0 ? [] : await source.rows(windows, params.size, params.seed));
   if (!windows) {
     const exact = matched <= params.size;
     // Logs may arrive between the two reads.

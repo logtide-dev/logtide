@@ -77,14 +77,15 @@ describe('runLogSample', () => {
     const { src, calls } = source(50);
     const result = await runLogSample(params(), src);
     expect(result).toMatchObject({ total: 50, exact: true, totalEstimated: false });
-    expect(calls).toEqual([undefined]);
+    // The rows alone say how many there are.
+    expect(calls).toEqual([]);
   });
 
   it('reads only about the scan limit of a large range and takes the volume as total', async () => {
     const { src, calls } = source(1_000_000_000);
     const result = await runLogSample(params(), src);
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toBeCloseTo(0.001, 4);
+    expect(calls[0]).toBeCloseTo(0.0005, 5);
     expect(result).toMatchObject({ total: 1_000_000_000, exact: false, totalEstimated: false });
     expect(result.logs).toHaveLength(20_000);
   });
@@ -99,7 +100,7 @@ describe('runLogSample', () => {
   it('reads more when too few logs match', async () => {
     const { src, calls } = source(100_000_000, 0.0001);
     const result = await runLogSample(params({ hostname: 'web-1' }), src);
-    expect(calls.length).toBeGreaterThan(1);
+    expect(calls).toHaveLength(1);
     expect(result).toMatchObject({ total: 10_000, exact: true, totalEstimated: false });
   });
 
@@ -111,7 +112,7 @@ describe('runLogSample', () => {
   });
 
   it('reads less when even the first part is too slow', async () => {
-    const { src, calls } = source(100_000_000, 1, { exactVolume: false, timeoutAbove: 500_000 });
+    const { src, calls } = source(100_000_000, 1, { exactVolume: false, timeoutAbove: 100_000 });
     const result = await runLogSample(params(), src);
     expect(calls.length).toBe(2);
     expect(result.logs.length).toBeGreaterThan(0);
@@ -128,6 +129,6 @@ describe('runLogSample', () => {
       throw new QueryTimeoutError(1);
     };
     await runLogSample(params(), src);
-    expect(calls[0]).toBeLessThan(0.001);
+    expect(calls[0]).toBeLessThan(0.0001);
   });
 });

@@ -177,7 +177,8 @@ async function renderPage(path = '/dashboard/logs') {
   return utils;
 }
 
-
+function queryInput(): HTMLInputElement {
+  return screen.getByRole('combobox', { name: 'Log query' }) as HTMLInputElement;
 }
 
 const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
