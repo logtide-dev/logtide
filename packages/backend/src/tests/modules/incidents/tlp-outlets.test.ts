@@ -41,6 +41,7 @@ import { notifyHardware, resolveHardwarePagerDuty } from '../../../modules/hardw
 import { incidentsService } from '../../../modules/incidents/service.js';
 import { incidentsCsv } from '../../../modules/incidents/csv.js';
 import { viewIncidentDetail } from '../../../modules/mcp/views/security.js';
+import { notifyVolume } from '../../../modules/siem/detectors/volume/notify.js';
 import { deleteIncident, mergeIncidents } from '../../../modules/siem/incident-actions.js';
 import { processAlertNotification } from '../../../queue/jobs/alert-notification.js';
 import { processDomainExpiryNotification } from '../../../queue/jobs/domain-expiry-notification.js';
@@ -522,6 +523,36 @@ describe('notices of the rules behind a RED incident', () => {
     const { data } = await sigmaDetection(null, key);
     await processAlertNotification(job(data));
     await expectRestricted(id);
+  });
+
+  it.each(['trigger', 'resolve'] as const)('log volume %s, once an analyst put its detection in the incident', async (action) => {
+    const id = await incident('RED');
+    const { data } = await sigmaDetection(id);
+    const [detectionId] = (data as { detection_ids: string[] }).detection_ids;
+    await notifyVolume({
+      organizationId: orgId,
+      detectorId: crypto.randomUUID(),
+      projectId: ctx.project.id,
+      severity: 'medium',
+      channelIds: channels.map((c) => c.id),
+      action,
+      key: 'detector:project:hash:high:start',
+      title: `Unusually many logs: ${CANARY}-service`,
+      message: `${CANARY}-service is writing far more logs than usual`,
+      detectionId,
+    });
+    await expectRestricted(id);
+  });
+
+  it('incident of an external source', async () => {
+    const id = await incident('RED', { source: 'external' });
+    await processIncidentNotification(
+      job({
+        external: true, incidentId: id, organizationId: orgId, title: `${CANARY} from Grafana`, description: ADDRESS,
+        severity: 'high', affectedServices: [`${CANARY}-service`],
+      })
+    );
+    await expectRestricted(id, { hosts: ALL_HOSTS });
   });
 
   it.each(['down', 'up'])('monitor %s', async (status) => {
