@@ -195,7 +195,7 @@
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
   <SecurityHeader
-    section="rules"
+    section="sources"
     title="Changes from {sourceName}"
     description="What each sync changes in your rules."
     breadcrumbs={[

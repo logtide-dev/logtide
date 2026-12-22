@@ -251,7 +251,7 @@
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
   <SecurityHeader
-    section="rules"
+    section="exceptions"
     description="What rules and detectors find and you want ignored: no detection, no incident and no notification."
   />
 

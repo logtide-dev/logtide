@@ -72,7 +72,7 @@
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
   <SecurityHeader
-    section="rules"
+    section="log-sources"
     description="Say what kind of logs each service sends, so that detection rules know where to look."
     primary={canManage ? asSnippet(addButton) : undefined}
   />

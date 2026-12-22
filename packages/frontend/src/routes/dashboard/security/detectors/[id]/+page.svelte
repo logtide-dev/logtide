@@ -241,7 +241,7 @@
     <PageSkeleton label="Loading..." rows={4} rowClass="h-48" />
   {:else}
     <SecurityHeader
-      section="rules"
+      section="detectors"
       title={detector.name}
       breadcrumbs={[{ label: 'Detectors', href: '/dashboard/security/detectors' }, { label: detector.name }]}
       primary={canManage && detector.state !== 'production' ? asSnippet(next) : undefined}

@@ -180,7 +180,7 @@ describe('default palette providers', () => {
     expect(nav.items.find((i) => i.id === 'nav:security-rules')!.shortcut).toBe('g n');
   });
 
-  it('finds the pages behind the tabs by the names they had in the menu', async () => {
+  it('finds the pages of the groups by names that stand on their own', async () => {
     const byLabel = Object.fromEntries((await group('navigation')).items.map((i) => [i.label, i.href]));
     expect(byLabel).toMatchObject({
       'Security overview': '/dashboard/security',
@@ -189,7 +189,7 @@ describe('default palette providers', () => {
       'Log sources': '/dashboard/security/log-sources',
       'Rule exceptions': '/dashboard/security/exceptions',
       'ATT&CK coverage': '/dashboard/security/coverage',
-      'Compliance tags': '/dashboard/security/compliance',
+      Compliance: '/dashboard/security/compliance',
       Detectors: '/dashboard/security/detectors',
       'Entity risk scores': '/dashboard/security/entities',
       'Rule sources': '/dashboard/security/rules/sources',

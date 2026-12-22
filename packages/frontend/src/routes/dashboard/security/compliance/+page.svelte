@@ -188,7 +188,7 @@
 
 <div id="compliance-print" class="container mx-auto {containerPadding} {maxWidthClass}">
 	<SecurityHeader
-		section="coverage"
+		section="compliance"
 		description="Which of your detection rules help with each control, and what they found."
 		more={[
 			{ label: 'Export as CSV', icon: Download, disabled: !report, onSelect: exportCsv },

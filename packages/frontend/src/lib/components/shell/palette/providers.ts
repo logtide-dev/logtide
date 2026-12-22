@@ -47,26 +47,15 @@ function navigationItems(): PaletteItem[] {
   const isAdmin = !!get(authStore).user?.is_admin;
   if (isAdmin) items.push(ADMIN_NAV_ITEM);
 
-  return items.flatMap((item): PaletteItem[] => [
-    {
-      id: `nav:${item.id}`,
-      label: item.paletteLabel ?? item.label,
-      icon: navIcon(item.id),
-      href: item.href,
-      // Only advertise a shortcut that is registered right now.
-      shortcut: item.shortcut && combos.has(item.shortcut) ? item.shortcut : undefined,
-    },
-    // The pages behind its tabs keep the names they had in the menu.
-    ...(item.pages ?? [])
-      .filter((page) => page.href !== item.href)
-      .map((page) => ({
-        id: `nav:${page.id}`,
-        label: page.paletteLabel,
-        icon: navIcon(page.id),
-        href: page.href,
-        keywords: page.keywords,
-      })),
-  ]);
+  return items.map((item): PaletteItem => ({
+    id: `nav:${item.id}`,
+    label: item.paletteLabel ?? item.label,
+    icon: navIcon(item.id),
+    href: item.href,
+    // Only advertise a shortcut that is registered right now.
+    shortcut: item.shortcut && combos.has(item.shortcut) ? item.shortcut : undefined,
+    keywords: item.keywords,
+  }));
 }
 
 const EXTENSION_CONFIG_TIMEOUT_MS = 1500;
