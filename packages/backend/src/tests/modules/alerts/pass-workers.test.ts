@@ -92,7 +92,7 @@ describe('several workers', () => {
 });
 
 describe('what a pass leaves to everyone else', () => {
-  it('never waits for a connection of its own, with many organizations and baselines of many reads', async () => {
+  it('asks for at most two connections a rule and one for the lock, however many reads a baseline needs', async () => {
     const filters = JSON.stringify([{ key: 'env', op: 'equals', value: 'prod' }]);
     for (let i = 0; i < 6; i++) {
       const { rule } = await logRule({ alertType: 'rate_of_change', baselineType: 'rolling_7d_avg', deviationMultiplier: 2, minBaselineValue: 1 });
@@ -100,16 +100,24 @@ describe('what a pass leaves to everyone else', () => {
         .where('organization_id', '=', rule.organization_id).execute();
       await logRule();
     }
-    let waiting = 0;
+    // In use and still wanted, once the pool has given out what it has at hand.
+    let demand = 0;
+    const look = () => (demand = Math.max(demand, pool.totalCount - pool.idleCount + pool.waitingCount));
+    const watch = setInterval(look, 1);
     const real = reservoir.count.bind(reservoir);
+    let reads = 0;
     vi.spyOn(reservoir, 'count').mockImplementation(async (params) => {
+      reads++;
       const result = real(params);
-      waiting = Math.max(waiting, pool.waitingCount);
+      setImmediate(look);
       return result;
     });
     await alertsService.checkAlertRules({ now: at(0) });
-    expect(waiting).toBe(0);
-    expect(pool.totalCount).toBeLessThanOrEqual(5);
+    clearInterval(watch);
+    expect(reads).toBeGreaterThan(6 * 7);
+    expect(demand).toBeGreaterThan(1);
+    // Two rules at once with the pool of the tests.
+    expect(demand).toBeLessThanOrEqual(2 * 2 + 1);
   });
 
   it('a hook that never answers costs its rule, not the lane', async () => {

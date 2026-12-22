@@ -186,7 +186,7 @@ describe('Alert Rule Evaluation', () => {
             expect(firstCheck).toHaveLength(1);
 
             // Second check should NOT trigger (same logs)
-            const secondCheck = await alertsService.checkAlertRules();
+            const secondCheck = await alertsService.checkAlertRules({ now: new Date(Date.now() + 60_000) });
             expect(secondCheck).toHaveLength(0);
         });
 
@@ -226,7 +226,7 @@ describe('Alert Rule Evaluation', () => {
 
             // Second check: the rule is still firing and has no re-notify
             // interval, so it stays quiet (1.6 lifecycle semantics).
-            const secondCheck = await alertsService.checkAlertRules();
+            const secondCheck = await alertsService.checkAlertRules({ now: new Date(Date.now() + 60_000) });
             expect(secondCheck).toHaveLength(0);
 
             const history = await db
