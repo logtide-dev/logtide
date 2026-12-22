@@ -17,15 +17,16 @@ import { MITREMapper } from '../mitre-mapper.js';
 import { SigmaParser } from '../parser.js';
 import { trySamples } from '../rule-samples.js';
 import { assertRoomForRules, setRuleState } from '../rule-state.js';
-import { isStale, resultChanges, UPGRADE_QUIET_MS } from '../rule-upgrade.js';
+import { UPGRADE_QUIET_MS } from '../rule-upgrade.js';
 import { recordVersion, yamlOf } from '../rule-versions.js';
 import { startingState } from '../service.js';
 import { checkRuleSupport, type SupportResult } from '../support-check.js';
-import { supportColumns, unsupportedNotes } from '../support-state.js';
+import { canRun, supportColumns, unsupportedNotes } from '../support-state.js';
 import type { SyncEntry } from '../sync-results.js';
 import { isRunning, type ParsedSigmaRule } from '../types.js';
 import type { SourceChange } from './diff.js';
 import { textHash } from './rule-files.js';
+import { planSourceUpdate } from './source-update.js';
 
 export interface ApplyTarget {
   organizationId: string;
@@ -230,7 +231,7 @@ async function addRule(
     });
 
   const wanted = startingState(first.state, support);
-  let full = first.full && support.supported;
+  let full = first.full && canRun(support);
   let id: string;
   if (!isRunning(wanted)) {
     id = await insert(wanted);
@@ -295,34 +296,35 @@ async function updateRule(target: ApplyTarget, change: SourceChange, entries: Sy
         .execute();
     if (!parsed) {
       await write({});
-      return { switchOff: false };
+      return { switchOff: false, support: null };
     }
 
-    const { rule, yaml, support } = parsed;
-    const running = isRunning(existing.state);
-    // A rule the upgrade pass has not seen changes engine here instead.
-    const quiet = running && isStale(existing) && support.supported && resultChanges(rule.detection).length > 0;
+    const { rule, yaml } = parsed;
+    const { support, switchedOff, quiet, startsIgnoring } = planSourceUpdate(
+      existing, rule, target.repositoryId ? null : change.path
+    );
     await write({
       ...definitionColumns(rule, change.sigmaId, yaml, support),
       eval_error_count: 0,
       eval_error_message: null,
       eval_error_at: null,
-      ...(running && !support.supported ? { support_notice: 'disabled' } : {}),
+      ...(switchedOff ? { support_notice: 'disabled' } : {}),
       ...(quiet ? { quiet_until: new Date(Date.now() + UPGRADE_QUIET_MS), support_notice: 'quiet' } : {}),
+      ...(startsIgnoring ? { support_notice: 'ignores_count' } : {}),
       updated_at: new Date(),
     });
     await recordVersion(trx, {
       organizationId, ruleId, yaml, origin: 'synced', sourceCommit: target.commit, userId: target.userId,
       previous: { yaml: yamlOf(existing), updatedAt: existing.updated_at },
     });
-    return { switchOff: running && !support.supported };
+    return { switchOff: switchedOff, support };
   });
   if (!outcome) return null;
-  if (!parsed) return ruleId;
+  if (!outcome.support) return ruleId;
 
   // The engine already leaves it out: it only loads rules it can run.
   if (outcome.switchOff) await setRuleState([ruleId], 'off', { organizationId, userId: null });
-  noteUnsupported(change, ruleId, parsed.support, entries);
+  noteUnsupported(change, ruleId, outcome.support, entries);
   if (change.message) {
     entries.push({ status: 'warning', rule: change.path, title: change.title, sigmaRuleId: ruleId, message: change.message });
   }

@@ -19,7 +19,7 @@ export interface AlertNotificationData {
   log_count: number;
   threshold: number;
   time_window: number;
-  // Legacy fields (deprecated, use notification_channels instead)
+  /** Sigma jobs: the addresses set on the rule, or on its override. Not read for alert rules (use channels). */
   email_recipients: string[];
   webhook_url?: string | null;
   // Rate-of-change metadata (present only for rate_of_change alerts)
@@ -36,6 +36,8 @@ export interface AlertNotificationData {
   event_type?: 'alert' | 'sigma';
   /** Sigma jobs only: rule level, used by the detection email. */
   rule_level?: string;
+  /** Sigma jobs only: everybody else already heard of it from the incident. */
+  own_recipients_only?: boolean;
   /** Sigma jobs only: service of the first matching log. */
   service?: string;
   /** ISO start of the firing episode (the rule's last_triggered_at). */

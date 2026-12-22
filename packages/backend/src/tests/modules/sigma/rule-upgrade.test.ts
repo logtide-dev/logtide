@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import yaml from 'js-yaml';
 import { planRuleUpgrade, resultChanges } from '../../../modules/sigma/rule-upgrade.js';
 import { SigmaConditionEvaluator } from '../../../modules/sigma/condition-evaluator.js';
 import { DETECTION_PACKS } from '../../../modules/detection-packs/pack-definitions.js';
@@ -33,8 +34,7 @@ describe('planRuleUpgrade', () => {
     ['keywords', { sel: ['x'], condition: 'sel' }],
     ['capitals in a selection name', { Sel: { a: 'x' }, condition: 'Sel' }],
     ['a list of conditions', { sel: { a: 'x' }, condition: ['sel'] }],
-    ['wildcards inside contains', { sel: { 'a|contains': 'x*y' }, condition: 'sel' }],
-    ['escapes', { sel: { a: 'x\\*' }, condition: 'sel' }],
+    ['a wildcard, which now crosses lines', { sel: { a: 'x*' }, condition: 'sel' }],
     ['cidr', { sel: { 'a|cidr': '10.0.0.0/8' }, condition: 'sel' }],
     ['windash', { sel: { 'a|contains|windash': '-x' }, condition: 'sel' }],
   ])('keeps a rule with %s quiet', (_name, detection) => {
@@ -43,10 +43,17 @@ describe('planRuleUpgrade', () => {
 
   it.each([
     ['plain values', { sel: { a: 'x', 'b|contains': ['y'] }, condition: 'sel' }],
-    ['a wildcard without modifiers', { sel: { a: 'x*' }, condition: 'sel' }],
   ])('does not quiet %s', (_name, detection) => {
     expect(planRuleUpgrade(row(detection)).quiet).toBe(false);
     expect(resultChanges(detection)).toEqual([]);
+  });
+
+  it.each([
+    ['wildcards inside contains', { sel: { 'a|contains': 'x*y' }, condition: 'sel' }],
+    ['escapes', { sel: { a: 'x\\\\y' }, condition: 'sel' }],
+  ])('quiets a SigmaHQ rule with %s, and not the translated copy of a custom one', (_name, detection) => {
+    expect(planRuleUpgrade(row(detection, { sigmahq_path: 'rules/x.yml' })).quiet).toBe(true);
+    expect(planRuleUpgrade(row(detection)).quiet).toBe(false);
   });
 
   it('counts a rule that the engine never ran as changed', () => {
@@ -65,10 +72,7 @@ describe('planRuleUpgrade', () => {
     );
     expect(plan.detection.sel).toEqual([{ 'a|re|i': 'Evil' }, { 'c|base64|contains': 'secret' }]);
     expect(plan.support.supported).toBe(true);
-    expect(plan.rawYaml).toContain("'a|re|i': Evil");
-    expect(plan.rawYaml).toContain('b|re|i: x');
-    expect(plan.rawYaml).toContain('c|base64|contains: secret');
-    expect(plan.rawYaml).toContain("d|contains: '|re:'");
+    expect((yaml.load(plan.rawYaml!) as { detection: unknown }).detection).toEqual(plan.detection);
     expect(SigmaConditionEvaluator.evaluateDetection(plan.detection, { a: 'evil' })).toBe(true);
   });
 
@@ -82,7 +86,7 @@ describe('planRuleUpgrade', () => {
   });
 
   it('reports why a rule is not supported', () => {
-    const plan = planRuleUpgrade(row({ sel: { a: 'x' }, condition: 'sel | count() > 3' }));
+    const plan = planRuleUpgrade(row({ sel: { a: 'x' }, condition: 'sel | count() > 3' }, { support_version: 0 }));
     expect(plan.support.problems.map((p) => p.code)).toEqual(['aggregation']);
   });
 });

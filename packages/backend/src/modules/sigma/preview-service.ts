@@ -5,7 +5,7 @@ import { reservoir } from '../../database/reservoir.js';
 import { SigmaDetectionEngine } from './detection-engine.js';
 import { exceptionInput, isExceptionActive, matchesException, type ActiveException } from './exceptions.js';
 import type { ParsedSigmaRule } from './types.js';
-import { isStale, planRuleUpgrade } from './rule-upgrade.js';
+import { ignoresCount, isStale, planRuleUpgrade, withoutCount } from './rule-upgrade.js';
 import { mappedLog, matchesLogsource, type LogsourceResolver } from './logsource/resolver.js';
 import { loadLogsourceResolver } from './logsource/mapping-service.js';
 import { loadEntityContext } from '../siem/grouping/context.js';
@@ -137,13 +137,16 @@ export async function previewRule(
       const matched = SigmaDetectionEngine.matchRule(input.rule, entry, flattened, undefined, mapped);
       if (!matched) continue;
 
-      if (exceptions.length > 0) {
+      const reading = () => {
         let read = readers.get(record.projectId);
         if (!read) {
           const context = input.contexts?.get(record.projectId) ?? EMPTY_ENTITY_CONTEXT;
           readers.set(record.projectId, (read = createLogReader(context, resolver ?? null)));
         }
-        const { fields, scope } = exceptionInput(read(entry, matched.quiet ?? false), matched);
+        return read(entry, matched.quiet ?? false);
+      };
+      if (exceptions.length > 0) {
+        const { fields, scope } = exceptionInput(reading(), matched);
         if (exceptions.some((e) => matchesException(fields, e, scope))) {
           result.suppressed++;
           continue;
@@ -152,7 +155,10 @@ export async function previewRule(
 
       result.matches++;
       if (result.samples.length < PREVIEW_MAX_SAMPLES) {
-        result.samples.push(toSample(record, matched.matchedFields ?? {}));
+        result.samples.push({
+          ...toSample(record, matched.matchedFields ?? {}),
+          entities: reading().all.map(({ type, value }) => ({ type, value })),
+        });
       }
     }
 
@@ -207,7 +213,7 @@ async function servicesToScan(
   );
 }
 
-function toSample(record: StoredLogRecord, matchedFields: Record<string, unknown>): SigmaPreviewSample {
+function toSample(record: StoredLogRecord, matchedFields: Record<string, unknown>): Omit<SigmaPreviewSample, 'entities'> {
   return {
     id: record.id,
     time: new Date(record.time).toISOString(),
@@ -243,6 +249,9 @@ export async function loadPreviewTarget(ruleId: string, organizationId: string):
     .where('sigma_rule_id', '=', ruleId)
     .where('organization_id', '=', organizationId)
     .executeTakeFirst();
+  const plan = isStale(row) ? planRuleUpgrade(row) : null;
+  const stored = (plan?.detection ?? row.detection) as Record<string, any>;
+  const counting = plan ? plan.ignoresCount : ignoresCount(row.support_problems);
   return {
     projectId: row.project_id,
     ...(override?.project_ids ? { projectScope: override.project_ids } : {}),
@@ -253,7 +262,9 @@ export async function loadPreviewTarget(ruleId: string, organizationId: string):
       level: (override?.level || row.level || 'medium') as ParsedSigmaRule['level'],
       status: (row.status || 'stable') as ParsedSigmaRule['status'],
       logsource: row.logsource as any,
-      detection: (isStale(row) ? planRuleUpgrade(row).detection : row.detection) as any,
+      // As the engine runs it.
+      detection: (counting ? withoutCount(stored) : stored) as any,
+      organizationId,
       tags: row.tags || undefined,
     },
   };

@@ -34,7 +34,7 @@ export function memoryToRead(packBytes: number, pack: PackSummary): number {
     80 * MB +
     5 * packBytes +
     1.6 * KB * pack.objects +
-    28 * KB * Math.min(pack.objects, 5000) +
+    10 * KB * Math.min(pack.objects, 5000) +
     pack.fromDeltasBytes +
     4 * pack.largestBytes +
     Math.min(pack.inflatedBytes, 32 * MB)

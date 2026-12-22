@@ -54,5 +54,9 @@ export const SOURCE_LIMITS: SourceLimits = {
   slowBytes: 64 * 1024,
 };
 
-/** Heap of the thread that reads a source. */
-export const WORKER_HEAP_MB = 512;
+/**
+ * Heap of the thread that reads a source. Small on purpose: with more, it only
+ * collects garbage later and takes a third more memory from the worker.
+ */
+export const WORKER_HEAP_MB = 256;
+export const WORKER_YOUNG_HEAP_MB = 16;

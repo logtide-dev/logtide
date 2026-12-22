@@ -2,7 +2,7 @@
 
 import { Worker } from 'node:worker_threads';
 import { SourceError } from './errors.js';
-import { SOURCE_LIMITS, WORKER_HEAP_MB } from './limits.js';
+import { SOURCE_LIMITS, WORKER_HEAP_MB, WORKER_YOUNG_HEAP_MB } from './limits.js';
 import type { SourceAnswer, SourceContent, SourceTask } from './source-worker.js';
 
 /** Compiled, it is a file next to this one. From TypeScript (development, tests) tsx has to load it. */
@@ -15,7 +15,7 @@ function startWorker(task: SourceTask): Worker {
     workerData: task,
     // The variables of the process hold secrets that have no use here.
     env: typescript ? { TEMP: process.env.TEMP, TMP: process.env.TMP, TMPDIR: process.env.TMPDIR } : {},
-    resourceLimits: { maxOldGenerationSizeMb: WORKER_HEAP_MB },
+    resourceLimits: { maxOldGenerationSizeMb: WORKER_HEAP_MB, maxYoungGenerationSizeMb: WORKER_YOUNG_HEAP_MB },
     // Whatever is printed there could repeat what a server said.
     stdout: true,
     stderr: true,

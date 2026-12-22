@@ -109,6 +109,8 @@ export interface SigmaRuleListItem {
   /** False when the engine cannot evaluate the rule; it stays off. */
   supported: boolean;
   supportProblems: SigmaSupportProblem[];
+  /** Not supported, but kept running as before: its count or time window is not applied. */
+  ignoresCount: boolean;
   /** Until then detections are recorded but open nothing and notify nobody. */
   quietUntil: string | null;
   /**
@@ -291,6 +293,8 @@ export interface SigmaPreviewSample {
   level: string;
   message: string;
   matchedFields: Record<string, unknown>;
+  /** Addresses, users and hosts in the log, to make an exception on `entity.ip` and the like. */
+  entities?: { type: 'ip' | 'user' | 'host' | 'service'; value: string }[];
 }
 
 export interface SigmaRulePreviewResult {

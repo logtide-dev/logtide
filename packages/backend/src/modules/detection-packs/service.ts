@@ -6,6 +6,7 @@ import { notificationChannelsService } from '../notification-channels/service.js
 import { DETECTION_PACKS, getPackById } from './pack-definitions.js';
 import { checkRuleSupport } from '../sigma/support-check.js';
 import { storedRuleSupport, supportColumns } from '../sigma/support-state.js';
+import { isStale, planRuleUpgrade } from '../sigma/rule-upgrade.js';
 import { assertRoomForRules } from '../sigma/rule-state.js';
 import { recordVersion, yamlOf } from '../sigma/rule-versions.js';
 import { startingState } from '../sigma/service.js';
@@ -284,11 +285,17 @@ export class DetectionPacksService {
             // The user edited this rule's YAML: the UI shows that YAML, so the
             // engine must keep running it. Only switch it on and apply the
             // threshold level when one was given.
-            const support = storedRuleSupport(found);
+            // A rule from before the upgrade is translated here, once.
+            const plan = isStale(found) ? planRuleUpgrade(found) : null;
+            const support = plan?.support ?? storedRuleSupport(found);
             await trx
               .updateTable('sigma_rules')
               .set({
                 ...supportColumns(support),
+                ...(plan && plan.detection !== found.detection
+                  ? { detection: JSON.parse(JSON.stringify(plan.detection)) }
+                  : {}),
+                ...(plan?.rawYaml ? { raw_yaml: plan.rawYaml } : {}),
                 ...stateColumns,
                 ...(override?.level !== undefined ? { level: override.level } : {}),
                 ...(emailRecipients !== undefined ? { email_recipients: recipients } : {}),
@@ -299,6 +306,16 @@ export class DetectionPacksService {
               .where('organization_id', '=', organizationId)
               .execute();
             sigmaRuleId = found.id;
+            if (plan?.rawYaml) {
+              await recordVersion(trx, {
+                organizationId,
+                ruleId: found.id,
+                yaml: plan.rawYaml,
+                origin: 'upgrade',
+                userId: options.userId ?? null,
+                previous: { yaml: found.raw_yaml, updatedAt: found.updated_at },
+              });
+            }
           } else if (found) {
             await trx
               .updateTable('sigma_rules')

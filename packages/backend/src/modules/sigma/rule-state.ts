@@ -14,7 +14,7 @@ import { db } from '../../database/connection.js';
 import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
 import { alertsService } from '../alerts/service.js';
 import type { SupportResult } from './support-check.js';
-import { storedRuleSupport } from './support-state.js';
+import { canRun, storedRuleSupport } from './support-state.js';
 import { isRunning, RUNNING_STATES } from './types.js';
 
 /** The state `enabled` asks for when a client writes it. */
@@ -88,7 +88,7 @@ async function change(ids: string[], state: SigmaRuleState, actor: RuleActor): P
     .selectFrom('sigma_rules')
     .select([
       'id', 'state', 'sigma_id', 'sigmahq_path', 'logsource', 'detection', 'raw_yaml', 'conversion_status',
-      'support_version',
+      'support_version', 'support_problems',
     ])
     .where('organization_id', '=', organizationId)
     .where('id', '=', sql<string>`ANY(${ids}::uuid[])`)
@@ -98,8 +98,9 @@ async function change(ids: string[], state: SigmaRuleState, actor: RuleActor): P
   const movable = rows.filter((row) => {
     if (!isRunning(state) || row.state === state) return row.state !== state;
     const support = storedRuleSupport(row);
-    if (!support.supported) unsupported.push({ id: row.id, problems: support.problems });
-    return support.supported;
+    const runs = canRun(support);
+    if (!runs) unsupported.push({ id: row.id, problems: support.problems });
+    return runs;
   });
   const found = rows.map((r) => r.id);
   if (movable.length === 0) return { found, changed: [], unsupported };

@@ -18,7 +18,7 @@ import { parseFieldKey, type ParsedKey } from './modifiers.js';
 import { boundedRegexCompiles } from './regex-guard.js';
 import { MAX_REGEX_PATTERN_LENGTH, pcreOnlyConstruct, splitInlineFlags } from './regex-source.js';
 import { SigmaFieldMatcher, MAX_ENCODED_DASHES } from './field-matcher.js';
-import { literalText, WINDASH_CHARS } from './value-pattern.js';
+import { literalText, tokenize, tooLongToMatch, MAX_WILDCARD_VALUE, WINDASH_CHARS } from './value-pattern.js';
 import type { ParsedSigmaRule } from './types.js';
 
 /** Raise when the check or the engine changes, so stored rules are checked again. */
@@ -224,6 +224,11 @@ function checkValue(value: unknown, key: ParsedKey, path: string, report: Report
       break;
   }
 
+  if (key.encodings.length === 0 && tooLongToMatch(String(value))) {
+    report('value_too_long', `A value with wildcards is longer than ${MAX_WILDCARD_VALUE} characters`, path);
+    return;
+  }
+
   if (key.encodings.length > 0) {
     const text = literalText(String(value));
     if (text === null) {
@@ -234,21 +239,53 @@ function checkValue(value: unknown, key: ParsedKey, path: string, report: Report
   }
 }
 
+/** Verdicts by flags and pattern: each distinct expression is compiled once. */
+const regexVerdicts = new Map<string, [code: string, message: string] | null>();
+
+function regexVerdict(pattern: string, flags: string): [string, string] | null {
+  const key = `${flags}/${pattern}`;
+  let verdict = regexVerdicts.get(key);
+  if (verdict === undefined) {
+    const foreign = pcreOnlyConstruct(pattern);
+    if (foreign) verdict = ['unsupported_regex', `The regular expression uses ${foreign}, which is not supported`];
+    else if (!boundedRegexCompiles(pattern, flags)) verdict = ['invalid_regex', 'The regular expression cannot be compiled'];
+    else if (!isSafeRegex(pattern)) verdict = ['unsafe_regex', 'The regular expression can take too long to run and is not allowed'];
+    else verdict = null;
+    if (regexVerdicts.size >= 2000) regexVerdicts.clear();
+    regexVerdicts.set(key, verdict);
+  }
+  return verdict;
+}
+
 function checkRegex(source: string, key: ParsedKey, path: string, report: Report): void {
   const { pattern, flags } = splitInlineFlags(source);
   if (pattern.length > MAX_REGEX_PATTERN_LENGTH) {
     report('unsafe_regex', `The regular expression is longer than ${MAX_REGEX_PATTERN_LENGTH} characters`, path);
     return;
   }
-  const foreign = pcreOnlyConstruct(pattern);
-  if (foreign) {
-    report('unsupported_regex', `The regular expression uses ${foreign}, which is not supported`, path);
-    return;
-  }
-  const allFlags = [...new Set(flags + key.reFlags)].join('');
-  if (!boundedRegexCompiles(pattern, allFlags)) {
-    report('invalid_regex', 'The regular expression cannot be compiled', path);
-  } else if (!isSafeRegex(pattern)) {
-    report('unsafe_regex', 'The regular expression can take too long to run and is not allowed', path);
-  }
+  const verdict = regexVerdict(pattern, [...new Set(flags + key.reFlags)].join(''));
+  if (verdict) report(verdict[0], verdict[1], path);
+}
+
+/**
+ * Things a rule may well not mean. "\\*" at the end is a literal asterisk, not
+ * "a backslash and then anything", which is what paths usually intend.
+ */
+export function valueWarnings(detection: unknown): string[] {
+  if (!detection || typeof detection !== 'object' || isTooLarge(detection)) return [];
+  const warnings = new Set<string>();
+  const walk = (node: unknown, depth: number) => {
+    if (typeof node === 'string') {
+      const tokens = tokenize(node);
+      if (node.endsWith('\\*') && tokens[tokens.length - 1] === '*') {
+        warnings.add(
+          `"${node.slice(0, 120)}" ends with a literal asterisk. For a backslash followed by anything, write "\\\\*"`
+        );
+      }
+    } else if (node && typeof node === 'object' && depth < 8) {
+      for (const child of Object.values(node)) walk(child, depth + 1);
+    }
+  };
+  walk(detection, 0);
+  return [...warnings];
 }

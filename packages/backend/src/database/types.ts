@@ -362,7 +362,7 @@ export interface SigmaRulesTable {
   quiet_until: Generated<Timestamp | null>;
   support_version: Generated<number | null>;
   support_problems: ColumnType<SigmaSupportProblemRow[] | null, string | null | undefined, string | null>;
-  support_notice: Generated<'disabled' | 'quiet' | null>;
+  support_notice: Generated<'disabled' | 'quiet' | 'ignores_count' | 'alerts_less' | null>;
   eval_error_count: Generated<number>;
   eval_error_message: Generated<string | null>;
   eval_error_at: Generated<Timestamp | null>;
@@ -582,6 +582,7 @@ export interface SigmaFieldAliasesTable {
   aliases: Generated<string[]>;
   quiet_aliases: Generated<string[]>;
   quiet_until: Generated<Timestamp | null>;
+  removed_at: Generated<Timestamp | null>;
   created_by: Generated<string | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;

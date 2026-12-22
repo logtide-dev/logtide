@@ -48,3 +48,13 @@ https://github.com/SigmaHQ/sigma/blob/f76bd016a2a63de3c87ac88324b4a875ae137435/r
 https://github.com/SigmaHQ/sigma/blob/f76bd016a2a63de3c87ac88324b4a875ae137435/rules/cloud/azure/activity_logs/azure_firewall_modified_or_deleted.yml
 https://github.com/SigmaHQ/sigma/blob/f76bd016a2a63de3c87ac88324b4a875ae137435/rules/cloud/gcp/audit/gcp_bucket_enumeration.yml
 https://github.com/SigmaHQ/sigma/blob/f76bd016a2a63de3c87ac88324b4a875ae137435/rules/cloud/gcp/audit/gcp_dns_zone_modified_or_deleted.yml
+https://github.com/SigmaHQ/sigma/blob/f76bd016a2a63de3c87ac88324b4a875ae137435/rules/cloud/azure/audit_logs/azure_ad_new_root_ca_added.yml
+https://github.com/SigmaHQ/sigma/blob/f76bd016a2a63de3c87ac88324b4a875ae137435/rules/cloud/azure/audit_logs/azure_user_account_mfa_disable.yml
+https://github.com/SigmaHQ/sigma/blob/f76bd016a2a63de3c87ac88324b4a875ae137435/rules/cloud/azure/audit_logs/azure_ad_certificate_based_authencation_enabled.yml
+https://github.com/SigmaHQ/sigma/blob/f76bd016a2a63de3c87ac88324b4a875ae137435/rules/cloud/azure/audit_logs/azure_ad_users_added_to_device_admin_roles.yml
+https://github.com/SigmaHQ/sigma/blob/f76bd016a2a63de3c87ac88324b4a875ae137435/rules/cloud/azure/audit_logs/azure_app_role_added.yml
+https://github.com/SigmaHQ/sigma/blob/f76bd016a2a63de3c87ac88324b4a875ae137435/rules/cloud/aws/cloudtrail/aws_ecs_task_definition_cred_endpoint_query.yml
+https://github.com/SigmaHQ/sigma/blob/f76bd016a2a63de3c87ac88324b4a875ae137435/rules/cloud/aws/cloudtrail/aws_disable_bucket_versioning.yml
+https://github.com/SigmaHQ/sigma/blob/f76bd016a2a63de3c87ac88324b4a875ae137435/rules/cloud/aws/cloudtrail/aws_new_lambda_layer_attached.yml
+https://github.com/SigmaHQ/sigma/blob/f76bd016a2a63de3c87ac88324b4a875ae137435/rules/cloud/gcp/audit/gcp_access_policy_deleted.yml
+https://github.com/SigmaHQ/sigma/blob/f76bd016a2a63de3c87ac88324b4a875ae137435/rules/application/kubernetes/audit/kubernetes_audit_privileged_pod_creation.yml

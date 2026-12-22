@@ -9,7 +9,7 @@ import { trySamples } from './rule-samples.js';
 import { auditActionFor, setRuleState, stateForEnabled } from './rule-state.js';
 import { SigmaParser } from './parser.js';
 import { SigmaConverter } from './converter.js';
-import { checkRuleSupport } from './support-check.js';
+import { checkRuleSupport, valueWarnings } from './support-check.js';
 import { listSyncRuns, listSyncEntries, syncEntriesCsv } from './sync-results.js';
 import { YamlTooLargeError, assertYamlWithinLimit } from './yaml.js';
 import { OrganizationsService } from '../organizations/service.js';
@@ -183,7 +183,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
       return reply.send({
         valid: true,
         errors: [],
-        warnings: conversion.warnings,
+        warnings: [...conversion.warnings, ...valueWarnings(parsed.rule.detection)],
         supported: support.supported,
         problems: support.problems,
         summary: {

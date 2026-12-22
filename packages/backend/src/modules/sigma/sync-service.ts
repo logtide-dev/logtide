@@ -19,12 +19,13 @@ import { recordVersion, yamlOf } from './rule-versions.js';
 import { isRunning } from './types.js';
 import { checkRuleSupport } from './support-check.js';
 import { supportColumns, unsupportedNotes } from './support-state.js';
-import { isStale, resultChanges, UPGRADE_QUIET_MS } from './rule-upgrade.js';
+import { UPGRADE_QUIET_MS } from './rule-upgrade.js';
 import { saveSyncRun, type SyncEntry } from './sync-results.js';
 import type { SourceChange } from './sources/diff.js';
 import { textHash } from './sources/rule-files.js';
 import { storedReleases } from './sources/sigmahq-releases.js';
 import { claimSigmaHQ, sigmahqRow } from './sources/sigmahq-source.js';
+import { planSourceUpdate } from './sources/source-update.js';
 import { isFromLaterCommit } from './sources/stored-rules.js';
 
 export interface SyncOptions {
@@ -315,7 +316,8 @@ export class SigmaSyncService {
           // all Sigma features, so no need to distinguish simple vs complex.
           let alertRuleId: string | undefined;
           let conversionNotes = '';
-          const support = checkRuleSupport(sigmaRule);
+          const update = existing ? planSourceUpdate(existing, sigmaRule, ruleFile.path) : null;
+          const support = update?.support ?? checkRuleSupport(sigmaRule);
 
           // A rule that already has an alert rule keeps it untouched (recipients,
           // webhook, threshold): a resync must not add a second one or reset it.
@@ -366,12 +368,7 @@ export class SigmaSyncService {
             }
           }
 
-          // A rule the upgrade pass has not seen changes engine here instead.
-          const running = !!existing && isRunning(existing.state);
-          const upgraded = running && isStale(existing);
-          const quiet =
-            upgraded && support.supported && resultChanges(sigmaRule.detection).length > 0;
-          const switchedOff = running && !support.supported;
+          const { switchedOff = false, quiet = false, startsIgnoring = false } = update ?? {};
           const alertPaused = !!alertRuleId && state !== 'production';
           let sigmaRuleId: string;
 
@@ -411,6 +408,7 @@ export class SigmaSyncService {
                   ...(quiet
                     ? { quiet_until: new Date(Date.now() + UPGRADE_QUIET_MS), support_notice: 'quiet' as const }
                     : {}),
+                  ...(startsIgnoring ? { support_notice: 'ignores_count' as const } : {}),
                   // Only set alert_rule_id when we just created one; otherwise
                   // leave the existing value alone (don't clobber with the
                   // sigma_rule's own id — that column is a FK to alert_rules).
