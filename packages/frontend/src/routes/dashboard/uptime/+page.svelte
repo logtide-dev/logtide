@@ -28,6 +28,7 @@
   import * as Tabs from '$lib/components/ui/tabs';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
   import ScopeBar from '$lib/components/app/ScopeBar.svelte';
   import MonitorList from '$lib/components/monitoring/MonitorList.svelte';
   import MonitorForm from '$lib/components/monitoring/MonitorForm.svelte';
@@ -248,14 +249,6 @@
     {/snippet}
   </PageHeader>
 
-  {#if error}
-    <EmptyState variant="error" title="Could not load monitors" description={error}>
-      {#snippet actions()}
-        <Button variant="outline" size="sm" onclick={() => void reloadMonitors()}>Try again</Button>
-      {/snippet}
-    </EmptyState>
-  {/if}
-
   <Tabs.Root value={activeTab} onValueChange={(v) => { if (v) setTab(v as UptimeTab); }}>
     <div class="flex items-center justify-between gap-2 flex-wrap">
       <Tabs.List class="gap-1">
@@ -281,8 +274,8 @@
       </Tabs.List>
 
       <div class="flex items-center gap-2">
-        {#if activeTab === 'monitors' && hasScope && canManageOrg}
-          <Button {@attach shortcutKey(PAGE_KEYS.create, 'New monitor')} size="sm" onclick={openCreate} disabled={atMonitorLimit}>
+        {#if activeTab === 'monitors' && (hasScope || !projectsLoaded) && canManageOrg}
+          <Button {@attach shortcutKey(PAGE_KEYS.create, 'New monitor')} size="sm" onclick={openCreate} disabled={atMonitorLimit || !hasScope}>
             <Plus class="mr-2 h-4 w-4" />
             New monitor
           </Button>
@@ -312,8 +305,18 @@
           </AlertDescription>
         </Alert>
       {/if}
-      {#if !hasScope}
+      {#if !projectsLoaded}
+        <PageSkeleton label="Loading monitors" rowClass="h-32" />
+      {:else if !hasScope}
         {@render noProject()}
+      {:else if error}
+        <div class="min-h-[70vh]">
+          <EmptyState variant="error" title="Could not load monitors" description={error}>
+            {#snippet actions()}
+              <Button variant="outline" size="sm" onclick={() => void reloadMonitors()}>Try again</Button>
+            {/snippet}
+          </EmptyState>
+        </div>
       {:else}
         <MonitorList
           monitors={monitorList}

@@ -76,3 +76,13 @@ describe('uptime page', () => {
     }
   });
 });
+
+describe('uptime page when the monitors cannot be loaded', () => {
+  it('shows the error and not an empty list', async () => {
+    h.listMonitors.mockRejectedValue(new Error('Internal Server Error'));
+    render(Page);
+    expect(await screen.findByText('Could not load monitors')).toBeInTheDocument();
+    expect(screen.queryByText('No monitors yet')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
+});
