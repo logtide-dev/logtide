@@ -35,12 +35,11 @@ export const organizationLimit = { costlyMs: 10_000, windowMs: 60_000 };
 const CHEAP_MS = 0.25;
 /** Over the share, rules above this are held back; further over it, cheaper ones too. */
 const HOLD_OVER_MS = 1;
-/**
- * A rule is judged on this many runs or this much time. Its slowest run of a
- * batch is left out: the server stalls now and then, whatever is running.
- */
+/** A rule is judged on this many runs or this much time. */
 const JUDGED_RUNS = 10;
 const JUDGED_MS = 100;
+/** A run this slow is remembered, to tell whether it comes back. */
+const SPIKE_MS = 5;
 /** A held back rule still runs on one log in this many, so that a wrong judgement heals. */
 const PROBE_EVERY = 100;
 /** A log holding more text than this is a long one, with shares and allowances of its own. */
@@ -56,6 +55,8 @@ const ORG_HELD_BACK =
 interface Cost {
   ms: number;
   runs: number;
+  /** Its slowest run so far. */
+  peak: number;
   at: number;
 }
 
@@ -147,10 +148,15 @@ class BatchCost {
     return ++this.skipped[at] % PROBE_EVERY !== 0 ? ORG_HELD_BACK : null;
   }
 
-  /** What a rule took in this batch, its slowest run aside. */
+  /**
+   * What a rule took in this batch, a stall of the server aside: the server
+   * stalls now and then, whatever is running. The first time the slowest run is
+   * left out; one as slow as that seen before is the rule's own.
+   */
   private usual(at: number): { ms: number; runs: number } {
     const runs = this.runs[at];
-    return runs > 2 ? { ms: this.ms[at] - this.slowest[at], runs: runs - 1 } : { ms: this.ms[at], runs };
+    const stall = runs > 2 ? Math.max(0, this.slowest[at] - (this.before[at]?.peak ?? 0)) : 0;
+    return { ms: this.ms[at] - stall, runs };
   }
 
   add(rule: number, size: number, took: number, usage: Usage): void {
@@ -168,12 +174,17 @@ class BatchCost {
       if (ran === 0) return;
       const { ms, runs } = this.usual(at);
       const key = `${SIZES[at % 2]} ${this.rules[at >> 1].id}`;
-      if (ms / runs <= CHEAP_MS) known.delete(key);
-      else {
-        const before = this.before[at];
-        // The past counts half, so that a rule that got quicker is seen to.
-        known.set(key, { ms: ms + (before?.ms ?? 0) / 2, runs: runs + (before?.runs ?? 0) / 2, at: now });
-      }
+      const before = this.before[at];
+      const slowest = this.slowest[at];
+      const remember = slowest >= SPIKE_MS || this.ms[at] / ran > CHEAP_MS;
+      if (!remember && !before) return;
+      // The past counts half, so that a rule that got quicker is seen to.
+      known.set(key, {
+        ms: ms + (before?.ms ?? 0) / 2,
+        runs: runs + (before?.runs ?? 0) / 2,
+        peak: Math.max(slowest, before?.peak ?? 0),
+        at: remember ? now : before!.at,
+      });
     });
   }
 }

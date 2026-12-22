@@ -233,6 +233,29 @@ describe('all the time of the rules of an organization counts', () => {
     expect([...errors.keys()]).toEqual([]);
   }, 60_000);
 
+  it.each([
+    ['every batch', 1],
+    ['every other batch', 2],
+  ])('counts one expensive run that comes back %s', async (_when, every) => {
+    organizationLimit.costlyMs = 0;
+    rows.rules = [stored('spiky', { s: { message: 'x' }, condition: 's' })];
+    let batch = 0;
+    let first = true;
+    const real = SigmaDetectionEngine.matchRule.bind(SigmaDetectionEngine);
+    const spy = vi.spyOn(SigmaDetectionEngine, 'matchRule').mockImplementation((...args) => {
+      if (first && batch % every === 0) for (const until = performance.now() + 60; performance.now() < until; );
+      first = false;
+      return real(...args);
+    });
+    const errors = new Map<string, RuleErrorSummary>();
+    for (; batch < 7; batch++) {
+      first = true;
+      await SigmaDetectionEngine.evaluateBatch(logs, `spiky ${every}`, undefined, errors);
+    }
+    spy.mockRestore();
+    expect(errors.get('spiky')!.message).toContain('used their share');
+  }, 60_000);
+
   it('never holds back ordinary rules, however much time they take together', async () => {
     organizationLimit.costlyMs = 0;
     rows.rules = Array.from({ length: 500 }, (_, i) => stored(`r${i}`, { s: { 'message|contains': `x${i}x` }, condition: 's' }));
