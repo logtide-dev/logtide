@@ -143,7 +143,7 @@ export async function evaluateRisk(
     try {
       const scope = { organizationId, projectId };
       const now = urgent || opts.sweep === true;
-      await withRetries(() => evaluateEntity(scope, entity, ids, standing, outcome, now));
+      await withRetries(() => evaluateEntity(scope, entity, ids, standing, outcome, now, opts.sweep === true));
     } catch (error) {
       outcome.failed++;
       // The recovery job looks at recent detections again.
@@ -241,7 +241,8 @@ async function evaluateEntity(
   ids: string[],
   standing: Standing,
   outcome: RiskOutcome,
-  now: boolean
+  now: boolean,
+  sweep: boolean
 ): Promise<void> {
   let step: Decision | null;
   if (await ownIncident(db, scope, entity)) {
@@ -252,15 +253,18 @@ async function evaluateEntity(
     const since = scoredSince(settings, entity.type);
     if (!since) return;
     const name = `${scope.organizationId}|${factsId(scope.projectId, entityId(entity))}`;
-    if (!now && (pausedUntil.get(name) ?? 0) > Date.now()) return;
+    const paused = (pausedUntil.get(name) ?? 0) > Date.now();
+    if (!now && paused) return;
     // Without locks first: most entities are far from their threshold.
     const started = Date.now();
     const first = await read(db, scope, entity, since);
+    // More than can be read: the database numbers and sums them. Asked before any lock is taken,
+    // and not for a critical one while the entity is paused: that one opens without the sum.
+    const grouped = first.partial && (sweep || !paused) ? await askDatabase(scope, entity, first.at, since) : null;
+    // The pause is for all of it, the sum of the database too.
     const took = Date.now() - started;
     if (took > SLOW_MS) pausedUntil.set(name, Date.now() + Math.min(MAX_PAUSE_MS, took * 20));
     else pausedUntil.delete(name);
-    // More than can be read: the database numbers and sums them. Asked before any lock is taken.
-    const grouped = first.partial ? await askDatabase(scope, entity, first.at, since) : null;
     if (!opening(first.history, first.at, standing, first.partial, grouped)) return;
     step = await transaction(scope, entity, async (trx, stillSince) => {
       const locks = locksOf(scope, first.history);

@@ -277,6 +277,20 @@ describe('risk score beside rule grouping', () => {
     60_000
   );
 
+  it('a false positive silences the rules of what the score added, too', async () => {
+    const s = await setup();
+    await enable(s);
+    await batch(s, [{ rule: await s.rule('critical', 'Malware'), ...host }]);
+    const [own] = await incidentsOf(s.orgId);
+    const persistence = await s.rule('medium', 'Persistence');
+    await batch(s, [{ rule: persistence, ...host }]);
+    expect((await incidentsOf(s.orgId)).map((i) => i.detection_count)).toEqual([2]);
+    await close(s, own.id, 'false_positive');
+    for (let i = 0; i < 8; i++) await batch(s, [{ rule: persistence, ...host }]);
+    expect(await incidentsOf(s.orgId)).toHaveLength(1);
+    expect(await invariants(s.orgId, 10)).toEqual([]);
+  });
+
   it('file changes alone open nothing, however many, and add to real signs', async () => {
     const s = await setup();
     await enable(s);

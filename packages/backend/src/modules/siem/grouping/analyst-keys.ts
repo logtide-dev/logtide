@@ -131,4 +131,39 @@ async function muteOldIncident(trx: Trx, organizationId: string, incidentId: str
       )
       .execute();
   }
+  await muteWhatTheScoreAdded(trx, organizationId, incidentId, until);
+}
+
+/**
+ * The score adds detections to an incident without giving it their grouping
+ * keys. A false positive silences them all the same: each key nobody has an
+ * open incident for is kept, silenced, under this one.
+ */
+async function muteWhatTheScoreAdded(trx: Trx, organizationId: string, incidentId: string, until: Date): Promise<void> {
+  const { rows } = await sql<{ project_id: string | null; grouping_key: string; rules: string[] }>`
+    SELECT d.project_id, d.grouping_key, array_agg(DISTINCT ${sourceIdSql('d')}) AS rules
+    FROM detection_events d
+    WHERE d.organization_id = ${organizationId} AND d.incident_id = ${incidentId} AND d.grouping_key IS NOT NULL
+      AND EXISTS (SELECT 1 FROM incident_history h WHERE h.incident_id = ${incidentId} AND h.metadata ->> 'reason' = 'risk_score')
+      AND NOT EXISTS (
+        SELECT 1 FROM incident_grouping_keys k
+        LEFT JOIN incidents i ON i.id = k.incident_id
+        WHERE k.organization_id = d.organization_id AND k.project_id IS NOT DISTINCT FROM d.project_id
+          AND k.grouping_key = d.grouping_key AND k.released_at IS NULL
+          AND (k.incident_id = ${incidentId} OR i.status IN ('open', 'investigating')))
+    GROUP BY d.project_id, d.grouping_key
+  `.execute(trx);
+  for (const row of rows) {
+    const scope = { organizationId, projectId: row.project_id };
+    const now = new Date();
+    await giveKey(trx, scope, row.grouping_key, incidentId, { created: now, lastDetection: now, byAnalyst: false });
+    await trx
+      .updateTable('incident_grouping_keys')
+      .set({ muted_until: until, muted_rule_ids: row.rules })
+      .where('organization_id', '=', organizationId)
+      .where('incident_id', '=', incidentId)
+      .where('grouping_key', '=', row.grouping_key)
+      .where('released_at', 'is', null)
+      .execute();
+  }
 }
