@@ -11,6 +11,8 @@
   import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '$lib/components/ui/card';
   import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '$lib/components/ui/table';
   import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '$lib/components/ui/dialog';
+  import IconTip from '$lib/components/app/IconTip.svelte';
+  import Info from '@lucide/svelte/icons/info';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
@@ -131,6 +133,9 @@
     if (input === null || output === null || Number.isNaN(input) || Number.isNaN(output)) return null;
     return formatUsd((EXAMPLE_INPUT * input + EXAMPLE_OUTPUT * output) / 1_000_000);
   });
+
+  const NAME_HELP = 'Pick a model seen in your traces, or type it exactly as your traces send it. With no provider, the price applies to this model from any provider.';
+  const DATE_HELP = 'A trailing date in a name is a version. A price for gpt-4o also covers gpt-4o-2024-08-06; a price for a dated name covers only that version.';
 
   const PRICE_HELP = {
     input: 'What you send: instructions, history, documents.',
@@ -419,14 +424,13 @@
           <span class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground" aria-hidden="true">$</span>
           <Input
             {id}
-            class="pl-7 pr-28"
+            class="pl-7"
             inputmode="decimal"
             placeholder={key === 'input' || key === 'output' ? '0.00' : 'as input'}
             bind:value={t[key]}
             aria-invalid={attempted && !!fieldErrors[id]}
             aria-describedby={attempted && fieldErrors[id] ? `${id}-error` : `${id}-help`}
           />
-          <span class="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground" aria-hidden="true">$ per 1M tokens</span>
         </div>
         {@render fieldError(id)}
         <p id="{id}-help" class="text-xs text-muted-foreground">{PRICE_HELP[key]}</p>
@@ -440,11 +444,11 @@
     <DialogHeader>
       <DialogTitle>{adding ? 'Add model' : `Price of ${model}`}</DialogTitle>
       <DialogDescription>
-        Your price is used to work out what the calls to this model cost in your traces. All prices are in US dollars per 1M tokens.
+        Your price is used to work out what the calls to this model cost in your traces.
       </DialogDescription>
     </DialogHeader>
     <form
-      class="space-y-6"
+      class="space-y-4"
       novalidate
       onsubmit={(e) => {
         e.preventDefault();
@@ -452,7 +456,7 @@
       }}
     >
       <fieldset class="space-y-3">
-        <legend class="mb-2 text-sm font-semibold">Model</legend>
+        <legend class="sr-only">Model</legend>
         {#if adding}
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div class="space-y-1.5">
@@ -481,19 +485,22 @@
               {@render fieldError('price-model')}
             </div>
           </div>
-          <p class="text-xs text-muted-foreground">
-            Pick one seen in your traces, or type it exactly as your traces send it. With no provider, the price applies to this model from any provider.
-          </p>
         {:else}
           <p class="text-sm">
             <span class="break-all font-mono">{model}</span>
             <span class="text-muted-foreground">from {provider || 'no provider'}</span>
           </p>
         {/if}
-        <p class="text-xs text-muted-foreground">
-          A trailing date in a name is a version. A price for <code>gpt-4o</code> also covers <code>gpt-4o-2024-08-06</code>;
-          a price for a dated name covers only that version.
-        </p>
+        <div class="flex items-center gap-1 text-xs text-muted-foreground">
+          <p>{adding ? 'Type names as your traces send them.' : 'A dated name is a version of its own.'}</p>
+          <IconTip label={adding ? `${NAME_HELP} ${DATE_HELP}` : DATE_HELP}>
+            {#snippet trigger({ props })}
+              <button {...props} type="button" class="shrink-0 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:p-2" aria-label="About model names">
+                <Info class="size-3.5" aria-hidden="true" />
+              </button>
+            {/snippet}
+          </IconTip>
+        </div>
         {#if !adding || current}
           <p class="rounded-md border bg-muted/40 px-3 py-2 text-xs" data-testid="price-current">
             {#if !current}
@@ -509,7 +516,7 @@
       </fieldset>
 
       <fieldset class="space-y-3">
-        <legend class="mb-2 text-sm font-semibold">Prices</legend>
+        <legend class="mb-2 text-sm font-semibold">Prices, <span class="font-normal text-muted-foreground">US dollars per 1M tokens</span></legend>
         <div class="space-y-1.5">
           <Label for="price-from">Applies from</Label>
           <Input
@@ -573,7 +580,8 @@
         {/if}
       </fieldset>
 
-      <DialogFooter>
+      <!-- Stays in view while the form scrolls under it. -->
+      <DialogFooter class="sticky -bottom-6 -mx-6 -mb-6 gap-2 border-t bg-background px-6 py-3">
         <Button variant="outline" onclick={() => (dialogOpen = false)}>Cancel</Button>
         <Button type="submit" disabled={saving}>{saving ? 'Saving' : 'Save'}</Button>
       </DialogFooter>

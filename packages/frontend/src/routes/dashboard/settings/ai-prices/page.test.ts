@@ -180,15 +180,16 @@ describe('AI prices page', () => {
     expect(h.set.mock.calls[0][0]).toMatchObject({ provider: 'testco', model: 'something-new' });
   });
 
-  it('explains the fields, with the unit in each price field', async () => {
+  it('explains the fields, with the unit once, in the section title', async () => {
     await openAdd();
     const dialog = screen.getByRole('dialog').textContent!;
-    expect(dialog).toContain('gpt-4o-2024-08-06');
+    expect(dialog).toContain('Type names as your traces send them.');
+    expect(screen.getByRole('button', { name: 'About model names' })).toBeInTheDocument();
     expect(dialog).toContain('Calls from this day');
-    expect(dialog).toContain('$ per 1M tokens');
+    expect(dialog.match(/1M tokens/g)).toHaveLength(1);
     expect(screen.getByLabelText('Cache read')).toHaveAccessibleDescription(/empty: costs as input/i);
     expect(screen.getByRole('group', { name: 'Model' })).toBeInTheDocument();
-    expect(screen.getByRole('group', { name: 'Prices' })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Prices, US dollars per 1M tokens' })).toBeInTheDocument();
     expect(screen.getByRole('group', { name: /long context/i })).toBeInTheDocument();
     const help = screen.getByText('What is a context tier?').closest('details')!;
     expect(help.open).toBe(false);

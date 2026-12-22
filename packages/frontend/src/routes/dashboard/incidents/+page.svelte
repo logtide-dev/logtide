@@ -13,6 +13,8 @@
 	import { toastStore } from '$lib/stores/toast';
 	import { projectsAPI } from '$lib/api/projects';
 	import { organizationsAPI } from '$lib/api/organizations';
+	import MoreActions from '$lib/components/app/MoreActions.svelte';
+	import Download from '@lucide/svelte/icons/download';
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
 	import ScopeBar from '$lib/components/app/ScopeBar.svelte';
@@ -258,8 +260,8 @@
 			{#if lookupsReady}
 				<ScopeBar mode="multi" {projects} showTime={false} />
 			{/if}
-			<Button variant="outline" size="sm" disabled={!filters || exporting} onclick={exportCsv}>Export CSV</Button>
 			<RefreshControl refresh={autoRefresh} busy={$incidentsLoading} note="This page updates live" />
+			<MoreActions actions={[{ label: 'Export CSV', icon: Download, disabled: !filters || exporting, onSelect: exportCsv }]} />
 		{/snippet}
 	</PageHeader>
 

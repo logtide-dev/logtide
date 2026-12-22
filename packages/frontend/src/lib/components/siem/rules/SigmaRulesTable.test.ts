@@ -157,6 +157,9 @@ describe('SigmaRulesTable, real state of a rule', () => {
       ...base,
       rules: [
         rule({
+          hits7d: 0,
+          testHits7d: 0,
+          lastFiredAt: null,
           readiness: { state: 'no_logs', missing: [], projects: 1, totalProjects: 1, checkedAt: '2026-10-01T00:00:00.000Z' },
         }),
       ],

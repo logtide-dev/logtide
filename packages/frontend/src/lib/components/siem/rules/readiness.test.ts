@@ -50,6 +50,13 @@ describe('every readiness there is', () => {
 });
 
 describe('readinessView', () => {
+  it('does not call a rule that fired lately unable to match, and says what the check saw', () => {
+    const view = readinessView({ ...rule, readiness: summary('no_logs'), hits7d: 6 });
+    expect(view.label).toBe('Yes, it fired lately');
+    expect(view.what).toContain('saw no logs of the kind it reads');
+    expect(view.fix).toBe('');
+  });
+
   it('names the missing fields and how to add them', () => {
     const view = readinessView({ ...rule, readiness: summary('missing_fields', ['cs-user-agent']) });
     expect(view.label).toBe('Missing fields');
@@ -93,7 +100,7 @@ describe('RuleStatus', () => {
         ...rule, title: 'Scanner', state: 'test', evaluationErrors: 0, quietUntil: null, readiness: summary('missing_fields', ['c-ip']),
       } as never,
     });
-    await fireEvent.click(screen.getByRole('button', { name: 'Cannot match: missing fields: details for Scanner' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'In test, cannot match: missing fields: details for Scanner' }));
     expect(await screen.findByText('c-ip')).toBeInTheDocument();
     expect(screen.getByText('How to fix it:')).toBeInTheDocument();
     expect(screen.getByText(/In 1 of 2 projects/)).toBeInTheDocument();

@@ -26,7 +26,16 @@ export interface ReadinessView {
   link?: { href: string; label: string };
 }
 
-type Rule = Pick<SigmaRuleListItem, 'readiness' | 'supported' | 'supportProblems' | 'logsource'>;
+type Rule = Pick<SigmaRuleListItem, 'readiness' | 'supported' | 'supportProblems' | 'logsource'> &
+  Partial<Pick<SigmaRuleListItem, 'hits7d' | 'testHits7d' | 'lastFiredAt'>>;
+
+const LATELY_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** It matched in the days the check looks at: whatever the check found, it can match. */
+export function firedLately(rule: Partial<Pick<SigmaRuleListItem, 'hits7d' | 'testHits7d' | 'lastFiredAt'>>, now = Date.now()): boolean {
+  if ((rule.hits7d ?? 0) > 0 || (rule.testHits7d ?? 0) > 0) return true;
+  return !!rule.lastFiredAt && now - new Date(rule.lastFiredAt).getTime() < LATELY_MS;
+}
 
 /**
  * A rule with a count LogTide cannot apply: it keeps running, on every single
@@ -60,6 +69,18 @@ export function readinessView(rule: Rule): ReadinessView {
   const key: ReadinessKey = cannotRun(rule) ? 'not_supported' : (rule.readiness?.state ?? 'unchecked');
   const label = READINESS_STATES.find((s) => s.value === key)?.label ?? 'Not checked yet';
   const needs = describeLogsource(rule.logsource ?? {});
+
+  // The check runs once a day and can be behind what the rule already found.
+  if ((key === 'no_logs' || key === 'missing_fields') && firedLately(rule)) {
+    const saw = key === 'no_logs' ? `saw no logs of the kind it reads (${needs})` : 'found fields it reads missing';
+    return {
+      ...base,
+      key,
+      label: 'Yes, it fired lately',
+      missing: key === 'missing_fields' ? (rule.readiness?.missing ?? []) : [],
+      what: `The last check ${saw}, but the rule fired in the last 7 days, so it can match.`,
+    };
+  }
 
   switch (key) {
     case 'can_match':

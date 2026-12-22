@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { displayPreferences } from '$lib/stores/display-preferences';
-import { formatRange, getDisplayZoneLabel } from '$lib/utils/datetime';
-import { zoneLabel, formatRangeLabel, presetLabel, rangeLabel } from './labels.js';
+import { formatDateTime, formatRange, getDisplayZoneLabel } from '$lib/utils/datetime';
+import { zoneLabel, formatRangeLabel, presetLabel, rangeLabel, rangePhrase } from './labels.js';
 
 const now = new Date('2026-10-21T12:00:00Z');
 
@@ -77,5 +77,15 @@ describe('presetLabel and rangeLabel', () => {
     const from = '2026-10-21T10:00:00.000Z';
     const to = '2026-10-21T11:00:00.000Z';
     expect(rangeLabel({ kind: 'custom', from, to })).toBe(formatRange(from, to));
+  });
+});
+
+describe('rangePhrase', () => {
+  it('reads inside a sentence, for a preset and for chosen dates', () => {
+    expect(rangePhrase({ kind: 'preset', preset: '24h' })).toBe('in the last 24 hours');
+    expect(rangePhrase({ kind: 'preset', preset: '1h' })).toBe('in the last hour');
+    const from = '2026-10-01T10:00:00.000Z';
+    const to = '2026-10-02T11:00:00.000Z';
+    expect(rangePhrase({ kind: 'custom', from, to } as never)).toBe(`between ${formatDateTime(new Date(from))} and ${formatDateTime(new Date(to))}`);
   });
 });

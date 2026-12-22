@@ -43,8 +43,8 @@ vi.mock('$lib/stores/organization', async () => {
 });
 
 const orgProjects = vi.hoisted(() => ({ fail: false, list: [{ id: 'p1', name: 'One' }, { id: 'p2', name: 'Two' }] }));
-vi.mock('$lib/api/projects', () => ({
-  ProjectsAPI: class {
+vi.mock('$lib/api/projects', () => {
+  class ProjectsAPI {
     async getProjects() {
       if (orgProjects.fail) throw new Error('Internal Server Error');
       return { projects: orgProjects.list };
@@ -52,8 +52,9 @@ vi.mock('$lib/api/projects', () => ({
     async getProjectDataAvailability() {
       return { logs: [], traces: ['p1', 'p2'], metrics: [] };
     }
-  },
-}));
+  }
+  return { ProjectsAPI, projectsAPI: new ProjectsAPI() };
+});
 
 const toasts = vi.hoisted(() => ({ withAction: vi.fn(), success: vi.fn(), error: vi.fn() }));
 vi.mock('$lib/stores/toast', () => ({
@@ -2284,7 +2285,7 @@ describe('TracesExplorer auto-refresh ticks', () => {
     expect(api.aggregateSpans).toHaveBeenCalledTimes(2);
     expect(busy()).toBe(calm);
     expect(screen.queryByText(/boom/)).toBeNull();
-    expect(screen.getByText('1 group')).toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: 'Groups' })).getByText('1 group')).toBeInTheDocument();
   });
 
   describe('peek with several projects in scope', () => {

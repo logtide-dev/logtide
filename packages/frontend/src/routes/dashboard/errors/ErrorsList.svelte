@@ -23,7 +23,7 @@
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
 	import ScopeBar from '$lib/components/app/ScopeBar.svelte';
 	import Pagination from '$lib/components/app/Pagination.svelte';
-	import { rangeLabel as formatRangeLabel } from '$lib/components/time-range/labels';
+	import { rangePhrase } from '$lib/components/time-range/labels';
 	import Button from '$lib/components/ui/button/button.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import ListFilters from '$lib/components/app/ListFilters.svelte';
@@ -108,7 +108,7 @@
 
 	// The URL is the single source of list state; scope lives in the scope store.
 	const listState = $derived(parseErrorsListState(page.url));
-	const rangeText = $derived(formatRangeLabel($scopeStore.range));
+	const rangeText = $derived(rangePhrase($scopeStore.range));
 	const scopeSearch = $derived.by(() => {
 		const url = writeScopeToUrl(new URL(page.url.origin + page.url.pathname), $scopeStore);
 		return url.search;
@@ -437,7 +437,7 @@
 		bind:selected
 		sort={{ key: listState.sort, dir: 'desc' }}
 		state={listState}
-		rangeLabel={rangeText}
+		rangePhrase={rangeText}
 		{scopeSearch}
 		onRetry={() => (reloadTick += 1)}
 		onWidenRange={handleWiden}

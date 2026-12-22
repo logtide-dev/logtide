@@ -17,6 +17,7 @@
 	import { prefillFromMatch } from '$lib/components/siem/rules/exception-prefill';
 	import { shortcutKey } from '$lib/utils/page-shortcuts';
 	import { detectionsAPI } from '$lib/api/detections';
+	import { getIncident } from '$lib/api/siem';
 	import X from '@lucide/svelte/icons/x';
 	import DetectionLog from './DetectionLog.svelte';
 	import SimilarDetections from './SimilarDetections.svelte';
@@ -124,6 +125,18 @@
 		});
 	});
 
+	const toSecond = (time: string) => Math.floor(new Date(time).getTime() / 1000);
+
+	// Asked once per incident; without an answer the link stays as it is.
+	let incidentTitles = $state<Record<string, string>>({});
+	$effect(() => {
+		const id = open ? group?.incidentId : null;
+		if (!id || untrack(() => incidentTitles[id])) return;
+		(async () => (await getIncident(id, organizationId)).incident.title)()
+			.then((title) => (incidentTitles[id] = title))
+			.catch(() => {});
+	});
+
 	const newest = $derived(detections[0] ?? null);
 	const said = $derived(shown ? whatHappened(shown) : null);
 	const who = $derived(shown ? entitiesOf(shown, detections) : []);
@@ -162,7 +175,7 @@
 				{#if shown}<SeverityBadge kind="severity" value={shown.severity} />{/if}
 				{#if test}<span class="rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium">Test</span>{/if}
 				{#if index !== null}
-					<span class="text-xs tabular-nums text-muted-foreground">{index + 1} of {size}<span class="max-sm:hidden"> on this page</span></span>
+					<span class="text-xs tabular-nums text-muted-foreground">{index + 1} of {size}<span class="max-sm:hidden">{' '}on this page</span></span>
 				{/if}
 				<div class="ml-auto flex items-center gap-1">
 					<Button variant="ghost" size="sm" class="px-2 max-md:h-11" disabled={index === null || index === 0} onclick={() => onStep(-1)} {@attach shortcutKey('k', 'Previous detection')}>
@@ -228,14 +241,13 @@
 					</dd>
 					<dt class="text-muted-foreground">When</dt>
 					<dd>
-						<Timestamp value={shown.to} showZone />
-						{#if shown.count > 1}<span class="text-muted-foreground">, first <Timestamp value={shown.from} showZone /></span>{/if}
+						<Timestamp value={shown.to} showZone />{#if shown.count > 1 && toSecond(shown.from) !== toSecond(shown.to)}<span class="text-muted-foreground">, first <Timestamp value={shown.from} showZone /></span>{/if}
 					</dd>
 					{#if !test}
 						<dt class="text-muted-foreground">Incident</dt>
 						<dd>
 							{#if shown.incidentId}
-								<a class="text-primary-text hover:underline" href="/dashboard/incidents/{shown.incidentId}">See the incident it is in</a>
+								<a class="text-primary-text hover:underline" href="/dashboard/incidents/{shown.incidentId}">{incidentTitles[shown.incidentId] ?? 'See the incident it is in'}</a>
 							{:else}
 								<span class="text-muted-foreground">Not in an incident</span>
 							{/if}

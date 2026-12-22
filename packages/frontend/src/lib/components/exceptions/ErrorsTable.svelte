@@ -32,7 +32,7 @@
     selected?: string[];
     sort: DataTableSort;
     state: ErrorsListState;
-    rangeLabel: string;
+    rangePhrase: string;
     /** Current scope query string, appended to detail links. */
     scopeSearch?: string;
     onRetry: () => void;
@@ -53,7 +53,7 @@
     selected = $bindable([]),
     sort,
     state,
-    rangeLabel,
+    rangePhrase,
     scopeSearch = '',
     onRetry,
     onWidenRange,
@@ -100,7 +100,7 @@
     selected = on ? [...selected.filter((s) => !ids.has(s)), ...ids] : selected.filter((s) => !ids.has(s));
   }
 
-  const emptyTitle = $derived(isNoData ? 'No errors yet' : `No errors match in ${rangeLabel}`);
+  const emptyTitle = $derived(isNoData ? 'No errors yet' : `No errors match ${rangePhrase}`);
 
   const hrefOf = (g: ErrorGroup) => buildErrorDetailHref(g.id, scopeSearch);
 
@@ -146,7 +146,7 @@
 {#snippet trendCell(g: ErrorGroup)}
   <ErrorSparkline
     counts={trends[g.id] ?? []}
-    label="Events over time in {rangeLabel} for {g.exceptionType}"
+    label="Events over time {rangePhrase} for {g.exceptionType}"
   />
 {/snippet}
 
@@ -184,7 +184,7 @@
     variant={isNoData ? 'no-data' : 'no-results'}
     title={emptyTitle}
     description={isNoData
-      ? `Nothing was seen in ${rangeLabel}. Errors appear here when exceptions are detected in your logs.`
+      ? `Nothing was seen ${rangePhrase}. Errors appear here when exceptions are detected in your logs.`
       : 'Try a wider time range or different filters.'}
   >
     {#snippet actions()}
@@ -210,7 +210,7 @@
     {/snippet}
   </EmptyState>
 {:else}
-<ListPanel label="Errors" count={total} noun={['error', 'errors']} note="Last seen in {rangeLabel}" {loading} {footer}>
+<ListPanel label="Errors" count={total} noun={['error', 'errors']} note="Seen {rangePhrase}" {loading} {footer}>
 {#if $isMobile}
   <div class="space-y-3">
     <div class="flex items-end gap-3">

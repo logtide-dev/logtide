@@ -147,10 +147,10 @@ describe('inbox page', () => {
     setUrl('?source=sigma&ruleId=rule-9');
     await renderPage();
     expect(lastFilters().ruleId).toBe('rule-9');
-    expect(await screen.findByText('Failed logins')).toBeTruthy();
+    expect(await screen.findByText('Rule: Failed logins')).toBeTruthy();
     expect(screen.queryByText('rule-9')).toBeNull();
     expect(h.source).toHaveBeenCalledWith('org-1', 'rule-9');
-    await fireEvent.click(screen.getByRole('button', { name: 'Remove rule filter' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove filter Rule: Failed logins' }));
     const url = h.goto.mock.calls.at(-1)![0] as URL;
     expect(url.searchParams.has('ruleId')).toBe(false);
     expect(url.searchParams.get('source')).toBe('sigma');

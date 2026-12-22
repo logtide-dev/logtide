@@ -18,6 +18,7 @@
 	import { notificationChannelsAPI } from '$lib/api/notification-channels';
 	import { parseAlertPrefill, stripPrefillParams } from '$lib/components/alerts/alert-model';
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
+	import MoreActions from '$lib/components/app/MoreActions.svelte';
 	import RefreshControl from '$lib/components/app/RefreshControl.svelte';
 	import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
@@ -725,11 +726,8 @@
 		{#snippet actions()}
 			<ScopeBar mode="multi" {projects} showTime={false} canonicalUrl={canonicalScopeUrl} />
 			<RefreshControl refresh={autoRefresh} busy={loading} />
-			<Button variant="outline" class="gap-2" onclick={() => (showPacks = true)}>
-				<Package class="w-4 h-4" aria-hidden="true" />
-				Detection packs
-			</Button>
 			{@render createButton()}
+			<MoreActions actions={[{ label: 'Detection packs', icon: Package, onSelect: () => (showPacks = true) }]} />
 		{/snippet}
 	</PageHeader>
 	<div class="space-y-4">
