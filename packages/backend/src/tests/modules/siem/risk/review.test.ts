@@ -118,7 +118,7 @@ describe('risk score beside rule grouping', () => {
     expect(job.description).toBe(incident.description);
   });
 
-  it('a score read only in part opens nothing, except for a critical', async () => {
+  it('an entity with more detections than can be read is summed by the database', async () => {
     const s = await setup();
     await enable(s);
     await sql`
@@ -134,12 +134,14 @@ describe('risk score beside rule grouping', () => {
     const ids = await record(s, strong.map((rule) => ({ rule, ...host })));
     await db.updateTable('detection_events').set({ grouping_state: 'apart' }).where('id', 'in', ids).execute();
     await evaluateRisk(s.orgId, ids, { sweep: true });
-    expect(await riskIncidents(s.orgId)).toEqual([]);
-    expect(await score(s, 'host', 'web-1')).toMatchObject({ partial: true });
-    const critical = await record(s, [{ rule: await s.rule('critical'), ...host }]);
-    await db.updateTable('detection_events').set({ grouping_state: 'apart' }).where('id', 'in', critical).execute();
-    await evaluateRisk(s.orgId, critical, { sweep: true });
-    expect(await riskIncidents(s.orgId)).toHaveLength(1);
+    // The three attacks under the noise are not lost, and the number is exact.
+    const [incident] = await riskIncidents(s.orgId);
+    expect(incident.description).toContain('At least ');
+    const entity = await score(s, 'host', 'web-1');
+    expect(entity).toMatchObject({ partial: false, history: [] });
+    expect(entity.score).toBeGreaterThan(180);
+    expect(entity.contributions[0]).toMatchObject({ severity: 'high', repeat: 1 });
+    expect(entity.contributions.reduce((sum, c) => sum + c.points, entity.otherPoints)).toBe(entity.score);
   }, 120_000);
 
   it('file changes below high count as one rule, however many Wazuh reports', async () => {
@@ -211,7 +213,7 @@ describe('risk score beside rule grouping', () => {
     const strong = [await s.rule('high'), await s.rule('high'), await s.rule('high')];
     const ids = await record(s, strong.map((rule) => ({ rule, ...host })), { ago: 200_000 });
     await db.updateTable('detection_events').set({ grouping_state: 'apart' }).where('id', 'in', ids).execute();
-    const pass = () => sweepRisk(new Date(Date.now() - 60_000), { pages: 2 });
+    const pass = () => sweepRisk(new Date(Date.now() - 60_000), { pages: 2, pageSize: 1_000 });
     // Where it got to is kept with the settings, not in the worker.
     const place = async () =>
       (
@@ -235,6 +237,62 @@ describe('risk score beside rule grouping', () => {
     await saveRiskSettings(s.orgId, { entities: true }, s.user.id);
     expect(await place()).toBeNull();
   }, 120_000);
+
+  it.each(['its own incident', 'a campaign'])(
+    'new signs that join %s are told whenever they would be with the score off',
+    async (kind) => {
+      const told: number[] = [];
+      for (const on of [false, true]) {
+        const s = await setup();
+        if (on) await enable(s);
+        if (kind === 'a campaign') {
+          const spread = await s.rule('medium', 'Campaign');
+          for (let k = 0; k < 2; k++) await batch(s, times(6, (i) => ({ rule: spread, metadata: { host: `web-${i + 1}` } })));
+        } else {
+          await batch(s, [{ rule: await s.rule('critical', 'Malware'), ...host }]);
+        }
+        const quiet = () =>
+          db.updateTable('incidents').set({ pending_notice: null, notified_at: new Date(), status: 'investigating' }).where('organization_id', '=', s.orgId).execute();
+        const pending = async () => (await incidentsOf(s.orgId)).filter((i) => i.pending_notice !== null);
+        await quiet();
+        if (kind === 'a campaign') {
+          for (let i = 0; i < 6; i++) await batch(s, [{ rule: await s.rule('medium', `One ${i}`), ...host }]);
+          // Over the threshold: told once, on the campaign.
+          if (on) expect((await pending()).map((i) => i.pending_notice!.kind)).toEqual(['updated']);
+          await quiet();
+        }
+        const malware = await s.rule('medium', 'New malware');
+        let notices = 0;
+        for (let i = 0; i < 12; i++) {
+          await batch(s, [{ rule: malware, ...host }]);
+          notices += (await pending()).length;
+          await quiet();
+        }
+        told.push(notices);
+      }
+      expect(told).toEqual([1, 1]);
+    },
+    60_000
+  );
+
+  it('file changes alone open nothing, however many, and add to real signs', async () => {
+    const s = await setup();
+    await enable(s);
+    await sql`
+      INSERT INTO detection_events (time, organization_id, project_id, external_rule_id, log_id, severity, rule_title,
+        service, log_level, log_message, category, matched_fields, entities, primary_entity_type, primary_entity_value,
+        grouping_state, grouping_key)
+      SELECT now() - make_interval(secs => i * 0.2), ${s.orgId}, ${s.projectId}, md5('fim')::uuid, gen_random_uuid(),
+        'medium', 'Changed', 'wazuh', 'warn', 'x', 'security', '{"wazuh_group":"syscheck"}'::jsonb,
+        '[{"type":"host","value":"web-1","isPublicIp":false}]'::jsonb, 'host', 'web-1', 'apart', 'rule:fim:host:web-1'
+      FROM generate_series(1, 1500) i`.execute(db);
+    const [{ id }] = await db.selectFrom('detection_events').select('id').where('organization_id', '=', s.orgId).limit(1).execute();
+    await evaluateRisk(s.orgId, [id]);
+    expect((await score(s, 'host', 'web-1')).score).toBe(50);
+    expect(await riskIncidents(s.orgId)).toEqual([]);
+    await batch(s, [{ rule: await s.rule('high'), ...host }, { rule: await s.rule('high'), ...host }]);
+    expect((await score(s, 'host', 'web-1')).score).toBe(130);
+  });
 
   it('forgets a reset, and the name in it, after 21 days', async () => {
     const s = await setup();

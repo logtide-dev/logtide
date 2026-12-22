@@ -76,7 +76,7 @@ async function scenario(s: Setup, seed: number) {
       log_level: 'info',
       log_message: 'x',
       category: 'security' as const,
-      mitre_tactics: next() < 0.5 ? [pick(['execution', 'persistence', 'discovery', 'impact'])] : null,
+      mitre_tactics: next() < 0.5 ? [pick(['execution', 'persistence', 'Defense Evasion', 'stealth', 'defense_evasion', 'TA0040', 'impact', 'unheard_of'])] : null,
       entities: JSON.stringify([{ type: 'host', value: 'web-1', isPublicIp: false }]),
       primary_entity_type: primary[0] as 'host',
       primary_entity_value: primary[1],

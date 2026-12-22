@@ -16,7 +16,7 @@ import { sourceId, sourceIdOf, sourceOf, type DetectionSource } from '../detecti
 import { publicAddressKey, riskKey } from '../grouping/key.js';
 import { fileIntegrityOnly } from '../grouping/store.js';
 import { MUTE_MS } from '../grouping/thresholds.js';
-import { HISTORY_HOURS } from './score.js';
+import { FILE_CHANGE_RULE, HISTORY_HOURS } from './score.js';
 import type { EntityType, ScoredDetection } from './types.js';
 
 const HOUR_MS = 3_600_000;
@@ -76,7 +76,6 @@ const BY_SCORE = sql<boolean>`EXISTS (
     AND h.action = 'created' AND h.metadata ->> 'reason' = 'risk_score')`;
 
 /** One rule for the score, whatever Wazuh calls them: a package update changes hundreds of files. */
-export const FILE_CHANGE_RULE = 'wazuh-file-change';
 
 /**
  * Detections of the window, newest first. With `entities`, only the ones that

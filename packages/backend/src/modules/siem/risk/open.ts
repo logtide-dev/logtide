@@ -7,9 +7,11 @@
  * sorted, then the incident (see grouping/store.ts). Two entities that share a
  * detection therefore never decide at the same time.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { db } from '../../../database/connection.js';
+import type { PendingNoticeRow } from '../../../database/types.js';
+import { sourceIdOf } from '../detection-source.js';
 import { getFrontendUrl } from '../../../lib/email-templates.js';
 import { withIncidentActor } from '../../incidents/actor.js';
 import { inheritedLabel, noteInheritedLabel } from '../../incidents/inherited-label.js';
@@ -18,6 +20,7 @@ import { attach, claim } from '../grouping/group.js';
 import { riskKey } from '../grouping/key.js';
 import {
   DETECTION_COLUMNS,
+  fileIntegrityOnly,
   giveKey,
   isActive,
   liveKeys,
@@ -30,7 +33,8 @@ import {
   type Scope,
   type Trx,
 } from '../grouping/store.js';
-import { highestSeverity, isMoreSevere } from '../grouping/thresholds.js';
+import { highestSeverity, isMoreSevere, opensIncident } from '../grouping/thresholds.js';
+import { groupedScore, type GroupedScore } from './grouped.js';
 import { listGroups, standings, type Standing } from './groups.js';
 import {
   atLeast,
@@ -70,6 +74,8 @@ const MAX_LOCKS = 200;
 /** A computation slower than this buys its entity a pause, twenty times as long. */
 const SLOW_MS = 200;
 const MAX_PAUSE_MS = 60_000;
+const HOUR_MS = 3_600_000;
+const WOULD_OPEN_ROWS = 200;
 /** What one job may spend on the score: the worker runs them one at a time, for every organization. */
 export const MAX_PER_JOB = 50;
 const JOB_BUDGET_MS = 2_000;
@@ -253,13 +259,17 @@ async function evaluateEntity(
     const took = Date.now() - started;
     if (took > SLOW_MS) pausedUntil.set(name, Date.now() + Math.min(MAX_PAUSE_MS, took * 20));
     else pausedUntil.delete(name);
-    if (!opening(first.history, first.at, standing, first.partial)) return;
+    // More than can be read: the database numbers and sums them. Asked before any lock is taken.
+    const grouped = first.partial ? await askDatabase(scope, entity, first.at, since) : null;
+    if (!opening(first.history, first.at, standing, first.partial, grouped)) return;
     step = await transaction(scope, entity, async (trx, stillSince) => {
       const locks = locksOf(scope, first.history);
       await lockNames(trx, locks);
       const { history, at, partial } = await read(trx, scope, entity, stillSince);
       if (locksOf(scope, history).some((name) => !locks.includes(name))) throw new RetryTransaction();
-      return decide(trx, scope, history, at, standing, partial);
+      // Closed or reset in between: the sum asked before no longer holds.
+      if (grouped && latest(history.resets) !== latest(first.history.resets)) throw new RetryTransaction();
+      return decide(trx, scope, history, at, standing, partial, grouped);
     });
   }
   if (!step) return;
@@ -282,9 +292,10 @@ function join(scope: Scope, entity: EntityRef, ids: string[]): Promise<Decision 
     if (rows.length === 0) return null;
     const incident = (await lockIncidents(trx, scope.organizationId, [target])).get(target);
     if (!incident || !isActive(incident.status)) throw new RetryTransaction();
-    await takeKeys(trx, scope, entity, target, rows);
+    await takeKeys(trx, scope, entity, target);
     const step = await attach(trx, scope, incident, rows);
-    return step.updated ? { incidentId: target, opened: false } : null;
+    const told = await tellOfJoined(trx, scope, entity, target, rows, false);
+    return step.updated || told ? { incidentId: target, opened: false } : null;
   });
 }
 
@@ -293,21 +304,44 @@ interface Decision {
   opened: boolean;
 }
 
+const latest = (dates: Date[]) => Math.max(...dates.map((d) => d.getTime()));
+
+const askDatabase = (scope: Scope, entity: EntityRef, at: Date, since: Date) =>
+  groupedScore(db, { ...scope, entity, at, since });
+
 /**
  * Why the entity should have an incident now, or null. When only the newest
- * detections could be read the sum is not the score (repeats are numbered from
- * the middle), so only a critical one opens.
+ * detections could be read, the database computes the score; if it does not
+ * answer in time the sum of what was read is not the score (repeats are
+ * numbered from the middle), and only a critical one opens.
  */
-function opening(history: EntityHistory, at: Date, standing: Standing, partial: boolean): 'score' | 'critical' | null {
+function opening(
+  history: EntityHistory,
+  at: Date,
+  standing: Standing,
+  partial: boolean,
+  grouped: GroupedScore | null
+): 'score' | 'critical' | null {
+  const critical = (found: boolean) => (found && standing.threshold <= POINTS.critical ? 'critical' : null);
+  if (grouped) {
+    return grouped.opening.score >= standing.threshold ? 'score' : critical(grouped.opening.critical);
+  }
   const reason = opensNow(history.opening, at, history.resets, standing.threshold);
   if (!reason || !partial) return reason;
-  const critical =
-    standing.threshold <= POINTS.critical &&
-    scoreAt(history.opening, at, history.resets).contributions.some((c) => c.severity === 'critical');
-  return critical ? 'critical' : null;
+  return critical(scoreAt(history.opening, at, history.resets).contributions.some((c) => c.severity === 'critical'));
 }
 
 /** What counts towards opening, with its rows. */
+/** A row standing for itself where no contribution could be computed. */
+const asContribution = (row: HistoryRow): Contribution => ({
+  detectionId: row.detection.id,
+  ruleId: row.detection.ruleId,
+  severity: row.detection.severity,
+  at: row.detection.recordedAt,
+  repeat: 1,
+  points: 0,
+});
+
 function contributing(history: EntityHistory, at: Date): { contribution: Contribution; row: HistoryRow }[] {
   const rows = new Map(history.rows.map((r) => [r.detection.id, r]));
   return scoreAt(history.opening, at, history.resets).contributions.map((contribution) => ({
@@ -347,10 +381,13 @@ async function decide(
   history: EntityHistory,
   at: Date,
   standing: Standing,
-  partial: boolean
+  partial: boolean,
+  grouped: GroupedScore | null
 ): Promise<Decision | null> {
-  if (!opening(history, at, standing, partial)) return null;
-  const parts = contributing(history, at);
+  if (!opening(history, at, standing, partial, grouped)) return null;
+  // Of a score the database computed, the newest detections describe it.
+  const counted = contributing(history, at);
+  const parts = counted.length > 0 ? counted : history.rows.map((row) => ({ row, contribution: asContribution(row) }));
   const target = await incidentOf(trx, scope, history);
 
   const free = parts.filter((p) => !p.row.incidentId).map((p) => p.row.detection.id);
@@ -359,33 +396,145 @@ async function decide(
     const incident = (await lockIncidents(trx, scope.organizationId, [target])).get(target);
     if (!incident || !isActive(incident.status)) throw new RetryTransaction();
     const joined = (await ownIncident(trx, scope, history.entity)) === target;
-    await takeKeys(trx, scope, history.entity, target, rows);
+    await takeKeys(trx, scope, history.entity, target);
     const step = rows.length > 0 ? await attach(trx, scope, incident, rows) : { updated: undefined };
-    return step.updated || !joined ? { incidentId: target, opened: false } : null;
+    const told = await tellOfJoined(trx, scope, history.entity, target, rows, true);
+    return step.updated || !joined || told ? { incidentId: target, opened: false } : null;
   }
 
   const key = riskKey(history.entity.type, history.entity.value);
   const previous = (await liveKeys(trx, scope, [key])).get(key)?.incident_id ?? null;
-  const id = await openIncident(trx, scope, history, at, standing, parts, rows, previous);
+  const score = grouped?.opening.score ?? scoreAt(history.opening, at, history.resets).score;
+  const id = await openIncident(trx, scope, history, score, standing, parts, rows, previous, partial);
   return { incidentId: id, opened: true };
 }
 
 /**
- * Gives the incident the key of the score, so that closing it resets the
- * entity, and the free keys of the entity, so that what follows joins it
- * instead of opening another one.
+ * Gives the incident the keys of the entity itself, so that closing it resets
+ * the entity. Not the keys of the rules: what joins later has to pass here,
+ * where people are told what rule grouping would have told them.
  */
-async function takeKeys(trx: Trx, scope: Scope, entity: EntityRef, incidentId: string, rows: DetectionRow[]): Promise<void> {
-  const keys = [...new Set([...ownKeys(entity), ...rows.flatMap((r) => r.grouping_key ?? [])])].slice(0, MAX_LOCKS);
+async function takeKeys(trx: Trx, scope: Scope, entity: EntityRef, incidentId: string): Promise<void> {
+  const keys = ownKeys(entity);
   const live = await liveKeys(trx, scope, keys);
   const now = new Date();
   for (const key of keys) {
     const found = live.get(key);
-    const taken = found?.incident_id && found.incident_status && isActive(found.incident_status);
-    if (taken && found.incident_id !== incidentId) continue;
     if (found?.incident_id === incidentId) continue;
+    if (found?.incident_id && found.incident_status && isActive(found.incident_status)) continue;
     await giveKey(trx, scope, key, incidentId, { created: now, lastDetection: now, byAnalyst: false });
   }
+}
+
+/** Entity names are not written in the history: a user's is deleted with their score. */
+const marker = (entity: EntityRef) => createHash('sha256').update(riskKey(entity.type, entity.value)).digest('hex');
+
+/** Whether rule grouping would open an incident from what a key received in the last hour. */
+async function wouldOpen(trx: Trx, scope: Scope, key: string, incidentId: string): Promise<boolean> {
+  const rows = await trx
+    .selectFrom('detection_events as d')
+    .select(['d.time', 'd.severity', 'd.sigma_rule_id', 'd.detector_id', 'd.external_rule_id'])
+    .select(fileIntegrityOnly('d').as('passive'))
+    .where('d.organization_id', '=', scope.organizationId)
+    .where('d.project_id', scope.projectId === null ? 'is' : '=', scope.projectId)
+    .where('d.grouping_key', '=', key)
+    .where('d.time', '>', new Date(Date.now() - HOUR_MS))
+    .where((eb) => eb.or([eb('d.incident_id', 'is', null), eb('d.incident_id', '=', incidentId)]))
+    .orderBy('d.time', 'desc')
+    .limit(WOULD_OPEN_ROWS)
+    .execute();
+  return opensIncident(
+    rows.map((r) => ({
+      time: new Date(r.time),
+      severity: r.severity,
+      ruleId: sourceIdOf(r),
+      // As if the score had not taken them.
+      placed: false,
+      immediate: r.detector_id !== null,
+      passive: !!r.passive,
+    }))
+  );
+}
+
+/**
+ * Leaves a notice on a running incident the score added to: the first time the
+ * entity crosses its threshold there, and once for each rule whose joined
+ * detections would have opened an incident of their own. Joining is fine,
+ * silence is not.
+ */
+async function tellOfJoined(
+  trx: Trx,
+  scope: Scope,
+  entity: EntityRef,
+  incidentId: string,
+  rows: DetectionRow[],
+  crossing: boolean
+): Promise<boolean> {
+  const history = await trx
+    .selectFrom('incident_history')
+    .select(['action', 'metadata'])
+    .where('incident_id', '=', incidentId)
+    .where((eb) => eb.or([eb('action', '=', 'created'), eb(sql`metadata ->> 'reason'`, '=', 'risk_score')]))
+    .execute();
+  const who = marker(entity);
+  const toldRules = new Set(history.flatMap((h) => (h.metadata?.riskToldRules as string[] | undefined) ?? []));
+  const crossed = history.some((h) => h.metadata?.riskCrossed === who);
+
+  const news: string[] = [];
+  const rules: string[] = [];
+  const keys = [...new Set(rows.flatMap((r) => r.grouping_key ?? []))].slice(0, MAX_LOCKS);
+  for (const key of keys) {
+    const mine = rows.filter((r) => r.grouping_key === key && !toldRules.has(sourceIdOf(r)));
+    if (mine.length === 0 || !(await wouldOpen(trx, scope, key, incidentId))) continue;
+    for (const row of mine) {
+      if (toldRules.has(sourceIdOf(row))) continue;
+      toldRules.add(sourceIdOf(row));
+      rules.push(sourceIdOf(row));
+      news.push(row.rule_title);
+    }
+  }
+  const first = crossing && !crossed;
+  // Never said of a user: notices leave LogTide, and that score is for owners and admins.
+  if (first && entity.type !== 'user') {
+    news.unshift(`the risk score of this ${entity.type === 'ip' ? 'address' : entity.type} reached its threshold`);
+  }
+  if (news.length === 0 && !first) return false;
+
+  const incident = await trx
+    .selectFrom('incidents')
+    .select('pending_notice')
+    .where('id', '=', incidentId)
+    .where('organization_id', '=', scope.organizationId)
+    .executeTakeFirstOrThrow();
+  const waiting = incident.pending_notice;
+  // A notice of the opening still to be sent says it all.
+  if (news.length > 0 && waiting?.kind !== 'opened') {
+    const notice: PendingNoticeRow = {
+      ...waiting,
+      id: randomUUID(),
+      kind: 'updated',
+      rules: [...new Set([...(waiting?.rules ?? []), ...news])].slice(0, 20),
+    };
+    await trx
+      .updateTable('incidents')
+      .set({ pending_notice: JSON.stringify(notice) })
+      .where('id', '=', incidentId)
+      .where('organization_id', '=', scope.organizationId)
+      .execute();
+  }
+  await trx
+    .insertInto('incident_history')
+    .values({
+      incident_id: incidentId,
+      user_id: null,
+      action: 'detections_added',
+      field_name: null,
+      old_value: null,
+      new_value: null,
+      metadata: { reason: 'risk_score', count: rows.length, riskToldRules: rules, ...(first && { riskCrossed: who }) },
+    })
+    .execute();
+  return news.length > 0;
 }
 
 function titleOf(entity: EntityRef): string {
@@ -428,14 +577,14 @@ async function openIncident(
   trx: Trx,
   scope: Scope,
   history: EntityHistory,
-  at: Date,
+  score: number,
   standing: Standing,
   parts: { contribution: Contribution; row: HistoryRow }[],
   rows: DetectionRow[],
-  previousId: string | null
+  previousId: string | null,
+  partial: boolean
 ): Promise<string> {
   const id = randomUUID();
-  const { score } = scoreAt(history.detections, at, history.resets);
   const worst = highestSeverity(parts.map((p) => p.contribution.severity));
   const rules = describeRules(parts.map((p) => p.row.ruleTitle));
   // The score of a person is not written where every member reads it.
@@ -444,6 +593,7 @@ async function openIncident(
       ? 'The risk score of this user reached its threshold.'
       : `The risk score reached ${score} (threshold ${standing.threshold}).`;
   const gathered = spread(parts);
+  if (partial) gathered.text = `At least ${gathered.text}`;
   const path = entityPath(history.entity, scope.projectId);
   // The link early: notices cut long descriptions.
   const why = `${reached} ${gathered.text} What made it: ${getFrontendUrl()}${path}`;
@@ -484,12 +634,17 @@ async function openIncident(
       field_name: null,
       old_value: null,
       new_value: null,
-      metadata: { reason: 'risk_score', entityType: history.entity.type, entityPath: path },
+      metadata: {
+        reason: 'risk_score',
+        entityType: history.entity.type,
+        entityPath: path,
+        riskCrossed: marker(history.entity),
+      },
     })
     .execute();
   await noteInheritedLabel(trx, id, label);
   if (rows.length > 0 && (await claim(trx, scope, id, rows)).length !== rows.length) throw new RetryTransaction();
-  await takeKeys(trx, scope, history.entity, id, rows);
+  await takeKeys(trx, scope, history.entity, id);
   return id;
 }
 
@@ -497,9 +652,9 @@ async function openIncident(
 const SWEEP_MS = 15 * 60_000;
 /** However far behind, older ones are left to their next detection. */
 const SWEEP_REACH_MS = 24 * 3_600_000;
-/** One step, and how long one pass keeps taking steps for one organization. */
-const SWEEP_PAGE = 1_000;
-const SWEEP_PAGES = 50;
+/** One step (each entity is judged once in it), and how long one pass keeps taking steps. */
+const SWEEP_PAGE = 5_000;
+const SWEEP_PAGES = 10;
 const SWEEP_BUDGET_MS = 30_000;
 /** Read again after catching up, for detections stored while the pass was running. */
 const SWEEP_OVERLAP_MS = 60_000;
@@ -558,7 +713,7 @@ async function comeBackTo(organizationId: string, time: number): Promise<void> {
  */
 export async function sweepRisk(
   before: Date,
-  opts: { pages?: number } = {}
+  opts: { pages?: number; pageSize?: number } = {}
 ): Promise<{ organizationId: string; outcome: RiskOutcome }[]> {
   // tenant-scope-ok: finds the organizations that turned the score on, each one is then handled on its own
   const orgs = await sql<{ organization_id: string }>`
@@ -569,7 +724,7 @@ export async function sweepRisk(
   const outcomes: { organizationId: string; outcome: RiskOutcome }[] = [];
   for (const { organization_id: organizationId } of orgs.rows) {
     try {
-      await sweepOrganization(organizationId, before, opts.pages ?? SWEEP_PAGES, outcomes);
+      await sweepOrganization(organizationId, before, opts.pages ?? SWEEP_PAGES, opts.pageSize ?? SWEEP_PAGE, outcomes);
     } catch (error) {
       console.error(`[RiskScore] Organization ${organizationId} left for the next run:`, error);
     }
@@ -581,6 +736,7 @@ async function sweepOrganization(
   organizationId: string,
   before: Date,
   pages: number,
+  pageSize: number,
   outcomes: { organizationId: string; outcome: RiskOutcome }[]
 ): Promise<void> {
   const started = Date.now();
@@ -599,14 +755,14 @@ async function sweepOrganization(
       .where('grouping_state', 'in', ['apart', 'grouped'])
       .orderBy('time')
       .orderBy('id')
-      .limit(SWEEP_PAGE)
+      .limit(pageSize)
       .execute();
     const outcome = await evaluateRisk(organizationId, recent.map((r) => r.id), { sweep: true });
     outcomes.push({ organizationId, outcome });
     // What failed is read again.
     if (outcome.failed > 0) return;
     const last = recent[recent.length - 1];
-    const caughtUp = recent.length < SWEEP_PAGE;
+    const caughtUp = recent.length < pageSize;
     cursor = caughtUp ? cursorAt(before.getTime() - SWEEP_OVERLAP_MS) : { time: last.at, id: last.id };
     // Not moved on when a job asked to come back meanwhile, or another worker was here.
     if (!(await moveCursor(organizationId, stored, cursor)) || caughtUp) return;

@@ -13,6 +13,10 @@ export const OPEN_THRESHOLD = 100;
 export const HALF_LIFE_HOURS = 24;
 export const MAX_AGE_HOURS = 168;
 const HOUR_MS = 3_600_000;
+/** All the file changes below high count as this one rule (see history.ts)... */
+export const FILE_CHANGE_RULE = 'wazuh-file-change';
+/** ...and add at most this much, however many files a package update touches. */
+export const FILE_CHANGE_CAP = 50;
 
 /** How far back `scoreAt` needs the detections: 7 days counted, 7 more to number the repeats. */
 export const HISTORY_HOURS = 2 * MAX_AGE_HOURS;
@@ -118,6 +122,9 @@ export function scoreAt(detections: ScoredDetection[], at: Date, resets: Date[])
     numbered,
     exact: (value / numbered.repeat) * multiplier,
   }));
+  const files = terms.filter((t) => t.numbered.detection.ruleId === FILE_CHANGE_RULE);
+  const fromFiles = files.reduce((sum, t) => sum + t.exact, 0);
+  if (fromFiles > FILE_CHANGE_CAP) for (const t of files) t.exact *= FILE_CHANGE_CAP / fromFiles;
 
   // Rounded down, so that a score shown as 100 has really reached 100. The
   // epsilon absorbs float noise on exact sums.
@@ -206,15 +213,19 @@ export function scoreOfTerms(terms: GroupedTerm[]): Pick<RiskScore, 'score' | 't
   const tactics = new Set<string>();
   const ruleTactics = new Map<string, Set<string>>();
   let sum = 0;
+  let fromFiles = 0;
   for (const term of [...terms].sort((a, b) => byText(a.ruleId, b.ruleId) || a.ageHours - b.ageHours)) {
-    sum += POINTS[term.severity] * 0.5 ** (term.ageHours / HALF_LIFE_HOURS) * term.inverse;
+    const value = POINTS[term.severity] * 0.5 ** (term.ageHours / HALF_LIFE_HOURS) * term.inverse;
+    if (term.ruleId === FILE_CHANGE_RULE) fromFiles += value;
+    else sum += value;
     for (const raw of term.tactics) {
-      const tactic = raw.trim().toLowerCase().replaceAll('-', '_');
+      const tactic = normalizeTactic(raw) ?? raw.trim().toLowerCase();
       tactics.add(tactic);
       if (term.severity === 'informational') continue;
       ruleTactics.set(term.ruleId, (ruleTactics.get(term.ruleId) ?? new Set()).add(tactic));
     }
   }
   const multiplier = Math.min(2, 1 + 0.25 * Math.max(0, separateTactics(ruleTactics) - 1));
-  return { score: Math.floor(sum * multiplier + 1e-9), tactics: [...tactics].sort(byText), multiplier };
+  const total = sum * multiplier + Math.min(FILE_CHANGE_CAP, fromFiles * multiplier);
+  return { score: Math.floor(total + 1e-9), tactics: [...tactics].sort(byText), multiplier };
 }

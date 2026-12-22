@@ -9,7 +9,6 @@ import type { IncidentStatus, Severity } from '@logtide/shared';
 import type { Database } from '../../../database/types.js';
 import {
   DISMISSED_AT,
-  FILE_CHANGE_RULE,
   loadKeyFacts,
   loadResets,
   ownKeys,
@@ -18,7 +17,15 @@ import {
   type Standing,
 } from './history.js';
 import { fileIntegrityOnly } from '../grouping/store.js';
-import { HISTORY_HOURS, MAX_AGE_HOURS, POINTS, scoreOfTerms, type GroupedTerm } from './score.js';
+import {
+  FILE_CHANGE_RULE,
+  HALF_LIFE_HOURS,
+  HISTORY_HOURS,
+  MAX_AGE_HOURS,
+  POINTS,
+  scoreOfTerms,
+  type GroupedTerm,
+} from './score.js';
 
 /** Past this the database has not answered in time. */
 export const GROUPED_TIMEOUT_MS = 5_000;
@@ -39,6 +46,19 @@ interface Asked {
   /** Since when this type is scored. */
   since: Date;
   timeoutMs?: number;
+  /** Also the detections that bring the most, this many of them. */
+  top?: number;
+}
+
+export interface TopDetection {
+  id: string;
+  ruleId: string;
+  severity: Severity;
+  at: Date;
+  repeat: number;
+  /** Before the tactic multiplier. */
+  value: number;
+  incidentId: string | null;
 }
 
 export interface GroupedScore {
@@ -46,6 +66,7 @@ export interface GroupedScore {
   terms: Term[];
   shown: ReturnType<typeof scoreOfTerms>;
   opening: ReturnType<typeof scoreOfTerms> & { critical: boolean };
+  top: TopDetection[];
 }
 
 const namesEntity = (entity: EntityRef) =>
@@ -91,8 +112,8 @@ async function primaryIncidents(executor: Kysely<Database>, asked: Asked) {
   }));
 }
 
-/** The query of the terms; also what EXPLAIN is asked about. */
-export function termsQuery(asked: Asked, standing: Standing) {
+/** The detections that count, each with its number in its rule. */
+function counted(asked: Asked, standing: Standing) {
   const at = asked.at;
   const reset = standing.resets.reduce((last, r) => (r <= at ? Math.max(last, r.getTime()) : last), 0);
   const own = [...standing.own];
@@ -112,16 +133,7 @@ export function termsQuery(asked: Asked, standing: Standing) {
       .join(' ')} END`
   );
   // Times are cut to milliseconds, as the dates of the other calculation are.
-  return sql<{
-    rule: string;
-    severity: Severity;
-    age: number;
-    incident_id: string | null;
-    tactics: string[];
-    elsewhere: boolean;
-    n: number;
-    inverse: number;
-  }>`
+  return sql`
     WITH base AS (
       SELECT d.id, date_trunc('milliseconds', d.time) AS recorded,
         date_trunc('milliseconds', least(coalesce(d.log_time, d.time), d.time)) AS t,
@@ -140,17 +152,46 @@ export function termsQuery(asked: Asked, standing: Standing) {
         - count(*) OVER (PARTITION BY rule ORDER BY t
             RANGE BETWEEN UNBOUNDED PRECEDING AND INTERVAL '7 days 1 millisecond' PRECEDING) AS repeat
       FROM base
-      WHERE recorded > ${new Date(reset)} AND t <= ${at}
+      WHERE recorded > ${new Date(reset)} AND recorded <= ${at} AND t <= ${at}
     ), judged AS (
       SELECT *, (incident_id IS NOT NULL AND incident_id <> ALL(${own}::uuid[])) AS elsewhere FROM numbered
       WHERE t >= ${new Date(at.getTime() - MAX_AGE_HOURS * HOUR_MS)}
-    )
-    SELECT rule, severity, floor(extract(epoch FROM (${at}::timestamptz - t)) / 3600)::int AS age,
-      incident_id, tactics, elsewhere, count(*)::int AS n, sum(1::float8 / repeat) AS inverse
-    FROM judged
-    WHERE NOT (coalesce(status = 'false_positive', false) OR recorded <= ${dismissed} OR (${muted})
-      OR (elsewhere AND status NOT IN ('open', 'investigating')))
+    ), kept AS (
+      SELECT * FROM judged
+      WHERE NOT (coalesce(status = 'false_positive', false) OR recorded <= ${dismissed} OR (${muted})
+        OR (elsewhere AND status NOT IN ('open', 'investigating')))
+    )`;
+}
+
+const ageOf = (at: Date) => sql`floor(extract(epoch FROM (${at}::timestamptz - t)) / 3600)::int`;
+
+/** The query of the terms; also what EXPLAIN is asked about. */
+export function termsQuery(asked: Asked, standing: Standing) {
+  return sql<{
+    rule: string;
+    severity: Severity;
+    age: number;
+    incident_id: string | null;
+    tactics: string[];
+    elsewhere: boolean;
+    n: number;
+    inverse: number;
+  }>`${counted(asked, standing)}
+    SELECT rule, severity, ${ageOf(asked.at)} AS age, incident_id, tactics, elsewhere,
+      count(*)::int AS n, sum(1::float8 / repeat) AS inverse
+    FROM kept
     GROUP BY rule, severity, age, incident_id, tactics, elsewhere
+  `;
+}
+
+function topQuery(asked: Asked, standing: Standing, limit: number) {
+  return sql<{ id: string; rule: string; severity: Severity; t: Date; repeat: number; value: number; incident_id: string | null }>`
+    ${counted(asked, standing)}
+    SELECT id, rule, severity, t, repeat::int AS repeat, incident_id,
+      points * power(0.5::float8, ${ageOf(asked.at)}::float8 / ${HALF_LIFE_HOURS}) / repeat AS value
+    FROM kept
+    ORDER BY value DESC, t, id
+    LIMIT ${limit}
   `;
 }
 
@@ -164,6 +205,7 @@ export async function groupedScore(executor: Kysely<Database>, asked: Asked): Pr
     const manual = await loadResets(trx, asked.organizationId, [asked.entity]);
     const standing = standingOf(asked.projectId, asked.entity, primary, keys, manual, asked.since);
     const { rows } = await termsQuery(asked, standing).execute(trx);
+    const top = asked.top ? (await topQuery(asked, standing, asked.top).execute(trx)).rows : [];
     await sql`SELECT set_config('statement_timeout', '0', true)`.execute(trx);
     const terms: Term[] = rows.map((r) => ({
       ruleId: r.rule,
@@ -181,6 +223,15 @@ export async function groupedScore(executor: Kysely<Database>, asked: Asked): Pr
       terms,
       shown: scoreOfTerms(terms),
       opening: { ...scoreOfTerms(mine), critical: mine.some((t) => t.severity === 'critical') },
+      top: top.map((r) => ({
+        id: r.id,
+        ruleId: r.rule,
+        severity: r.severity,
+        at: new Date(r.t),
+        repeat: r.repeat,
+        value: r.value,
+        incidentId: r.incident_id,
+      })),
     };
   };
   try {
