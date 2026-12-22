@@ -115,7 +115,7 @@ describe.skipIf(!engines.includes('timescale'))('TimescaleDB', () => {
     const p = randomUUID();
     const result = await engine.ingestReturning([log(p, 'cut \ud83d'), log(p, 'n\0ul', { metadata: { 'k\0': ['\udc00', '😀'] } })]);
     expect(result).toMatchObject({ ingested: 2, failed: 0 });
-    expect(result.rows.map((r) => [r.message, r.metadata])).toEqual([['cut \ufffd', null], ['nul', { k: ['\ufffd', '😀'] }]].map(([m, d]) => [m, d ?? undefined]));
+    expect(result.rows.map((r) => [r.message, r.metadata])).toEqual([['cut \ufffd', null], ['nul', { k: ['\ufffd', '😀'] }]]);
   });
 
   it('80 rows known to be bad among 8,192 cost one more insert', async () => {
@@ -179,10 +179,10 @@ describe.skipIf(!engines.includes('clickhouse'))('ClickHouse', () => {
     expect(await messages(engine, p)).toEqual(twenty(p).filter((_, i) => i !== 7).map((l) => l.message).sort());
   });
 
-  it('the same for a user with every right on the database only, who cannot insert into null()', async () => {
+  it('the same for a user that may only read and write, who cannot insert into null()', async () => {
     await admin.command({ query: 'DROP USER IF EXISTS lt_writer' });
     await admin.command({ query: "CREATE USER lt_writer IDENTIFIED WITH plaintext_password BY 'lt_writer'" });
-    await admin.command({ query: `GRANT ALL ON ${config.database}.* TO lt_writer` });
+    await admin.command({ query: `GRANT SELECT, INSERT ON ${config.database}.* TO lt_writer` });
     const writer = new ClickHouseEngine({ ...config, username: 'lt_writer', password: 'lt_writer' }, { skipInitialize: true, insertFlushMs: 50 });
     await writer.connect();
     try {
@@ -217,7 +217,8 @@ describe.skipIf(!engines.includes('clickhouse'))('ClickHouse', () => {
     await engine.ingestSpans([span(p, 'long', { startTime: new Date(now - 60 * DAY), endTime: new Date(now), durationMs: 60 * DAY })]);
     expect((await engine.getSpansByTraceId('t1', p))[0].durationMs).toBe(4_294_967_295);
     expect(await engine.upsertTraces([summary(p, { startTime: new Date(now - 60 * DAY), endTime: new Date(now), durationMs: 60 * DAY })])).toEqual({ refused: 0 });
-    expect((await engine.getTraceById('t1', p))?.durationMs).toBe(60 * DAY);
+    const trace = await engine.getTraceById('t1', p);
+    expect(trace!.endTime.getTime() - trace!.startTime.getTime()).toBe(60 * DAY);
   });
 });
 

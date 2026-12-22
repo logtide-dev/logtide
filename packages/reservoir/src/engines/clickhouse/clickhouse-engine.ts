@@ -374,6 +374,35 @@ function isTooManyPartitions(err: unknown): boolean {
   return String(code) === '252' && /too many partitions/i.test(String(message));
 }
 
+/** The user may not use table functions (CREATE TEMPORARY TABLE), or may not write to them. */
+function isDenied(err: unknown): boolean {
+  return ['164', '497'].includes(String((err as { code?: unknown } | null)?.code));
+}
+
+/** Pieces a batch is inserted in at most: each one is a part to merge. */
+const MAX_PIECES = 128;
+
+/**
+ * The search for unreadable rows where they cannot be parsed without storing
+ * them: `write` inserts rows [start, end) for good, or none of them. A failure
+ * of the service halfway cannot be undone, so the rows that are not in then
+ * are reported one by one, unless none is.
+ */
+async function insertInPieces(count: number, write: (start: number, end: number) => Promise<boolean>): Promise<UnstoredRow[]> {
+  const stored = new Set<number>();
+  try {
+    if (await write(0, count)) return [];
+    return await findRefused(count, async (start, end) => {
+      const ok = await write(start, end);
+      if (ok) for (let i = start; i < end; i++) stored.add(i);
+      return ok;
+    }, MAX_PIECES);
+  } catch (err) {
+    if (stored.size === 0) throw err;
+    return Array.from({ length: count }, (_, index) => index).filter((i) => !stored.has(i)).map((index) => ({ index, refused: false }));
+  }
+}
+
 const UINT32_MAX = 4_294_967_295;
 /** duration_ms is a UInt32: 49.7 days. ClickHouse would wrap a longer one around without a word. */
 const uint32 = (value: number): number => Math.max(0, Math.min(UINT32_MAX, Math.round(value)));
@@ -1528,11 +1557,11 @@ export class ClickHouseEngine extends StorageEngine {
    * Inserts rows and returns the ones that are left out because ClickHouse
    * cannot read them. Rejects when nothing is known to be stored.
    *
-   * There is no transaction to undo a part, so the rows are never inserted in
-   * pieces: the ones to leave out are found by parsing only, and the rest goes
-   * in with one insert. Only a batch of several blocks (a million rows or
-   * 256 MB) can have stored one before the error: its rows are stored twice,
-   * which is better than never.
+   * There is no transaction to undo a part, so the rows are not inserted in
+   * pieces: the ones to leave out are found by parsing only, into the null
+   * table function, and the rest goes in with one insert. Only a batch of
+   * several blocks (a million rows or 256 MB) can have stored one before the
+   * error: its rows are stored twice, which is better than never.
    */
   private async insertRows(
     table: string,
@@ -1541,13 +1570,23 @@ export class ClickHouseEngine extends StorageEngine {
     settings: ClickHouseSettings = {},
   ): Promise<UnstoredRow[]> {
     if (rows.length === 0) return [];
-    const insert = async (values: Record<string, unknown>[]): Promise<void> => {
-      const args = { table, values, format: 'JSONEachRow' as const, clickhouse_settings: settings };
+    const insert = async (values: Record<string, unknown>[], extra: ClickHouseSettings = {}): Promise<void> => {
+      const args = { table, values, format: 'JSONEachRow' as const, clickhouse_settings: { ...settings, ...extra } };
       try {
         await this.runInsert(args, op);
       } catch (err) {
         if (!isTooManyPartitions(err)) throw err;
-        await this.runInsert({ ...args, clickhouse_settings: { ...settings, max_partitions_per_insert_block: '0' } }, op);
+        await this.runInsert({ ...args, clickhouse_settings: { ...args.clickhouse_settings, max_partitions_per_insert_block: '0' } }, op);
+      }
+    };
+    /** Whether ClickHouse can read the rows it is given with `write`. */
+    const reads = async (write: () => Promise<unknown>): Promise<boolean> => {
+      try {
+        await write();
+        return true;
+      } catch (err) {
+        if (isUnreadableRow(err)) return false;
+        throw err;
       }
     };
     try {
@@ -1555,25 +1594,19 @@ export class ClickHouseEngine extends StorageEngine {
       return [];
     } catch (err) {
       if (!isUnreadableRow(err)) throw err;
-      let parses: (values: Record<string, unknown>[]) => Promise<boolean>;
-      try {
-        const into = await this.parseOnly(table);
-        parses = async (values) => {
-          try {
-            await this.runInsert({ table: into, values, format: 'JSONEachRow', clickhouse_settings: { async_insert: 0 } }, 'check-rows');
-            return true;
-          } catch (checkErr) {
-            if (isUnreadableRow(checkErr)) return false;
-            throw checkErr;
-          }
-        };
-        // The rows are fine: whatever the error was about may be stored or not.
-        if (await parses(rows)) throw err;
-      } catch {
-        throw err;
-      }
       // Half an emoji is the usual reason, and is no reason to lose the row.
       const values = rows.some((row) => inspectJson(row) === 'unsafe') ? rows.map(cleanJson) : rows;
+      let parses: (part: Record<string, unknown>[]) => Promise<boolean>;
+      try {
+        const into = await this.nullTableLike(table);
+        parses = (part) => reads(() =>
+          this.runInsert({ table: into, values: part, format: 'JSONEachRow', clickhouse_settings: { async_insert: 0 } }, 'check-rows'));
+        // The rows are fine: whatever the error was about may be stored or not.
+        if (await parses(rows)) throw err;
+      } catch (checkErr) {
+        if (isDenied(checkErr)) return insertInPieces(values.length, (start, end) => reads(() => insert(values.slice(start, end), { async_insert: 0, wait_for_async_insert: 1 })));
+        throw err;
+      }
       if (values !== rows && (await parses(values))) {
         await insert(values);
         return [];
@@ -1586,14 +1619,8 @@ export class ClickHouseEngine extends StorageEngine {
     }
   }
 
-  /**
-   * What to insert into to have the rows for a table parsed and none stored.
-   * An insert into the null table function does it too, but needs a grant
-   * (CREATE TEMPORARY TABLE) that a user with every right on the database does
-   * not have. `ignore` is false for every row and not a constant, which would
-   * let the server skip reading them.
-   */
-  private async parseOnly(table: string): Promise<string> {
+  /** The null table function with the columns of a table: an insert into it parses the rows and stores nothing. */
+  private async nullTableLike(table: string): Promise<string> {
     const result = await this.runQuery({
       query: `SELECT name, type FROM system.columns
               WHERE database = currentDatabase() AND table = {t:String} AND default_kind NOT IN ('MATERIALIZED', 'ALIAS')
@@ -1603,9 +1630,8 @@ export class ClickHouseEngine extends StorageEngine {
     });
     const columns = (await result.json()) as Array<{ name: string; type: string }>;
     if (columns.length === 0) throw new Error(`No columns found for ${table}`);
-    const names = columns.map(({ name }) => `\`${name}\``);
-    const structure = columns.map(({ type }, i) => `${names[i]} ${type}`).join(', ');
-    return `${table} (${names.join(', ')}) SELECT * FROM input('${structure.replace(/[\\']/g, '\\$&')}') WHERE ignore(*)`;
+    const structure = columns.map(({ name, type }) => `\`${name}\` ${type}`).join(', ');
+    return `FUNCTION null('${structure.replace(/[\\']/g, '\\$&')}')`;
   }
 
   private toClickHouseRow(log: LogRecord): Record<string, unknown> {
