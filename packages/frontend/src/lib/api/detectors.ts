@@ -1,5 +1,5 @@
 /** Detectors: impossible travel and log volume. */
-import type { Severity } from '@logtide/shared';
+import type { Severity, SigmaRuleTestSummary } from '@logtide/shared';
 import { securityRequest } from './security-request';
 
 export type DetectorType = 'impossible_travel' | 'log_volume';
@@ -179,6 +179,10 @@ export const detectorsAPI = {
   ): Promise<Detector> {
     const body = { organizationId, ...patch };
     return (await securityRequest<{ detector: Detector }>('PATCH', at(id), { body })).detector;
+  },
+  async testSummary(organizationId: string, id: string): Promise<SigmaRuleTestSummary> {
+    return (await securityRequest<{ summary: SigmaRuleTestSummary }>('GET', at(id, '/test-summary'), { query: { organizationId } }))
+      .summary;
   },
   remove(organizationId: string, id: string): Promise<void> {
     return securityRequest('DELETE', at(id), { query: { organizationId } });

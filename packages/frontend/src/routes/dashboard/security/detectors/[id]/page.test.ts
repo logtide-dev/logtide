@@ -15,7 +15,10 @@ const h = vi.hoisted(() => ({
   services: vi.fn(),
   volumeStatus: vi.fn(),
   getProjects: vi.fn(),
+  testSummary: vi.fn(),
+  listDetections: vi.fn(),
 }));
+vi.mock('$lib/api/detections', () => ({ detectionsAPI: { list: h.listDetections } }));
 vi.mock('$lib/api/detectors', () => ({ detectorsAPI: h }));
 vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: h.getProjects } }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
@@ -63,6 +66,15 @@ beforeEach(() => {
     { id: 'a1', ip: '203.0.113.9', status: 'pending', users: 4, incidentId: 'i1', proposedAt: '2026-12-20T10:00:00Z' },
   ]);
   h.decideAddress.mockResolvedValue(undefined);
+  h.listDetections.mockResolvedValue({ detections: [], total: 0 });
+  h.testSummary.mockResolvedValue({
+    ruleId: 'd1',
+    countedFrom: '2026-12-01T00:00:00Z',
+    detections: 3,
+    incidents: 2,
+    incidentsAtLeast: false,
+    services: [{ service: 'sshd', detections: 3 }],
+  });
   h.update.mockImplementation(async () => detector('production'));
   (page as { params: Record<string, string> }).params = { id: 'd1' };
   (page as { url: URL }).url = new URL('http://localhost/dashboard/security/detectors/d1');
@@ -84,9 +96,12 @@ describe('detector page', () => {
   it('asks before moving to Production, saying what it will do', async () => {
     h.get.mockResolvedValue(detector('test'));
     render(Page);
+    await screen.findByText(/those would have opened 2 incidents/);
+    expect(h.listDetections).toHaveBeenCalledWith(expect.objectContaining({ test: true, ruleIds: ['d1'] }));
     await fireEvent.click(await screen.findByRole('button', { name: 'Move to Production' }));
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog).toHaveTextContent('It will open security incidents');
+    expect(dialog).toHaveTextContent('would have opened 2 incidents');
     expect(h.update).not.toHaveBeenCalled();
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Move to Production' }));
     await waitFor(() => expect(h.update).toHaveBeenCalledWith('org-1', 'd1', { state: 'production' }));

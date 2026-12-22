@@ -144,6 +144,10 @@
 							<span class="ml-auto tabular-nums text-muted-foreground">{rule.count.toLocaleString('en-US')}</span>
 							{#if rule.deleted}
 								<span class="text-xs text-muted-foreground">{rule.sourceKind === 'detector' ? 'Detector deleted' : 'Rule deleted'}</span>
+							{:else if rule.sourceKind === 'detector'}
+								<a class="text-xs text-primary-text hover:underline" href="/dashboard/security/detectors/{rule.ruleId}">
+									Open detector<span class="sr-only"> {rule.title}</span>
+								</a>
 							{:else if rule.sourceKind && rule.sourceKind !== 'sigma'}
 								<span class="text-xs text-muted-foreground">{SOURCE_LABEL[rule.sourceKind]}</span>
 							{:else}

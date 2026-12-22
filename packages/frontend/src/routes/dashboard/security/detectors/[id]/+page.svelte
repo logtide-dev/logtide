@@ -3,7 +3,7 @@
   import { browser } from '$app/environment';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
-  import type { Severity } from '@logtide/shared';
+  import type { Severity, SigmaRuleTestSummary } from '@logtide/shared';
   import { currentOrganization } from '$lib/stores/organization';
   import { layoutStore } from '$lib/stores/layout';
   import { toastStore } from '$lib/stores/toast';
@@ -28,6 +28,8 @@
   import ActionFields from '$lib/components/detectors/ActionFields.svelte';
   import DecisionsPanel from '$lib/components/detectors/DecisionsPanel.svelte';
   import VolumeStatus from '$lib/components/detectors/VolumeStatus.svelte';
+  import TestResults from '$lib/components/detectors/TestResults.svelte';
+  import { testSentence } from '$lib/components/detectors/test-text';
   import { KIND_LABELS, STATE_TEXT, productionActions } from '$lib/components/detectors/detector-text';
 
   const PATH: DetectorState[] = ['draft', 'test', 'production'];
@@ -75,7 +77,22 @@
     travelTried = false;
     volumeTried = false;
     revision++;
+    testSummary = null;
+    if (next.state !== 'test') return;
+    const org = $currentOrganization;
+    if (!org) return;
+    detectorsAPI
+      .testSummary(org.id, next.id)
+      .then((summary) => {
+        if (detector?.id === next.id) testSummary = summary;
+      })
+      .catch(() => (testSummary = null));
   }
+
+  /** What it did while in test; null when not in test or not readable. */
+  let testSummary = $state<SigmaRuleTestSummary | null>(null);
+  /** Volume detectors never open incidents. */
+  const wouldOpen = $derived(!!detector && detector.type === 'impossible_travel' && detector.opensIncident);
 
   async function load() {
     const org = $currentOrganization;
@@ -144,7 +161,7 @@
   const promote = () =>
     ask(
       'Move to Production',
-      `From now on it acts on what it finds. ${productionActions(detector!)} It uses the saved settings.`,
+      `${testSummary ? `${testSentence(testSummary, wouldOpen)} ` : ''}From now on it acts on what it finds. ${productionActions(detector!)} It uses the saved settings.`,
       'Move to Production',
       () => patch({ state: 'production' }, 'Detector is in Production'),
     );
@@ -251,6 +268,17 @@
           <p class="text-sm text-muted-foreground">Only owners and admins can change detectors.</p>
         {/if}
       </section>
+
+      {#if detector.state === 'test'}
+        {#key `${detector.id} ${revision}`}
+          <TestResults
+            organizationId={$currentOrganization.id}
+            detectorId={detector.id}
+            summary={testSummary}
+            opensIncident={wouldOpen}
+          />
+        {/key}
+      {/if}
 
       {#if travel}
         <DecisionsPanel organizationId={$currentOrganization.id} detectorId={detector.id} {canManage} />

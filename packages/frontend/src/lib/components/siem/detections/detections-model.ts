@@ -1,5 +1,5 @@
 import { timeRangePresetToMs } from '@logtide/shared';
-import type { DetectionEntityType, DetectionGroup, DetectionGroupRef, DetectionSourceKind, PackCategory, Severity } from '@logtide/shared';
+import type { DetectionEntityType, DetectionEvent, DetectionGroup, DetectionGroupRef, DetectionSourceKind, PackCategory, Severity } from '@logtide/shared';
 import type { TimeRangeValue } from '$lib/stores/scope';
 
 export const PAGE_SIZE = 50;
@@ -82,9 +82,23 @@ export function detectionsHref(filter: Partial<DetectionFilterState>): string {
   return `${url.pathname}${url.search}`;
 }
 
-/** The page of what made a detection. Detectors and rules of external tools have none of their own yet. */
+/** The page of what made a detection. Rules of external tools have none of their own. */
 export function sourceHref(kind: DetectionSourceKind, id: string): string | null {
-  return kind === 'sigma' ? `/dashboard/security/rules/${id}` : null;
+  if (kind === 'sigma') return `/dashboard/security/rules/${id}`;
+  return kind === 'detector' ? `/dashboard/security/detectors/${id}` : null;
+}
+
+/**
+ * Where to tell an impossible travel detector about one of its alerts, with the
+ * user and the two places filled in. Null for any other detection.
+ */
+export function travelAnswerHref(d: Pick<DetectionEvent, 'sourceKind' | 'ruleId' | 'matchedFields'>): string | null {
+  const user = d.matchedFields?.travel_user;
+  const pair = d.matchedFields?.pair;
+  if (d.sourceKind !== 'detector' || typeof user !== 'string' || typeof pair !== 'string') return null;
+  const [a, b] = pair.split('~');
+  const params = new URLSearchParams({ user, a, b: b ?? '' });
+  return `/dashboard/security/detectors/${d.ruleId}?${params}#decisions`;
 }
 
 export const SOURCE_LABEL: Record<Exclude<DetectionSourceKind, 'sigma'>, string> = {
