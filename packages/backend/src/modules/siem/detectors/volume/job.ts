@@ -149,7 +149,7 @@ async function pass({ now = new Date(), notify = notifyVolume, source, organizat
   const holds = await decideHolds(evaluated, now);
   for (const item of evaluated) {
     try {
-      await tell(item, holds.get(item.detector.organization_id) ?? null, now, target, notify);
+      await tell(item, holds.get(item.detector.organization_id) ?? null, now, notify);
     } catch (error) {
       console.error(`[VolumeDetector] detector ${item.detector.id} failed:`, error instanceof Error ? error.message : error);
     }
@@ -498,7 +498,6 @@ async function tell(
   item: Evaluated,
   hold: Omit<Hold, 'told' | 'since'> | null,
   now: Date,
-  target: Date,
   notify: Notify,
 ): Promise<void> {
   const { detector } = item;
