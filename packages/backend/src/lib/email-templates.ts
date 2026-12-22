@@ -336,6 +336,8 @@ export interface IncidentEmailData {
   severity: 'critical' | 'high' | 'medium' | 'low' | 'informational';
   affectedServices?: string[] | null;
   organizationName: string;
+  /** Authors of the rules that matched. */
+  ruleAuthors?: string[];
 }
 
 const severityLabels: Record<string, string> = {
@@ -353,6 +355,7 @@ export function generateIncidentEmail(data: IncidentEmailData): { html: string; 
   const heading =
     data.kind === 'summary' ? data.title : `Security incident${data.kind === 'updated' ? ' updated' : ''}: ${data.title}`;
   const listed = data.incidents ?? [];
+  const by = data.ruleAuthors?.length ? `Rule by ${data.ruleAuthors.join(', ')}` : '';
 
   const html = renderEmail({
     title: heading,
@@ -367,6 +370,7 @@ export function generateIncidentEmail(data: IncidentEmailData): { html: string; 
         : '') +
       ui.logBlock(data.affectedServices?.length ? [{ key: 'services', value: data.affectedServices.join(', ') }] : []) +
       ui.logBlock(listed.map((i) => ({ key: severityLabels[i.severity] || i.severity, value: truncate(i.title, 200) }))) +
+      (by ? ui.paragraph(by) : '') +
       ui.button(data.incidentId ? 'View incident' : 'View incidents', incidentUrl),
     footer: { kind: 'notifications' },
   });
@@ -383,6 +387,7 @@ Details
 Organization: ${data.organizationName}
 ${data.affectedServices?.length ? `Affected Services: ${data.affectedServices.join(', ')}` : ''}
 ${listed.map((i) => `[${severityLabels[i.severity] || i.severity}] ${i.title}`).join('\n')}
+${by}
 
 Detected: ${formatEmailDate()}
 
@@ -412,6 +417,7 @@ export interface SigmaDetectionEmailData {
   incidentId?: string | null;
   /** Sigma rule id; the call to action falls back to the rule page without an incident. */
   ruleId?: string | null;
+  ruleAuthor?: string | null;
 }
 
 export function generateSigmaDetectionEmail(data: SigmaDetectionEmailData): { html: string; text: string } {
@@ -442,6 +448,7 @@ export function generateSigmaDetectionEmail(data: SigmaDetectionEmailData): { ht
       (data.matchedFields && Object.keys(data.matchedFields).length > 0
         ? ui.codeBlock(JSON.stringify(data.matchedFields, null, 2))
         : '') +
+      (data.ruleAuthor ? ui.paragraph(`Rule by ${data.ruleAuthor}`) : '') +
       ui.button(ctaLabel, detectionUrl),
     footer: { kind: 'notifications' },
   });
@@ -458,6 +465,7 @@ Details
 Service: ${data.service}
 Organization: ${data.organizationName}
 ${data.matchedFields ? `Matched: ${JSON.stringify(data.matchedFields)}` : ''}
+${data.ruleAuthor ? `Rule by ${data.ruleAuthor}` : ''}
 
 Detected: ${formatEmailDate()}
 

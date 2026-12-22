@@ -20,7 +20,7 @@ import {
 import { webhookDispatcher, buildEnvelope } from '../../modules/webhooks/index.js';
 import type { MetricAlertInstancePayload, NotificationChannel, Severity, WebhookEnvelope } from '@logtide/shared';
 import type { ChannelMessage } from '../../modules/webhooks/index.js';
-import { formatMetricValue } from '@logtide/shared';
+import { formatMetricValue, ruleAuthor } from '@logtide/shared';
 import {
   alertGroupKeyId,
   alertInstanceName,
@@ -199,7 +199,7 @@ function alertMessage(
       : sigma
         ? `Detection: ${String(data.alert_name).replace(/^\[Sigma\]\s*/, '')}`
         : pagerDutySummary(data, false),
-    body: resolved ? String(data.message) : '',
+    body: resolved ? String(data.message) : data.rule_author ? `Rule by ${String(data.rule_author)}` : '',
     severity: sigma ? (ids.sigmaLevel ?? 'medium') : 'high',
     link: typeof data.link === 'string' ? data.link : undefined,
     action: resolved ? 'resolve' : 'trigger',
@@ -490,6 +490,8 @@ function buildTriggeredEnvelope(data: AlertNotificationData): WebhookEnvelope {
         }
       : {};
 
+  const author = data.event_type === 'sigma' ? ruleAuthor(data.rule_author) : null;
+
   return buildEnvelope({
     type: 'alert.triggered',
     organizationId: data.organization_id,
@@ -502,6 +504,7 @@ function buildTriggeredEnvelope(data: AlertNotificationData): WebhookEnvelope {
       baseline_metadata: data.baseline_metadata || null,
       link: alertLink(data.incident_id, data.metric, data.event_type === 'sigma' ? data.rule_id : undefined),
       ...lifecycle,
+      ...(author && { rule_author: author }),
       ...(data.metric ? { alert_type: data.alert_type ?? 'metric', metric: data.metric } : {}),
     },
   });
@@ -525,6 +528,7 @@ async function sendEmailNotification(data: AlertNotificationData & { organizatio
       detectionId: data.rule_id,
       incidentId: data.incident_id ?? null,
       ruleId: data.rule_id,
+      ruleAuthor: ruleAuthor(data.rule_author),
     });
     await transporter.sendMail({
       from: `"LogTide" <${config.SMTP_FROM || config.SMTP_USER}>`,

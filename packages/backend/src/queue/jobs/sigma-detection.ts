@@ -2,6 +2,7 @@ import { SigmaDetectionEngine, type LogEntry } from '../../modules/sigma/detecti
 import { db } from '../../database/connection.js';
 import { createQueue } from '../connection.js';
 import { sql } from 'kysely';
+import { ruleAuthor } from '@logtide/shared';
 import { sigmaExceptionsService } from '../../modules/sigma/exceptions-service.js';
 import { partitionMatches } from '../../modules/sigma/exceptions.js';
 import { notificationChannelsService } from '../../modules/notification-channels/service.js';
@@ -237,7 +238,7 @@ export async function processSigmaDetection(job: any) {
         // Find the Sigma rule in database
         const sigmaRule = await db
           .selectFrom('sigma_rules')
-          .select(['id', 'title', 'level', 'email_recipients', 'webhook_url'])
+          .select(['id', 'title', 'level', 'author', 'email_recipients', 'webhook_url'])
           .where('id', '=', sigmaRuleId)
           .where('organization_id', '=', data.organizationId)
           .executeTakeFirst();
@@ -296,6 +297,7 @@ export async function processSigmaDetection(job: any) {
         // the worker use the 1.6 path (channels, org defaults, fallback);
         // `event_type` tells it which org defaults apply.
         const notificationQueue = createQueue('alert-notifications');
+        const author = ruleAuthor(sigmaRule.author);
 
         const notice = {
           historyId: null, // No alert history for Sigma rules
@@ -312,6 +314,7 @@ export async function processSigmaDetection(job: any) {
           webhook_url: sigmaRule.webhook_url,
           rule_level: firstMatch.ruleLevel || sigmaRule.level,
           service: (data.logs[firstMatch.logIndex] as { service?: string } | undefined)?.service || 'unknown',
+          ...(author && { rule_author: author }),
         };
         try {
           await notificationQueue.add('send-notification', notice);

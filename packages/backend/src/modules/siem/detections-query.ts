@@ -9,6 +9,7 @@ import type {
   Severity,
 } from '@logtide/shared';
 import { db } from '../../database/connection.js';
+import { ruleAuthors, withRuleAuthors } from '../sigma/rule-authors.js';
 import { mapDetectionEvent } from './detection-mapper.js';
 
 export interface DetectionFilters {
@@ -101,7 +102,7 @@ export async function listDetections(
       .execute(),
     filtered(filters).select(sql<number>`count(*)::int`.as('n')).executeTakeFirstOrThrow(),
   ]);
-  return { detections: rows.map(mapDetectionEvent), total: count.n };
+  return { detections: await withRuleAuthors(filters.organizationId, rows.map(mapDetectionEvent)), total: count.n };
 }
 
 /** Same rule, service, severity, project, entity and incident in one row with its count, newest first. */
@@ -209,6 +210,7 @@ export async function summarizeIncident(
           await db.selectFrom('sigma_rules').select('id').where('organization_id', '=', organizationId).where('id', 'in', ids).execute()
         ).map((r) => r.id)
   );
+  const authors = await ruleAuthors(organizationId, ids);
   return {
     total: total.n,
     rules: rules.map((r) => ({
@@ -218,6 +220,7 @@ export async function summarizeIncident(
       count: r.count,
       lastTime: new Date(r.last).toISOString(),
       deleted: !existing.has(r.sigma_rule_id),
+      ...(authors.has(r.sigma_rule_id) && { author: authors.get(r.sigma_rule_id) }),
     })),
     services: services.map((s) => ({ name: s.service, count: s.count })),
     entities: entities.map((e) => ({ type: e.type, value: e.value, count: e.count })),

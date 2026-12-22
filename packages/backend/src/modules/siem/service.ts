@@ -18,6 +18,7 @@ import { incidentNotificationQueue } from '../../queue/jobs/incident-notificatio
 import type { EnrichmentService } from './enrichment-service.js';
 import { mapIncidentRow } from '../incidents/mappers.js';
 import { mapDetectionEvent } from './detection-mapper.js';
+import { withRuleAuthors } from '../sigma/rule-authors.js';
 import { EMPTY_ENTITY_CONTEXT, entitiesOf } from './grouping/entity.js';
 import { groupingKey } from './grouping/key.js';
 import { entityColumns } from './grouping/record.js';
@@ -311,7 +312,7 @@ export class SiemService {
       .limit(limit)
       .execute();
 
-    return results.map(mapDetectionEvent);
+    return withRuleAuthors(organizationId, results.map(mapDetectionEvent));
   }
 
   /**

@@ -89,6 +89,9 @@
 						<span class="break-words">MITRE: {d.mitreTechniques.join(', ')}</span>
 					{/if}
 				</div>
+				{#if d.ruleAuthor}
+					<p class="break-words text-xs text-muted-foreground">Rule by {d.ruleAuthor}</p>
+				{/if}
 				{#if d.ruleDescription}
 					<p class="break-words text-xs text-muted-foreground">{d.ruleDescription}</p>
 				{/if}

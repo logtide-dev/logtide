@@ -148,6 +148,9 @@
 									Open rule<span class="sr-only"> {rule.title}</span>
 								</a>
 							{/if}
+							{#if rule.author}
+								<span class="w-full break-words text-xs text-muted-foreground">Rule by {rule.author}</span>
+							{/if}
 						</li>
 					{/each}
 				</ul>

@@ -157,7 +157,7 @@ export async function exportIncidentToPdf(data: PdfExportData): Promise<void> {
         <tr>
           <td>${formatShortDate(d.time as string)}</td>
           <td><span class="badge badge-${d.severity}" style="font-size: 9px;">${getSeverityLabel(d.severity)}</span></td>
-          <td>${escapeHtml(d.ruleTitle)}</td>
+          <td>${escapeHtml(d.ruleTitle)}${d.ruleAuthor ? `<div style="color: #6b7280; font-size: 9px; overflow-wrap: anywhere;">Rule by ${escapeHtml(d.ruleAuthor)}</div>` : ''}</td>
           <td>${escapeHtml(d.service)}</td>
           <td style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(d.logMessage.substring(0, 100))}</td>
         </tr>

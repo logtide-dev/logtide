@@ -28,6 +28,8 @@ export interface DetectionEvent {
   entities?: DetectionEntity[] | null;
   /** The entity the detection is grouped by (the service when there is no other). */
   primaryEntity?: DetectionEntityRef | null;
+  /** Author of the rule, when it has one (the rule license asks to keep it). */
+  ruleAuthor?: string;
 }
 
 export type DetectionEntityType = 'ip' | 'user' | 'host' | 'service';
@@ -64,7 +66,15 @@ export interface DetectionGroup extends DetectionGroupRef {
 /** What an incident holds, counted over all its detections. */
 export interface IncidentDetectionSummary {
   total: number;
-  rules: { ruleId: string; title: string; severity: Severity; count: number; lastTime: string; deleted: boolean }[];
+  rules: {
+    ruleId: string;
+    title: string;
+    severity: Severity;
+    count: number;
+    lastTime: string;
+    deleted: boolean;
+    author?: string;
+  }[];
   services: { name: string; count: number }[];
   entities: (DetectionEntityRef & { count: number })[];
 }

@@ -271,7 +271,7 @@ const withDetections = (incExtra: Record<string, unknown> = {}, total = 120) => 
   ...detail({ detectionCount: total, ...incExtra }),
   detectionSummary: {
     total,
-    rules: [{ ruleId: 'rule-7', title: 'Failed logins', severity: 'high', count: total, lastTime: '2026-10-22T10:00:00.000Z', deleted: false }],
+    rules: [{ ruleId: 'rule-7', title: 'Failed logins', severity: 'high', count: total, lastTime: '2026-10-22T10:00:00.000Z', deleted: false, author: '<i>Florian</i>' }],
     services: [{ name: 'auth', count: total }],
     entities: [{ type: 'ip', value: '81.2.69.160', count: total }],
   },
@@ -291,6 +291,7 @@ describe('incident detections, links and editing', () => {
     expect(screen.getByRole('link', { name: /81\.2\.69\.160/ }).getAttribute('href')).toBe(
       '/dashboard/security/detections?entityType=ip&entity=81.2.69.160'
     );
+    expect(screen.getByText('Rule by <i>Florian</i>')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Show logs' }).getAttribute('href')).toContain('/dashboard/logs?');
     await fireEvent.click(screen.getByRole('button', { name: 'Failed logins' }));
     await waitFor(() => expect(h.ofIncident.mock.calls.at(-1)![1]).toMatchObject({ ruleId: 'rule-7' }));
