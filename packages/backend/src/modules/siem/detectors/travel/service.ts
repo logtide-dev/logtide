@@ -219,6 +219,7 @@ async function processUser(
       .where('organization_id', '=', organizationId)
       .executeTakeFirst();
 
+    const userAttacked = await confirmedAttacked(organizationId, detectorId, user);
     const result = evaluateTravel({
       userKey: user,
       signIns,
@@ -231,7 +232,7 @@ async function processUser(
       excludedUsers: detector.config.excludedUsers,
       pendingAddresses: marked('pending'),
       attackAddresses: marked('attack'),
-      userAttacked: await confirmedAttacked(organizationId, detectorId, user),
+      userAttacked,
       settings: {
         maxSpeedKmh: detector.config.maxSpeedKmh,
         minDistanceKm: detector.config.minDistanceKm,
@@ -263,7 +264,7 @@ async function processUser(
       if (inserted) made.add(proposal.ip);
     }
 
-    return raise(detector, batch, result, marked('attack'), made);
+    return raise(detector, batch, result, { addresses: marked('attack'), user: userAttacked }, made);
   });
 
   if (raised.length === 0) return;
@@ -331,7 +332,7 @@ async function raise(
   detector: ActiveDetector,
   batch: SignInBatch,
   result: TravelResult,
-  attackAddresses: string[],
+  attacked: { addresses: string[]; user: boolean },
   madeProposals: Set<string>,
 ): Promise<Raised[]> {
   if (result.alerts.length === 0) return [];
@@ -347,7 +348,7 @@ async function raise(
   const alerts = result.alerts.filter((a) => !known.has(travelKey(a)));
   if (alerts.length === 0) return [];
 
-  const attack = new Set(attackAddresses.map((ip) => comparableIp(ip)));
+  const attack = new Set(attacked.addresses.map((ip) => comparableIp(ip)));
   const logs: SignInLog[] = [];
   const entities: { primary: DetectionEntity; all: DetectionEntity[] }[] = [];
   const addresses: (string | null)[] = [];
@@ -372,7 +373,7 @@ async function raise(
 
     // One incident per address while it is unexplained, else one per user.
     const about = alert.aboutIp;
-    const serious = [from.ip, to.ip].some((ip) => ip && attack.has(comparableIp(ip)!));
+    const serious = attacked.user || [from.ip, to.ip].some((ip) => ip && attack.has(comparableIp(ip)!));
     const address = about && !serious && !ipMatcher(detector.config.officeRanges)(about) ? about : null;
     addresses.push(address);
 
