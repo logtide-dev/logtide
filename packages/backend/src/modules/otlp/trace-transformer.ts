@@ -5,6 +5,7 @@
  *
  * @see https://opentelemetry.io/docs/specs/otel/trace/api/
  */
+import { boundedId, boundedName } from './transformer.js';
 
 import type { SpanKind, SpanStatusCode } from '../../database/types.js';
 import { toNanos, anyValueToJs, attributesToRecord, sanitizeForPostgres, sanitizeServiceName, type OtlpKeyValue } from './transformer.js';
@@ -244,9 +245,9 @@ export function aggregateTraces(spans: TransformedSpan[]): Map<string, Aggregate
  * (JSON clients can send anything here).
  */
 function normalizeScope(scope?: OtlpInstrumentationScope): { name?: string; version?: string } {
-  const name = typeof scope?.name === 'string' && scope.name !== '' ? sanitizeForPostgres(scope.name) : undefined;
+  const name = typeof scope?.name === 'string' && scope.name !== '' ? boundedName(sanitizeForPostgres(scope.name)) : undefined;
   const version =
-    typeof scope?.version === 'string' && scope.version !== '' ? sanitizeForPostgres(scope.version) : undefined;
+    typeof scope?.version === 'string' && scope.version !== '' ? boundedName(sanitizeForPostgres(scope.version)) : undefined;
   return { name, version };
 }
 
@@ -260,7 +261,7 @@ export function transformSpan(
   scope?: { name?: string; version?: string }
 ): TransformedSpan | null {
   // Skip invalid spans
-  if (!span.traceId || !span.spanId) {
+  if (!span.traceId || !span.spanId || !boundedId(span.traceId) || !boundedId(span.spanId)) {
     return null;
   }
 
@@ -277,9 +278,9 @@ export function transformSpan(
   return {
     trace_id: span.traceId,
     span_id: span.spanId,
-    parent_span_id: span.parentSpanId || undefined,
+    parent_span_id: boundedId(span.parentSpanId) || undefined,
     service_name: serviceName,
-    operation_name: sanitizeForPostgres(span.name || 'unknown'),
+    operation_name: boundedName(sanitizeForPostgres(span.name || 'unknown')),
     start_time: startTime,
     end_time: endTime,
     duration_ms: durationMs,
@@ -474,7 +475,7 @@ export function transformEvents(events?: OtlpSpanEvent[]): TransformedSpanEvent[
 
   return events.filter(Boolean).map((event) => ({
     time: nanosToIso(event.timeUnixNano),
-    name: sanitizeForPostgres(event.name || 'event'),
+    name: boundedName(sanitizeForPostgres(event.name || 'event')),
     attributes: event.attributes ? attributesToRecord(event.attributes) : undefined,
   }));
 }
@@ -488,7 +489,7 @@ export function transformLinks(links?: OtlpSpanLink[]): TransformedSpanLink[] | 
   }
 
   return links
-    .filter((link) => link?.traceId && link.spanId)
+    .filter((link) => link?.traceId && link.spanId && boundedId(link.traceId) && boundedId(link.spanId))
     .map((link) => ({
       trace_id: link.traceId!,
       span_id: link.spanId!,

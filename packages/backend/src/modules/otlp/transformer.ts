@@ -190,14 +190,14 @@ export function transformLogRecord(
   return {
     time: nanosToIso(record.timeUnixNano ?? record.observedTimeUnixNano),
     service: serviceName,
-    level: mapSeverityToLevel(record.severityNumber, record.severityText),
+    level: mapSeverityToLevel(boundedNumber(record.severityNumber), record.severityText),
     message: extractMessage(record.body),
     metadata: {
       ...(hostname !== undefined && { hostname }),
       ...baseMetadata,
       ...logMetadata,
       // Preserve original severity for debugging
-      ...(record.severityNumber !== undefined && {
+      ...(boundedNumber(record.severityNumber) !== undefined && {
         'otel.severity_number': record.severityNumber,
       }),
       ...(record.severityText && {
@@ -210,7 +210,7 @@ export function transformLogRecord(
       ...(Object.keys(resourceAttrs).length > 0 && { resource: resourceAttrs }),
     },
     trace_id: normalizeTraceId(record.traceId),
-    span_id: record.spanId || undefined,
+    span_id: boundedId(record.spanId) || undefined,
   };
 }
 
@@ -263,6 +263,26 @@ export function extractServiceName(attributes?: OtlpKeyValue[]): string {
   return 'unknown';
 }
 
+/** A 64-bit integer or a double written out takes about 20 characters. */
+export const MAX_NUMBER_LENGTH = 32;
+/** Trace and span ids are 32 and 16 hex characters. */
+export const MAX_ID_LENGTH = 64;
+/** Names of spans, events and metrics, and attribute keys. */
+export const MAX_NAME_LENGTH = 1024;
+
+/** A number field as it came, unless it is text too long to be a number. */
+export function boundedNumber<T>(value: T): T | undefined {
+  return typeof value === 'string' && value.length > MAX_NUMBER_LENGTH ? undefined : value;
+}
+
+export function boundedId<T>(id: T): T | undefined {
+  return typeof id === 'string' && id.length > MAX_ID_LENGTH ? undefined : id;
+}
+
+export function boundedName(name: string): string {
+  return name.length > MAX_NAME_LENGTH ? name.slice(0, MAX_NAME_LENGTH) : name;
+}
+
 /**
  * Nanoseconds as a bigint. The OTLP/JSON mapping writes 64-bit integers as
  * strings, but some senders write a JSON number (Proxmox VE does) or a number
@@ -270,6 +290,8 @@ export function extractServiceName(attributes?: OtlpKeyValue[]): string {
  */
 export function toNanos(nanos: string | bigint | number): bigint {
   if (typeof nanos === 'bigint') return nanos;
+  // Before BigInt, whose cost grows faster than the length of the text.
+  if (typeof nanos === 'string' && nanos.length > MAX_NUMBER_LENGTH) throw new Error('not a timestamp');
   if (typeof nanos === 'string') {
     try {
       return BigInt(nanos);
@@ -314,7 +336,7 @@ export function nanosToIso(nanos?: string | bigint | number): string {
  * @returns Trace ID string or undefined if invalid/empty
  */
 export function normalizeTraceId(traceId?: string): string | undefined {
-  if (!traceId) {
+  if (!traceId || !boundedId(traceId)) {
     return undefined;
   }
 
@@ -420,13 +442,13 @@ export function attributesToRecord(
   if (!Array.isArray(attributes)) {
     // logtide-php <= 0.8.2 sends event attributes as a plain { key: value } object.
     for (const [key, value] of Object.entries(attributes as Record<string, unknown>)) {
-      result[key] = typeof value === 'string' ? sanitizeForPostgres(value) : value;
+      result[boundedName(key)] = typeof value === 'string' ? sanitizeForPostgres(value) : value;
     }
     return result;
   }
   for (const attr of attributes) {
     if (!attr || typeof attr.key !== 'string') continue;
-    result[attr.key] = anyValueToJs(attr.value);
+    result[boundedName(attr.key)] = anyValueToJs(attr.value);
   }
   return result;
 }
@@ -468,6 +490,7 @@ export function anyValueToJs(input?: OtlpAnyValue, depth = 0): unknown {
     // lose precision when converted to Number, so keep them as strings so
     // downstream consumers (metadata) still see the exact value.
     if (typeof value.intValue === 'string') {
+      if (value.intValue.length > MAX_NUMBER_LENGTH) return value.intValue;
       const n = Number(value.intValue);
       return Number.isSafeInteger(n) ? n : value.intValue;
     }

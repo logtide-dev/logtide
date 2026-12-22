@@ -12,7 +12,8 @@
  * - messages being uploaded are limited apart, and the ones over the limit are
  *   not read until there is room (HTTP/2 flow control holds the client);
  * - a message has to arrive in receiveTimeoutMs and be at most 16 MB once
- *   decompressed (grpc-js stops inflating there) and 100 000 records;
+ *   decompressed (grpc-js stops inflating there), and one that the memory of the
+ *   server could never hold is refused, as over HTTP (memory-budget.ts);
  * - two messages are inflated at a time, and the inflated ones waiting to be
  *   stored are bounded in bytes;
  * - large exports are stored one after the other, or their decoded form does
@@ -25,6 +26,7 @@ import net from 'node:net';
 import http2 from 'node:http2';
 import { GrpcStatusError, toGrpcStatus } from './status.js';
 import { measureExport } from './shape.js';
+import { exportCost, ingestMemory, TOO_LARGE_MESSAGE, type IngestMemory } from '../memory-budget.js';
 import { Turns, KeyedTurns } from './turns.js';
 import { Connections } from './connections.js';
 import type { OtlpSignal } from '../wire.js';
@@ -65,6 +67,8 @@ export interface OtlpGrpcOptions {
   idleTimeoutMs?: number;
   authTimeoutMs?: number;
   shutdownGraceMs?: number;
+  /** Shared with HTTP unless a test gives its own. */
+  memory?: IngestMemory;
 }
 
 export interface OtlpGrpcServer {
@@ -90,14 +94,7 @@ const SHUTDOWN_GRACE_MS = 5000;
 const SHUTDOWN_FLUSH_MS = 100;
 /** Messages inflated at once: each can reach 16 MB from a few kB. */
 const MAX_INFLATING = 2;
-/** What one export may hold: 12 times the batch of a default collector. */
-export const MAX_RECORDS = 100_000;
-const MAX_MESSAGES = 1_000_000;
-/** Bytes of messages received and not yet answered. */
-const MAX_HELD_BYTES = 2 * MAX_MESSAGE_BYTES;
-/** Cost of the exports processed at once: their bytes and their messages decoded. */
-const PROCESSING_BUDGET = MAX_MESSAGE_BYTES;
-const MESSAGE_COST = 256;
+const ALL = { records: Infinity, messages: Infinity };
 /** Within the 10 seconds an SDK waits for an answer. */
 const TURN_WAIT_MS = 5000;
 /** Seconds asked of a call turned away because the server is full. */
@@ -112,8 +109,8 @@ interface CallState {
   processing: boolean;
   ended: boolean;
   timer?: NodeJS.Timeout;
-  /** Bytes of its inflated messages. */
-  held: number;
+  /** Gives back the room of its inflated messages. */
+  held: Array<() => void>;
   /** The message is here: no longer one of the uploads. */
   uploaded(): void;
   /** Gives back everything the call holds. */
@@ -137,8 +134,14 @@ export async function startOtlpGrpcServer(
   // One organization cannot take every slot from the others, whatever the number of its projects.
   const maxPerOrganization = Math.max(1, Math.floor((maxConcurrentRequests * 3) / 4));
   const maxAuthenticating = maxConcurrentRequests * 4;
-  const uploads = new Turns(Math.max(1, Math.ceil(maxConcurrentRequests / 2)));
-  const uploadsOf = new KeyedTurns(Math.max(1, Math.ceil(maxConcurrentRequests / 4)));
+  const memory = options.memory ?? ingestMemory;
+  // A message being uploaded is up to 16 MB that nothing has counted yet: fewer on a small server.
+  const maxUploads = Math.min(
+    Math.max(1, Math.ceil(maxConcurrentRequests / 2)),
+    Math.max(2, Math.floor(memory.budget / (32 * 1024 * 1024)))
+  );
+  const uploads = new Turns(maxUploads);
+  const uploadsOf = new KeyedTurns(Math.max(1, Math.ceil(maxUploads / 2)));
   const inflating = new Turns(MAX_INFLATING);
   const connections = new Connections({
     maxConnections,
@@ -150,8 +153,6 @@ export async function startOtlpGrpcServer(
   const perOrganization = new Map<string, number>();
   let requests = 0;
   let authenticating = 0;
-  let held = 0;
-  const turns = new Turns(PROCESSING_BUDGET);
   let closing = false;
 
   function takeSlot(state: CallState, organizationId: string): void {
@@ -164,7 +165,7 @@ export async function startOtlpGrpcServer(
       if (!taken) return;
       taken = false;
       state.uploaded();
-      held -= state.held;
+      state.held.splice(0).forEach((free) => free());
       requests--;
       const left = perOrganization.get(organizationId)! - 1;
       if (left === 0) perOrganization.delete(organizationId);
@@ -210,9 +211,9 @@ export async function startOtlpGrpcServer(
       }
       try {
         const bytes = await inflate(message, encoding);
-        if (state.ended || (held > 0 && held + bytes.length > MAX_HELD_BYTES)) throw toGrpcStatus(busy());
-        held += bytes.length;
-        state.held += bytes.length;
+        const room = state.ended ? null : memory.tryBytes(bytes.length);
+        if (!room) throw toGrpcStatus(busy());
+        state.held.push(room);
         return bytes;
       } finally {
         free?.();
@@ -225,7 +226,7 @@ export async function startOtlpGrpcServer(
       received: false,
       processing: false,
       ended: false,
-      held: 0,
+      held: [],
       uploaded: () => {},
       release: () => {},
     };
@@ -288,15 +289,13 @@ export async function startOtlpGrpcServer(
 
   /** Stores a received message, when there is memory for it. */
   async function storeWhenRoom(signal: OtlpSignal, message: Buffer, state: CallState): Promise<Uint8Array> {
-    const shape = measureExport(signal, message, { records: MAX_RECORDS, messages: MAX_MESSAGES });
-    if (shape.records > MAX_RECORDS || shape.messages > MAX_MESSAGES) {
+    const shape = measureExport(signal, message, ALL);
+    const cost = exportCost(message.length, shape);
+    if (memory.tooLarge(cost)) {
       // Without RetryInfo: the same batch would be refused again.
-      throw new GrpcStatusError(
-        grpc.status.RESOURCE_EXHAUSTED,
-        `Too much in one export, the limit is ${MAX_RECORDS} records: send smaller batches`
-      );
+      throw new GrpcStatusError(grpc.status.RESOURCE_EXHAUSTED, TOO_LARGE_MESSAGE);
     }
-    const free = await turns.take(message.length + shape.messages * MESSAGE_COST, TURN_WAIT_MS);
+    const free = await memory.take(cost, TURN_WAIT_MS);
     if (!free) throw busy();
     try {
       // The client stopped waiting and will send again: storing now would
