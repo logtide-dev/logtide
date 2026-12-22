@@ -17,6 +17,7 @@
 </script>
 
 <script lang="ts">
+  import ListFrame from '$lib/components/app/ListFrame.svelte';
   import * as Table from '$lib/components/ui/table';
   import { Skeleton } from '$lib/components/ui/skeleton';
 
@@ -44,6 +45,7 @@
 {:else if rows.length === 0}
   <p class="px-4 py-8 text-center text-sm text-muted-foreground">{empty}</p>
 {:else}
+  <div class="p-3"><ListFrame>
   <Table.Root>
     {#if caption}<caption class="sr-only">{caption}</caption>{/if}
     <Table.Header>
@@ -67,4 +69,5 @@
       {/each}
     </Table.Body>
   </Table.Root>
+  </ListFrame></div>
 {/if}

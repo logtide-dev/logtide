@@ -254,7 +254,7 @@
             title="Organizations"
             description="Organizations this user belongs to"
         >
-            <DataTable columns={orgColumns} rows={user.organizations} rowKey={(o) => o.id}>
+            <DataTable columns={orgColumns} rows={user.organizations} rowKey={(o) => o.id} rowHref={(o) => `/dashboard/admin/organizations/${o.id}`}>
                 {#snippet empty()}
                     <EmptyState variant="no-data" title="No organizations" description="This user is not a member of any organization." />
                 {/snippet}

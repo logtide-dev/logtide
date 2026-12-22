@@ -1,11 +1,13 @@
 <script lang="ts">
-    import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
     import { untrack, type Snippet } from "svelte";
     import { goto } from "$app/navigation";
     import { page as appPage } from "$app/state";
     import { adminAPI, type OrganizationBasic } from "$lib/api/admin";
     import { authStore } from "$lib/stores/auth";
     import { toastStore } from "$lib/stores/toast";
+    import ListPanel from '$lib/components/app/ListPanel.svelte';
+    import ListFilters from '$lib/components/app/ListFilters.svelte';
+    import ListSearch from '$lib/components/app/ListSearch.svelte';
     import PageHeader from "$lib/components/app/PageHeader.svelte";
     import RefreshControl from "$lib/components/app/RefreshControl.svelte";
     import { createAutoRefresh } from "$lib/utils/auto-refresh.svelte";
@@ -15,7 +17,6 @@
     import EmptyState from "$lib/components/app/EmptyState.svelte";
     import Timestamp from "$lib/components/app/Timestamp.svelte";
     import { Button } from "$lib/components/ui/button";
-    import { Input } from "$lib/components/ui/input";
     import { formatCount } from "$lib/utils/format-number";
     import { createLatestGuard } from "$lib/components/admin/latest-request";
     import {
@@ -220,16 +221,9 @@
         {/snippet}
     </PageHeader>
 
-    <div class="flex w-full flex-col gap-2 sm:flex-row sm:items-center">
-        <div class="relative w-full sm:max-w-md">
-<Input
-            {@attach shortcutKey(PAGE_KEYS.search, 'Search organizations')} type="search"
-            placeholder="Search by name or slug"
-            aria-label="Search organizations"
-            bind:value={searchText}
-        />
-</div>
-    </div>
+    <ListFilters>
+        <ListSearch label="Search organizations" placeholder="Search by name or slug" bind:value={searchText} />
+    </ListFilters>
 
     {#if showError}
         <EmptyState variant="error" title="Could not load organizations" description={error}>
@@ -239,11 +233,13 @@
         </EmptyState>
     {:else}
         <div class={loading && hasLoaded ? "opacity-60 transition-opacity" : "transition-opacity"} aria-busy={loading}>
+            <ListPanel label="Organizations" count={total} noun={['organization', 'organizations']} loading={showInitialSkeleton}>
             <DataTable
                 {columns}
                 rows={organizations}
                 loading={showInitialSkeleton}
                 rowKey={(o) => o.id}
+                rowHref={(o) => `/dashboard/admin/organizations/${o.id}`}
                 bind:sort
                 mobileRow={asCell(mobileRow)}
             >
@@ -267,10 +263,12 @@
                     {/if}
                 {/snippet}
             </DataTable>
+            {#snippet footer()}
+                {#if !showInitialSkeleton}
+                    <Pagination page={applied.page} pageSize={PAGE_SIZE} {total} onPageChange={changePage} />
+                {/if}
+            {/snippet}
+            </ListPanel>
         </div>
-
-        {#if !showInitialSkeleton}
-            <Pagination page={applied.page} pageSize={PAGE_SIZE} {total} onPageChange={changePage} />
-        {/if}
     {/if}
 </div>

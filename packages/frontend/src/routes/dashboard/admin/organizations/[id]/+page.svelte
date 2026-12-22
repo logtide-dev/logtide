@@ -332,6 +332,7 @@
                             columns={projectColumns}
                             rows={org.projects}
                             rowKey={(p) => p.id}
+                            rowHref={(p) => `/dashboard/admin/projects/${p.id}`}
                             mobileRow={asCell(projectMobileRow)}
                         >
                             {#snippet empty()}No projects in this organization.{/snippet}
@@ -345,6 +346,7 @@
                             columns={memberColumns}
                             rows={org.members}
                             rowKey={(m) => m.id}
+                            rowHref={(m) => `/dashboard/admin/users/${m.id}`}
                             mobileRow={asCell(memberMobileRow)}
                         >
                             {#snippet empty()}No members in this organization.{/snippet}

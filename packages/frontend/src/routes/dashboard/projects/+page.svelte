@@ -10,10 +10,11 @@
   import type { Project } from "@logtide/shared";
   import Button from "$lib/components/ui/button/button.svelte";
   import { SelectField } from "$lib/components/ui/select";
-  import Input from "$lib/components/ui/input/input.svelte";
   import { buttonVariants } from "$lib/components/ui/button";
   import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "$lib/components/ui/card";
   import Spinner from "$lib/components/Spinner.svelte";
+  import ListFilters from '$lib/components/app/ListFilters.svelte';
+  import ListSearch from '$lib/components/app/ListSearch.svelte';
   import PageHeader from "$lib/components/app/PageHeader.svelte";
   import EmptyState from "$lib/components/app/EmptyState.svelte";
   import CreateProjectDialog from "$lib/components/CreateProjectDialog.svelte";
@@ -295,18 +296,11 @@
     {/if}
 
     {#if !loading && allProjects.length > 0}
-      <div class="flex w-full flex-col gap-2 sm:flex-row sm:items-center">
-        <div class="relative w-full sm:max-w-md">
-<Input
-          {@attach shortcutKey(PAGE_KEYS.search, 'Search projects')} type="search"
-          placeholder="Search projects by name or description"
-          aria-label="Search projects"
-          bind:value={searchQuery}
-        />
-</div>
+      <ListFilters>
+        <ListSearch label="Search projects" placeholder="Search by name or description" bind:value={searchQuery} />
         <SelectField
           aria-label="Filter by health"
-          class="w-44"
+          class="w-44 max-md:h-11 max-md:w-full"
           value={healthFilter}
           onValueChange={(v) => (healthFilter = v as HealthFilter)}
           options={[
@@ -316,7 +310,7 @@
             { value: "no_data", label: "No data" },
           ]}
         />
-      </div>
+      </ListFilters>
     {/if}
 
     {#if loading}
