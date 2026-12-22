@@ -7,6 +7,9 @@
 	import Pagination from '$lib/components/app/Pagination.svelte';
 	import { SkeletonTable } from '$lib/components/ui/skeleton';
 	import { onMount, onDestroy } from 'svelte';
+	import { actionLabel, actionPhrase, actorOf } from '$lib/components/settings/audit-words';
+	import { organizationsAPI } from '$lib/api/organizations';
+	import { SvelteMap } from 'svelte/reactivity';
 	import { SelectField } from '$lib/components/ui/select';
 	import { browser } from '$app/environment';
 	import { goto } from '$app/navigation';
@@ -65,6 +68,9 @@
 	let expandedId = $state<string | null>(null);
 	let exporting = $state(false);
 
+	// The people of the organization by id; someone who has left is shown by their email.
+	const names = new SvelteMap<string, string>();
+
 	// Filters
 	let categoryFilter = $state<AuditCategory | ''>('');
 	let actionFilter = $state('');
@@ -115,6 +121,7 @@
 			currentPage = 1;
 			void loadEntries();
 			void loadActions();
+			void loadNames();
 		}
 	});
 
@@ -167,6 +174,19 @@
 		}
 	}
 
+	async function loadNames() {
+		const id = currentOrg?.id;
+		if (!id) return;
+		names.clear();
+		try {
+			const { members } = await organizationsAPI.getOrganizationMembers(id);
+			if (currentOrg?.id !== id) return;
+			for (const m of members) if (m.user.name) names.set(m.user.id, m.user.name);
+		} catch {
+			// The emails stay.
+		}
+	}
+
 	function applyFilters() {
 		currentPage = 1;
 		void loadEntries();
@@ -216,86 +236,6 @@
 		);
 	}
 
-	const ACTION_LABELS: Record<string, string> = {
-		'org.ownership_transferred': 'Ownership transferred',
-		'detector.created': 'Detector created',
-		'detector.updated': 'Detector changed',
-		'detector.deleted': 'Detector deleted',
-		'detector.known_place_changed': 'Known place changed',
-		'detector.address_changed': 'Address decision changed',
-		'detector.user_erased': 'Stored sign-ins of a user erased',
-		'risk.enabled': 'Entity score turned on',
-		'risk.disabled': 'Entity score turned off',
-		'risk.users_enabled': 'User score turned on',
-		'risk.users_disabled': 'User score turned off',
-		'risk.reset': 'Entity score reset',
-		'risk.group_created': 'Entity group created',
-		'risk.group_updated': 'Entity group changed',
-		'risk.group_deleted': 'Entity group deleted',
-	};
-
-	function formatAction(action: string) {
-		return ACTION_LABELS[action] ?? action.replace(/_/g, ' ');
-	}
-
-	function describeEntry(entry: AuditLogEntry): string {
-		const actor = entry.actor_type === 'apiKey'
-			? (entry.actor_id ? `api key ${entry.actor_id.slice(0, 8)}` : 'api key')
-			: entry.actor_type === 'system'
-			? 'system'
-			: (entry.user_email ?? 'unknown user');
-		const action = formatAction(entry.action);
-		const resource = entry.resource_type ?? '';
-		const label = ACTION_LABELS[entry.action];
-		const meta = entry.metadata;
-
-		// Build a human-readable description from action + metadata
-		switch (entry.action) {
-			case 'create_organization':
-				return `${actor} created organization "${meta?.name ?? ''}"`;
-			case 'update_organization':
-				return `${actor} updated organization settings${meta?.name ? ` (name: "${meta.name}")` : ''}`;
-			case 'delete_organization':
-				return `${actor} deleted the organization`;
-			case 'org.ownership_transferred':
-				return `${actor} transferred ownership of the organization`;
-			case 'leave_organization':
-				return `${actor} left the organization`;
-			case 'create_project':
-				return `${actor} created project "${meta?.name ?? ''}"`;
-			case 'update_project':
-				return `${actor} updated project${meta?.name ? ` "${meta.name}"` : ''}${meta?.description !== undefined ? ' description' : ''}`;
-			case 'delete_project':
-				return `${actor} deleted a project`;
-			case 'create_api_key':
-				return `${actor} created API key "${meta?.name ?? ''}" (${meta?.type ?? 'write'})`;
-			case 'revoke_api_key':
-				return `${actor} revoked an API key`;
-			case 'update_member_role':
-				return `${actor} changed a member's role to ${meta?.role ?? 'unknown'}`;
-			case 'remove_member':
-				return `${actor} removed a member from the organization`;
-			case 'register':
-				return `${actor} registered a new account`;
-			case 'login':
-				return `${actor} logged in`;
-			case 'logout':
-				return `${actor} logged out`;
-			case 'delete_account':
-				return `${actor} deleted their account`;
-			case 'disable_user':
-			case 'enable_user':
-				return `${actor} ${entry.action === 'disable_user' ? 'disabled' : 'enabled'} user ${meta?.targetEmail ?? ''}`;
-			case 'update_user_role':
-				return `${actor} ${meta?.is_admin ? 'promoted' : 'demoted'} user ${meta?.targetEmail ?? ''}`;
-			case 'reset_user_password':
-				return `${actor} reset password for ${meta?.targetEmail ?? ''}`;
-			default:
-				if (label && entry.action !== 'org.ownership_transferred') return `${actor}: ${label.toLowerCase()}`;
-				return `${actor} performed ${action}${resource ? ` on ${resource}` : ''}`;
-		}
-	}
-
 	// Snippets declared in the template are typed loosely by svelte-check.
 	const snip = (s: unknown) => s as Snippet<[AuditLogEntry]>;
 
@@ -311,6 +251,7 @@
 </svelte:head>
 
 {#snippet eventCell(entry: AuditLogEntry)}
+	{@const actor = actorOf(entry, names)}
 	<!-- The button is the keyboard's way to the details; a click anywhere on the row does the same. -->
 	<button
 		type="button"
@@ -318,10 +259,11 @@
 		aria-expanded={expandedId === entry.id}
 		onclick={() => toggleExpand(entry.id)}
 	>
-		{describeEntry(entry)}
+		<span title={actor.email}>{actor.text}</span>
+		{actionPhrase(entry)}
 	</button>
 	{#if entry.outcome === 'failure'}
-		<span class="mt-0.5 inline-flex rounded-full bg-destructive/15 px-2 py-0.5 text-xs font-medium text-destructive-text">failure</span>
+		<span class="mt-0.5 inline-flex rounded-full bg-destructive/15 px-2 py-0.5 text-xs font-medium text-destructive-text">Failed</span>
 	{/if}
 {/snippet}
 
@@ -426,7 +368,7 @@
 		<ListFilters>
 			<SelectField
 				aria-label="Category"
-				class="w-44 max-md:h-11 max-md:w-full"
+				class="w-36 max-md:h-11 max-md:w-full"
 				value={categoryFilter}
 				onValueChange={(v) => {
 					categoryFilter = v as AuditCategory | '';
@@ -436,17 +378,17 @@
 			/>
 			<SelectField
 				aria-label="Action"
-				class="w-52 max-md:h-11 max-md:w-full"
+				class="w-36 max-md:h-11 max-md:w-full"
 				value={actionFilter}
 				onValueChange={(v) => {
 					actionFilter = v;
 					applyFilters();
 				}}
-				options={[{ value: '', label: 'All actions' }, ...availableActions.map((a) => ({ value: a, label: formatAction(a) }))]}
+				options={[{ value: '', label: 'All actions' }, ...availableActions.map((a) => ({ value: a, label: actionLabel(a) }))]}
 			/>
 			<SelectField
 				aria-label="Actor type"
-				class="w-36 max-md:h-11 max-md:w-full"
+				class="w-32 max-md:h-11 max-md:w-full"
 				value={actorTypeFilter}
 				onValueChange={(v) => {
 					actorTypeFilter = v as AuditActorType | '';
@@ -461,7 +403,7 @@
 			/>
 			<SelectField
 				aria-label="Outcome"
-				class="w-40 max-md:h-11 max-md:w-full"
+				class="w-36 max-md:h-11 max-md:w-full"
 				value={outcomeFilter}
 				onValueChange={(v) => {
 					outcomeFilter = v as AuditOutcome | '';
@@ -473,7 +415,11 @@
 					{ value: 'failure', label: 'Failure' },
 				]}
 			/>
-			<TimeRangePicker value={rangeValue} onValueChange={handleRangeChange} />
+			<TimeRangePicker
+				value={rangeValue}
+				onValueChange={handleRangeChange}
+				label={fromFilter || toFilter ? undefined : 'All time'}
+			/>
 			{#if categoryFilter || actionFilter || actorTypeFilter || outcomeFilter || fromFilter || toFilter}
 				<Button variant="ghost" size="sm" onclick={clearFilters}>Clear</Button>
 			{/if}
@@ -483,7 +429,6 @@
 			label="Audit events"
 			count={total}
 			noun={['event', 'events']}
-			note={fromFilter || toFilter ? undefined : 'Showing all events. Pick a range to narrow them.'}
 			{loading}
 		>
 				{#if loading}

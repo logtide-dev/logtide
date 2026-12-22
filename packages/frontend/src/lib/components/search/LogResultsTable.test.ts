@@ -293,4 +293,23 @@ describe('LogResultsTable in a narrow box', () => {
       else delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
     }
   });
+
+  it("puts the source under the message and the level as a dot when the box is narrower still", () => {
+    const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 460 });
+    try {
+      const all = props();
+      render(LogResultsTable, all);
+      expect(screen.queryByRole("columnheader", { name: "Source" })).toBeNull();
+      expect(screen.getByRole("columnheader", { name: "Level" })).toBeInTheDocument();
+      expect(screen.getByTestId("level-dot")).toBeInTheDocument();
+      expect(screen.getByTestId("source-under")).toHaveTextContent("Shop");
+      screen.getByTestId("source-under").click();
+      expect(all.onFilter).toHaveBeenCalledWith("service", expect.any(String));
+      expect(all.onSelect).not.toHaveBeenCalled();
+    } finally {
+      if (width) Object.defineProperty(HTMLElement.prototype, "clientWidth", width);
+      else delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+    }
+  });
 });

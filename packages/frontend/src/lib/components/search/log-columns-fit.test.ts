@@ -25,9 +25,9 @@ describe('fitColumns', () => {
     expect(tight.merged).toEqual(['project', 'service', 'host']);
   });
 
-  it('always leaves the message about 40 characters at 1280 and 1440', () => {
+  it('always leaves the message 320px at 1280 and 1440', () => {
     for (const available of Object.values(AT)) {
-      expect(message(all, available)).toBeGreaterThanOrEqual(18);
+      expect(message(all, available)).toBeGreaterThanOrEqual(19.99);
       expect(fitColumns(all, 0, available).minRem).toBeLessThanOrEqual(available);
     }
   });
@@ -47,16 +47,25 @@ describe('fitColumns', () => {
   });
 
   it('fits the default columns beside the facets from a 900px window up', () => {
-    // 26rem is the box at 1024, with the sidebar and the facets beside it.
-    for (const available of [26, 29, 40]) {
+    // 29rem is the box at 1100, with the sidebar and the facets beside it.
+    for (const available of [28, 29, 40]) {
       expect(fitColumns(all, 0, available).minRem).toBeLessThanOrEqual(available);
     }
-    expect(fitColumns(all, 0, 29).stackedTime).toBe(true);
+    expect(fitColumns(all, 0, 29)).toMatchObject({ columns: ['time', 'level', 'message'], under: true, levelDot: true });
     expect(fitColumns(all, 0, AT.facets1280).stackedTime).toBe(false);
   });
 
+  it('puts the source under the message before the level becomes a dot', () => {
+    expect(fitColumns(all, 0, 35)).toMatchObject({ columns: ['time', 'level', 'message'], under: true, levelDot: false });
+    expect(fitColumns(all, 0, 35).merged).toEqual(['project', 'service', 'host']);
+  });
+
+  it('never gives the message less than 20rem, but asks for more room', () => {
+    expect(fitColumns(all, 0, 25).minRem).toBeGreaterThan(25);
+  });
+
   it('does not merge a single column', () => {
-    expect(fitColumns(['time', 'service', 'message'], 0, 20).columns).toEqual(['time', 'service', 'message']);
+    expect(fitColumns(['time', 'service', 'message'], 0, 40).columns).toEqual(['time', 'service', 'message']);
   });
 
   it('scrolls rather than squeeze the message when custom columns do not fit', () => {
