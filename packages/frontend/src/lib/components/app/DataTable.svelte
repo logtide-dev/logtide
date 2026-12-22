@@ -53,6 +53,11 @@
     dense?: boolean;
     /** Rounded border and a tinted header, for a table inside a results card (as the logs table). On by default inside a ListPanel. */
     framed?: boolean;
+    /** Accessible name of the table. */
+    label?: string;
+    /** More about a row, under it, while `expanded` says so. Open it with `onRowClick` and a button in the main cell. */
+    detail?: Snippet<[T]>;
+    expanded?: (row: T) => boolean;
   }
 
   // Read here: the context is only there while the component starts.
@@ -76,6 +81,9 @@
     rowActive,
     dense = inPanel,
     framed = inPanel,
+    label,
+    detail,
+    expanded,
   }: Props = $props();
 
   let listEl = $state<HTMLElement | null>(null);
@@ -83,6 +91,7 @@
   /** Some rows open something: the table keeps a place for the chevron. */
   const rowClickable = $derived(!!rowHref || !!onRowClick);
   const opens = (row: T) => (rowHref ? !!rowHref(row) : !!onRowClick);
+  const isExpanded = (row: T) => !!detail && !!expanded?.(row);
 
   // `data-row-controls`: a cell of small controls, where a click that misses one must not open the row.
   const INTERACTIVE =
@@ -312,13 +321,13 @@
         {/if}
       </div>
     {:else}
-      <ul data-testid="data-table-list" class="overflow-hidden rounded-lg border bg-card">
+      <ul data-testid="data-table-list" aria-label={label} class="overflow-hidden rounded-lg border bg-card">
         {#each rows as row (rowKey(row))}
           {@const key = rowKey(row)}
           <!-- The row click is a mouse shortcut; keyboard users reach the same page through the link inside the row. -->
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
           <li
-            class="flex items-start gap-3 border-b px-3 py-3 last:border-b-0 {selectedSet.has(key) ? 'bg-muted/50' : ''} {opens(row) ? 'cursor-pointer active:bg-muted/50' : ''}"
+            class="flex flex-wrap items-start gap-3 border-b px-3 py-3 last:border-b-0 {selectedSet.has(key) ? 'bg-muted/50' : ''} {opens(row) ? 'cursor-pointer active:bg-muted/50' : ''}"
             onmousedown={(e) => pressOn(e, row)}
             onclickcapture={keepSelection}
             onclick={(e) => openRow(e, row)}
@@ -335,7 +344,13 @@
               {#if mobileRow}{@render mobileRow(row)}{:else}{@render plainCard(row)}{/if}
             </div>
             {#if opens(row)}
-              <ChevronRight class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <ChevronRight
+                class="mt-0.5 size-4 shrink-0 text-muted-foreground {isExpanded(row) ? 'rotate-90' : ''}"
+                aria-hidden="true"
+              />
+            {/if}
+            {#if isExpanded(row)}
+              <div class="min-w-0 basis-full cursor-auto [overflow-wrap:anywhere]" data-row-controls>{@render detail!(row)}</div>
             {/if}
           </li>
         {/each}
@@ -345,7 +360,7 @@
 {:else}
 <ListKeys list={listEl} {loading} />
 <div bind:this={listEl} class={framed ? 'overflow-hidden rounded-md border' : 'contents'}>
-<Table.Root bind:ref={tableEl}>
+<Table.Root bind:ref={tableEl} aria-label={label}>
   <Table.Header class={framed ? 'bg-muted' : undefined}>
     <Table.Row class="hover:bg-transparent">
       {#if selectable}
@@ -449,12 +464,21 @@
             <Table.Cell class="w-8 px-2 {dense ? 'py-1' : ''}" aria-hidden="true">
               {#if opens(row)}
                 <ChevronRight
-                  class="size-4 text-muted-foreground transition-transform group-hover/row:translate-x-0.5 group-hover/row:text-foreground"
+                  class="size-4 text-muted-foreground transition-transform group-hover/row:translate-x-0.5 group-hover/row:text-foreground {isExpanded(
+                    row
+                  )
+                    ? 'rotate-90'
+                    : ''}"
                 />
               {/if}
             </Table.Cell>
           {/if}
         </Table.Row>
+        {#if isExpanded(row)}
+          <Table.Row class="hover:bg-transparent">
+            <Table.Cell colspan={colCount} class="whitespace-normal p-0 [overflow-wrap:anywhere]">{@render detail!(row)}</Table.Cell>
+          </Table.Row>
+        {/if}
       {/each}
     {/if}
   </Table.Body>
