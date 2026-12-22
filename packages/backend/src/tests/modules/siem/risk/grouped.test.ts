@@ -40,8 +40,18 @@ async function scenario(s: Setup, seed: number) {
       .set({ status, source: 'sigma', ...(status === 'resolved' && { resolved_at: new Date(Date.now() - next() * 6 * DAY) }) })
       .where('id', '=', id)
       .execute();
+    // A false positive of some days ago, so that what came after it still counts.
+    if (status === 'false_positive') {
+      await db
+        .updateTable('incident_history')
+        .set({ created_at: new Date(Date.now() - 3 * DAY - next() * 4 * DAY) })
+        .where('incident_id', '=', id)
+        .execute();
+    }
     incidents.push(id);
   }
+  // In most cases none of them is the host's own, or closings would leave little to compare.
+  const ownsSome = next() < 0.4;
   const external = crypto.randomUUID();
   const rows = Array.from({ length: 50 + Math.floor(next() * 250) }, () => {
     // Bursts at the same instant, and ages around the edges of 7 and 14 days.
@@ -49,7 +59,7 @@ async function scenario(s: Setup, seed: number) {
     const time = new Date(Date.now() - age);
     const incident = next() < 0.35 ? Math.floor(next() * incidents.length) : -1;
     // The first three hold somebody else's detections only: the others may be the host's own.
-    const primary = incident >= 3 && next() < 0.3 ? ['host', 'web-1'] : ['ip', '81.2.69.160'];
+    const primary = ownsSome && incident >= 3 && next() < 0.3 ? ['host', 'web-1'] : ['ip', '81.2.69.160'];
     const wazuh = next() < 0.1;
     return {
       time,

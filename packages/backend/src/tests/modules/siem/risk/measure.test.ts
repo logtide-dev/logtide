@@ -32,7 +32,7 @@ it('measures the calculation in the database', async () => {
     const plan = await db.executeQuery<{ 'QUERY PLAN': string }>({ ...compiled, sql: `EXPLAIN (ANALYZE, BUFFERS) ${compiled.sql}` });
     for (const row of plan.rows) {
       const line = row['QUERY PLAN'];
-      if (/Scan|Execution|Sort Method|WindowAgg|Disk/.test(line)) report.push(line.trim().replace(/\(cost=[^)]*\)/, '').slice(0, 130));
+      if (/Index|Seq Scan|Execution Time|Disk/.test(line)) report.push(line.trim().replace(/\(cost=[^)]*\)/, '').slice(0, 130));
     }
   }
   expect(report).toEqual([]);
