@@ -168,7 +168,9 @@ describe('unsupported rules', () => {
       detection: { selection: [{ 'message|contains': 'boom' }], condition: 'selection' },
     });
     const same = await createTestSigmaRule({ organizationId: orgId, title: 'Same' });
-    const off = await createTestSigmaRule({ organizationId: orgId, title: 'Disabled earlier', enabled: false, detection: AGGREGATION });
+    const off = await createTestSigmaRule({ organizationId: orgId, title: 'Disabled earlier', detection: AGGREGATION });
+    // the factory always creates enabled rules
+    await db.updateTable('sigma_rules').set({ enabled: false }).where('id', '=', off.id).execute();
 
     expect(await recheckRuleBatch(2)).toBe(2);
     // nothing is announced while rules are left to check
