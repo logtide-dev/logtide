@@ -44,6 +44,8 @@ describe('judging sign-ins and the worker slots', () => {
     for (const worker of workers) await worker.close();
     await m.queues.shutdownQueueSystem();
     vi.doUnmock('../../../config/index.js');
+    // Whatever this file set up on graphile is not for the files after it.
+    vi.resetModules();
     vi.restoreAllMocks();
   });
 
