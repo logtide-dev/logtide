@@ -1,6 +1,7 @@
 import { SigmaDetectionEngine, type LogEntry, type RuleErrorSummary } from '../../modules/sigma/detection-engine.js';
 import { retryLater } from './retry-later.js';
 import { db } from '../../database/connection.js';
+import { noticeRuleErrors } from '../../modules/sigma/rule-error-notices.js';
 import { createQueue } from '../connection.js';
 import { sql } from 'kysely';
 import { authorOf } from '../../modules/sigma/rule-authors.js';
@@ -57,6 +58,7 @@ async function recordRuleErrors(organizationId: string, errors: Map<string, Rule
         .where('organization_id', '=', organizationId)
         .where('id', '=', ruleId)
         .execute();
+      await noticeRuleErrors(organizationId, ruleId, count, message.slice(0, 300));
     } catch (error) {
       console.error('[SigmaDetection] Error recording rule errors:', error);
     }

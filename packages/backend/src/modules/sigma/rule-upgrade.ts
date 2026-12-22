@@ -483,7 +483,9 @@ function threwBefore(detection: Record<string, any>): boolean {
         typeof c === 'string' &&
         readable(c) &&
         referencedSelections(parseCondition(c), names).some(
-          (name) => Array.isArray(detection[name]) && detection[name].some((item: unknown) => typeof item !== 'string')
+          // It stopped at the first keyword found, so it threw only when the
+          // first item was not text: a number after a word was often never reached.
+          (name) => Array.isArray(detection[name]) && typeof detection[name][0] !== 'string'
         )
     );
 }

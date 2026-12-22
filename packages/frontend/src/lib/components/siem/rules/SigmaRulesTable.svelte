@@ -97,6 +97,12 @@
       Tuned
     </span>
   {/if}
+  {#if rule.evaluationErrors > 0}
+    <span class="rounded-full border border-warning/30 bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning-text">
+      Not evaluated on {rule.evaluationErrors.toLocaleString('en-US')} {rule.evaluationErrors === 1 ? 'log' : 'logs'}
+      <span class="sr-only">: it may have missed detections, open the rule to see why</span>
+    </span>
+  {/if}
   {#if rule.quietUntil && new Date(rule.quietUntil).getTime() > Date.now()}
     <span class="rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium">
       Quiet until {formatDateTime(rule.quietUntil)}
@@ -161,7 +167,7 @@
     {#if rule.description}
       <p class="max-w-md truncate text-xs text-muted-foreground">{rule.description}</p>
     {/if}
-    {#if rule.override || rule.quietUntil || ignoresCount(rule)}
+    {#if rule.override || rule.quietUntil || rule.evaluationErrors > 0 || ignoresCount(rule)}
       <div class="mt-1 flex flex-wrap gap-1">{@render marks(rule)}</div>
     {/if}
   </div>
