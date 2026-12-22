@@ -35,6 +35,13 @@ export interface TravelSettings {
   proxyRanges: string[];
 }
 
+/** A pair of places an analyst marked "Known place" for one user. */
+export interface ConfirmedPair {
+  pairKey: string;
+  /** Sign-ins after this are judged again. */
+  expiresAt: Date;
+}
+
 export interface TravelInput {
   userKey: string;
   /** Every stored sign-in of this user, the new ones included. */
@@ -43,12 +50,13 @@ export interface TravelInput {
   fresh: string[];
   /** Uses of the addresses of these sign-ins by anyone, 7 days around each. */
   ipUses: IpUse[];
-  /** Pairs an analyst marked "Known place" for this user. */
-  confirmedPairs: string[];
+  /** Addresses whose first sign-ins by a user were part of an impossible pair. */
+  suspectUses: { ip: string; userKey: string }[];
+  confirmedPairs: ConfirmedPair[];
   /** Pairs that ever raised an alert for this user. */
   alertedPairs: string[];
-  /** Pairs learned earlier: pair key to the day (YYYY-MM-DD) of the third clean observation. */
-  learnedPairs: Record<string, string>;
+  /** Users the organization does not want judged, such as shared accounts. */
+  excludedUsers: string[];
   settings?: Partial<TravelSettings>;
 }
 
@@ -59,7 +67,8 @@ export type SkipReason =
   | 'private_ip'
   | 'proxy_ip'
   | 'listed_ip'
-  | 'company_exit';
+  | 'company_exit'
+  | 'excluded_user';
 
 export interface TravelAlert {
   /** Unique: user, pair and day. */
@@ -79,6 +88,11 @@ export interface TravelAlert {
 
 export interface TravelResult {
   alerts: TravelAlert[];
-  learned: { pairKey: string; since: string }[];
+  /** Pairs to offer as "Known place": seen on three days or more, never impossible. */
+  proposals: { pairKey: string; days: number; since: string }[];
+  /** Addresses to store as suspect for this user. */
+  suspectIps: string[];
+  /** Addresses three users share that are not treated as a company exit: to offer for listing. */
+  exitProposals: { ip: string; users: number }[];
   skipped: { id: string; reason: SkipReason }[];
 }

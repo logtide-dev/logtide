@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { CITY, IP, World, signIn, time } from './world.js';
+import { TRAVEL_LIMITS } from '../../../../../modules/siem/detectors/travel/evaluate.js';
 import type { SignIn, TravelAlert } from '../../../../../modules/siem/detectors/travel/types.js';
 
 const days = (alerts: TravelAlert[]) => alerts.map((a) => `${a.day} ${a.pairKey}`);
@@ -124,7 +125,7 @@ describe('order, repeats and days', () => {
     expect(days(new World().arrive('mario', ...history)).sort()).toEqual(expected);
   });
 
-  it('never raises less than the full history would, whatever the order, with learning too', () => {
+  it('never raises less than the full history would, whatever the order', () => {
     const cities = ['milan', 'amsterdam', 'lagos', 'monza'] as const;
     let seed = 11;
     const next = (m: number) => {
@@ -162,22 +163,88 @@ describe('order, repeats and days', () => {
 });
 
 describe('company exits', () => {
-  it('stops counting a new VPN from its third user', () => {
+  // A day at the office, then through the new exit a minute later.
+  const switching = (day: number) => [signIn('milan', day, '09:00'), signIn('amsterdam', day, '09:01')];
+  // Through the exit first thing in the morning: nothing to compare it with.
+  const only = (day: number) => [signIn('amsterdam', day, '09:00')];
+
+  const USERS = ['anna', 'bruno', 'carla', 'dario'];
+  // Each from an address of their own, so that nothing else is shared.
+  const own = (user: string, day: number, clock: string) =>
+    signIn('milan', day, clock, { ip: `81.2.70.${USERS.indexOf(user) + 1}` });
+  /** Days before anything happens: without them every address is new. */
+  const settled = () => {
     const world = new World();
-    const vpn = (day: number) => [signIn('milan', day, '09:00'), signIn('frankfurt', day, '09:01')];
-    const amsterdam = (day: number) => [signIn('milan', day, '09:00'), signIn('amsterdam', day, '09:01')];
-    expect(world.replay('anna', amsterdam(0))).toHaveLength(1);
-    expect(world.replay('bruno', amsterdam(0))).toHaveLength(1);
-    expect(world.replay('carla', amsterdam(0))).toEqual([]);
-    expect(world.replay('anna', amsterdam(1))).toEqual([]);
-    expect(world.replay('dario', vpn(1))).toEqual([]); // 520 km, under the distance after the radii
+    for (const user of USERS) world.replay(user, [own(user, -3, '09:00')]);
+    return world;
+  };
+
+  it('excuses an address three users share without having alerted on it', () => {
+    const world = new World();
+    for (const user of ['anna', 'bruno', 'carla']) world.replay(user, only(0));
+    world.replay('anna', [signIn('milan', 2, '09:00')]);
+    expect(world.replay('anna', [signIn('amsterdam', 2, '09:01')])).toEqual([]);
+    expect(world.last.skipped.map((s) => s.reason)).toContain('company_exit');
+    expect(world.last.exitProposals).toEqual([]);
   });
 
-  it('hides three accounts taken over from one address', () => {
+  it('alerts on three accounts taken over from one address, and proposes it', () => {
+    const world = settled();
+    const attack = (user: string) => world.replay(user, [own(user, 0, '09:00'), signIn('lagos', 0, '09:05')]);
+    expect(USERS.map((u) => attack(u).length)).toEqual([1, 1, 1, 1]);
+    expect(world.last.exitProposals).toEqual([{ ip: IP.lagos, users: 4 }]);
+  });
+
+  it('alerts on them when their own sign-ins arrive after the attacker ones', () => {
     const world = new World();
-    const attack = (user: string) => world.replay(user, [signIn('milan', 0, '09:00'), signIn('lagos', 0, '09:05')]);
-    expect([attack('anna').length, attack('bruno').length, attack('carla').length, attack('dario').length])
-      .toEqual([1, 1, 0, 0]);
+    const users = ['anna', 'bruno', 'carla'];
+    for (const user of users) world.replay(user, [signIn('lagos', 0, '09:05')]);
+    const own = users.map((user) =>
+      world.arrive(user, signIn('milan', 0, '09:00', { recordedAt: time(0, '12:00') })).length,
+    );
+    expect(own).toEqual([1, 1, 1]);
+  });
+
+  it('does not let a first sign-in at night clear the address for a taken over account', () => {
+    const world = new World();
+    const attack = (user: string) =>
+      world.replay(user, [
+        signIn('milan', 0, '17:00'),
+        signIn('lagos', 0, '23:30'),
+        signIn('milan', 1, '09:00'),
+        signIn('lagos', 1, '09:05'),
+      ]);
+    expect(['anna', 'bruno', 'carla'].map((u) => attack(u).length)).toEqual([1, 1, 1]);
+  });
+
+  it('proposes a new VPN that alerts, until an analyst lists it', () => {
+    const world = settled();
+    const counts = USERS.map((u) =>
+      world.replay(u, [own(u, 0, '09:00'), signIn('amsterdam', 0, '09:01')]).length,
+    );
+    expect(counts).toEqual([1, 1, 1, 1]);
+    expect(world.last.exitProposals).toEqual([{ ip: IP.amsterdam, users: 4 }]);
+    expect(run(switching(1), new World({ listedRanges: [IP.amsterdam] }))).toEqual([]);
+  });
+
+  it('does not see a takeover of someone only ever seen at the shared office address', () => {
+    const world = new World();
+    for (const user of USERS) world.replay(user, [signIn('milan', -3, '09:00')]);
+    expect(world.replay('anna', [signIn('milan', 0, '09:00'), signIn('lagos', 0, '09:05')])).toEqual([]);
+  });
+
+  it('proposes both sides when the detector has no history yet', () => {
+    const world = new World();
+    for (const user of USERS) world.replay(user, switching(0));
+    expect(world.last.exitProposals.map((p) => p.ip)).toEqual([IP.milan, IP.amsterdam]);
+  });
+
+  it('keeps an established exit for the others when a newcomer alerts on it', () => {
+    const world = new World();
+    for (const user of ['anna', 'bruno', 'carla']) world.replay(user, only(0));
+    expect(world.replay('newcomer', switching(1))).toHaveLength(1);
+    world.replay('anna', [signIn('milan', 2, '09:00')]);
+    expect(world.replay('anna', [signIn('amsterdam', 2, '09:01')])).toEqual([]);
   });
 });
 
@@ -186,46 +253,50 @@ describe('known places', () => {
   const calm = (day: number) => [signIn('milan', day, '08:00'), signIn('amsterdam', day, '12:00')];
   const quick = (day: number) => [signIn('milan', day, '09:00'), signIn('amsterdam', day, '09:01')];
   const PAIR = 'it/milan~nl/amsterdam';
+  const until = (day: number) => [{ pairKey: PAIR, expiresAt: time(day, '00:00') }];
 
-  it('learns a pair seen on three days without an alert', () => {
+  it('proposes a pair seen on three days, and silences nothing by itself', () => {
     const world = new World();
-    expect(world.replay('mario', [...calm(0), ...calm(1), ...calm(2)])).toEqual([]);
-    expect(world.learnedBy('mario')).toEqual({ [PAIR]: '2026-03-04' });
-    expect(world.replay('mario', quick(3))).toEqual([]);
+    world.replay('mario', [...calm(0), ...calm(1)]);
+    expect(world.last.proposals).toEqual([]);
+    world.replay('mario', calm(2));
+    expect(world.last.proposals).toEqual([{ pairKey: PAIR, days: 3, since: '2026-03-02' }]);
+    expect(world.replay('mario', quick(3))).toHaveLength(1);
+    expect(world.last.proposals).toEqual([]);
   });
 
-  it('does not learn from two days, nor from the day of the judged sign-in', () => {
-    const world = new World();
-    expect(world.replay('mario', [...calm(0), ...calm(1), ...quick(2)])).toHaveLength(1);
-  });
-
-  it('never learns a pair that has alerted', () => {
-    const world = new World();
-    const alerts = world.replay('mario', [...quick(0), ...calm(1), ...calm(2), ...calm(3), ...quick(4)]);
-    expect(days(alerts)).toEqual([`2026-03-02 ${PAIR}`, `2026-03-06 ${PAIR}`]);
-    expect(world.learnedBy('mario')).toEqual({});
-  });
-
-  it('remembers a learned pair after the sign-ins that taught it are gone', () => {
-    const world = new World();
-    world.replay('mario', [...calm(0), ...calm(1), ...calm(2), ...quick(3)]);
-    world.forget('mario', time(30, '00:00'));
-    expect(world.replay('mario', quick(60))).toEqual([]);
-  });
-
-  it('unlearns when an older impossible pair arrives late', () => {
-    const world = new World();
-    world.replay('mario', [...calm(3), ...calm(4), ...calm(5), ...quick(6)]);
-    const late = quick(0).map((s) => ({ ...s, recordedAt: time(7, '00:00') }));
-    expect(days(world.replay('mario', late))).toEqual([`2026-03-02 ${PAIR}`, `2026-03-08 ${PAIR}`]);
-    expect(world.learnedBy('mario')).toEqual({});
-  });
-
-  it('accepts what an analyst confirmed, even after alerts', () => {
+  it('never proposes a pair that has alerted, even once those sign-ins are gone', () => {
     const world = new World();
     world.replay('mario', quick(0));
-    world.confirmed.set('mario', [PAIR]);
+    world.forget('mario', time(1, '00:00'));
+    world.replay('mario', [...calm(40), ...calm(41), ...calm(42)]);
+    expect(world.last.proposals).toEqual([]);
+  });
+
+  it('is silent for a confirmed pair until the confirmation expires', () => {
+    const world = new World();
+    world.replay('mario', quick(0));
+    world.confirmed.set('mario', until(180));
     expect(world.replay('mario', quick(1))).toEqual([]);
+    expect(world.replay('mario', quick(181))).toHaveLength(1);
+  });
+
+  it('proposes again a confirmed pair that expired without ever alerting', () => {
+    const world = new World();
+    world.confirmed.set('mario', until(10));
+    world.replay('mario', [...calm(0), ...calm(1), ...calm(2)]);
+    expect(world.last.proposals).toEqual([]);
+    world.replay('mario', [...calm(20), ...calm(21)]);
+    expect(world.last.proposals).toMatchObject([{ pairKey: PAIR, days: 5 }]);
+  });
+
+  it('judges nothing for an excluded user, whatever the spelling', () => {
+    const world = new World();
+    world.excluded.push('root', 'acme\\Administrator');
+    expect(world.replay('root', quick(0))).toEqual([]);
+    expect(world.replay('ACME\\administrator', quick(0))).toEqual([]);
+    expect(world.last.skipped.map((s) => s.reason)).toEqual(['excluded_user', 'excluded_user']);
+    expect(world.replay('mario', quick(0))).toHaveLength(1);
   });
 
   it('keeps an insisting attacker alerting day after day', () => {
@@ -234,11 +305,16 @@ describe('known places', () => {
     expect(new Set(alerts.map((a) => a.day)).size).toBe(6);
   });
 
-  it('learns a patient attacker who never comes close in time to the user', () => {
+  it('keeps alerting on a patient attacker once they come close in time', () => {
     const world = new World();
     const patient = [0, 1, 2].flatMap((d) => [signIn('milan', d, '09:00'), signIn('lagos', d, '19:00')]);
     expect(world.replay('mario', patient)).toEqual([]);
-    expect(world.replay('mario', [signIn('milan', 3, '09:00'), signIn('lagos', 3, '09:05')])).toEqual([]);
+    expect(world.replay('mario', [signIn('milan', 3, '09:00'), signIn('lagos', 3, '09:05')])).toHaveLength(1);
+  });
+
+  it('tells users what it cannot see', () => {
+    expect(TRAVEL_LIMITS).toMatch(/only at night/);
+    expect(TRAVEL_LIMITS).not.toContain('\u2014');
   });
 });
 

@@ -2,10 +2,12 @@
 import { evaluateTravel } from '../../../../../modules/siem/detectors/travel/evaluate.js';
 import { userKey } from '../../../../../modules/siem/detectors/travel/places.js';
 import type {
+  ConfirmedPair,
   GeoPlace,
   IpUse,
   SignIn,
   TravelAlert,
+  TravelResult,
   TravelSettings,
 } from '../../../../../modules/siem/detectors/travel/types.js';
 
@@ -62,10 +64,13 @@ export function signIn(city: CityName, day: number, clock: string, extra: Partia
 export class World {
   private signIns = new Map<string, SignIn[]>();
   private uses: IpUse[] = [];
+  private suspects: { ip: string; userKey: string }[] = [];
   private alertedPairs = new Map<string, Set<string>>();
-  private learned = new Map<string, Record<string, string>>();
-  readonly confirmed = new Map<string, string[]>();
+  readonly confirmed = new Map<string, ConfirmedPair[]>();
+  readonly excluded: string[] = [];
   readonly alerts = new Map<string, TravelAlert>();
+  /** What the last arrival returned. */
+  last!: TravelResult;
 
   constructor(private settings?: Partial<TravelSettings>) {}
 
@@ -79,28 +84,24 @@ export class World {
     const alerted = this.alertedPairs.get(key) ?? new Set<string>();
     this.alertedPairs.set(key, alerted);
 
-    const result = evaluateTravel({
+    this.last = evaluateTravel({
       userKey: key,
       signIns: stored,
       fresh: batch.map((s) => s.id),
       ipUses: this.uses,
+      suspectUses: this.suspects,
       confirmedPairs: this.confirmed.get(key) ?? [],
       alertedPairs: [...alerted],
-      learnedPairs: this.learned.get(key) ?? {},
+      excludedUsers: this.excluded,
       settings: this.settings,
     });
 
-    const learned = { ...this.learned.get(key) };
-    for (const { pairKey, since } of result.learned) {
-      if (!learned[pairKey] || since < learned[pairKey]) learned[pairKey] = since;
-    }
-    const added = result.alerts.filter((a) => !this.alerts.has(a.key));
+    for (const ip of this.last.suspectIps) this.suspects.push({ ip, userKey: key });
+    const added = this.last.alerts.filter((a) => !this.alerts.has(a.key));
     for (const a of added) {
       this.alerts.set(a.key, a);
       alerted.add(a.pairKey);
-      delete learned[a.pairKey];
     }
-    this.learned.set(key, learned);
     return added;
   }
 
@@ -109,13 +110,9 @@ export class World {
     return signIns.flatMap((s) => this.arrive(user, s));
   }
 
-  /** Retention: drops the sign-ins older than `before`. */
+  /** Retention: drops the sign-ins older than `before`, not the stored pairs. */
   forget(user: string, before: Date): void {
     const key = userKey(user);
     this.signIns.set(key, (this.signIns.get(key) ?? []).filter((s) => s.at >= before));
-  }
-
-  learnedBy(user: string): Record<string, string> {
-    return this.learned.get(userKey(user)) ?? {};
   }
 }

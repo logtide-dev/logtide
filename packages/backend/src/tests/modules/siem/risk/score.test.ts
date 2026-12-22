@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Severity } from '@logtide/shared';
-import { scoreAt, thresholdFor, OPEN_THRESHOLD } from '../../../../modules/siem/risk/score.js';
+import { scoreAt, opensNow, thresholdFor, OPEN_THRESHOLD } from '../../../../modules/siem/risk/score.js';
 import type { ScoredDetection } from '../../../../modules/siem/risk/types.js';
 
 const HOUR = 3_600_000;
@@ -57,41 +57,75 @@ describe('design scenarios', () => {
     expect(peak(many(50, (i) => det(i * 0.01, 'medium', `r${i % 5}`)))).toBe(219);
   });
 
-  // Five rules a day for a week, all within one hour or spread over the day.
+  // Five rules a day for a week, each rule with its own tactic out of `tactics`,
+  // all within one hour or spread over the day.
   const burst = (i: number) => Math.floor(i / 5) * 24 + (i % 5) * 0.1;
   const spread = (i: number) => i * 4.8;
   const daily = (hour: (i: number) => number, tactics: number) =>
-    many(35, (i) => det(hour(i), 'medium', `r${i % 5}`, { tactics: [TACTICS[i % tactics]] }));
+    peak(many(35, (i) => det(hour(i), 'medium', `r${i % 5}`, { tactics: [TACTICS[(i % 5) % tactics]] })));
 
   it('5 medium rules a day for a week, same tactic, do not', () => {
-    expect(peak(daily(burst, 1))).toBe(75);
-    expect(peak(daily(spread, 1))).toBe(58);
+    expect([daily(burst, 1), daily(spread, 1)]).toEqual([75, 58]);
   });
 
-  it('the same with 3 tactics opens when the five come together', () => {
-    expect(peak(daily(burst, 3))).toBe(112);
+  it('with 3 tactics they open when they come together, not when spread', () => {
+    expect([daily(burst, 3), daily(spread, 3)]).toEqual([112, 87]);
+  });
+
+  it('spread over the day they need 4 tactics', () => {
+    expect([daily(spread, 4), daily(spread, 5)]).toEqual([102, 117]);
+  });
+
+  it('one rule gets no tactic bonus however many tactics it names', () => {
+    const d = many(300, (i) => det(i * 0.001, 'medium', 'apt', { tactics: ['persistence', 'execution'] }));
+    expect(peak(d)).toBe(94);
   });
 });
 
-describe('where the design table does not hold', () => {
-  it('3 tactics are not enough when the five rules are spread over the day', () => {
-    expect(peak(many(35, (i) => det(i * 4.8, 'medium', `r${i % 5}`, { tactics: [TACTICS[i % 3]] })))).toBe(87);
-  });
-
-  it('one medium rule with two tactics opens at 300 alerts', () => {
-    const d = many(300, (i) => det(i * 0.001, 'medium', 'apt', { tactics: ['persistence', 'execution'] }));
-    expect(peak(d)).toBe(117);
-  });
-
+describe('limits of the table', () => {
   it('one medium rule alone opens from 441 alerts in an hour', () => {
     const d = many(441, (i) => det(i * 0.001, 'medium', 'apt'));
     expect(scoreAt(d, at(0.5), []).score).toBe(100);
     expect(scoreAt(d.slice(1), at(0.5), []).score).toBe(99);
   });
 
+  it('a noisy rule with two tactics opens once a second rule carries one of them', () => {
+    const d = many(300, (i) => det(i * 0.001, 'medium', 'apt', { tactics: ['persistence', 'execution'] }));
+    expect(peak([...d, det(0.4, 'informational', 'other', { tactics: ['execution'] })])).toBe(119);
+  });
+
   it('20 low signals from 4 rules open when they carry 5 tactics', () => {
     const d = many(20, (i) => det(i * 0.1, 'low', `r${i % 4}`, { tactics: [TACTICS[i % 5]] }));
     expect(peak(d)).toBe(107);
+  });
+});
+
+describe('opensNow', () => {
+  const late = (hours: number, extra: Partial<ScoredDetection> = {}) =>
+    det(0, 'critical', 'a', { recordedAt: at(hours), ...extra });
+
+  it('opens a critical however late it is recorded, within 7 days', () => {
+    expect(scoreAt([late(100)], at(100), []).score).toBe(5);
+    expect(opensNow([late(100)], at(100), [])).toBe('critical');
+    expect(opensNow([late(168)], at(168), [])).toBe('critical');
+    expect(opensNow([late(169)], at(169), [])).toBeNull();
+  });
+
+  it('says score when the score is enough', () => {
+    expect(opensNow([det(0, 'critical', 'a')], at(0), [])).toBe('score');
+    expect(opensNow(many(3, (i) => det(0, 'high', `r${i}`)), at(0), [])).toBe('score');
+    expect(opensNow([det(0, 'high', 'a')], at(0), [])).toBeNull();
+  });
+
+  it('stays quiet after a reset and for a false positive', () => {
+    expect(opensNow([late(3)], at(5), [at(4)])).toBeNull();
+    expect(opensNow([late(3, { falsePositive: true })], at(3), [])).toBeNull();
+  });
+
+  it('follows the group threshold', () => {
+    expect(opensNow([late(3)], at(3), [], 50)).toBe('score');
+    expect(opensNow([late(100)], at(100), [], 50)).toBe('critical');
+    expect(opensNow([late(3)], at(3), [], 200)).toBeNull();
   });
 });
 
@@ -112,13 +146,23 @@ describe('formula', () => {
   });
 
   it('adds 25% per further tactic up to double', () => {
-    const withTactics = (tactics: string[]) => scoreAt([det(0, 'high', 'r', { tactics })], at(0), []);
-    expect(withTactics([]).score).toBe(40);
-    expect(withTactics(['execution', 'Execution']).score).toBe(40);
-    expect(withTactics(['initial-access', 'initial_access']).score).toBe(40);
-    expect(withTactics(['a', 'b']).score).toBe(50);
+    // Two rules of 6 points each: 12 before the bonus.
+    const withTactics = (tactics: string[]) =>
+      scoreAt([det(0, 'low', 'r', { tactics }), det(0, 'low', 's', { tactics })], at(0), []);
+    expect(withTactics([]).score).toBe(12);
+    expect(withTactics(['execution', 'Execution']).score).toBe(12);
+    expect(withTactics(['initial-access', 'initial_access']).score).toBe(12);
+    expect(withTactics(['a', 'b']).score).toBe(15);
     expect(withTactics(TACTICS).multiplier).toBe(2);
-    expect(withTactics([...TACTICS, 'x', 'y']).score).toBe(80);
+    expect(withTactics([...TACTICS, 'x', 'y']).score).toBe(24);
+  });
+
+  it('needs the tactics to come from two rules', () => {
+    const one = det(0, 'high', 'a', { tactics: ['a', 'b'] });
+    expect(scoreAt([one], at(0), []).multiplier).toBe(1);
+    expect(scoreAt([one, det(0, 'high', 'a', { tactics: ['c'] })], at(0), []).multiplier).toBe(1);
+    expect(scoreAt([one, det(0, 'high', 'b', { tactics: [] })], at(0), []).multiplier).toBe(1);
+    expect(scoreAt([one, det(0, 'high', 'b', { tactics: ['a'] })], at(0), []).multiplier).toBe(1.25);
   });
 
   it('ignores false positives, including their tactics', () => {

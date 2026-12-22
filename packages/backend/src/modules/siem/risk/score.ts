@@ -64,6 +64,7 @@ export function scoreAt(detections: ScoredDetection[], at: Date, resets: Date[])
   }
 
   const tactics = new Set<string>();
+  const tacticRules = new Set<string>();
   const counted: { numbered: Numbered; value: number }[] = [];
   // Fixed order of rules and repeats, so that the float sum never varies.
   for (const ruleId of [...rules.keys()].sort(byText)) {
@@ -77,10 +78,12 @@ export function scoreAt(detections: ScoredDetection[], at: Date, resets: Date[])
       const decay = 0.5 ** (Math.floor((now - time) / HOUR_MS) / HALF_LIFE_HOURS);
       counted.push({ numbered, value: POINTS[detection.severity] * decay });
       for (const tactic of detection.tactics) tactics.add(tactic.trim().toLowerCase().replaceAll('-', '_'));
+      if (detection.tactics.length) tacticRules.add(ruleId);
     });
   }
 
-  const multiplier = Math.min(2, 1 + 0.25 * Math.max(0, tactics.size - 1));
+  // One rule that names several tactics is still one signal: no bonus for it.
+  const multiplier = tacticRules.size < 2 ? 1 : Math.min(2, 1 + 0.25 * Math.max(0, tactics.size - 1));
 
   const terms = counted.map(({ numbered, value }) => ({
     numbered,
@@ -111,6 +114,29 @@ export function scoreAt(detections: ScoredDetection[], at: Date, resets: Date[])
     }));
 
   return { score, tactics: [...tactics].sort(byText), multiplier, contributions };
+}
+
+/**
+ * Whether the entity should have an open incident now, and why.
+ *
+ * Kept apart from the score: a critical detection opens whenever it is
+ * recorded, however late, as long as it still counts (7 days, after the latest
+ * reset, not a false positive), although its decayed points are under 100. A
+ * group threshold above 100 asks for more than one critical, and is respected.
+ *
+ * It keeps answering yes until a reset, so the caller opens only when the
+ * entity has no open incident, and otherwise adds to that one.
+ */
+export function opensNow(
+  detections: ScoredDetection[],
+  at: Date,
+  resets: Date[],
+  threshold = OPEN_THRESHOLD,
+): 'score' | 'critical' | null {
+  const { score, contributions } = scoreAt(detections, at, resets);
+  if (score >= threshold) return 'score';
+  const critical = threshold <= POINTS.critical && contributions.some((c) => c.severity === 'critical');
+  return critical ? 'critical' : null;
 }
 
 function matchesMember(type: EntityType, value: string, member: string): boolean {

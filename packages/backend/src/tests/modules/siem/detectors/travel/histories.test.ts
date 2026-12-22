@@ -24,24 +24,31 @@ describe('a month of sign-ins', () => {
     expect(at(history)).toHaveLength(20);
   });
 
-  const vpnDays = (users: string[]) => {
-    const world = new World();
-    const raised: string[] = [];
-    for (const d of DAYS) {
-      for (const user of users) {
-        const history = [signIn('milan', d, '08:45'), via('amsterdam', d, '09:00', IP.amsterdam)];
-        raised.push(...world.replay(user, history).map((a) => `${a.userKey} ${a.day}`));
-      }
-    }
-    return raised;
-  };
+  const vpnDays = (users: string[], history: (d: number) => SignIn[], world = new World()) =>
+    DAYS.flatMap((d) => users.flatMap((u) => world.replay(u, history(d)).map((a) => `${a.userKey} ${a.day}`)));
+  const amsterdam = (d: number) => via('amsterdam', d, '09:00', IP.amsterdam);
+  const switching = (d: number) => [signIn('milan', d, '08:45'), amsterdam(d)];
+  const team = ['anna', 'bruno', 'carla', 'dario'];
 
   it('a personal VPN in Amsterdam: one false alarm a day until confirmed', () => {
-    expect(vpnDays(['mario'])).toHaveLength(20);
+    expect(vpnDays(['mario'], switching)).toHaveLength(20);
+    const world = new World();
+    world.confirmed.set('mario', [{ pairKey: 'it/milan~nl/amsterdam', expiresAt: new Date('2026-09-01') }]);
+    expect(vpnDays(['mario'], switching, world)).toEqual([]);
   });
 
-  it('a company VPN nobody listed: two alerts, on the first morning', () => {
-    expect(vpnDays(['anna', 'bruno', 'carla', 'dario'])).toEqual(['anna 2026-03-02', 'bruno 2026-03-02']);
+  it('a company VPN nobody listed, switched on after the office: alarms until listed', () => {
+    expect(vpnDays(team, switching)).toHaveLength(80);
+  });
+
+  it('the same VPN switched on first thing in the morning: quiet', () => {
+    expect(vpnDays(team, (d) => [amsterdam(d)])).toEqual([]);
+  });
+
+  it('a team behind one office address, one account used from Lagos: missed', () => {
+    const world = new World();
+    for (const user of team) world.replay(user, [signIn('milan', 0, '08:45')]);
+    expect(world.replay('anna', [signIn('milan', 1, '09:00'), signIn('lagos', 1, '09:05')])).toEqual([]);
   });
 
   it('a real flight to London and back, signing in at both airports: quiet', () => {
@@ -92,8 +99,11 @@ describe('a month of sign-ins', () => {
     expect(CITY.rome.accuracyKm).toBe(100);
   });
 
-  it('a shared account used from two offices: one alert a day', () => {
+  it('a shared account used from two offices: one alert a day, none once excluded', () => {
     const history = DAYS.flatMap((d) => [signIn('milan', d, '09:00'), signIn('london', d, '09:10')]);
     expect(at(history, 'root')).toHaveLength(20);
+    const world = new World();
+    world.excluded.push('root');
+    expect(world.replay('root', history)).toEqual([]);
   });
 });
