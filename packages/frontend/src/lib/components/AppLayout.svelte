@@ -45,6 +45,8 @@
   import ProjectHealthBanner from "$lib/components/projects/ProjectHealthBanner.svelte";
   import TermsAcceptanceModal from "$lib/components/TermsAcceptanceModal.svelte";
   import OnboardingChecklist from "$lib/components/OnboardingChecklist.svelte";
+  import { checklistStore } from "$lib/stores/checklist";
+  import Rocket from "@lucide/svelte/icons/rocket";
   import ThemeToggle from "$lib/components/ThemeToggle.svelte";
   import SidebarNav from "$lib/components/shell/SidebarNav.svelte";
   import HeaderBreadcrumb from "$lib/components/shell/HeaderBreadcrumb.svelte";
@@ -612,6 +614,15 @@
                 <Building2 class="w-4 h-4 mr-2" />
                 Organization settings
               </DropdownMenuItem>
+              {#if $checklistStore.setupSkipped}
+                <DropdownMenuItem
+                  onclick={() => goto("/onboarding?resume=1")}
+                  class="cursor-pointer"
+                >
+                  <Rocket class="w-4 h-4 mr-2" />
+                  Resume setup
+                </DropdownMenuItem>
+              {/if}
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuItem

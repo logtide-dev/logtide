@@ -2,8 +2,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 
-const { list, create, updateState, getState, reset, getSignal } = vi.hoisted(() => ({
+const { list, create, remove, sendTestLog, updateState, getState, reset, getSignal } = vi.hoisted(() => ({
   list: vi.fn(),
+  remove: vi.fn(),
+  sendTestLog: vi.fn(),
   create: vi.fn(),
   updateState: vi.fn(),
   getState: vi.fn(),
@@ -11,7 +13,8 @@ const { list, create, updateState, getState, reset, getSignal } = vi.hoisted(() 
   getSignal: vi.fn(),
 }));
 
-vi.mock('$lib/api/api-keys', () => ({ apiKeysAPI: { list, create } }));
+vi.mock('$lib/api/api-keys', () => ({ apiKeysAPI: { list, create, delete: remove } }));
+vi.mock('$lib/api/test-log', () => ({ sendTestLog }));
 vi.mock('$lib/api/first-signal', () => ({ firstSignalAPI: { get: getSignal } }));
 vi.mock('$lib/api/onboarding', () => ({
   OnboardingAPI: class {
@@ -21,7 +24,7 @@ vi.mock('$lib/api/onboarding', () => ({
   },
 }));
 vi.mock('$lib/stores/checklist', () => ({
-  checklistStore: { completeItem: vi.fn().mockResolvedValue(undefined) },
+  checklistStore: { completeItem: vi.fn().mockResolvedValue(undefined), setSetupSkipped: vi.fn() },
 }));
 vi.mock('canvas-confetti', () => ({ default: vi.fn() }));
 vi.mock('$lib/utils/clipboard', () => ({ copyToClipboard: vi.fn().mockResolvedValue(true) }));
@@ -41,6 +44,8 @@ const noSignal = {
 beforeEach(async () => {
   list.mockReset();
   create.mockReset();
+  remove.mockReset().mockResolvedValue(undefined);
+  sendTestLog.mockReset().mockResolvedValue(undefined);
   getSignal.mockReset().mockResolvedValue(noSignal);
   updateState.mockReset().mockResolvedValue({});
   reset.mockReset().mockResolvedValue({});
@@ -121,5 +126,51 @@ describe('ConnectStep', () => {
     render(ConnectStep);
     await screen.findByRole('button', { name: 'Create a new key' });
     expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
+  });
+});
+
+describe('ConnectStep after a reload, and the test log', () => {
+  const unused = { id: 'old', name: 'Onboarding key', type: 'write', lastUsed: null, revoked: false };
+  const fresh = { id: 'k1', apiKey: 'lp_fresh', keyPrefix: 'lp_fresh', type: 'write', message: '' };
+
+  it('replaces the unused onboarding key instead of adding another', async () => {
+    list.mockResolvedValue({ apiKeys: [unused, { id: 'mine', name: 'Server', type: 'write', lastUsed: null, revoked: false }] });
+    create.mockResolvedValue(fresh);
+    render(ConnectStep);
+    const button = await screen.findByRole('button', { name: 'Replace it with a new key' });
+    expect(create).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    await fireEvent.click(button);
+    await waitFor(() => expect(screen.getByTestId('api-key-value').textContent).toBe('lp_fresh'));
+    expect(remove.mock.calls).toEqual([['p1', 'old']]);
+  });
+
+  it('never deletes an onboarding key that has been used since the page loaded', async () => {
+    list.mockResolvedValueOnce({ apiKeys: [unused] });
+    list.mockResolvedValue({ apiKeys: [{ ...unused, lastUsed: '2026-10-01T00:00:00.000Z' }] });
+    create.mockResolvedValue(fresh);
+    render(ConnectStep);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Replace it with a new key' }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('sends a test log with the key shown', async () => {
+    list.mockResolvedValue({ apiKeys: [] });
+    create.mockResolvedValue(fresh);
+    render(ConnectStep);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Send a test log' }));
+    await waitFor(() => expect(sendTestLog).toHaveBeenCalledTimes(1));
+    expect(sendTestLog.mock.calls[0][0]).toMatchObject({ apiKey: 'lp_fresh', service: 'my-app' });
+    expect(await screen.findByText(/Test log sent/)).toBeInTheDocument();
+  });
+
+  it('says why the test log was not accepted', async () => {
+    list.mockResolvedValue({ apiKeys: [] });
+    create.mockResolvedValue(fresh);
+    sendTestLog.mockRejectedValue(new Error('Daily quota reached'));
+    render(ConnectStep);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Send a test log' }));
+    expect(await screen.findByText('Daily quota reached')).toBeInTheDocument();
   });
 });

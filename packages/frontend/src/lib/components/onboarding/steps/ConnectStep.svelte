@@ -2,8 +2,11 @@
   import { onMount } from 'svelte';
   import confetti from 'canvas-confetti';
   import { onboardingStore } from '$lib/stores/onboarding';
-  import { apiKeysAPI } from '$lib/api/api-keys';
+  import { apiKeysAPI, type ApiKey } from '$lib/api/api-keys';
   import type { FirstSignal } from '$lib/api/first-signal';
+  import { sendTestLog } from '$lib/api/test-log';
+  import { getApiUrl } from '$lib/config';
+  import { resolveEndpoints } from '$lib/components/connect/endpoints';
   import ConnectSnippets from '$lib/components/connect/ConnectSnippets.svelte';
   import FirstSignalWaiter from '$lib/components/connect/FirstSignalWaiter.svelte';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
@@ -26,6 +29,12 @@
 
   let loadingKeys = $state(true);
   let hasExistingKeys = $state(false);
+  // Keys made by an earlier visit of this step and never used: their value is
+  // gone, so a new one takes their place instead of adding to them.
+  let unusedIds = $state<string[]>([]);
+  let sending = $state(false);
+  let sent = $state(false);
+  let sendError = $state('');
   let creating = $state(false);
   let keyError = $state('');
   let detected = $state(false);
@@ -50,6 +59,7 @@
       const { apiKeys } = await apiKeysAPI.list(id);
       const active = apiKeys.filter((k) => !k.revoked);
       hasExistingKeys = active.length > 0;
+      unusedIds = active.filter(isUnusedOnboardingKey).map((k) => k.id);
       loadingKeys = false;
       if (active.length === 0 && !apiKey) {
         await createKey();
@@ -60,18 +70,46 @@
     }
   }
 
+  function isUnusedOnboardingKey(k: ApiKey): boolean {
+    return !k.revoked && k.name === KEY_NAME && k.type === 'write' && !k.lastUsed;
+  }
+
   async function createKey() {
     const id = projectId;
     if (!id || creating) return;
     creating = true;
     keyError = '';
     try {
+      if (unusedIds.length > 0) {
+        // Read again: one used since the page loaded is left alone.
+        const { apiKeys } = await apiKeysAPI.list(id);
+        for (const key of apiKeys.filter((k) => unusedIds.includes(k.id) && isUnusedOnboardingKey(k))) {
+          await apiKeysAPI.delete(id, key.id);
+        }
+        unusedIds = [];
+      }
       const response = await apiKeysAPI.create(id, { name: KEY_NAME, type: 'write' });
       onboardingStore.setApiKey(response.apiKey);
     } catch (e) {
       keyError = e instanceof Error ? e.message : 'Could not create the API key';
     } finally {
       creating = false;
+    }
+  }
+
+  async function sendTest() {
+    if (!apiKey || sending) return;
+    sending = true;
+    sent = false;
+    sendError = '';
+    try {
+      const { ingestUrl } = resolveEndpoints(getApiUrl(), window.location.origin);
+      await sendTestLog({ ingestUrl, apiKey, service });
+      sent = true;
+    } catch (e) {
+      sendError = e instanceof Error ? e.message : 'Could not send the test log';
+    } finally {
+      sending = false;
     }
   }
 
@@ -136,6 +174,14 @@
         This key is shown once. Copy it now: after you leave this page it cannot be displayed again.
       </p>
     </div>
+  {:else if unusedIds.length > 0}
+    <div class="space-y-3 rounded-lg border bg-card p-4">
+      <p class="text-sm text-muted-foreground">
+        The key created for this setup earlier cannot be shown again. If you already copied it into your
+        app, keep using it. If not, replace it: the old key, which has never been used, is deleted.
+      </p>
+      <Button variant="outline" onclick={createKey}>Replace it with a new key</Button>
+    </div>
   {:else if hasExistingKeys}
     <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card p-4">
       <p class="text-sm text-muted-foreground">
@@ -146,6 +192,26 @@
   {/if}
 
   <ConnectSnippets {apiKey} {service} />
+
+  <div class="space-y-2">
+    {#if apiKey}
+      <Button variant="outline" onclick={sendTest} disabled={sending}>
+        {sending ? 'Sending...' : 'Send a test log'}
+      </Button>
+    {:else}
+      <p class="text-sm text-muted-foreground">
+        To send a test log from this page, create a new key above: it needs the key itself.
+      </p>
+    {/if}
+    <div aria-live="polite">
+      {#if sent}
+        <p class="text-sm text-success-text">Test log sent. It is confirmed below in a few seconds.</p>
+      {/if}
+      {#if sendError}
+        <p class="text-sm text-destructive-text">{sendError}</p>
+      {/if}
+    </div>
+  </div>
 
   {#if projectId}
     <FirstSignalWaiter {projectId} onDetected={handleDetected} onSkip={next} />

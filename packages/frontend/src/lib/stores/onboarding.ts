@@ -48,8 +48,11 @@ function createOnboardingStore() {
   const api = new OnboardingAPI(() => get(authStore).token);
   let lastToken: string | null = null;
 
-  /** Write the current position to the server. Failures are logged and never block the UI. */
-  async function persist(extra: Record<string, unknown> = {}) {
+  /**
+   * Write the current position to the server. Failures are logged and never block
+   * the UI; the result is false for a caller that has to know.
+   */
+  async function persist(extra: Record<string, unknown> = {}): Promise<boolean> {
     const s = get({ subscribe });
     const payload: Record<string, unknown> = { ...extra };
     if (s.step) {
@@ -60,8 +63,10 @@ function createOnboardingStore() {
     if (s.projectId) payload.projectId = s.projectId;
     try {
       await api.updateState(payload);
+      return true;
     } catch (error) {
       console.error('Failed to save onboarding state:', error);
+      return false;
     }
   }
 
@@ -146,13 +151,28 @@ function createOnboardingStore() {
     },
 
     complete: async () => {
-      update((s) => ({ ...s, step: 'done', completed: true }));
-      await persist({ tutorialCompleted: true });
+      update((s) => ({ ...s, step: 'done', completed: true, skipped: false }));
+      checklistStore.setSetupSkipped(false);
+      await persist({ tutorialCompleted: true, tutorialSkipped: false });
     },
 
-    skip: async () => {
+    /** Leave the setup for later. False when it could not be saved. */
+    skip: async (): Promise<boolean> => {
       update((s) => ({ ...s, skipped: true, completed: true }));
-      await persist({ tutorialSkipped: true, tutorialCompleted: true });
+      const saved = await persist({ tutorialSkipped: true, tutorialCompleted: true });
+      if (saved) checklistStore.setSetupSkipped(true);
+      return saved;
+    },
+
+    /** Take a skip back. The stored step, organization and project are where it resumes. */
+    resume: async () => {
+      try {
+        await api.updateState({ tutorialSkipped: false, tutorialCompleted: false });
+        update((s) => ({ ...s, skipped: false, completed: false }));
+        checklistStore.setSetupSkipped(false);
+      } catch (error) {
+        console.error('Failed to resume onboarding:', error);
+      }
     },
 
     reset: async () => {
