@@ -37,8 +37,8 @@ describe('destination usage', () => {
     const b = await channel(ctx.organization.id, 'b');
     const alone = await createTestAlertRule({ organizationId: ctx.organization.id, name: 'alone' });
     const shared = await createTestAlertRule({ organizationId: ctx.organization.id, name: 'shared' });
-    await notificationChannelsService.setAlertRuleChannels(alone.id, [a.id]);
-    await notificationChannelsService.setAlertRuleChannels(shared.id, [a.id, b.id]);
+    await notificationChannelsService.setAlertRuleChannels(alone.id, [a.id], ctx.organization.id);
+    await notificationChannelsService.setAlertRuleChannels(shared.id, [a.id, b.id], ctx.organization.id);
     await notificationChannelsService.setOrganizationDefaults(ctx.organization.id, 'incident', [a.id]);
 
     const usage = await getChannelUsage(ctx.organization.id);
