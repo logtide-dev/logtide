@@ -81,6 +81,12 @@ export const webhookDeliveryService = {
     await db.updateTable('webhook_deliveries').set({ metadata }).where('id', '=', id).execute();
   },
 
+  /** A delivery the queue did not accept. */
+  async deleteDelivery(id: string): Promise<void> {
+    // tenant-scope-ok: the row the caller has just created, by its id
+    await db.deleteFrom('webhook_deliveries').where('id', '=', id).execute();
+  },
+
   async getDelivery(id: string): Promise<DeliveryRow | undefined> {
     return db.selectFrom('webhook_deliveries').selectAll().where('id', '=', id).executeTakeFirst();
   },
