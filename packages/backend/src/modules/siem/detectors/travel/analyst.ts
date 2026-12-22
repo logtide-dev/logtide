@@ -5,7 +5,7 @@ import { reservoir } from '../../../../database/reservoir.js';
 import { buildLogFilter } from '../../../query/build-log-filter.js';
 import { DetectorError } from '../types.js';
 import { travelConfigSchema, type AddressView, type KnownPlaceView, type PreviewResult, type TravelConfig } from './config.js';
-import { CONFIRMATION_DAYS, evaluateTravel } from './evaluate.js';
+import { CONFIRMATION_DAYS, evaluateTravelInTurns } from './evaluate.js';
 import { comparableIp, pairKey, userKey } from './places.js';
 import { geoLookup, HISTORY_DAYS } from './service.js';
 import { signInReader, type ExtractedSignIn, type PlaceLookup, type SignInLog } from './signins.js';
@@ -196,11 +196,28 @@ export async function eraseUser(organizationId: string, id: string, user: string
 // Try on the last 30 days
 // ---------------------------------------------------------------------------
 
+/** Organizations with a trial running: one at a time each, so that one cannot take the memory or the thread. */
+const running = new Set<string>();
+
 /** What the configuration would have raised. Stores nothing. */
 export async function previewTravel(
   organizationId: string,
   input: { projectId?: string | null; config: TravelConfig },
   lookup: PlaceLookup = geoLookup,
+): Promise<PreviewResult> {
+  if (running.has(organizationId)) throw new DetectorError('A preview is already running, wait for it', 409);
+  running.add(organizationId);
+  try {
+    return await tryTravel(organizationId, input, lookup);
+  } finally {
+    running.delete(organizationId);
+  }
+}
+
+async function tryTravel(
+  organizationId: string,
+  input: { projectId?: string | null; config: TravelConfig },
+  lookup: PlaceLookup,
 ): Promise<PreviewResult> {
   const config = travelConfigSchema.parse(input.config);
   const rows = await db
@@ -266,8 +283,14 @@ export async function previewTravel(
   }
 
   result.users = byUser.size;
+  const newestFirst = () => {
+    result.alerts.sort((a, b) => b.to.time.localeCompare(a.to.time));
+    result.alerts.length = Math.min(result.alerts.length, PREVIEW_ALERTS);
+  };
   for (const [user, signIns] of byUser) {
-    const evaluated = evaluateTravel({
+    // Also between users: many small accounts must not hold the thread either.
+    await new Promise((resolve) => setImmediate(resolve));
+    const evaluated = await evaluateTravelInTurns({
       userKey: user,
       signIns: signIns.map((s) => ({ id: s.logId, ip: s.ip, at: s.at, recordedAt: to, place: s.place })),
       fresh: signIns.map((s) => s.logId),
@@ -300,9 +323,11 @@ export async function previewTravel(
         speedKmh: alert.speedKmh === null ? null : Math.round(alert.speedKmh),
       });
     }
+    // An account left partly out makes the answer partial.
+    result.truncated ||= evaluated.crowded;
+    if (result.alerts.length > 2 * PREVIEW_ALERTS) newestFirst();
   }
-  result.alerts.sort((a, b) => b.to.time.localeCompare(a.to.time));
-  result.alerts.length = Math.min(result.alerts.length, PREVIEW_ALERTS);
+  newestFirst();
   return result;
 }
 

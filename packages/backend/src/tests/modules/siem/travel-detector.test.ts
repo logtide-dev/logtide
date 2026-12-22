@@ -7,12 +7,15 @@ import { db } from '../../../database/index.js';
 import * as queues from '../../../queue/connection.js';
 import { processSignInJob } from '../../../queue/jobs/signin-detection.js';
 import { notificationChannelsService } from '../../../modules/notification-channels/service.js';
+import { incidentsService } from '../../../modules/incidents/service.js';
+import { mergeIncidents } from '../../../modules/siem/incident-actions.js';
 import { updateDetector } from '../../../modules/siem/detectors/service.js';
 import { geoLite2Service } from '../../../modules/siem/geolite2-service.js';
 import { reservoir } from '../../../database/reservoir.js';
 import { build } from '../../../server.js';
 import { previewTravel } from '../../../modules/siem/detectors/travel/analyst.js';
 import { SIGN_IN_DEFINITIONS } from '../../../modules/siem/detectors/travel/definitions.js';
+import { MAX_ALERTS } from '../../../modules/siem/detectors/travel/evaluate.js';
 import { cleanTravelData } from '../../../modules/siem/detectors/travel/retention.js';
 import { processSignIns } from '../../../modules/siem/detectors/travel/service.js';
 import type { PlaceLookup, SignInLog } from '../../../modules/siem/detectors/travel/signins.js';
@@ -385,6 +388,34 @@ describe('impossible travel under strain', () => {
     expect(busy[0].message).toContain('First check who is signing in and from where');
   }, 120_000);
 
+  it('judges an account seen in thousands of places on some of them, and tells the admins', async () => {
+    const s = await setup();
+    const d = await detector(s);
+    await sql`
+      INSERT INTO detector_logins (organization_id, project_id, detector_id, user_key, ip, place, country, latitude, longitude, accuracy_km, log_id, log_time)
+      SELECT ${s.orgId}, ${s.projectId}, ${d.id}, 'mario', NULL, 'town ' || i, 'XX', (i * 37) % 160 - 80, (i * 101) % 360 - 180, 5,
+        gen_random_uuid(), now() - make_interval(secs => i)
+      FROM generate_series(1, 20000) i`.execute(db);
+    await run(s, login('mario', SINGAPORE, 0));
+    const detections = await detectionsOf(s.orgId);
+    expect(detections.length).toBeGreaterThan(0);
+    expect(detections.length).toBeLessThanOrEqual(MAX_ALERTS);
+    const told = await db.selectFrom('notifications').selectAll().where('organization_id', '=', s.orgId).execute();
+    const about = told.filter((n) => n.title.includes('signs in very often'));
+    expect(about).toHaveLength(1);
+    expect(about[0].message).toContain('more places at once');
+  }, 120_000);
+
+  it('runs one trial at a time for an organization', async () => {
+    const s = await setup();
+    const [first, second] = await Promise.allSettled([
+      previewTravel(s.orgId, { config: config() }, lookup),
+      previewTravel(s.orgId, { config: config() }, lookup),
+    ]);
+    expect([first.status, second.status]).toEqual(['fulfilled', 'rejected']);
+    await expect(previewTravel(s.orgId, { config: config() }, lookup)).resolves.toBeDefined();
+  });
+
   it('deletes a sign-in dated in the future with the others', async () => {
     const s = await setup();
     await detector(s);
@@ -392,6 +423,151 @@ describe('impossible travel under strain', () => {
     expect(await loginsOf(s.orgId)).toHaveLength(1);
     await cleanTravelData(new Date(Date.now() + 31 * 86_400_000));
     expect(await loginsOf(s.orgId)).toHaveLength(0);
+  });
+});
+
+describe('one user from many addresses', () => {
+  beforeEach(quietConsole);
+  afterEach(() => vi.restoreAllMocks());
+
+  /** Address n is in a town of its own, unless `towns` says another. */
+  const towns = new Map<string, number>();
+  const address = (n: number) => `81.3.${n >> 8}.${n & 255}`;
+  const places: PlaceLookup = (ip) => {
+    if (ip === MILAN) return lookup(ip);
+    const [, , high, low] = ip.split('.').map(Number);
+    const n = towns.get(ip) ?? high * 256 + low;
+    return { city: `town ${n}`, countryCode: 'SG', latitude: 1 + (n % 100) / 100, longitude: 103 + n / 1000, accuracy: 5 };
+  };
+  const go = (s: Setup, ...logs: SignInLog[]) =>
+    processSignIns({ organizationId: s.orgId, projectId: s.projectId, logs }, places);
+  const from = (numbers: number[]) => [
+    login('mario', MILAN, 30),
+    ...numbers.map((n) => login('mario', address(n), 20 - n / 100)),
+  ];
+  const range = (n: number, start = 1) => Array.from({ length: n }, (_, i) => start + i);
+  const shape = async (s: Setup) =>
+    (await incidentsOf(s.orgId))
+      .map((i) => `${i.title.startsWith('Impossible travel: user') ? 'user' : 'address'} ${i.detection_count} ${i.status}`)
+      .sort();
+
+  it.each([
+    [1, 1, 0],
+    [5, 5, 0],
+    [6, 5, 1],
+    // Past 200 places a judgment leaves some out: 199 of the 250 towns are judged.
+    [250, 5, 194],
+  ])('%i addresses: %i incidents of an address, %i detections in one of the user', async (n, own, rest) => {
+    const s = await setup();
+    await detector(s);
+    await go(s, ...from(range(n)));
+    expect(await shape(s)).toEqual(
+      [...Array(own).fill('address 1 open'), ...(rest ? [`user ${rest} open`] : [])].sort(),
+    );
+    if (rest) {
+      const user = (await incidentsOf(s.orgId)).find((i) => i.title === 'Impossible travel: user mario')!;
+      expect(user.description).toContain(`Sign-ins from ${rest} ${rest === 1 ? 'address' : 'addresses'}: 81.3.0.`);
+    }
+    // The score reads the addresses from the entities, whatever the incident.
+    const detections = await detectionsOf(s.orgId);
+    const addresses = detections.flatMap((d) =>
+      (d.entities as { type: string; value: string }[]).filter((e) => e.type === 'ip' && e.value.startsWith('81.3.')),
+    );
+    expect(new Set(addresses.map((a) => a.value)).size).toBe(own + rest);
+  }, 120_000);
+
+  it('does the same spread over jobs, and says that it grew at most once an hour', async () => {
+    const s = await setup();
+    await detector(s);
+    await go(s, login('mario', MILAN, 30));
+    for (const n of range(8)) await go(s, login('mario', address(n), 20 - n));
+    expect(await shape(s)).toEqual([...Array(5).fill('address 1 open'), 'user 3 open']);
+  });
+
+  const manyOf = async (s: Setup) =>
+    (await incidentsOf(s.orgId)).find((i) => i.title === 'Impossible travel: user mario')!;
+
+  it.each([
+    ['a person', { user: true, metadata: {} }],
+    ['the risk score', { user: false, metadata: { reason: 'risk_score' } }],
+  ])('leaves the text of an incident opened by %s that it was merged into', async (_who, opened) => {
+    const s = await setup();
+    await detector(s);
+    await go(s, ...from(range(6)));
+    const many = await manyOf(s);
+    const older = await db
+      .insertInto('incidents')
+      .values({
+        organization_id: s.orgId,
+        project_id: s.projectId,
+        title: 'Older',
+        description: 'What we know so far',
+        severity: 'high',
+        status: 'open',
+        source: 'sigma',
+        created_at: new Date(Date.now() - 3_600_000),
+      } as never)
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto('incident_history')
+      .values({
+        incident_id: older.id,
+        user_id: opened.user ? s.user.id : null,
+        action: 'created',
+        field_name: null,
+        old_value: null,
+        new_value: null,
+        metadata: opened.metadata,
+      })
+      .execute();
+    const merged = await mergeIncidents(s.orgId, [older.id, many.id], { userId: s.user.id });
+    expect(merged!.targetId).toBe(older.id);
+
+    await go(s, login('mario', MILAN, 5), login('mario', address(7), 4));
+    const kept = (await incidentsOf(s.orgId)).find((i) => i.id === older.id)!;
+    expect(kept.detection_count).toBeGreaterThan(1);
+    expect(kept.description).toBe('What we know so far');
+  });
+
+  it('tells no growth for an address already counted, also under a text written by hand', async () => {
+    const s = await setup();
+    await detector(s);
+    await go(s, ...from(range(6)));
+    const many = await manyOf(s);
+    await incidentsService.update(many.id, s.orgId, { description: 'Looked at it' }, s.user.id);
+    const told = new Date();
+    await db.updateTable('incidents').set({ notified_at: told, pending_notice: null }).where('id', '=', many.id).execute();
+
+    // The same address from another town, judged two hours after the last notice.
+    towns.set(address(6), 600);
+    // Dated before the clock is moved.
+    const logs = [login('mario', MILAN, 5), login('mario', address(6), 4)];
+    const real = Date.now.bind(Date);
+    vi.spyOn(Date, 'now').mockImplementation(() => real() + 2 * 3_600_000);
+    await go(s, ...logs);
+    const after = await manyOf(s);
+    towns.clear();
+    expect(after.detection_count).toBe(2);
+    expect(after.description).toBe('Looked at it');
+    expect(after.pending_notice).toBeNull();
+    expect(new Date(after.notified_at!).getTime()).toBe(told.getTime());
+  });
+
+  it('silences after a false positive only the addresses that were in it', async () => {
+    const s = await setup();
+    await detector(s);
+    await go(s, ...from(range(7)));
+    const user = (await incidentsOf(s.orgId)).find((i) => i.title === 'Impossible travel: user mario')!;
+    await incidentsService.update(user.id, s.orgId, { status: 'false_positive' }, s.user.id);
+    // Address 6 again, from another town: the same address stays silent.
+    towns.set(address(6), 600);
+    await go(s, login('mario', MILAN, 5), login('mario', address(6), 4));
+    expect(await shape(s)).not.toContain('user 1 open');
+    // A new address is another matter.
+    await go(s, login('mario', address(9), 2));
+    expect(await shape(s)).toContain('user 1 open');
+    towns.clear();
   });
 });
 

@@ -811,12 +811,12 @@ function mergedNotice(
   };
 }
 
-/** Null when somebody wrote the description by hand. */
-async function refreshedDescription(trx: Trx, scope: Scope, incident: IncidentDbRow): Promise<string | null> {
+/** True for a description nobody but its author changes: written by hand, or the explanation of the score. */
+export async function keepsDescription(trx: Trx, incidentId: string): Promise<boolean> {
   const edited = await trx
     .selectFrom('incident_history')
     .select('id')
-    .where('incident_id', '=', incident.id)
+    .where('incident_id', '=', incidentId)
     .where((eb) =>
       eb.or([
         eb('action', '=', 'description_change'),
@@ -829,7 +829,12 @@ async function refreshedDescription(trx: Trx, scope: Scope, incident: IncidentDb
     )
     .limit(1)
     .executeTakeFirst();
-  if (edited) return null;
+  return edited !== undefined;
+}
+
+/** Null when the description stays as it is. */
+async function refreshedDescription(trx: Trx, scope: Scope, incident: IncidentDbRow): Promise<string | null> {
+  if (await keepsDescription(trx, incident.id)) return null;
   const rules = await trx
     .selectFrom('detection_events')
     .select([sql<string>`max(rule_title)`.as('title')])

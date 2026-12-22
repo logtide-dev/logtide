@@ -11,6 +11,7 @@ import { ALERT_CHECKS_QUEUE } from './queue/jobs/alert-evaluation.js';
 import { processAlertNotification, sendAlertMail } from './queue/jobs/alert-notification.js';
 import { logAlertCheckFailure, queueAlertResults, singleFlight } from './queue/jobs/alert-pass.js';
 import { createSignInWorker } from './queue/jobs/signin-detection.js';
+import { sweepSignIns } from './modules/siem/detectors/travel/service.js';
 import { cleanTravelData } from './modules/siem/detectors/travel/retention.js';
 import { cleanRiskData } from './modules/siem/risk/retention.js';
 import { runVolumePass } from './modules/siem/detectors/volume/job.js';
@@ -102,6 +103,12 @@ const signInWorker = createSignInWorker();
 const volumeNoticeWorker = createWorker<VolumeNotice>(VOLUME_NOTICE_QUEUE, async (job) => {
   await deliverVolumeNotice(job.data);
 });
+
+// Sign-ins stored and not judged yet: a restart, or a run that failed, left them.
+const sweepWaitingSignIns = singleFlight('Sign-in sweep', () =>
+  context.runAsSystem('cron:signin-sweep', sweepSignIns)
+);
+setInterval(sweepWaitingSignIns, 60 * 1000);
 
 // Create worker for incident auto-grouping
 const autoGroupWorker = createWorker('incident-autogrouping', async (job) => {

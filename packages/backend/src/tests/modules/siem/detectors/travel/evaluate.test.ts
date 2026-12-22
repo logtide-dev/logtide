@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { CITY, IP, World, signIn, time } from './world.js';
-import { TRAVEL_LIMITS } from '../../../../../modules/siem/detectors/travel/evaluate.js';
+import { evaluateTravel, evaluateTravelInTurns, MAX_ALERTS, MAX_PLACES, TRAVEL_LIMITS } from '../../../../../modules/siem/detectors/travel/evaluate.js';
 import type { SignIn, TravelAlert } from '../../../../../modules/siem/detectors/travel/types.js';
 
 const days = (alerts: TravelAlert[]) => alerts.map((a) => `${a.day} ${a.pairKey}`);
@@ -312,4 +312,151 @@ describe('volume', () => {
     new World().arrive('svc', ...signIns);
     expect(performance.now() - started).toBeLessThan(5000);
   });
+});
+
+describe('an account seen in very many places', () => {
+  /** A different town each second, spread over the globe. */
+  const towns = (n: number, from = 0) =>
+    Array.from({ length: n }, (_, i) => {
+      const k = from + i;
+      const at = new Date(time(0, '00:00').getTime() + k * 1000);
+      return signIn('milan', 0, '00:00', {
+        at,
+        recordedAt: at,
+        ip: null,
+        place: { countryCode: 'XX', city: `town ${k}`, lat: ((k * 37) % 160) - 80, lon: ((k * 101) % 360) - 180, accuracyKm: 5 },
+      });
+    });
+  const input = (signIns: SignIn[]) => ({
+    userKey: 'mario',
+    signIns,
+    fresh: signIns.map((s) => s.id),
+    ipUses: [],
+    confirmedPairs: [],
+    alertedPairs: [],
+    excludedUsers: [],
+    pendingAddresses: [],
+    attackAddresses: [],
+    userAttacked: false,
+  });
+
+  it('is judged on a limited number of them, and says so', () => {
+    const started = performance.now();
+    const result = evaluateTravel(input(towns(20_000)));
+    expect(performance.now() - started).toBeLessThan(10_000);
+    expect(result.crowded).toBe(true);
+    expect(result.alerts.length).toBe(MAX_ALERTS);
+    expect(result.proposals).toEqual([]);
+  }, 30_000);
+
+  it('keeps the places the account is usually in', () => {
+    const home = Array.from({ length: 50 }, (_, i) => signIn('milan', 0, '01:00', { id: `home${i}` }));
+    const result = evaluateTravel(input([...home, ...towns(MAX_PLACES * 3), signIn('singapore', 0, '01:05')]));
+    expect(result.crowded).toBe(true);
+    const places = new Set(result.alerts.flatMap((a) => [a.from.place!.city, a.to.place!.city]));
+    expect(places).toContain('Milan');
+  });
+
+  it('is not said of somebody in few places, however many sign-ins', () => {
+    const vpn = ['milan', 'london', 'amsterdam', 'newYork', 'tokyo'] as const;
+    const signIns = Array.from({ length: 500 }, (_, i) =>
+      signIn(vpn[i % 5], Math.floor(i / 100), `${String(Math.floor((i % 100) / 5)).padStart(2, '0')}:00`),
+    );
+    expect(evaluateTravel(input(signIns)).crowded).toBe(false);
+  });
+
+  it('gives the same answer in turns', async () => {
+    const signIns = towns(1_000);
+    expect(await evaluateTravelInTurns(input(signIns))).toEqual(evaluateTravel(input(signIns)));
+  });
+});
+
+describe('a burst of new places in one go', () => {
+  const town = (i: number, hours: number) => {
+    const at = new Date(time(0, '00:00').getTime() + hours * 3_600_000 + i);
+    return signIn('milan', 0, '00:00', {
+      id: `t${String(i).padStart(5, '0')}`,
+      at,
+      recordedAt: at,
+      ip: null,
+      place: { countryCode: 'NG', city: `town ${i}`, lat: 6 + (i % 50) / 100, lon: 3 + Math.floor(i / 50) / 100, accuracyKm: 5 },
+    });
+  };
+
+  it('does not push out where the user was before it', () => {
+    // Home, seen once, then far more towns near the attacker than are compared.
+    const home = signIn('milan', 0, '00:00', { id: 'home' });
+    const burst = Array.from({ length: MAX_PLACES * 3 }, (_, i) => town(i, 0.5));
+    const result = evaluateTravel({
+      userKey: 'mario',
+      signIns: [home, ...burst],
+      fresh: burst.map((s) => s.id),
+      ipUses: [],
+      confirmedPairs: [],
+      alertedPairs: [],
+      excludedUsers: [],
+      pendingAddresses: [],
+      attackAddresses: [],
+      userAttacked: false,
+    });
+    expect(result.crowded).toBe(true);
+    expect(result.alerts.some((a) => a.from.id === 'home')).toBe(true);
+  });
+
+  it.each([1, 4])('nor when home comes in the same batch, each town %i times', (times) => {
+    const home = signIn('milan', 0, '00:00', { id: 'home' });
+    const burst = Array.from({ length: 250 * times }, (_, i) => ({ ...town(i % 250, 0.5), id: `b${String(i).padStart(5, '0')}`, at: town(i, 0.5).at, recordedAt: town(i, 0.5).at }));
+    for (const fresh of [burst, [home, ...burst]]) {
+      const result = evaluateTravel({
+        userKey: 'mario',
+        signIns: [home, ...burst],
+        fresh: fresh.map((s) => s.id),
+        ipUses: [],
+        confirmedPairs: [],
+        alertedPairs: [],
+        excludedUsers: [],
+        pendingAddresses: [],
+        attackAddresses: [],
+        userAttacked: false,
+      });
+      expect(result.alerts.some((a) => a.from.id === 'home')).toBe(true);
+    }
+  });
+});
+
+describe('places that each come with many coordinates', () => {
+  it('stay cheap to compare, usual ones too', () => {
+    const signIns = Array.from({ length: 20_000 }, (_, i) => {
+      const at = new Date(time(0, '00:00').getTime() + i * 1000);
+      return signIn('milan', 0, '00:00', {
+        id: `c${String(i).padStart(5, '0')}`,
+        at,
+        recordedAt: at,
+        ip: null,
+        place: {
+          countryCode: 'XX',
+          city: `town ${i % 200}`,
+          lat: (((i % 200) * 37) % 160) - 80 + (i % 997) / 2000,
+          lon: (((i % 200) * 101) % 360) - 180,
+          accuracyKm: 5,
+        },
+      });
+    });
+    const started = performance.now();
+    const result = evaluateTravel({
+      userKey: 'mario',
+      signIns,
+      fresh: [signIns[signIns.length - 1].id],
+      ipUses: [],
+      confirmedPairs: [],
+      alertedPairs: [],
+      excludedUsers: [],
+      pendingAddresses: [],
+      attackAddresses: [],
+      userAttacked: false,
+    });
+    expect(performance.now() - started).toBeLessThan(8_000);
+    expect(result.crowded).toBe(true);
+    expect(result.alerts.length).toBeGreaterThan(0);
+  }, 30_000);
 });

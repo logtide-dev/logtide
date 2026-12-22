@@ -48,6 +48,8 @@ export interface TravelInput {
   signIns: SignIn[];
   /** When this user first used each address, when `signIns` does not reach that far back. */
   firstUses?: { ip: string; at: Date }[];
+  /** Place keys the user usually is at, when `signIns` cannot tell. They are never left out. */
+  usualPlaces?: string[];
   /** Ids of the sign-ins that have just arrived. */
   fresh: string[];
   /** Uses of the addresses of these sign-ins by anyone, 7 days around each. */
@@ -106,5 +108,7 @@ export interface TravelResult {
    * those three users share within seven days.
    */
   addressProposals: { ip: string; users: number }[];
+  /** More places, or alerts, than one judgment takes: the account looks like a machine. */
+  crowded: boolean;
   skipped: { id: string; reason: SkipReason }[];
 }

@@ -97,7 +97,11 @@ export function sharedAddresses(uses: IpUse[]): (ip: string, at: Date) => boolea
         inWindow.set(list[end].user, (inWindow.get(list[end].user) ?? 0) + 1);
         end++;
       }
-      if (inWindow.size >= SHARED_USERS) spans.push([first.t, first.t + SHARED_WINDOW_MS]);
+      if (inWindow.size >= SHARED_USERS) {
+        const previous = spans[spans.length - 1];
+        if (previous && first.t <= previous[1]) previous[1] = first.t + SHARED_WINDOW_MS;
+        else spans.push([first.t, first.t + SHARED_WINDOW_MS]);
+      }
       const left = inWindow.get(first.user)! - 1;
       if (left) inWindow.set(first.user, left);
       else inWindow.delete(first.user);
