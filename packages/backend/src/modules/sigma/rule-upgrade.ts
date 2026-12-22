@@ -12,6 +12,9 @@ import yaml from 'js-yaml';
 import { checkRuleSupport, isTooLarge, SUPPORT_VERSION, type SupportResult } from './support-check.js';
 import { parseFieldKey } from './modifiers.js';
 import {
+  parseCondition,
+  referencedSelections,
+  type ConditionNode,
   resolveSelectionName,
   selectionNames,
   selectionsMatching,
@@ -162,6 +165,43 @@ function rewriteYaml(raw: string, detection: Record<string, any>): string | null
   }
 }
 
+/** Fields every log has as one text: a filter on them answers as before. */
+const ALWAYS_TEXT = new Set(['message', 'level', 'service']);
+const CONDITION_SHOWN = 200;
+
+/**
+ * The condition of a rule with a "not" filter that reads fields which may hold
+ * lists (or searches keywords): a filter like that can now match one element
+ * and exclude a log that used to alert. Null when there is none.
+ */
+export function mayAlertLess(detection: unknown): string | null {
+  if (!isObject(detection) || isTooLarge(detection)) return null;
+  const names = selectionNames(detection);
+  const readsLists = (name: string) =>
+    ([] as unknown[])
+      .concat(detection[name])
+      .some((item) =>
+        isObject(item)
+          ? Object.keys(item).some((key) => !ALWAYS_TEXT.has(parseFieldKey(key).field))
+          : true
+      );
+  const negates = (node: ConditionNode): boolean => {
+    if (node.type === 'not') return referencedSelections(node.node, names).some(readsLists);
+    return node.type === 'and' || node.type === 'or' ? node.nodes.some(negates) : false;
+  };
+
+  for (const condition of ([] as unknown[]).concat(detection.condition ?? [])) {
+    if (typeof condition !== 'string') continue;
+    try {
+      // What follows "|" is not evaluated.
+      if (negates(parseCondition(condition.replace(/\s\|[\s\S]*$/, '')))) return condition.slice(0, CONDITION_SHOWN);
+    } catch {
+      // A condition that cannot be read excludes nothing.
+    }
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // The old engine, written down in the rule
 // ---------------------------------------------------------------------------
@@ -171,6 +211,8 @@ const NEVER = { message: null, 'message|contains': 'x' };
 
 const COMPARATORS = ['contains', 'startswith', 'endswith', 're', 'cidr', 'gt', 'gte', 'lt', 'lte'];
 const ENCODINGS = ['base64', 'base64offset', 'utf16le', 'utf16', 'utf16be', 'wide'];
+/** Every modifier the old engine acted on; it ignored any other. */
+const OLD_MODIFIERS = new Set([...COMPARATORS, ...ENCODINGS, 'windash', 'all', 'exists']);
 
 /** A plain value: the old engine knew "*" and "?" but no escapes. */
 const asPlain = (value: string) => value.replace(/\\(?=[*?\\])/g, '\\\\');
@@ -206,9 +248,9 @@ function translateMap(map: Record<string, unknown>): Record<string, unknown> {
       continue;
     }
 
-    const modifiers = written
-      .filter((m) => m !== 'cased')
-      .map((m) => (m === 'ignorecase' ? 'i' : m));
+    // A modifier it did not know (a typo, |neq, |cased, a regex flag) changed
+    // nothing: what is left says what the rule did.
+    const modifiers = written.filter((m) => OLD_MODIFIERS.has(m));
     const comparators = modifiers.filter((m) => COMPARATORS.includes(m));
     const comparator = comparators[comparators.length - 1];
     const encodings = modifiers.filter((m) => ENCODINGS.includes(m));
@@ -224,17 +266,21 @@ function translateMap(map: Record<string, unknown>): Record<string, unknown> {
     if (misordered || addCaseFlag || addContains || modifiers.join('|') !== written.join('|')) {
       const position = addContains ? 'contains' : comparator;
       const rest = modifiers.filter((m) => !COMPARATORS.includes(m) && !ENCODINGS.includes(m) && m !== 'all');
-      const flags = rest.filter((m) => m === 'i' || m === 'm' || m === 's');
-      if (addCaseFlag) flags.unshift('i');
       next = [
         field,
-        ...rest.filter((m) => !flags.includes(m)),
+        ...rest,
         ...encodings,
         ...(position ? [position] : []),
-        ...flags,
+        ...(comparator === 're' ? ['i'] : []),
         ...(modifiers.includes('all') ? ['all'] : []),
       ].join('|');
-      if (next !== key && (next in map || taken(next))) next = key;
+      // Two keys that become one are told apart by |all, which changes nothing
+      // for a single value.
+      if (next !== key && (next in map || taken(next))) {
+        next = Array.isArray(value)
+          ? key
+          : [`${next}|all`, `${next}|all|all`].find((k) => !(k in map) && !taken(k)) ?? key;
+      }
     }
 
     let translated = value;
@@ -381,7 +427,7 @@ function mapChanges(name: string, value: unknown, changes: Set<string>, translat
     if (key.comparator === 're') {
       const inline = splitInlineFlags(v);
       const sameCase = key.reFlags === 'i' && !inline.flags;
-      if (!sameCase && !(translated && !inline.flags && !/[ms]/.test(key.reFlags))) {
+      if (!sameCase && !(translated && !inline.flags)) {
         changes.add('regular expression flags');
       }
       continue;

@@ -13,10 +13,12 @@ import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
 import { SUPPORT_VERSION } from './support-check.js';
 import { canRun, supportColumns, unsupportedNotes } from './support-state.js';
-import { planRuleUpgrade, UPGRADE_QUIET_MS, type RuleUpgradePlan, type StoredRuleRow } from './rule-upgrade.js';
+import { mayAlertLess, planRuleUpgrade, UPGRADE_QUIET_MS, type RuleUpgradePlan, type StoredRuleRow } from './rule-upgrade.js';
 import { DETECTION_PACKS } from '../detection-packs/pack-definitions.js';
 import { config, isSmtpConfigured } from '../../config/index.js';
-import nodemailer, { type TransportOptions } from 'nodemailer';
+import { createQueue } from '../../queue/connection.js';
+import { SIGMA_NOTICE_QUEUE, type SigmaNoticeEmailData } from '../../queue/jobs/sigma-notice-email.js';
+import { isReservedPackSigmaId } from './parser.js';
 
 export const RECHECK_BATCH_SIZE = 100;
 /** Rule titles listed in the notification before "and N more". */
@@ -85,6 +87,13 @@ export async function recheckRuleBatch(limit: number = RECHECK_BATCH_SIZE, now: 
       const disable = row.enabled && !canRun(plan.support);
       const quiet = row.enabled && canRun(plan.support) && plan.quiet;
       const counting = row.enabled && plan.ignoresCount;
+      const less =
+        row.enabled &&
+        canRun(plan.support) &&
+        row.support_version === null &&
+        (row.conversion_status === 'success' || row.conversion_status === 'partial') &&
+        isCustom(row) &&
+        !!mayAlertLess(plan.detection);
 
       let level: string | null = null;
       const lowered = loweredLevel(row.sigma_id);
@@ -113,6 +122,7 @@ export async function recheckRuleBatch(limit: number = RECHECK_BATCH_SIZE, now: 
           ...(quiet
             ? { quiet_until: new Date(now.getTime() + UPGRADE_QUIET_MS), support_notice: 'quiet' as const }
             : {}),
+          ...(less && !quiet && !counting ? { support_notice: 'alerts_less' as const } : {}),
           ...(counting ? { support_notice: 'ignores_count' as const } : {}),
         })
         .where('organization_id', '=', row.organization_id)
@@ -123,13 +133,15 @@ export async function recheckRuleBatch(limit: number = RECHECK_BATCH_SIZE, now: 
   });
 }
 
-type NoticeKind = 'disabled' | 'ignores_count' | 'quiet';
+type NoticeKind = 'disabled' | 'ignores_count' | 'quiet' | 'alerts_less';
 
 export interface NoticeRule {
   id: string;
   title: string;
   support_notice: NoticeKind | null;
   last_fired_at: Date | string | null;
+  /** The condition of a custom rule whose "not" filter may now exclude more. */
+  lessCondition?: string | null;
 }
 
 const SECTIONS: Array<{ kind: NoticeKind; text: (count: number) => string }> = [
@@ -163,29 +175,49 @@ export function noticeMessage(rules: NoticeRule[], now: Date = new Date()): stri
     const more = ordered.length > NOTICE_TITLES ? ` and ${ordered.length - NOTICE_TITLES} more` : '';
     const note = fired > 0 ? ` ${fired} of them fired in the last 30 days and are listed first.` : '';
     return [`${text(found.length)}${note} ${names}${more}.`];
-  }).join(' ');
+  })
+    .concat(lessSection(rules, recent))
+    .join(' ');
 }
 
-/** One email, plain text, to each admin. A failure is logged, the in-app notice stands. */
-async function emailNotice(addresses: string[], organization: string, message: string): Promise<void> {
-  if (!isSmtpConfigured() || addresses.length === 0) return;
+/** Listed whatever else is said about the rule, as long as it still runs. */
+function lessSection(rules: NoticeRule[], recent: (r: NoticeRule) => boolean): string[] {
+  const found = rules.filter((r) => r.lessCondition && r.support_notice !== 'disabled');
+  if (found.length === 0) return [];
+  const ordered = [...found.filter(recent), ...found.filter((r) => !recent(r))];
+  const names = ordered
+    .slice(0, NOTICE_TITLES)
+    .map((r) => `${r.title} (condition: ${r.lessCondition})`)
+    .join(', ');
+  const more = ordered.length > NOTICE_TITLES ? ` and ${ordered.length - NOTICE_TITLES} more` : '';
+  return [
+    `May alert less: a "not" filter now matches single elements of fields that hold lists, so some logs that used to alert are excluded (${found.length}). ${names}${more}.`,
+  ];
+}
+
+const isCustom = (r: { sigmahq_path: string | null; sigma_id: string | null; raw_yaml: string | null }) =>
+  !r.sigmahq_path && (!isReservedPackSigmaId(r.sigma_id) || !!r.raw_yaml);
+
+/** Queue one email per admin. The job retries; a queue failure leaves the in-app notice. */
+async function emailNotice(
+  organizationId: string,
+  userIds: string[],
+  organization: string,
+  message: string
+): Promise<void> {
+  if (!isSmtpConfigured()) return;
   const link = `${(config.FRONTEND_URL || 'http://localhost:3000').replace(/\/+$/, '')}${RULES_PATH}`;
-  const transporter = nodemailer.createTransport({
-    host: config.SMTP_HOST,
-    port: config.SMTP_PORT,
-    secure: config.SMTP_SECURE,
-    ...(config.SMTP_USER && config.SMTP_PASS ? { auth: { user: config.SMTP_USER, pass: config.SMTP_PASS } } : {}),
-  } as TransportOptions);
-  for (const to of addresses) {
+  const queue = createQueue<SigmaNoticeEmailData>(SIGMA_NOTICE_QUEUE);
+  for (const userId of userIds) {
     try {
-      await transporter.sendMail({
-        from: config.SMTP_FROM,
-        to,
+      await queue.add('send', {
+        organizationId,
+        userId,
         subject: `LogTide: detection rules changed in ${organization}`,
         text: `${message}\n\nSee the rules: ${link}\n`,
       });
     } catch (error) {
-      console.error('[SigmaSupport] Could not email a notice:', error);
+      console.error('[SigmaSupport] Could not queue a notice email:', error);
     }
   }
 }
@@ -218,7 +250,7 @@ export async function sendSupportNotices(): Promise<number> {
     const notice = await db.transaction().execute(async (trx) => {
       const rules = await trx
         .selectFrom('sigma_rules')
-        .select(['id', 'title', 'support_notice', 'last_fired_at'])
+        .select(['id', 'title', 'support_notice', 'last_fired_at', 'detection', 'sigmahq_path', 'sigma_id', 'raw_yaml'])
         .where('organization_id', '=', organizationId)
         .where('support_notice', 'is not', null)
         .orderBy('title')
@@ -228,10 +260,9 @@ export async function sendSupportNotices(): Promise<number> {
 
       const admins = await trx
         .selectFrom('organization_members')
-        .innerJoin('users', 'users.id', 'organization_members.user_id')
-        .select(['users.id as user_id', 'users.email'])
-        .where('organization_members.organization_id', '=', organizationId)
-        .where('organization_members.role', 'in', ['owner', 'admin'])
+        .select('user_id')
+        .where('organization_id', '=', organizationId)
+        .where('role', 'in', ['owner', 'admin'])
         .execute();
 
       const emailedBefore = await trx
@@ -242,7 +273,11 @@ export async function sendSupportNotices(): Promise<number> {
         .limit(1)
         .executeTakeFirst();
 
-      const message = noticeMessage(rules);
+      const described: NoticeRule[] = rules.map((r) => ({
+        ...r,
+        lessCondition: isCustom(r) ? mayAlertLess(r.detection) : null,
+      }));
+      const message = noticeMessage(described);
       const ids = (kind: NoticeKind) => rules.filter((r) => r.support_notice === kind).map((r) => r.id);
       if (admins.length > 0) {
         await trx
@@ -261,6 +296,7 @@ export async function sendSupportNotices(): Promise<number> {
                 disabled: ids('disabled'),
                 ignoresCount: ids('ignores_count'),
                 quiet: ids('quiet'),
+                mayAlertLess: described.filter((r) => r.lessCondition && r.support_notice !== 'disabled').map((r) => r.id),
               },
             }))
           )
@@ -273,11 +309,11 @@ export async function sendSupportNotices(): Promise<number> {
         .where('organization_id', '=', organizationId)
         .where('id', '=', sql<string>`ANY(${rules.map((r) => r.id)}::uuid[])`)
         .execute();
-      return { message, emails: emailedBefore ? [] : admins.map((a) => a.email) };
+      return { message, emailTo: emailedBefore ? [] : admins.map((a) => a.user_id) };
     });
     if (!notice) continue;
     sent++;
-    await emailNotice(notice.emails, name, notice.message);
+    await emailNotice(organizationId, notice.emailTo, name, notice.message);
   }
   return sent;
 }

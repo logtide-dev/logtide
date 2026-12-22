@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('../../../database/connection.js', () => ({ db: {} }));
 vi.mock('../../../config/index.js', () => ({ config: {}, isSmtpConfigured: () => false }));
+vi.mock('../../../queue/connection.js', () => ({ createQueue: vi.fn() }));
 
 import { noticeMessage, type NoticeRule } from '../../../modules/sigma/support-recheck.js';
 
@@ -28,6 +29,15 @@ describe('the notice to admins', () => {
     expect(message).toContain('Please decide');
     expect(message).toContain('for 24 hours');
     expect(message).not.toContain('Turned off');
+  });
+
+  it('lists custom rules that may alert less, with their condition', () => {
+    const less = { ...rule('Filtered', 'alerts_less', 3), lessCondition: 'sel and not filter' };
+    const quiet = { ...rule('Both', 'quiet'), lessCondition: 'a and not b' };
+    const off = { ...rule('Off', 'disabled'), lessCondition: 'a and not b' };
+    const message = noticeMessage([less, quiet, off], now);
+    expect(message).toContain('May alert less');
+    expect(message).toContain('(2). Filtered (condition: sel and not filter), Both (condition: a and not b).');
   });
 
   it('keeps a long list short', () => {

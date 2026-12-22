@@ -3,7 +3,7 @@ import yaml from 'js-yaml';
 
 vi.mock('../../../database/connection.js', () => ({ db: {} }));
 
-import { planRuleUpgrade, withoutCount } from '../../../modules/sigma/rule-upgrade.js';
+import { mayAlertLess, planRuleUpgrade, withoutCount } from '../../../modules/sigma/rule-upgrade.js';
 import { SigmaDetectionEngine } from '../../../modules/sigma/detection-engine.js';
 import { SigmaFieldMatcher } from '../../../modules/sigma/field-matcher.js';
 
@@ -52,6 +52,12 @@ describe('customer rules keep firing', () => {
     ['|cased, which was ignored', sel({ 'a|cased': 'Evil' }), { a: 'evil' }, 'm'],
     ['|re|ignorecase', sel({ 'a|re|ignorecase': 'EVIL' }), { a: 'evil' }, 'm'],
     ['two comparators, the last one counting', sel({ 'a|contains|startswith': 'ev' }), { a: 'evil' }, 'm'],
+    ['|equals, which was ignored', sel({ 'a|equals': 'b' }), { a: 'b' }, 'm'],
+    ['|Contains, which was ignored', sel({ 'a|Contains': 'ev' }), { a: 'ev' }, 'm'],
+    ['|neq, which was ignored', sel({ 'a|neq': 'b' }), { a: 'b' }, 'm'],
+    ['an unknown modifier beside the same field', sel({ a: 'b', 'a|equals': 'b' }), { a: 'b' }, 'm'],
+    ['an unknown modifier before a comparator', sel({ 'a|equals|contains': 'v' }), { a: 'evil' }, 'm'],
+    ['|re|m, whose flag was ignored', sel({ 'a|re|m': '^ev' }), { a: 'EVil' }, 'm'],
   ])('%s', (_name, detection, metadata, message) => {
     const upgraded = plan(detection as Record<string, unknown>);
     expect(upgraded.support).toEqual({ supported: true, problems: [] });
@@ -124,6 +130,37 @@ describe('customer rules keep firing', () => {
       }
     }
     expect(different.slice(0, 5)).toEqual([]);
+  });
+});
+
+describe('new rules with a modifier that does not exist', () => {
+  it.each([
+    ['a|equals', 'Remove it'],
+    ['a|Contains', 'use |contains'],
+    ['a|foo', 'Remove it, or use one of'],
+    ['a|neq', 'and not'],
+  ])('refuses %s and says what to write', (key, advice) => {
+    const fresh = plan(sel({ [key]: 'b' }), { support_version: 0 });
+    expect(fresh.support.supported).toBe(false);
+    expect(fresh.support.problems[0].message).toContain(advice);
+    expect(fresh.detection).toEqual(sel({ [key]: 'b' }));
+  });
+});
+
+describe('filters that may now exclude more', () => {
+  it('names the condition of a "not" on a field that may hold a list', () => {
+    const condition = 'selection and not filter';
+    const detection = { selection: { EventID: 1 }, filter: { groups: 'admins' }, condition };
+    expect(mayAlertLess(detection)).toBe(condition);
+    expect(mayAlertLess({ ...detection, condition: 'selection and not 1 of filt*' })).toBe(
+      'selection and not 1 of filt*'
+    );
+    expect(mayAlertLess({ a: { x: 1 }, k: ['word'], condition: 'a and not k' })).toBe('a and not k');
+  });
+
+  it('says nothing without such a filter', () => {
+    expect(mayAlertLess({ a: { x: 1 }, b: { y: 1 }, condition: 'a and b' })).toBeNull();
+    expect(mayAlertLess({ a: { x: 1 }, f: { 'message|contains': 'ok' }, condition: 'a and not f' })).toBeNull();
   });
 });
 
