@@ -149,9 +149,16 @@ if (bufferEnabled && STORAGE_ENGINE !== 'timescale') {
   );
 }
 
-export const reservoir: IReservoir = bufferEnabled
+const bufferTransport: BufferTransport | null = bufferEnabled ? createBufferTransport() : null;
+
+/** How long the oldest buffered record has been waiting, 0 without a buffer. */
+export async function bufferBacklogMs(): Promise<number> {
+  return bufferTransport ? (await bufferTransport.getStats()).oldestPendingAgeMs : 0;
+}
+
+export const reservoir: IReservoir = bufferTransport
   ? new ReservoirBuffered(baseReservoir, {
-      transport: createBufferTransport(),
+      transport: bufferTransport,
       flush: loadBufferFlushConfig(process.env),
       circuitBreaker: loadBreakerConfig(process.env),
       retry: loadRetryConfig(process.env),
