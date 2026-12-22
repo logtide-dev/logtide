@@ -6,6 +6,7 @@
 	import Button from '$lib/components/ui/button/button.svelte';
 	import Badge from '$lib/components/ui/badge/badge.svelte';
 	import { Switch } from '$lib/components/ui/switch';
+	import * as Popover from '$lib/components/ui/popover';
 	import MoreActions from '$lib/components/app/MoreActions.svelte';
 	import ListPanel from '$lib/components/app/ListPanel.svelte';
 	import DataTable from '$lib/components/app/DataTable.svelte';
@@ -241,60 +242,50 @@
 {#snippet usageCell(channel: NotificationChannel)}
 	{@const used = usage?.[channel.id]}
 	{#if !used}
-		<span class="text-sm text-muted-foreground">{usageFailed ? 'Unknown' : '...'}</span>
+		<span class="text-muted-foreground">{usageFailed ? 'Unknown' : '...'}</span>
 	{:else if isUnused(used)}
-		<span class="text-sm text-muted-foreground">Not used</span>
+		<span class="text-muted-foreground">Not used</span>
 	{:else}
-		<details class="text-sm">
-			<summary class="cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+		<Popover.Root>
+			<Popover.Trigger
+				class="rounded-sm text-left underline decoration-dotted underline-offset-4 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+			>
 				{usageSummary(used)}
-			</summary>
-			<ul class="mt-1 max-w-xs whitespace-normal space-y-0.5 text-xs text-muted-foreground">
-				{#each used.defaults as d (d.eventType)}
-					<li>Default for {NOTIFICATION_EVENT_LABELS[d.eventType]}</li>
-				{/each}
-				{#each used.rules as r (r.kind + r.id)}
-					<li class="break-words">{RULE_KINDS[r.kind]}: {r.name}</li>
-				{/each}
-				{#if used.openIncidents > 0}
-					<li>Updates of {plural(used.openIncidents, 'open incident')}</li>
-				{/if}
-			</ul>
-		</details>
+			</Popover.Trigger>
+			<Popover.Content align="start" class="max-h-72 w-72 overflow-y-auto p-3">
+				<ul class="space-y-1 text-xs">
+					{#each used.defaults as d (d.eventType)}
+						<li>Default for {NOTIFICATION_EVENT_LABELS[d.eventType]}</li>
+					{/each}
+					{#each used.rules as r (r.kind + r.id)}
+						<li class="break-words">{RULE_KINDS[r.kind]}: {r.name}</li>
+					{/each}
+					{#if used.openIncidents > 0}
+						<li>Updates of {plural(used.openIncidents, 'open incident')}</li>
+					{/if}
+				</ul>
+			</Popover.Content>
+		</Popover.Root>
 	{/if}
 {/snippet}
 
+<!-- One quiet line, in the size of what is around it: the deliveries are in the row menu. -->
 {#snippet deliveryCell(channel: NotificationChannel)}
 	{@const used = usage?.[channel.id]}
 	{#if !used}
-		<span class="text-sm text-muted-foreground">{usageFailed ? 'Unknown' : '...'}</span>
+		<span class="text-muted-foreground">{usageFailed ? 'Unknown' : '...'}</span>
+	{:else if used.lastError}
+		<span class="text-destructive-text">
+			Failed <Timestamp value={used.lastError.at} relative />: {explainDeliveryError(used.lastError.message) ??
+				used.lastError.message}
+		</span>
+	{:else if used.lastDeliveredAt}
+		<span class="text-muted-foreground">
+			{#if channel.type === 'email'}Sent{/if}
+			<Timestamp value={used.lastDeliveredAt} relative />
+		</span>
 	{:else}
-		<div class="max-w-xs space-y-0.5 text-sm">
-			<div class="text-muted-foreground">
-				{#if used.lastDeliveredAt}
-					{#if channel.type === 'email'}Sent{/if}
-					<Timestamp value={used.lastDeliveredAt} relative />
-				{:else}
-					None yet
-				{/if}
-			</div>
-			{#if used.lastError}
-				<div class="truncate text-xs text-destructive-text">
-					Failed <Timestamp value={used.lastError.at} relative />:
-					{explainDeliveryError(used.lastError.message) ?? used.lastError.message}
-				</div>
-			{/if}
-			<!-- Email is not in the delivery log. -->
-			{#if channel.type !== 'email'}
-				<a
-					class="text-xs text-primary-text hover:underline"
-					href={deliveriesHref(channel)}
-					aria-label={`Deliveries of ${channel.name}`}
-				>
-					View deliveries
-				</a>
-			{/if}
-		</div>
+		<span class="text-muted-foreground">None yet</span>
 	{/if}
 {/snippet}
 

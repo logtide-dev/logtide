@@ -168,7 +168,13 @@ describe('destinations page', () => {
 		expect(screen.getByText('Not used')).toBeInTheDocument();
 		expect(screen.getByText(/The address or chat was not found/)).toBeInTheDocument();
 		expect(screen.getByText('None yet')).toBeInTheDocument();
-		expect(screen.getByRole('link', { name: 'Deliveries of Team Slack' })).toHaveAttribute(
+		// The deliveries are in the row menu, not a second line in the list.
+		expect(screen.queryByRole('link', { name: /deliveries/i })).toBeNull();
+		await fireEvent.pointerDown(screen.getByRole('button', { name: 'Actions for Team Slack' }), {
+			button: 0,
+			ctrlKey: false,
+		});
+		expect(await screen.findByRole('menuitem', { name: 'View deliveries' })).toHaveAttribute(
 			'href',
 			'/dashboard/settings/notifications/delivery-log?destination=c2'
 		);

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen } from '@testing-library/svelte';
+import { render, screen, fireEvent } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => ({
 	state: { channels: [] as unknown[], loading: false, error: null as string | null, encryptionAvailable: true },
@@ -83,7 +83,8 @@ describe('ChannelsList', () => {
 		});
 		render(ChannelsList);
 		expect((await screen.findAllByText('1 rule, 2 open incidents')).length).toBeGreaterThan(0);
-		expect(screen.getAllByText('Anomaly detector: Travel').length).toBeGreaterThan(0);
+		await fireEvent.click(screen.getByRole('button', { name: '1 rule, 2 open incidents' }));
+		expect(await screen.findByText('Anomaly detector: Travel')).toBeInTheDocument();
 	});
 
 	it('never shows a failed load as an empty list', () => {
