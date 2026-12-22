@@ -56,8 +56,7 @@
   let trigger = $state<HTMLElement | null>(null);
   $effect(() => {
     if (!trigger || !shortcut) return;
-    const detach = shortcutKey(shortcut.key, shortcut.label)(trigger);
-    return () => detach?.();
+    return shortcutKey(shortcut.key, shortcut.label)(trigger);
   });
 </script>
 

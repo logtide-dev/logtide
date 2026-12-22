@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const files = (readdirSync(HERE, { recursive: true }) as string[])
   .filter((f) => f.endsWith('.svelte'))
-  .map((f) => f.replaceAll('\\', '/'));
+  .map((f) => f.replace(/\\/g, '/'));
 const read = (f: string) => readFileSync(path.join(HERE, f), 'utf8');
 
 /** Buttons with a plus that are not the main one of their page, by the text on them. */
