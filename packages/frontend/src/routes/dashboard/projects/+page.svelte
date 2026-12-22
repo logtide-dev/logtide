@@ -297,7 +297,7 @@
 
     {#if !loading && allProjects.length > 0}
       <ListFilters>
-        <ListSearch label="Search projects" placeholder="Search by name or description" bind:value={searchQuery} />
+        <ListSearch label="Search projects" placeholder="Search projects by name or description" bind:value={searchQuery} />
         <SelectField
           aria-label="Filter by health"
           class="w-44 max-md:h-11 max-md:w-full"
