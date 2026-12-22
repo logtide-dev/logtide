@@ -34,6 +34,7 @@ export async function statusOf(row: SourceRow): Promise<SourceStatus> {
       .executeTakeFirst(),
   ]);
   return {
+    enabled: row.enabled,
     updateMode: row.update_mode,
     initialState: row.initial_state,
     lastCheckedAt: iso(row.last_checked_at),

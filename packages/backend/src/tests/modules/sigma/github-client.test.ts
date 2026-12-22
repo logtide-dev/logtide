@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SourceError } from '../../../modules/sigma/sources/errors.js';
 import type { SourceRule } from '../../../modules/sigma/sources/rule-files.js';
 
-const releases = vi.hoisted(() => ({ currentRelease: vi.fn(), openPackage: vi.fn() }));
+const releases = vi.hoisted(() => ({ currentRelease: vi.fn(), releaseToBrowse: vi.fn(), openPackage: vi.fn() }));
 vi.mock('../../../modules/sigma/sources/sigmahq-releases.js', () => releases);
 
 import { SigmaHQClient } from '../../../modules/sigma/github-client.js';
@@ -21,6 +21,7 @@ const RULES = [
 function hasPackage(tag = 'r2026-07-01') {
   const release = { tag, publishedAt: new Date('2026-07-09') };
   releases.currentRelease.mockResolvedValue(release);
+  releases.releaseToBrowse.mockResolvedValue(release);
   releases.openPackage.mockResolvedValue({ ...release, content: { rules: RULES, invalid: [], otherFiles: [] }, byPath: new Map(RULES.map((r) => [r.path, r])) });
 }
 
@@ -74,7 +75,7 @@ describe('SigmaHQ catalog', () => {
   });
 
   it('still lists the rules without a package, and says why it cannot import', async () => {
-    releases.currentRelease.mockRejectedValue(new SourceError('RELEASE_UNAVAILABLE'));
+    for (const ask of [releases.currentRelease, releases.releaseToBrowse]) ask.mockRejectedValue(new SourceError('RELEASE_UNAVAILABLE'));
     expect((await client.fetchAllRules()).length).toBeGreaterThan(3000);
     expect((await client.getCategories()).map((c) => c.name)).toContain('windows');
     expect((await client.searchRules('whoami')).length).toBeGreaterThan(0);

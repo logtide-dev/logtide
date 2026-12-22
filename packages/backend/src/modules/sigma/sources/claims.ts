@@ -12,8 +12,9 @@ import { SourceError } from './errors.js';
 
 export type SourceRow = Selectable<SigmaRepositoriesTable>;
 
+const RENEW_MS = 30_000;
 /** A claim not renewed for this long belongs to a worker that is gone. */
-export const STALE_CLAIM_MS = 10 * 60_000;
+export const STALE_CLAIM_MS = 3 * 60_000;
 export const RETRY_MS = 60 * 60_000;
 
 const NIGHT_HOUR = 2;
@@ -96,12 +97,19 @@ export async function claimSource(id: string, organizationId: string, now: Date 
   return row ?? null;
 }
 
-/** Holds a claim and notices when it has been lost. */
+/** Holds a claim, renewing it by itself until it is released, and notices when it has been lost. */
 export class Claim {
   private held: Date;
+  private lost = false;
+  /** One write at a time: each one looks for the date the one before has left. */
+  private last: Promise<unknown> = Promise.resolve();
+  private readonly timer: NodeJS.Timeout;
 
   constructor(readonly row: SourceRow) {
     this.held = new Date(row.claimed_at!);
+    // A database that does not answer for a moment is not a lost claim.
+    this.timer = setInterval(() => void this.renew().catch(() => {}), RENEW_MS);
+    this.timer.unref();
   }
 
   private mine() {
@@ -112,34 +120,61 @@ export class Claim {
       .where('claimed_at', '=', this.held);
   }
 
-  /** Renews it. Throws INTERRUPTED when another worker has taken over, or the source is gone. */
-  readonly renew = async (): Promise<void> => {
-    const now = new Date(Math.max(Date.now(), this.held.getTime() + 1));
-    const kept = await this.mine().set({ claimed_at: now }).returning('id').executeTakeFirst();
-    if (!kept) throw new SourceError('INTERRUPTED');
-    this.held = now;
-  };
+  private inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const turn = this.last.then(work, work);
+    this.last = turn.catch(() => {});
+    return turn;
+  }
+
+  /** Throws INTERRUPTED when another worker has taken over, or the source is gone. */
+  readonly renew = (): Promise<void> =>
+    this.inTurn(async () => {
+      if (this.lost) throw new SourceError('INTERRUPTED');
+      const now = new Date(Math.max(Date.now(), this.held.getTime() + 1));
+      const kept = await this.mine().set({ claimed_at: now }).returning('id').executeTakeFirst();
+      if (!kept) {
+        this.lost = true;
+        throw new SourceError('INTERRUPTED');
+      }
+      this.held = now;
+    });
 
   /** Writes the outcome and lets go. False when the claim was lost: then nothing is written. */
-  async release(columns: UpdateObject<Database, 'sigma_repositories'> = {}): Promise<boolean> {
-    const kept = await this.mine().set({ ...columns, claimed_at: null }).returning('id').executeTakeFirst();
-    return kept !== undefined;
+  release(columns: UpdateObject<Database, 'sigma_repositories'> = {}): Promise<boolean> {
+    clearInterval(this.timer);
+    return this.inTurn(async () => {
+      const kept = await this.mine().set({ ...columns, claimed_at: null }).returning('id').executeTakeFirst();
+      this.lost = true;
+      return kept !== undefined;
+    });
   }
 }
 
-/** Sources whose worker is gone: free again, and tried again within the hour. */
-export async function releaseAbandoned(now: Date = new Date()): Promise<number> {
-  const released = await db
+export interface AbandonedSource {
+  row: SourceRow;
+  /** It happened twice in a row: it does not run again until someone resumes it. */
+  paused: boolean;
+}
+
+/**
+ * Frees the sources whose worker is gone. The next try is the one already set
+ * when it was taken, at night: if reading it is what ended the worker, trying
+ * again at once would end it again.
+ */
+export async function releaseAbandoned(now: Date = new Date()): Promise<AbandonedSource[]> {
+  const again = sql<boolean>`last_error IS NOT DISTINCT FROM 'INTERRUPTED'`;
+  const rows = await db
     .updateTable('sigma_repositories')
     .set({
       claimed_at: null,
+      enabled: sql<boolean>`enabled AND NOT (${again})`,
       last_error: 'INTERRUPTED',
-      failing_since: sql<Date>`COALESCE(failing_since, ${now})`,
-      next_check_at: sql<Date>`LEAST(next_check_at, ${new Date(now.getTime() + RETRY_MS)}::timestamptz)`,
+      failing_since: sql<Date>`COALESCE(failing_since, ${now}::timestamptz)`,
     })
     .where('claimed_at', '<=', staleBefore(now))
     // Every organization on purpose: the worker looks after the whole instance.
     .where('organization_id', 'is not', null)
-    .executeTakeFirst();
-  return Number(released.numUpdatedRows);
+    .returningAll()
+    .execute();
+  return rows.map((row) => ({ row, paused: !row.enabled }));
 }

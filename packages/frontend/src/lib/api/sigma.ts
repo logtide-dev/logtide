@@ -4,6 +4,7 @@ import type {
     DetectionEvent,
     CreateExceptionInput,
     SigmaException,
+    SigmaHQSource,
     SigmaRuleDetail,
     SigmaRuleListItem,
     SigmaRuleListQuery,
@@ -347,6 +348,11 @@ export class SigmaAPI {
             method: 'POST',
             body: JSON.stringify(data),
         });
+    }
+
+    async getSigmaHQ(organizationId: string): Promise<{ sigmahq: SigmaHQSource }> {
+        const queryParams = new URLSearchParams({ organizationId });
+        return this.request(`/api/v1/sigma/sigmahq?${queryParams.toString()}`);
     }
 
     async getCategories(): Promise<{ categories: SigmaCategory[] }> {

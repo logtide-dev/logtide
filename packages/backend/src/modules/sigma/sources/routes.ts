@@ -158,6 +158,7 @@ export async function ruleSourceRoutes(fastify: FastifyInstance) {
     const body = orgOnly.parse(request.body);
     await authorize(request, body.organizationId, 'admin');
     const row = await sigmahqRow(body.organizationId);
+    if (!row.enabled) throw new SourceRequestError(409, 'SigmaHQ updates are paused. Resume them first.');
     await requestCheck(row);
     await audit(request, 'rulesource.sync_requested', body.organizationId, row.id, { name: 'SigmaHQ' });
     reply.code(202);
@@ -193,7 +194,7 @@ export async function ruleSourceRoutes(fastify: FastifyInstance) {
       const decided = await decideRun(body.organizationId, runId, userId, accept);
       if (decided === null) throw new SourceRequestError(404, 'Synchronization not found');
       if (decided === 'decided') throw new SourceRequestError(409, 'These changes no longer wait for a decision');
-      if (decided === 'paused') throw new SourceRequestError(409, 'The repository is paused. Resume it first.');
+      if (decided === 'paused') throw new SourceRequestError(409, 'The source is paused. Resume it first.');
       await audit(request, accept ? 'rulesource.changes_accepted' : 'rulesource.changes_dismissed', body.organizationId, decided.sourceId, {
         name: decided.name, runId, commit: decided.commit,
       });

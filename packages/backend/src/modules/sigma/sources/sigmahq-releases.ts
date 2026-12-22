@@ -19,6 +19,7 @@ const ASSET_PREFIX = 'https://github.com/SigmaHQ/sigma/releases/download/';
 
 const MAX_PACKAGE_BYTES = 30 * 2 ** 20;
 const REQUEST_MS = 60_000;
+const BROWSE_WAIT_MS = 8_000;
 /** One look at GitHub a day, and not again at once after a failure. */
 const LOOK_AGAIN_MS = 20 * 60 * 60_000;
 const RETRY_AFTER_MS = 10 * 60_000;
@@ -156,6 +157,22 @@ export async function latestRelease(): Promise<SigmaHQRelease> {
 /** The newest release stored here, downloaded now when there is none yet. */
 export async function currentRelease(): Promise<SigmaHQRelease> {
   return (await storedReleases())[0] ?? latestRelease();
+}
+
+/** The same for whoever is waiting at the screen: a server cut off from GitHub may take a minute to find out. */
+export async function releaseToBrowse(): Promise<SigmaHQRelease> {
+  let timer: NodeJS.Timeout | undefined;
+  const tooLong = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new SourceError('RELEASE_UNAVAILABLE')), BROWSE_WAIT_MS);
+  });
+  const release = currentRelease();
+  // It goes on, and the next request finds it.
+  release.catch(() => {});
+  try {
+    return await Promise.race([release, tooLong]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function namedRelease(tag: string): Promise<SigmaHQRelease> {

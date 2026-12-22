@@ -289,7 +289,15 @@ describe('synchronization of a source', () => {
       expect(await claim.release({ last_error: 'AUTH' })).toBe(false);
       await runDueSources('git', { reader: failing('AUTH'), shouldStop: () => true });
       const view = await repo();
-      expect(view).toMatchObject({ syncing: false, problem: { code: 'INTERRUPTED' } });
+      expect(view).toMatchObject({ syncing: false, enabled: true, problem: { code: 'INTERRUPTED' } });
+      // Not at once: reading it may be what ended the worker.
+      expect(new Date(view.nextCheckAt!).getTime()).toBeGreaterThan(Date.now() + 60_000);
+
+      // The second time in a row it is paused, and the admins are told.
+      await db.updateTable('sigma_repositories').set({ claimed_at: new Date(Date.now() - STALE_CLAIM_MS - 1000) }).where('id', '=', repoId).where('organization_id', '=', orgId).execute();
+      await runDueSources('git', { reader: failing('AUTH'), shouldStop: () => true });
+      expect(await repo()).toMatchObject({ syncing: false, enabled: false });
+      expect((await notices()).map((n) => n.title)).toEqual(['"Rules" was paused']);
     });
 
     it('refuses to change or remove a repository while it is read', async () => {

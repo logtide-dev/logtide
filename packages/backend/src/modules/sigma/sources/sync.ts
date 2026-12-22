@@ -13,7 +13,7 @@ import { applyChanges, emptyResult, type AppliedChanges, type ApplyTarget } from
 import { Claim, claimNext, releaseAbandoned, RETRY_MS, type SourceRow } from './claims.js';
 import { diffSource, needsConfirmation, type SourceChange } from './diff.js';
 import { codeOf, isTransient, SOURCE_ERRORS, type SourceErrorCode } from './errors.js';
-import { tellFailure, tellStopped, tellWaiting, type NoticeSource } from './notices.js';
+import { tellFailure, tellPaused, tellStopped, tellWaiting, type NoticeSource } from './notices.js';
 import { readRepository } from './repository-reader.js';
 import type { SourceReader } from './reading.js';
 import { originOf, replaceWaiting, runsOf } from './runs.js';
@@ -31,6 +31,12 @@ const noticeOf = (row: SourceRow): NoticeSource => ({ ...originOf(row), name: ro
 const auditTarget = (row: SourceRow) => ({ type: 'rule_source', id: row.id });
 
 const running = new Set<SourceRow['kind']>();
+const held = new Set<Claim>();
+
+/** The worker is about to stop: another one can start over at once what it leaves. */
+export async function letGoOfSources(): Promise<void> {
+  await Promise.all([...held].map((claim) => claim.release({ next_check_at: new Date() }).catch(() => false)));
+}
 
 /** Synchronizes every source of a kind that is due, one after the other. Does nothing while it is at work already. */
 export async function runDueSources(
@@ -40,12 +46,18 @@ export async function runDueSources(
   if (running.has(kind)) return 0;
   running.add(kind);
   try {
-    await releaseAbandoned();
+    for (const { row, paused } of await releaseAbandoned()) await recordAbandoned(row, paused);
     let done = 0;
     while (!options.shouldStop?.()) {
       const row = await claimNext(kind);
       if (!row) break;
-      await syncClaimed(new Claim(row), options.reader ?? READERS[kind]);
+      const claim = new Claim(row);
+      held.add(claim);
+      try {
+        await syncClaimed(claim, options.reader ?? READERS[kind]);
+      } finally {
+        held.delete(claim);
+      }
       done++;
     }
     return done;
@@ -246,6 +258,17 @@ async function recordSynced(row: SourceRow, commit: string, runId: string, resul
       turnedOff: result.stopped.slice(0, 50).map((rule) => rule.id),
     },
   });
+}
+
+async function recordAbandoned(row: SourceRow, paused: boolean): Promise<void> {
+  await auditLogService.record({
+    action: 'rulesource.sync_failed',
+    target: auditTarget(row),
+    outcome: 'failure',
+    organizationId: row.organization_id,
+    metadata: { name: row.name, code: 'INTERRUPTED', paused },
+  });
+  if (paused) await tellPaused(noticeOf(row));
 }
 
 async function recordFailure(claim: Claim, code: SourceErrorCode): Promise<void> {

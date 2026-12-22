@@ -164,11 +164,14 @@ describe('SigmaHQ as a source', () => {
     await night();
     expect((await rules()).map((r) => [r.title, r.state])).toEqual([['Newer text', 'production'], ['Not released yet', 'production']]);
     expect(await take('a')).toMatchObject({ imported: 0, skipped: 1 });
+    expect(await sigmahqView(orgId)).toMatchObject({ newerThanRelease: 2, problem: null, rules: { total: 2, running: 2, removed: 0 } });
+    expect(await db.selectFrom('notifications').select('title').where('organization_id', '=', orgId).execute()).toEqual([]);
 
     // The release that follows is newer than they are: from here on they are SigmaHQ's again.
     github({ ...OCTOBER, files: { ...OCTOBER.files, 'rules/linux/z.yml': text('zeta', 'Z') } }, JULY);
     await night();
     expect((await rules()).map((r) => [r.title, r.state])).toEqual([['Finds alpha two', 'production'], ['Finds zeta', 'production']]);
+    expect((await sigmahqView(orgId)).newerThanRelease).toBe(0);
   });
 
   it('does not import while the nightly update writes', async () => {

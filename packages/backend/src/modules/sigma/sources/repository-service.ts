@@ -57,7 +57,6 @@ async function toView(row: SourceRow): Promise<SigmaRepository> {
     branch: row.branch,
     folder: row.folder,
     projectId: row.project_id,
-    enabled: row.enabled,
     credentials:
       credentials === null
         ? null

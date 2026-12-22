@@ -7,8 +7,9 @@ import { Claim, claimSource, nextNight, type SourceRow } from './claims.js';
 import type { SourceReader } from './reading.js';
 import { SourceRequestError } from './request-error.js';
 import { lookAgain } from './runs.js';
-import { latestRelease, namedRelease, openPackage, storedReleases } from './sigmahq-releases.js';
+import { latestRelease, namedRelease, openPackage, releaseToBrowse, storedReleases } from './sigmahq-releases.js';
 import { statusOf } from './status.js';
+import { countFromLaterCommit } from './stored-rules.js';
 
 export const readSigmaHQ: SourceReader = async (row, known) => {
   const imported = await db
@@ -71,9 +72,17 @@ export async function claimSigmaHQ(organizationId: string): Promise<Claim> {
 
 export async function sigmahqView(organizationId: string): Promise<SigmaHQSource> {
   const row = await sigmahqRow(organizationId);
-  const [status, releases] = await Promise.all([statusOf(row), storedReleases()]);
+  const status = await statusOf(row);
+  let releases = await storedReleases();
+  if (releases.length === 0) {
+    // The first time someone looks. Still none after this: the server does not reach GitHub.
+    await releaseToBrowse().catch(() => {});
+    releases = await storedReleases();
+  }
+  const followed = releases.find((release) => release.tag === row.current_commit) ?? releases[0];
   return {
     ...status,
+    newerThanRelease: followed ? await countFromLaterCommit(organizationId, followed.publishedAt) : 0,
     currentRelease: row.current_commit,
     pinnedRelease: row.pinned_commit,
     releases: releases.map((r) => ({ tag: r.tag, publishedAt: r.publishedAt?.toISOString() ?? null })),
@@ -82,16 +91,17 @@ export async function sigmahqView(organizationId: string): Promise<SigmaHQSource
 
 export async function updateSigmaHQ(
   organizationId: string,
-  input: { updateMode?: SourceUpdateMode; initialState?: SigmaRuleState; pinnedRelease?: string | null }
+  input: { enabled?: boolean; updateMode?: SourceUpdateMode; initialState?: SigmaRuleState; pinnedRelease?: string | null }
 ): Promise<void> {
   const row = await sigmahqRow(organizationId);
   const followsOther = input.pinnedRelease !== undefined && input.pinnedRelease !== row.pinned_commit;
-  const reconsider = followsOther || (input.updateMode !== undefined && input.updateMode !== row.update_mode);
+  const reconsider = followsOther || (input.enabled === true && !row.enabled) || (input.updateMode !== undefined && input.updateMode !== row.update_mode);
   if (reconsider) await lookAgain(row);
   await db
     .updateTable('sigma_repositories')
     .set({
       updated_at: new Date(),
+      ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
       ...(input.updateMode ? { update_mode: input.updateMode } : {}),
       ...(input.initialState ? { initial_state: input.initialState } : {}),
       ...(input.pinnedRelease !== undefined ? { pinned_commit: input.pinnedRelease } : {}),

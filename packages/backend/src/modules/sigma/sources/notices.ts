@@ -50,6 +50,15 @@ export function tellFailure(source: NoticeSource, code: SourceErrorCode): Promis
   );
 }
 
+export function tellPaused(source: NoticeSource): Promise<void> {
+  return tellAdmins(
+    source,
+    `${source.name} was paused`,
+    `The server stopped twice in a row while it was synchronizing ${source.name}, so it is not synchronized any more. Its rules stay as they are. Resume it once the cause is known, for example too little memory for a large repository.`,
+    { event: 'paused' }
+  );
+}
+
 export function tellStopped(source: NoticeSource, rules: { id: string; title: string }[], runId: string): Promise<void> {
   return tellAdmins(
     source,

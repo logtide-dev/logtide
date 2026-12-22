@@ -97,6 +97,7 @@ export const updateRepositoryBody = z
 
 export const updateSigmaHQBody = z.object({
   organizationId: common.organizationId,
+  enabled: z.boolean().optional(),
   updateMode: common.updateMode.optional(),
   initialState: common.initialState.optional(),
   pinnedRelease: z.string().regex(RELEASE_TAG, 'Not a SigmaHQ release, for example r2026-07-01').nullable().optional(),

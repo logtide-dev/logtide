@@ -1,5 +1,6 @@
 <script lang="ts">
     import { sigmaAPI, type SyncResult } from "$lib/api/sigma";
+    import type { SigmaHQSource } from "@logtide/shared";
     import { toastStore } from "$lib/stores/toast";
     import { checklistStore } from "$lib/stores/checklist";
     import * as Dialog from "$lib/components/ui/dialog";
@@ -31,6 +32,31 @@
     let selectedCategories = $state<string[]>([]);
     let selectedRules = $state<string[]>([]);
     let selectedChannelIds = $state<string[]>([]);
+
+    // Where the rules come from. Without an answer the dialog works as before.
+    let source = $state<SigmaHQSource | null>(null);
+    const noPackage = $derived(source !== null && source.releases.length === 0);
+    const publishedOn = $derived.by(() => {
+        const at = source?.releases[0]?.publishedAt;
+        return at
+            ? new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })
+            : null;
+    });
+
+    $effect(() => {
+        if (!open || !organizationId) return;
+        let current = true;
+        source = null;
+        sigmaAPI.getSigmaHQ(organizationId).then(
+            (answer) => {
+                if (current) source = answer.sigmahq;
+            },
+            () => {},
+        );
+        return () => {
+            current = false;
+        };
+    });
 
     function handleSelectionChange(selection: {
         categories: string[];
@@ -109,6 +135,34 @@
 
         {#if !syncResult}
             <div class="space-y-6 py-4">
+                {#if source}
+                    <div class="space-y-1 text-sm" data-testid="sigmahq-source">
+                        {#if noPackage}
+                            <p class="rounded-md bg-warning/15 p-3 text-warning-text">
+                                This server has no SigmaHQ package yet, so the rules below can be read but not
+                                imported. It is downloaded from github.com: check that the server can reach it.
+                                Rules you write or paste work as always.
+                            </p>
+                        {:else}
+                            <p class="text-muted-foreground">
+                                SigmaHQ release <span class="font-mono text-xs">{source.releases[0].tag}</span>{publishedOn
+                                    ? `, published on ${publishedOn}`
+                                    : ""}.
+                            </p>
+                        {/if}
+                        {#if source.newerThanRelease > 0}
+                            <p class="text-muted-foreground">
+                                {source.newerThanRelease === 1
+                                    ? "1 of your rules is newer than this release. It stays as it is"
+                                    : `${source.newerThanRelease} of your rules are newer than this release. They stay as they are`}
+                                until SigmaHQ publishes a newer one.
+                            </p>
+                        {/if}
+                        {#if source.problem && !noPackage}
+                            <p class="text-warning-text">{source.problem.message}</p>
+                        {/if}
+                    </div>
+                {/if}
                 <div class="space-y-2">
                     <Label>Select rules to import</Label>
                     <p class="text-xs text-muted-foreground">
@@ -160,6 +214,7 @@
                 <Button
                     onclick={handleSync}
                     disabled={syncing ||
+                        noPackage ||
                         (selectedCategories.length === 0 &&
                             selectedRules.length === 0)}
                 >
@@ -187,10 +242,8 @@
                                 Sync completed
                             </h3>
                             <p class="text-sm text-muted-foreground">
-                                Commit: <span class="font-mono text-xs"
-                                    >{syncResult.commitHash
-                                        ? syncResult.commitHash.substring(0, 7)
-                                        : "-"}</span
+                                Release: <span class="font-mono text-xs"
+                                    >{syncResult.commitHash || "-"}</span
                                 >
                             </p>
                         </div>

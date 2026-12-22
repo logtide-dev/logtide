@@ -29,6 +29,20 @@ export function isFromLaterCommit(
   );
 }
 
+/** How many rules of the organization isFromLaterCommit is true for. */
+export async function countFromLaterCommit(organizationId: string, publishedAt: Date | null): Promise<number> {
+  if (!publishedAt) return 0;
+  const row = await db
+    .selectFrom('sigma_rules')
+    .select(sql<number>`count(*)::int`.as('n'))
+    .where('organization_id', '=', organizationId)
+    .where('repository_id', 'is', null)
+    .where(sql<boolean>`sigmahq_commit ~ '^[0-9a-f]{40}$'`)
+    .where('last_synced_at', '>', publishedAt)
+    .executeTakeFirst();
+  return row?.n ?? 0;
+}
+
 /** `publishedAt`: when the SigmaHQ release being read came out. */
 export async function loadStoredRules(origin: RuleOrigin, publishedAt: Date | null = null): Promise<StoredRule[]> {
   let query = db.selectFrom('sigma_rules').selectAll().where('organization_id', '=', origin.organizationId);

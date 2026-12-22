@@ -25,7 +25,7 @@ export const SOURCE_ERRORS = {
   RELEASE_NOT_FOUND: 'This SigmaHQ release does not exist.',
   RELEASE_UNAVAILABLE: 'The SigmaHQ package could not be downloaded. The server may not reach github.com.',
   BAD_PACKAGE: 'The SigmaHQ package could not be read.',
-  INTERRUPTED: 'The synchronization was interrupted. The next one goes on.',
+  INTERRUPTED: 'The server stopped during the synchronization. It is tried again at night. If it happens twice in a row it is paused, until someone resumes it.',
   INTERNAL: 'The synchronization failed. The next one tries again.',
 } as const;
 
@@ -33,7 +33,7 @@ export type SourceErrorCode = keyof typeof SOURCE_ERRORS;
 
 /** They may go away by themselves: tried again soon, and told only when they last. */
 const TRANSIENT: ReadonlySet<SourceErrorCode> = new Set([
-  'NETWORK', 'SERVER_ERROR', 'TOO_SLOW', 'TIMEOUT', 'RELEASE_UNAVAILABLE', 'INTERRUPTED', 'INTERNAL',
+  'NETWORK', 'SERVER_ERROR', 'TOO_SLOW', 'TIMEOUT', 'RELEASE_UNAVAILABLE', 'INTERNAL',
 ]);
 
 export function isTransient(code: SourceErrorCode): boolean {

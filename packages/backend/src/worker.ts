@@ -29,7 +29,7 @@ import { enrichmentService } from './modules/siem/enrichment-service.js';
 import { retentionService } from './modules/retention/index.js';
 import { auditLogService } from './modules/audit-log/index.js';
 import { addMissingSigmaHQRows } from './modules/sigma/sources/sigmahq-source.js';
-import { runDueSources } from './modules/sigma/sources/sync.js';
+import { letGoOfSources, runDueSources } from './modules/sigma/sources/sync.js';
 import { runSupportRecheck } from './modules/sigma/support-recheck.js';
 import { runDueReadiness } from './modules/sigma/logsource/readiness.js';
 import { digestScheduler } from './modules/digests/scheduler.js';
@@ -1143,6 +1143,7 @@ async function gracefulShutdown(signal: string) {
   console.log(`Received ${signal}, shutting down gracefully...`);
 
   try {
+    await letGoOfSources();
     // Stop accepting new jobs
     await alertWorker.close();
     await Promise.all(extensionWorkers.map((w) => w.close()));

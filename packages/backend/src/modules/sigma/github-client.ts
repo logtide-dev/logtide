@@ -7,7 +7,7 @@
 
 import { SourceError } from './sources/errors.js';
 import { sigmahqIndex } from './sources/sigmahq-index.js';
-import { currentRelease, openPackage } from './sources/sigmahq-releases.js';
+import { currentRelease, openPackage, releaseToBrowse } from './sources/sigmahq-releases.js';
 
 const RULES_ROOT = 'rules';
 const RAW_PREFIX = /^https:\/\/raw\.githubusercontent\.com\/SigmaHQ\/sigma\/[^/]+\//;
@@ -69,7 +69,7 @@ export class SigmaHQClient {
 
   private async catalog(): Promise<Catalog> {
     try {
-      const pack = await openPackage(await currentRelease());
+      const pack = await openPackage(await releaseToBrowse());
       if (this.last?.release !== pack.tag || this.last.rules[0]?.yaml === null) {
         this.last = {
           release: pack.tag,

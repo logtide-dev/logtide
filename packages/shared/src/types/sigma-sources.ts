@@ -13,6 +13,8 @@ export interface SourceProblem {
 
 /** How a source of rules is doing. The same for a repository and for SigmaHQ. */
 export interface SourceStatus {
+  /** False = paused: nothing is synchronized, the rules stay as they are. */
+  enabled: boolean;
   updateMode: SourceUpdateMode;
   /** State of the rules it adds. */
   initialState: SigmaRuleState;
@@ -46,8 +48,6 @@ export interface SigmaRepository extends SourceStatus {
   folder: string;
   /** Null when its rules watch every project. */
   projectId: string | null;
-  /** False = paused: nothing is synchronized, the rules stay as they are. */
-  enabled: boolean;
   /** Null for a public repository. The token itself is never given back. */
   credentials: {
     /** The one set by hand; null = the usual one of the host. */
@@ -67,7 +67,12 @@ export interface SigmaHQSource extends SourceStatus {
   /** Release the rules are at, for example "r2026-07-01". */
   currentRelease: string | null;
   pinnedRelease: string | null;
-  /** Releases this server holds, newest first. Any other can be asked for by name. */
+  /**
+   * Rules taken before 1.10 from a version of SigmaHQ more recent than its last
+   * release. They stay as they are until a release newer than them comes out.
+   */
+  newerThanRelease: number;
+  /** Releases this server holds, newest first. Any other can be asked for by name. Empty when it has never reached GitHub. */
   releases: { tag: string; publishedAt: string | null }[];
 }
 
