@@ -4,6 +4,7 @@ import { reservoir } from '../../database/reservoir.js';
 import type { LogLevel as ReservoirLogLevel, StoredLogRecord } from '@logtide/reservoir';
 import type { LogInput } from '@logtide/shared';
 import { createQueue } from '../../queue/connection.js';
+import { queueSignIns } from '../siem/detectors/trigger.js';
 import type { LogEntry } from '../sigma/detection-engine.js';
 import { CacheManager } from '../../utils/cache.js';
 import { notificationPublisher } from '../streaming/index.js';
@@ -297,6 +298,14 @@ export class IngestionService {
     // Trigger Sigma detection (async, non-blocking) with log IDs
     this.triggerSigmaDetection(completeLogs, insertedLogs, projectId).catch((err) => {
       console.error('[Ingestion] Failed to trigger Sigma detection:', err);
+    });
+
+    // Sign-ins for the impossible travel detectors, on their own queue.
+    queueSignIns(
+      projectId,
+      completeLogs.map((log, i) => ({ ...log, id: insertedLogs[i]?.id ?? '' })),
+    ).catch((err) => {
+      console.error('[Ingestion] Failed to queue sign-ins:', err);
     });
 
     // Trigger Exception parsing for error/critical logs (async, non-blocking)
