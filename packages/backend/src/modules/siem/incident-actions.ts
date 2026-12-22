@@ -324,6 +324,12 @@ export async function mergeIncidents(
     const count = Number(moved.numUpdatedRows);
     await trx.updateTable('incident_comments').set({ incident_id: target.id }).where('incident_id', '=', absorbed.id).execute();
     await trx.updateTable('incident_alerts').set({ incident_id: target.id }).where('incident_id', '=', absorbed.id).execute();
+    await trx
+      .updateTable('detector_addresses')
+      .set({ incident_id: target.id })
+      .where('organization_id', '=', organizationId)
+      .where('incident_id', '=', absorbed.id)
+      .execute();
     await sql`
       INSERT INTO incident_channels (incident_id, channel_id)
       SELECT ${target.id}, channel_id FROM incident_channels WHERE incident_id = ${absorbed.id}

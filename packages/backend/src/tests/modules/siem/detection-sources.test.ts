@@ -19,6 +19,7 @@ import { estimateException } from '../../../modules/siem/exception-tools.js';
 import { entitiesOf } from '../../../modules/siem/grouping/entity.js';
 import { groupDetections } from '../../../modules/siem/grouping/group.js';
 import { recordDetections } from '../../../modules/siem/grouping/record.js';
+import { mergeIncidents } from '../../../modules/siem/incident-actions.js';
 import { sigmaExceptionsService } from '../../../modules/sigma/exceptions-service.js';
 import { createTestSession } from '../../helpers/auth.js';
 import { incidentsOf, invariants, quietConsole, setup, type Setup } from './grouping/helpers.js';
@@ -315,6 +316,21 @@ describe('detections of every source', () => {
     // One medium detection is under every threshold of the rules.
     await recordAndGroup(s, [await inState('production')]);
     expect(await incidentsOf(s.orgId)).toHaveLength(1);
+  });
+
+  it('leave the shared address of a detector on the incident that survives a merge', async () => {
+    const s = await setup();
+    const d = await detector(s);
+    const source = { kind: 'detector', detectorId: d.id } as const;
+    await recordAndGroup(s, [{ source, title: 'Travel', user: 'anna' }, { source, title: 'Travel', user: 'luca' }]);
+    const [older, newer] = await incidentsOf(s.orgId);
+    await db
+      .insertInto('detector_addresses')
+      .values({ organization_id: s.orgId, detector_id: d.id, ip: IP, incident_id: newer.id } as never)
+      .execute();
+    const merged = await mergeIncidents(s.orgId, [older.id, newer.id], { userId: s.user.id });
+    const row = await db.selectFrom('detector_addresses').select('incident_id').where('organization_id', '=', s.orgId).executeTakeFirstOrThrow();
+    expect(row.incident_id).toBe(merged!.targetId);
   });
 
   it('of impossible travel make one incident per user, never a campaign', async () => {
