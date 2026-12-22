@@ -56,6 +56,7 @@ describe('coverage model', () => {
     state: 'production' as const,
     supported: true,
     missing: ['user'],
+    readiness: null,
     matchingProjects: 0,
     projects: 1,
     activeExceptions: 0,
