@@ -26,7 +26,16 @@ const at = (ms: number): Date => new Date(BASE + ms);
 const ALL = { from: new Date(0), to: new Date('2100-01-01T00:00:00Z') };
 
 /** Ready at once. Audits run only where a test calls for one. */
-const FAST: TracesByHourOptions = { ...TRACES_ALWAYS_BY_HOUR, auditMs: 1e12, graceMs: 0, retryMs: 50, passMs: 50, staleMs: 600_000, log: () => undefined };
+/**
+ * Totals are counted from today back to the data of these cases, which is
+ * further away every day. In statements of a month from the start, so that one
+ * run gets there on a slow server too.
+ */
+const MONTHS = { firstChunk: 24 * 31 };
+const FAST: TracesByHourOptions = {
+  ...TRACES_ALWAYS_BY_HOUR, totals: { ...(TRACES_ALWAYS_BY_HOUR.totals as object), ...MONTHS },
+  auditMs: 1e12, graceMs: 0, retryMs: 50, passMs: 50, staleMs: 600_000, log: () => undefined,
+};
 /** A build on an existing install, complete from the second day of the test data on. */
 const UPGRADE: TracesByHourOptions = { ...FAST, settleMs: 100, firstHour: traceHour(BASE + DAY) };
 /** For the tests that count the rows a read by hour costs. */
@@ -382,7 +391,7 @@ describe('ClickHouse traces by hour (integration)', { timeout: slow(30_000) }, (
   // Totals per hour
   // --------------------------------------------------------------------------
 
-  const QUICK = { minHours: 1, closeMs: 0, quietMs: 20, keepMs: 50, rest: 0 };
+  const QUICK = { ...MONTHS, minHours: 1, closeMs: 0, quietMs: 20, keepMs: 50, rest: 0 };
   /** Which hours of a range (relative to BASE) the totals answer now. */
   const totalled = (from: number, to: number, projectIds = ['p1'], details = true): Promise<number[]> =>
     byHour().read({ from: at(from), to: at(to), projectIds }, async () => [] as number[], {
@@ -966,8 +975,7 @@ describe('ClickHouse traces by hour (integration)', { timeout: slow(30_000) }, (
   }, slow(60_000));
 
   it('a lost write of the new keys, and a wrong total, are found by the checks', async () => {
-    // Totals are counted from today back to the first hour of the tables: from the hours of this case on, or a slow server never gets there.
-    const engine = await start({ tracesByHourOptions: { ...FAST, firstHour: traceHour(BASE) } });
+    const engine = await start();
     await engine.upsertTraces([partial('a', 0, 10), partial('b', 3 * HOUR, 3 * HOUR + 10)]);
     await audit();
     await allTotalled(0, 5 * HOUR);
