@@ -14,7 +14,6 @@ import { buildSignatureHeaders } from './signing.js';
 import { formatOutbound } from './formatters/index.js';
 import { createQueue } from '../../queue/connection.js';
 import { webhookDeliveryService } from './service.js';
-import { maskedKey } from './masked-key.js';
 import { deliveryRefs, restrictDelivery } from '../incidents/outgoing.js';
 import { WEBHOOK_DELIVERY_QUEUE, WEBHOOK_RENDERED_QUEUE } from './queues.js';
 import type {
@@ -304,7 +303,7 @@ export const webhookDispatcher = {
     const delivery = await webhookDeliveryService.createDelivery({
       organizationId: params.organizationId,
       eventType: params.eventType,
-      eventId: out.restricted ? maskedKey(eventId) : eventId,
+      eventId,
       url: params.render
         ? (params.render.destination ?? RENDERED_DESTINATIONS[params.render.kind])
         : params.url,
@@ -320,7 +319,7 @@ export const webhookDispatcher = {
             }),
         channelId: params.channelId ?? null,
         ruleId: params.ruleId ?? null,
-        ...(out.restricted ? {} : (params.metadata ?? {})),
+        ...(params.metadata ?? {}),
         // Looked at again when it is sent: the label can be raised meanwhile.
         // Always written: a row without it is older than the TLP label.
         incidentRefs: about ?? {},

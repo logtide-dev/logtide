@@ -6,7 +6,6 @@ import { db } from '../../database/connection.js';
 import { sql, type Selectable } from 'kysely';
 import type { WebhookDeliveriesTable, WebhookDeliveryAttemptsTable } from '../../database/types.js';
 import { reduceUrlToHost } from '../notification-channels/serialize.js';
-import { maskedKey } from './masked-key.js';
 
 export type DeliveryRow = Selectable<WebhookDeliveriesTable>;
 export type DeliveryAttemptRow = Selectable<WebhookDeliveryAttemptsTable>;
@@ -69,7 +68,7 @@ export const webhookDeliveryService = {
       .selectAll()
       .where('organization_id', '=', input.organizationId)
       .where('event_type', '=', input.eventType)
-      .where('event_id', 'in', [input.eventId, maskedKey(input.eventId)])
+      .where('event_id', '=', input.eventId)
       .where('status', 'in', ['pending', 'failed'])
       .where('created_at', '>=', input.since)
       .orderBy('created_at', 'desc')
@@ -78,8 +77,8 @@ export const webhookDeliveryService = {
   },
 
   /** Cuts the stored content down once its incident became TLP:RED. */
-  async replaceContent(id: string, eventId: string, metadata: Record<string, unknown>): Promise<void> {
-    await db.updateTable('webhook_deliveries').set({ metadata, event_id: maskedKey(eventId) }).where('id', '=', id).execute();
+  async replaceContent(id: string, metadata: Record<string, unknown>): Promise<void> {
+    await db.updateTable('webhook_deliveries').set({ metadata }).where('id', '=', id).execute();
   },
 
   async getDelivery(id: string): Promise<DeliveryRow | undefined> {
@@ -155,7 +154,7 @@ export const webhookDeliveryService = {
       .updateTable('webhook_deliveries')
       .set({ status: 'dead', next_attempt_at: null, last_error: reason, updated_at: new Date() })
       .where('organization_id', '=', organizationId)
-      .where('event_id', 'in', [eventId, maskedKey(eventId)])
+      .where('event_id', '=', eventId)
       .where('status', 'in', ['pending', 'failed'])
       .returning('id')
       .execute();
@@ -179,7 +178,7 @@ export const webhookDeliveryService = {
       .where('organization_id', '=', organizationId)
       .where('status', 'in', ['pending', 'failed'])
       .where(sql<boolean>`metadata->>'channelId' = ${channelId}`)
-      .where(sql<boolean>`metadata->'render'->'message'->>'dedupKey' = ANY(${[dedupKey, maskedKey(dedupKey)]}::text[])`)
+      .where(sql<boolean>`metadata->'render'->'message'->>'dedupKey' = ${dedupKey}`)
       .where(sql<boolean>`metadata->'render'->'message'->>'action' = ${action}`)
       .returning('id')
       .execute();
