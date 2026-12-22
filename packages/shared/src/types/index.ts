@@ -180,3 +180,9 @@ export * from './sigma-sources.js';
 
 // Re-export access token types (MCP endpoint)
 export * from './access-token.js';
+
+// Re-export ATT&CK coverage types
+export * from './coverage.js';
+
+// Re-export compliance tag types
+export * from './compliance.js';

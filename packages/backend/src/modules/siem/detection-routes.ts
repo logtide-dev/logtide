@@ -27,6 +27,10 @@ export const detectionFilterSchema = z.object({
   severity: listParam(z.enum(SEVERITIES)),
   category: listParam(z.enum(PACK_CATEGORIES)),
   service: z.string().min(1).max(255).optional(),
+  technique: z
+    .string()
+    .regex(/^T\d{4}(\.\d{3})?$/i)
+    .optional(),
   entityType: z.enum(ENTITY_TYPES).optional(),
   entityValue: z.string().min(1).max(500).optional(),
   withoutIncident: z.enum(['true', 'false']).optional(),
@@ -79,6 +83,7 @@ function filtersOf(query: z.infer<typeof detectionFilterSchema>): DetectionFilte
     severity: query.severity,
     category: query.category,
     service: query.service,
+    technique: query.technique,
     entity:
       query.entityType && query.entityValue
         ? { type: query.entityType, value: query.entityValue }

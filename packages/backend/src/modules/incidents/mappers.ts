@@ -1,6 +1,7 @@
 import type { Selectable } from 'kysely';
 import type { Incident, IncidentListItem, IncidentSource, IncidentSourceRef } from '@logtide/shared';
 import type { IncidentsTable } from '../../database/types.js';
+import { readAttack } from '../siem/attack/read.js';
 
 /** An incidents row plus the columns joined in by the incidents service list query. */
 export type IncidentJoinedRow = Selectable<IncidentsTable> & {
@@ -27,8 +28,7 @@ export function mapIncidentRow(row: Selectable<IncidentsTable>): Incident {
     timeWindowEnd: row.time_window_end,
     detectionCount: row.detection_count,
     affectedServices: row.affected_services,
-    mitreTactics: row.mitre_tactics,
-    mitreTechniques: row.mitre_techniques,
+    ...readAttack(row.mitre_techniques, row.mitre_tactics),
     ipReputation: row.ip_reputation,
     geoData: row.geo_data,
     source: (row.source ?? 'sigma') as IncidentSource,

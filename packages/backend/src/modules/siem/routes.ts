@@ -10,6 +10,8 @@ import { OrganizationsService } from '../organizations/service.js';
 import { db } from '../../database/index.js';
 import { auditLogService } from '../audit-log/service.js';
 import { registerIncidentRoutes } from '../incidents/routes.js';
+import { coverageRoutes } from './coverage-routes.js';
+import { windowFields, windowIsValid, WINDOW_ERROR } from './time-window.js';
 
 const dashboardService = new SiemDashboardService(db);
 const organizationsService = new OrganizationsService();
@@ -33,6 +35,7 @@ export async function siemRoutes(fastify: FastifyInstance) {
   fastify.addHook('onRequest', authenticate);
 
   await fastify.register(detectionRoutes);
+  await fastify.register(coverageRoutes);
 
   // Incident list, detail, create, update, bulk, comments and history are served by
   // the incidents module: this base is an alias of /api/v1/incidents that
@@ -56,33 +59,21 @@ export async function siemRoutes(fastify: FastifyInstance) {
           timeWindow: '1 minute',
         },
       },
-      schema: {
-        querystring: {
-          type: 'object',
-          required: ['organizationId', 'timeRange'],
-          properties: {
-            organizationId: { type: 'string', format: 'uuid' },
-            projectId: { type: 'string', format: 'uuid' },
-            timeRange: { type: 'string', enum: ['24h', '7d', '30d'] },
-            severity: {
-              type: 'array',
-              items: {
-                type: 'string',
-                enum: [...SEVERITIES],
-              },
-            },
-          },
-        },
-      },
     },
     async (request: any, reply) => {
       try {
-        const schema = z.object({
-          organizationId: z.string().guid(),
-          projectId: z.string().guid().optional(),
-          timeRange: z.enum(['24h', '7d', '30d']),
-          severity: z.array(z.enum(SEVERITIES)).optional(),
-        });
+        const schema = z
+          .object({
+            organizationId: z.string().guid(),
+            projectId: z.string().guid().optional(),
+            ...windowFields,
+            severity: z.preprocess(
+              (v) => (typeof v === 'string' ? [v] : v),
+              z.array(z.enum(SEVERITIES)).optional()
+            ),
+          })
+          .refine(windowIsValid, WINDOW_ERROR)
+          .refine((q) => q.timeRange || q.from, 'Give "timeRange", or "from" and "to"');
 
         const query = schema.parse(request.query);
 
@@ -101,7 +92,9 @@ export async function siemRoutes(fastify: FastifyInstance) {
         const stats = await dashboardService.getDashboardStats({
           organizationId: query.organizationId,
           projectId: query.projectId ?? null,
-          timeRange: query.timeRange,
+          timeRange: query.timeRange ?? '24h',
+          from: query.from,
+          to: query.to,
           severity: query.severity,
         });
 

@@ -21,6 +21,8 @@ describe('nav-items', () => {
       'security-rules',
       'security-log-sources',
       'security-exceptions',
+      'security-coverage',
+      'security-compliance',
     ]);
     expect(ids('manage')).toEqual(['projects', 'settings']);
   });
@@ -49,6 +51,8 @@ describe('nav-items', () => {
       'Rules',
       'Log sources',
       'Exceptions',
+      'Coverage',
+      'Compliance',
       'Projects',
       'Settings',
       'Docs',

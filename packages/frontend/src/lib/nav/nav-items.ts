@@ -137,6 +137,8 @@ export const NAV_SECTIONS: NavSection[] = [
       { id: 'security-rules', label: 'Rules', paletteLabel: 'Detection rules', href: '/dashboard/security/rules', shortcut: 'g n' },
       { id: 'security-log-sources', label: 'Log sources', href: '/dashboard/security/log-sources' },
       { id: 'security-exceptions', label: 'Exceptions', paletteLabel: 'Rule exceptions', href: '/dashboard/security/exceptions' },
+      { id: 'security-coverage', label: 'Coverage', paletteLabel: 'ATT&CK coverage', href: '/dashboard/security/coverage' },
+      { id: 'security-compliance', label: 'Compliance', paletteLabel: 'Compliance tags', href: '/dashboard/security/compliance' },
     ],
   },
   {

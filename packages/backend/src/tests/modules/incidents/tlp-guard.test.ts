@@ -36,6 +36,8 @@ const NOT_ABOUT_INCIDENTS: Record<string, string> = {
   'extensions/runtime.ts': 'hands the fetch guard to extensions',
   'modules/ai-prices/download.ts': 'download',
   'modules/audit-log/routes.ts': 'audit entries: ids and actions, no incident content',
+  'modules/compliance/routes.ts': 'evidence per control: rule names and counts, no incident content',
+  'modules/siem/coverage-routes.ts': 'the ATT&CK layer: techniques, rule names and counts',
   'modules/integrations/error-issues.ts': 'issue text of error groups',
   'modules/integrations/trackers/http.ts': 'transport of the trackers',
   'modules/monitoring/checker.ts': 'runs monitor checks',

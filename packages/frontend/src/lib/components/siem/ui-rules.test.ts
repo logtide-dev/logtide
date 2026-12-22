@@ -15,7 +15,9 @@ const OWNED_PREFIXES = [
   'src/routes/dashboard/security/log-sources/',
   'src/routes/dashboard/security/exceptions/',
   'src/routes/dashboard/security/+page.svelte',
-  'src/routes/dashboard/security/overview-links.ts',
+  'src/lib/components/siem/coverage/',
+  'src/routes/dashboard/security/coverage/',
+  'src/routes/dashboard/security/compliance/',
   'src/routes/dashboard/security/rules/',
 ];
 const OWNED_FILES = [

@@ -16,6 +16,7 @@ vi.mock('echarts', () => ({
 const api = vi.hoisted(() => ({
   getDashboardStats: vi.fn(),
   getRecentDetections: vi.fn(),
+  getCoverage: vi.fn(),
   getProjects: vi.fn(),
 }));
 
@@ -23,6 +24,7 @@ vi.mock('$lib/api/siem', async (importOriginal) => ({
   ...(await importOriginal<typeof import('$lib/api/siem')>()),
   getDashboardStats: api.getDashboardStats,
   getRecentDetections: api.getRecentDetections,
+  getCoverage: api.getCoverage,
 }));
 vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: api.getProjects } }));
 vi.mock('$lib/components/DetectionPacksGalleryDialog.svelte', async () => ({
@@ -59,6 +61,7 @@ const stats = {
   totalDetections: 10,
   totalIncidents: 2,
   openIncidents: 1,
+  enabledRules: 3,
   severityDistribution: [],
   timeline: [],
   affectedServices: [],
@@ -90,6 +93,9 @@ beforeEach(() => {
   (page as { url: URL }).url = new URL('http://localhost/dashboard/security');
   api.getDashboardStats.mockReset().mockResolvedValue(stats);
   api.getRecentDetections.mockReset().mockResolvedValue({ detections: [] });
+  api.getCoverage.mockReset().mockResolvedValue({
+    summary: { covered: 4, limited: 2, available: 1, notCovered: 193, total: 200 },
+  });
   api.getProjects.mockReset().mockResolvedValue({ projects });
   vi.mocked(goto).mockClear();
   vi.spyOn(siemStore, 'startRealtimeUpdates').mockResolvedValue(undefined);
@@ -135,13 +141,30 @@ describe('security overview page', () => {
     expect(screen.queryByText('Showing all projects')).toBeNull();
   });
 
-  it('empty state offers detection rules and packs', async () => {
-    api.getDashboardStats.mockResolvedValue(emptyStats);
+  it('with no rule on, offers detection rules and packs', async () => {
+    api.getDashboardStats.mockResolvedValue({ ...emptyStats, enabledRules: 0 });
     render(Page);
-    expect(await screen.findByText('No detections yet')).toBeTruthy();
+    expect(await screen.findByText('No detection rules are on')).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Open detection rules' }));
     expect(goto).toHaveBeenCalledWith('/dashboard/security/rules');
     expect(screen.getByRole('button', { name: 'Browse detection packs' })).toBeTruthy();
+  });
+
+  it('with rules on and nothing found, says so instead of asking to enable rules', async () => {
+    api.getDashboardStats.mockResolvedValue(emptyStats);
+    render(Page);
+    expect(await screen.findByText('No detections in this period')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Open detection rules' })).toBeNull();
+    expect(await screen.findByText(/Covered 4 of 200 techniques in scope/)).toBeTruthy();
+  });
+
+  it('asks for the window that was chosen, also one the old API did not have', async () => {
+    scopeStore.set({ projectIds: [], range: { kind: 'preset', preset: '6h' } });
+    (page as { url: URL }).url = new URL('http://localhost/dashboard/security?range=6h');
+    render(Page);
+    await screen.findByText('Brute force login');
+    expect(api.getDashboardStats.mock.calls.at(-1)?.[0].window).toEqual({ timeRange: '6h' });
+    expect(api.getCoverage.mock.calls.at(-1)?.[0].window).toEqual({ timeRange: '6h' });
   });
 
   it('error state retry reloads', async () => {
@@ -156,7 +179,13 @@ describe('security overview page', () => {
 });
 
 describe('security overview refresh control', () => {
-  it('the button reloads stats and detections, and the menu says the page is live', async () => {
+  it('does not call itself live without a stream', async () => {
+    render(Page);
+    await screen.findByText('Brute force login');
+    expect(screen.queryByText('Live')).toBeNull();
+  });
+
+  it('the button reloads stats and detections, and the menu says the page does not update', async () => {
     render(Page);
     await screen.findByText('Brute force login');
     api.getDashboardStats.mockClear();
@@ -166,6 +195,6 @@ describe('security overview refresh control', () => {
     expect(api.getRecentDetections).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId('refresh-interval')).toBeNull();
     await fireEvent.keyDown(screen.getByRole('button', { name: 'Auto-refresh options' }), { key: 'Enter' });
-    expect(await screen.findByTestId('refresh-note')).toHaveTextContent('This page updates live');
+    expect(await screen.findByTestId('refresh-note')).toHaveTextContent('Not updating by itself');
   });
 });

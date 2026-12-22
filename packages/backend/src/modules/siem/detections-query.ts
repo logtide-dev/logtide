@@ -10,6 +10,7 @@ import type {
 } from '@logtide/shared';
 import { db } from '../../database/connection.js';
 import { ruleAuthors, withRuleAuthors } from '../sigma/rule-authors.js';
+import { techniqueFilter } from './attack/read.js';
 import { mapDetectionEvent } from './detection-mapper.js';
 
 export interface DetectionFilters {
@@ -20,6 +21,8 @@ export interface DetectionFilters {
   severity?: Severity[];
   category?: PackCategory[];
   service?: string;
+  /** One ATT&CK technique, with its sub-techniques. */
+  technique?: string;
   /** Any entity of the detection, not only the one it is grouped by. */
   entity?: DetectionEntityRef;
   incidentId?: string;
@@ -57,6 +60,9 @@ function filtered(filters: DetectionFilters) {
   if (filters.severity?.length) query = query.where('severity', 'in', filters.severity);
   if (filters.category?.length) query = query.where('category', 'in', filters.category);
   if (filters.service) query = query.where('service', '=', filters.service);
+  if (filters.technique) {
+    query = query.where(sql<SqlBool>`mitre_techniques && ${techniqueFilter(filters.technique)}::text[]`);
+  }
   if (filters.entity) {
     const { type, value } = filters.entity;
     query = query.where((eb) =>

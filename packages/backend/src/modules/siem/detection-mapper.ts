@@ -1,6 +1,7 @@
 import type { Selectable } from 'kysely';
 import type { DetectionEvent } from '@logtide/shared';
 import type { DetectionEventsTable } from '../../database/types.js';
+import { readAttack } from './attack/read.js';
 
 export function mapDetectionEvent(row: Selectable<DetectionEventsTable>): DetectionEvent {
   return {
@@ -13,8 +14,7 @@ export function mapDetectionEvent(row: Selectable<DetectionEventsTable>): Detect
     severity: row.severity,
     ruleTitle: row.rule_title,
     ruleDescription: row.rule_description,
-    mitreTactics: row.mitre_tactics,
-    mitreTechniques: row.mitre_techniques,
+    ...readAttack(row.mitre_techniques, row.mitre_tactics),
     service: row.service,
     logLevel: row.log_level,
     logMessage: row.log_message,

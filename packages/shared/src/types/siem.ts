@@ -262,6 +262,8 @@ export interface DashboardStats {
   totalIncidents: number;
   openIncidents: number;
   criticalIncidents: number;
+  /** Security rules that raise alerts, to tell "no rules" from "nothing found". */
+  enabledRules: number;
 }
 
 export interface DashboardFilters {
@@ -270,6 +272,9 @@ export interface DashboardFilters {
   // The SIEM dashboard API keeps offering 24h/7d/30d; the wider union exists
   // for the detection_events custom-dashboard panel (#305).
   timeRange: PanelTimeRange;
+  /** A window chosen by hand; both or neither. It wins over `timeRange`. */
+  from?: Date;
+  to?: Date;
   severity?: Severity[];
 }
 

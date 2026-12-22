@@ -8,6 +8,8 @@ import { sigmahqClient, type SigmaRuleFile } from './github-client.js';
 import { SigmaParser, isReservedPackSigmaId, RESERVED_PACK_SIGMA_ID_PREFIX } from './parser.js';
 import { SigmaConverter } from './converter.js';
 import { MITREMapper } from './mitre-mapper.js';
+import { techniqueAliases } from '@logtide/shared';
+import { tacticSpellings } from '../siem/attack/read.js';
 import { db } from '../../database/connection.js';
 import { sql } from 'kysely';
 import { CapabilityError } from '../../capabilities/errors.js';
@@ -599,7 +601,7 @@ export class SigmaSyncService {
       .selectFrom('sigma_rules')
       .selectAll()
       .where('organization_id', '=', organizationId)
-      .where(sql<boolean>`${sql.ref('mitre_techniques')} @> ARRAY[${techniqueId}]::text[]`)
+      .where(sql<boolean>`${sql.ref('mitre_techniques')} && ${techniqueAliases(techniqueId)}::text[]`)
       .execute();
 
     return rules;
@@ -616,7 +618,7 @@ export class SigmaSyncService {
       .selectFrom('sigma_rules')
       .selectAll()
       .where('organization_id', '=', organizationId)
-      .where(sql<boolean>`${sql.ref('mitre_tactics')} @> ARRAY[${tacticName}]::text[]`)
+      .where(sql<boolean>`${sql.ref('mitre_tactics')} && ${tacticSpellings(tacticName)}::text[]`)
       .execute();
 
     return rules;

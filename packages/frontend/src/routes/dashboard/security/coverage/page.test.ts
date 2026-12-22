@@ -1,0 +1,148 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+vi.mock('$app/environment', () => ({ browser: true }));
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+
+const api = vi.hoisted(() => ({
+  setAttackScope: vi.fn(),
+  getCoverage: vi.fn(),
+  getNavigatorLayer: vi.fn(),
+  getRecentDetections: vi.fn(),
+  getProjects: vi.fn(),
+}));
+
+vi.mock('$lib/api/siem', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('$lib/api/siem')>()),
+  getCoverage: api.getCoverage,
+  setAttackScope: api.setAttackScope,
+  getNavigatorLayer: api.getNavigatorLayer,
+  getRecentDetections: api.getRecentDetections,
+}));
+vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: api.getProjects } }));
+
+import { render, screen, fireEvent, cleanup, within } from '@testing-library/svelte';
+import { page } from '$app/state';
+import Page from './+page.svelte';
+import { organizationStore } from '$lib/stores/organization';
+import { scopeStore } from '$lib/stores/scope';
+import { displayPreferences } from '$lib/stores/display-preferences';
+
+const org = {
+  id: 'org-1',
+  name: 'Acme',
+  slug: 'acme',
+  ownerId: 'u1',
+  role: 'owner' as const,
+  retentionDays: 90,
+  createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+};
+
+const technique = (id: string, name: string, over = {}) => ({
+  id,
+  name,
+  tactics: ['initial-access'],
+  platforms: ['Linux'],
+  state: 'not_covered',
+  reasons: [],
+  ruleIds: [],
+  ruleCount: 0,
+  detections: 0,
+  subtechniques: [],
+  ...over,
+});
+
+const coverage = {
+  techniques: [
+    technique('T1190', 'Exploit Public-Facing Application', { state: 'limited', reasons: ['no_logs'], ruleIds: ['r1'], ruleCount: 1 }),
+    technique('T1133', 'External Remote Services', {
+      subtechniques: [technique('T1133.001', 'Sub one', { state: 'covered', ruleCount: 1 })],
+    }),
+  ],
+  summary: { covered: 0, limited: 1, available: 0, notCovered: 1, total: 2 },
+  unknown: [],
+  scope: { excludedPlatforms: [], includePreAttack: false },
+  rules: [
+    { id: 'r1', title: 'Web exploit', level: 'high', state: 'production', supported: true, readiness: 'no_logs', missing: [] },
+  ],
+  from: '2026-12-21T00:00:00.000Z',
+  to: '2026-12-22T00:00:00.000Z',
+};
+
+beforeEach(() => {
+  localStorage.clear();
+  scopeStore.reset();
+  displayPreferences.set({ hour12: false, timeZone: 'UTC' });
+  (page as { url: URL }).url = new URL('http://localhost/dashboard/security/coverage');
+  api.getCoverage.mockReset().mockResolvedValue(coverage);
+  api.getRecentDetections.mockReset().mockResolvedValue({ detections: [] });
+  api.getProjects.mockReset().mockResolvedValue({ projects: [] });
+  api.setAttackScope.mockReset().mockResolvedValue(undefined);
+  organizationStore.clear();
+  organizationStore.setCurrentOrganization({ ...org });
+});
+
+afterEach(() => cleanup());
+
+describe('ATT&CK coverage page', () => {
+  it('shows the total, what covered means, and cells named with their state', async () => {
+    render(Page);
+    expect(await screen.findByText('Covered 0 of 2 techniques in scope')).toBeTruthy();
+    expect(screen.getByText(/not that you are protected/)).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'T1190 Exploit Public-Facing Application: limited, 1 rule, 0 detections' })
+    ).toBeTruthy();
+    expect(screen.getByText(/The MITRE Corporation/)).toBeTruthy();
+  });
+
+  it('opens sub-techniques from the keyboard button and moves with the arrows', async () => {
+    render(Page);
+    const toggle = await screen.findByRole('button', { name: 'Sub-techniques of External Remote Services' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    await fireEvent.click(toggle);
+    expect(screen.getByRole('button', { name: /T1133\.001 Sub one: covered/ })).toBeTruthy();
+
+    const cells = screen.getAllByRole('button').filter((b) => b.hasAttribute('data-cell'));
+    cells[0].focus();
+    await fireEvent.keyDown(cells[0], { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(cells[1]);
+  });
+
+  it('explains a limited technique and lists its rules', async () => {
+    render(Page);
+    await fireEvent.click(await screen.findByRole('button', { name: /^T1190/ }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/a kind of log no service sends/)).toBeTruthy();
+    expect(within(dialog).getByRole('link', { name: 'Web exploit' }).getAttribute('href')).toBe(
+      '/dashboard/security/rules/r1'
+    );
+    expect(api.getRecentDetections.mock.calls.at(-1)?.[0]).toMatchObject({
+      organizationId: 'org-1',
+      technique: 'T1190',
+      from: coverage.from,
+      to: coverage.to,
+    });
+  });
+
+  it('lets an admin say which platforms the organization has', async () => {
+    render(Page);
+    await screen.findByText('Covered 0 of 2 techniques in scope');
+    await fireEvent.click(screen.getByRole('button', { name: 'What counts' }));
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Windows' }));
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(api.setAttackScope).toHaveBeenCalledWith('org-1', {
+      excludedPlatforms: ['Windows'],
+      includePreAttack: false,
+    });
+  });
+
+  it('has a table view with the same states', async () => {
+    render(Page);
+    await screen.findByText('Covered 0 of 2 techniques in scope');
+    await fireEvent.click(screen.getByRole('button', { name: 'List' }));
+    const table = screen.getByRole('table');
+    expect(within(table).getByText('Limited')).toBeTruthy();
+    expect(within(table).getByText('Not covered')).toBeTruthy();
+  });
+});
