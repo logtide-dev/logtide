@@ -47,9 +47,13 @@ beforeEach(() => {
 });
 
 describe('exceptions page', () => {
-  it('lists the exceptions of every rule', async () => {
+  it('says in a sentence what is ignored, why and by whom', async () => {
     render(Page);
-    expect((await screen.findAllByText('entity.ip is in range 10.0.0.0/8')).length).toBeGreaterThan(0);
+    const sentence = await screen.findByText(/^Ignores addresses in 10\.0\.0\.0\/8 in Rule a, for good/);
+    expect(sentence).toHaveAttribute('title', 'entity.ip is in range 10.0.0.0/8');
+    expect(screen.getAllByText('Why: office · by Ann')).toHaveLength(2);
+    expect(screen.getAllByText('3 matches')).toHaveLength(2);
+    expect(screen.getByRole('link', { name: 'Rule a' })).toHaveAttribute('href', '/dashboard/security/rules/rule-a');
     expect(screen.getAllByText('Expired').length).toBeGreaterThan(0);
   });
 
@@ -69,9 +73,19 @@ describe('exceptions page', () => {
 
   it('sends only what an edit changed', async () => {
     render(Page);
-    await fireEvent.click((await screen.findAllByRole('button', { name: /Edit exception of Rule b/ }))[0]);
+    await fireEvent.keyDown(await screen.findByRole('button', { name: /^Actions for exception: .* in Rule b$/ }), { key: 'Enter' });
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }));
     await fireEvent.input(await screen.findByLabelText('Reason'), { target: { value: 'vpn' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(h.update).toHaveBeenCalledWith('b', 'org-1', { reason: 'vpn' }));
+  });
+
+  it('is read only for members', async () => {
+    organizationStore.setCurrentOrganization({ id: 'org-1', name: 'Acme', slug: 'acme', role: 'member' } as never);
+    render(Page);
+    expect(await screen.findByText('Only owners and admins can change exceptions')).toBeInTheDocument();
+    await screen.findByText(/in Rule a, for good/);
+    expect(screen.queryByRole('button', { name: /Actions for/ })).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
   });
 });

@@ -1,17 +1,22 @@
 <script lang="ts">
-  import { SOURCE_LABEL } from '$lib/components/siem/detections/detections-model';
-  import type { Snippet } from 'svelte';
+  import { SOURCE_LABEL, sourceHref } from '$lib/components/siem/detections/detections-model';
+  import { untrack, type Snippet } from 'svelte';
   import { browser } from '$app/environment';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import type { SigmaExceptionListItem } from '@logtide/shared';
-  import { describeCondition as describe } from '$lib/components/siem/shared/exception-text';
+  import { describeCondition, exceptionSentence } from '$lib/components/siem/shared/exception-text';
   import { currentOrganization } from '$lib/stores/organization';
   import { layoutStore } from '$lib/stores/layout';
   import { toastStore } from '$lib/stores/toast';
   import { sigmaAPI } from '$lib/api/sigma';
   import { exceptionListAPI } from '$lib/api/sigma-tuning';
   import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
+  import RowMenu from '$lib/components/siem/shared/RowMenu.svelte';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import ListFilters from '$lib/components/app/ListFilters.svelte';
+  import FilterChips from '$lib/components/app/FilterChips.svelte';
+  import type { FilterChip } from '$lib/components/app/filter-chips';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn } from '$lib/components/app/data-table';
@@ -77,10 +82,20 @@
     }
   }
 
+  let listedOrg = '';
   $effect(() => {
-    if (!browser || !$currentOrganization) return;
+    const org = $currentOrganization?.id;
+    if (!browser || !org) return;
     page.url.search;
-    load();
+    untrack(() => {
+      if (listedOrg !== org) {
+        listedOrg = org;
+        exceptions = [];
+        total = 0;
+        selected = [];
+      }
+      load();
+    });
   });
 
   function setParams(patch: Record<string, string>) {
@@ -151,69 +166,82 @@
     editOpen = true;
   }
 
+  const selecting = $derived(canManage && selected.length > 0);
+  const STATES: Record<string, string> = { active: 'Active', expired: 'Expired' };
+  const chips = $derived<FilterChip[]>([
+    ...(shown ? [{ label: `Show: ${STATES[shown]}`, onRemove: () => setParams({ state: '', page: '' }) }] : []),
+    ...(ruleId
+      ? [{ label: `Rule: ${exceptions.find((e) => e.ruleId === ruleId)?.ruleTitle ?? 'one rule'}`, onRemove: () => setParams({ rule: '', page: '' }) }]
+      : []),
+  ]);
+  const clearFilters = () => setParams({ state: '', rule: '', page: '' });
+
+  /** The exact conditions, for who wants them, without opening the exception. */
+  const exact = (e: SigmaExceptionListItem) => e.conditions.map(describeCondition).join(' and ');
+  /** A rule was named by its page; anything else says what it is. */
+  const kindOf = (e: SigmaExceptionListItem) => (!e.sourceKind || e.sourceKind === 'sigma' ? 'Rule' : SOURCE_LABEL[e.sourceKind]);
+
+  // svelte-check sees two copies of the Snippet type.
+  const asSnippet = (s: unknown) => s as Snippet;
   const snip = (s: unknown) => s as Snippet<[SigmaExceptionListItem]>;
   const columns = $derived.by<DataTableColumn<SigmaExceptionListItem>[]>(() => [
-    { key: 'rule', header: 'Rule', class: 'min-w-[12rem]', cell: snip(ruleCell) },
-    { key: 'conditions', header: 'Skips matches where', cell: snip(conditionsCell) },
-    { key: 'reason', header: 'Reason', cell: snip(reasonCell) },
-    { key: 'expires', header: 'Expires', cell: snip(expiresCell) },
-    { key: 'hits', header: 'Skipped', class: 'text-right', cell: snip(hitsCell) },
+    { key: 'what', header: 'What is ignored', class: 'w-full max-w-0 min-w-64', cell: snip(whatCell) },
+    { key: 'where', header: 'Found by', class: 'max-w-48 max-lg:hidden', cell: snip(whereCell) },
+    { key: 'hits', header: 'Held back', class: 'whitespace-nowrap text-right', cell: snip(hitsCell) },
     ...(canManage ? [{ key: 'actions', header: '', class: 'w-10', cell: snip(actionsCell) }] : []),
   ]);
 </script>
 
-{#snippet ruleCell(e: SigmaExceptionListItem)}
-  {#if !e.sourceKind || e.sourceKind === 'sigma'}
-    <a href="/dashboard/security/rules/{e.ruleId}" class="font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-      {e.ruleTitle}
-    </a>
+{#snippet whatCell(e: SigmaExceptionListItem)}
+  <!-- A sentence is read whole: it goes on a second line rather than being cut. -->
+  <p class="break-words {expired(e) ? 'text-muted-foreground' : 'font-medium'}" title={exact(e)}>
+    {exceptionSentence(e)}, {#if !e.expiresAt}for good{:else}{expired(e) ? 'ended' : 'until'} <Timestamp value={e.expiresAt} precision="minute" />{/if}
+    {#if expired(e)}<span class="ml-1 rounded-full border bg-muted px-2 py-0.5 text-xs font-medium">Expired</span>{/if}
+  </p>
+  <p class="break-words text-xs text-muted-foreground">
+    {e.reason ? `Why: ${e.reason}` : 'No reason given'}{#if e.createdByName}{' '}· by {e.createdByName}{/if}
+  </p>
+{/snippet}
+{#snippet whereCell(e: SigmaExceptionListItem)}
+  {@const href = sourceHref(e.sourceKind ?? 'sigma', e.ruleId)}
+  {#if href}
+    <a {href} class="block truncate text-primary-text hover:underline max-md:whitespace-normal" title={e.ruleTitle}>{e.ruleTitle}</a>
   {:else}
-    <span class="font-medium">{e.ruleTitle}</span>
-    <p class="text-xs text-muted-foreground">{SOURCE_LABEL[e.sourceKind]}</p>
+    <span class="block truncate max-md:whitespace-normal" title={e.ruleTitle}>{e.ruleTitle}</span>
   {/if}
-  {#if e.createdByName}
-    <p class="text-xs text-muted-foreground">Added by {e.createdByName}</p>
-  {/if}
-{/snippet}
-{#snippet conditionsCell(e: SigmaExceptionListItem)}
-  <ul class="flex flex-wrap gap-1">
-    {#each e.conditions as c, i (i)}
-      <li class="break-all rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-xs">{describe(c)}</li>
-    {/each}
-  </ul>
-{/snippet}
-{#snippet reasonCell(e: SigmaExceptionListItem)}
-  <span class="text-sm">{e.reason ?? '-'}</span>
-{/snippet}
-{#snippet expiresCell(e: SigmaExceptionListItem)}
-  {#if !e.expiresAt}
-    <span class="text-muted-foreground">Never</span>
-  {:else}
-    <Timestamp value={e.expiresAt} precision="minute" />
-    {#if expired(e)}
-      <span class="ml-1 rounded-full border border-border bg-muted px-2 py-0.5 text-xs">Expired</span>
-    {/if}
-  {/if}
+  <p class="text-xs text-muted-foreground">{kindOf(e)}</p>
 {/snippet}
 {#snippet hitsCell(e: SigmaExceptionListItem)}
-  <span class="tabular-nums">{e.hitCount.toLocaleString('en-US')}</span>
+  <p class="tabular-nums">{e.hitCount.toLocaleString('en-US')} {e.hitCount === 1 ? 'match' : 'matches'}</p>
+  <p class="text-xs text-muted-foreground">
+    {#if e.lastHitAt}last <Timestamp value={e.lastHitAt} relative />{:else}never used{/if}
+  </p>
 {/snippet}
 {#snippet actionsCell(e: SigmaExceptionListItem)}
-  <div class="flex justify-end gap-1">
-    <Button variant="outline" size="sm" aria-label="Edit exception of {e.ruleTitle}: {e.conditions.map(describe).join(' and ')}" onclick={() => edit(e)}>Edit</Button>
-    <Button variant="ghost" size="sm" aria-label="Delete exception of {e.ruleTitle}: {e.conditions.map(describe).join(' and ')}" onclick={() => askDelete([e])}>Delete</Button>
-  </div>
+  {@const href = sourceHref(e.sourceKind ?? 'sigma', e.ruleId)}
+  <RowMenu
+    name="exception: {exceptionSentence(e)}"
+    actions={[
+      { label: 'Edit', onSelect: () => edit(e) },
+      ...(href ? [{ label: `Open the ${e.sourceKind === 'detector' ? 'detector' : 'rule'}`, href }] : []),
+      { label: 'Delete', destructive: true, onSelect: () => askDelete([e]) },
+    ]}
+  />
 {/snippet}
 {#snippet mobileRow(e: SigmaExceptionListItem)}
-  <div class="space-y-2">
-    <div>{@render ruleCell(e)}</div>
-    {@render conditionsCell(e)}
-    {#if e.reason}<p>{@render reasonCell(e)}</p>{/if}
-    <p class="flex flex-wrap gap-x-2 text-xs text-muted-foreground">
-      <span>Expires {@render expiresCell(e)}</span>
-      <span>Skipped {@render hitsCell(e)}</span>
-    </p>
+  <div class="flex items-start gap-2 text-sm">
+    <div class="min-w-0 flex-1 space-y-1.5">
+      {@render whatCell(e)}
+      {@render whereCell(e)}
+      <div class="flex flex-wrap gap-x-2 text-xs"><span class="text-muted-foreground">Held back</span>{@render hitsCell(e)}</div>
+    </div>
     {#if canManage}{@render actionsCell(e)}{/if}
+  </div>
+{/snippet}
+{#snippet bulk()}
+  <div class="flex flex-wrap items-center gap-2" role="region" aria-label="Bulk actions">
+    <Button size="sm" variant="destructive" class="max-md:h-11" onclick={() => askDelete(exceptions.filter((e) => selected.includes(e.id)))}>Delete</Button>
+    <Button size="sm" variant="ghost" class="max-md:h-11" onclick={() => (selected = [])}>Clear selection</Button>
   </div>
 {/snippet}
 
@@ -224,69 +252,74 @@
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
   <SecurityHeader
     section="rules"
-    description="Matches that fit an exception are skipped, so they create no detection and no notification."
+    description="What rules and detectors find and you want ignored: no detection, no incident and no notification."
   />
 
   <div class="space-y-4">
-    <div class="flex flex-wrap items-center gap-3">
-      <SelectField
-        aria-label="Show"
-        class="h-10 w-auto max-md:w-full"
-        value={shown}
-        onValueChange={(v) => setParams({ state: v, page: '' })}
-        options={[
-          { value: '', label: 'All exceptions' },
-          { value: 'active', label: 'Active' },
-          { value: 'expired', label: 'Expired' },
-        ]}
-      />
-      {#if ruleId}
-        <Button variant="ghost" size="sm" onclick={() => setParams({ rule: '', page: '' })}>Show every rule</Button>
-      {/if}
-      {#if !canManage}
-        <p class="text-sm text-muted-foreground">Only owners and admins can change exceptions.</p>
-      {/if}
+    <div class="space-y-2">
+      <ListFilters>
+        <SelectField
+          aria-label="Show"
+          class="h-9 w-auto max-md:h-11 max-md:w-full"
+          value={shown}
+          onValueChange={(v) => setParams({ state: v, page: '' })}
+          options={[{ value: '', label: 'All exceptions' }, ...Object.entries(STATES).map(([value, label]) => ({ value, label }))]}
+        />
+      </ListFilters>
+      <FilterChips {chips} onClear={clearFilters} />
     </div>
 
-    {#if canManage && selected.length > 0}
-      <div class="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/50 px-3 py-2" role="region" aria-label="Bulk actions">
-        <span class="text-sm">{selected.length.toLocaleString('en-US')} selected</span>
-        <Button size="sm" variant="destructive" onclick={() => askDelete(exceptions.filter((e) => selected.includes(e.id)))}>Delete</Button>
-        <Button size="sm" variant="ghost" onclick={() => (selected = [])}>Clear selection</Button>
-      </div>
-    {/if}
-
-    {#if error}
-      <EmptyState variant="error" title="Could not load exceptions" description={error}>
-        {#snippet actions()}
-          <Button variant="outline" onclick={load}>Retry</Button>
-        {/snippet}
-      </EmptyState>
-    {:else if !loading && total === 0 && !shown && !ruleId}
-      <EmptyState
-        variant="no-data"
-        title="No exceptions yet"
-        description="Add one from a rule, or when you mark an incident as a false positive."
-      >
-        {#snippet actions()}
-          <Button variant="outline" href="/dashboard/security/rules">Open detection rules</Button>
-        {/snippet}
-      </EmptyState>
-    {:else}
-      <DataTable
-        {columns}
-        rows={exceptions}
-        rowKey={(e: SigmaExceptionListItem) => e.id}
-        rowLabel={(e: SigmaExceptionListItem) => `exception of ${e.ruleTitle}`}
-        {loading}
-        selectable={canManage}
-        bind:selected
-        mobileRow={snip(mobileRow)}
-      >
-        {#snippet empty()}No exceptions match this choice{/snippet}
-      </DataTable>
-      <Pagination page={pageNumber} pageSize={PAGE_SIZE} {total} onPageChange={(p) => setParams({ page: p > 1 ? String(p) : '' })} />
-    {/if}
+    <ListPanel
+      label="Exceptions"
+      count={error ? null : total}
+      noun={['exception', 'exceptions']}
+      title={selecting ? `${selected.length.toLocaleString('en-US')} selected` : undefined}
+      note={canManage ? undefined : 'Only owners and admins can change exceptions'}
+      {loading}
+      controls={selecting ? asSnippet(bulk) : undefined}
+    >
+      {#if error}
+        <EmptyState variant="error" title="Could not load exceptions" description={error}>
+          {#snippet actions()}
+            <Button variant="outline" size="sm" onclick={load}>Retry</Button>
+          {/snippet}
+        </EmptyState>
+      {:else if !loading && total === 0 && !shown && !ruleId}
+        <EmptyState
+          variant="no-data"
+          title="No exceptions yet"
+          description="When a rule keeps finding something harmless, such as your own backup job, tell it to ignore that one case. Do it from the rule, or when you mark an incident as a false positive."
+        >
+          {#snippet actions()}
+            <Button variant="outline" size="sm" href="/dashboard/security/rules">Open detection rules</Button>
+          {/snippet}
+        </EmptyState>
+      {:else if !loading && exceptions.length === 0}
+        <EmptyState variant="no-results" title="No exceptions match this choice" description="Show all of them, or remove a filter">
+          {#snippet actions()}
+            <Button variant="outline" size="sm" onclick={clearFilters}>Clear filters</Button>
+          {/snippet}
+        </EmptyState>
+      {:else}
+        <DataTable
+          {columns}
+          rows={exceptions}
+          rowKey={(e: SigmaExceptionListItem) => e.id}
+          rowLabel={(e: SigmaExceptionListItem) => `exception: ${exceptionSentence(e)}`}
+          loading={loading && exceptions.length === 0}
+          selectable={canManage}
+          bind:selected
+          mobileRow={snip(mobileRow)}
+          mobileSkeletonClass="h-32"
+          onRowClick={canManage ? edit : undefined}
+        />
+      {/if}
+      {#snippet footer()}
+        {#if !error}
+          <Pagination page={pageNumber} pageSize={PAGE_SIZE} {total} onPageChange={(p) => setParams({ page: p > 1 ? String(p) : '' })} />
+        {/if}
+      {/snippet}
+    </ListPanel>
   </div>
 </div>
 
