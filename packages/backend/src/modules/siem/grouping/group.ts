@@ -1,0 +1,600 @@
+/**
+ * Puts detections into incidents, one per attacker. Runs in the Sigma job
+ * right after they are stored and, for the ones a crash left behind, in the
+ * recovery job; both only ever touch `pending` rows. The detections of a key
+ * change state in the same transaction as their incident, so whatever stops in
+ * between leaves them `pending`. Locks: see store.ts.
+ */
+import { randomUUID } from 'node:crypto';
+import { sql, type SqlBool } from 'kysely';
+import type { Severity } from '@logtide/shared';
+import { db } from '../../../database/connection.js';
+import type { PendingNoticeRow } from '../../../database/types.js';
+import { withIncidentActor } from '../../incidents/actor.js';
+import { isHashedValue } from './address.js';
+import { describeRules, summarize, titleFor, withDetections } from './aggregate.js';
+import { campaignKey, isPublicAddressKey } from './key.js';
+import {
+  allowCompressedWrites,
+  DETECTION_COLUMNS,
+  giveKey,
+  isActive,
+  isMuted,
+  liveKeys,
+  liveKeyTakes,
+  lockIncidents,
+  lockName,
+  lockNames,
+  RetryTransaction,
+  takesDetections,
+  withRetries,
+  type DetectionRow,
+  type IncidentDbRow,
+  type LiveKey,
+  type Scope,
+  type Trx,
+} from './store.js';
+import {
+  CAMPAIGN_ADDRESSES,
+  DAY_MS,
+  ENTITIES_PER_TRACE,
+  HOUR_MS,
+  isMoreSevere,
+  OPENING_SEVERITIES,
+  opensIncident,
+  type CountedDetection,
+} from './thresholds.js';
+
+/** Detections looked at together arrived at most this far apart: only the recovery job sees more. */
+const SLICE_MS = 10 * 60_000;
+const COUNTED_ROWS = 2_000;
+const TRACES = 100;
+/** Past this age a chunk can be compressed. */
+const COMPRESSED_AFTER_MS = 13 * DAY_MS;
+
+export interface GroupingOutcome {
+  opened: string[];
+  updated: string[];
+  /** Detections of a muted key: recorded, nobody is told. */
+  muted: string[];
+  /** Still `pending` because their group failed; the recovery job tries again. */
+  failed: string[];
+  /** Public addresses that joined, by incident. */
+  addresses: Map<string, Set<string>>;
+}
+
+const newOutcome = (): GroupingOutcome => ({ opened: [], updated: [], muted: [], failed: [], addresses: new Map() });
+
+export async function groupDetections(ids: string[], organizationId: string): Promise<GroupingOutcome> {
+  const total = newOutcome();
+  const rows = await loadPending(ids, organizationId);
+
+  const slices = new Map<string, { scope: Scope; rows: DetectionRow[] }>();
+  for (const row of rows) {
+    const id = `${row.project_id}:${Math.floor(new Date(row.time).getTime() / SLICE_MS)}`;
+    const slice = slices.get(id) ?? { scope: { organizationId, projectId: row.project_id }, rows: [] };
+    slice.rows.push(row);
+    slices.set(id, slice);
+  }
+
+  // In order of arrival: `rows` is sorted.
+  for (const { scope, rows: slice } of slices.values()) {
+    const attempt = async (group: DetectionRow[], run: () => Promise<Step>): Promise<Step> => {
+      try {
+        const step = await withRetries(run);
+        if (step.opened) total.opened.push(step.opened);
+        if (step.updated) total.updated.push(step.updated);
+        total.muted.push(...(step.muted ?? []));
+        const incidentId = step.opened ?? step.updated;
+        if (incidentId && step.addresses?.length) {
+          const known = total.addresses.get(incidentId) ?? new Set();
+          for (const address of step.addresses) known.add(address);
+          total.addresses.set(incidentId, known);
+        }
+        return step;
+      } catch (error) {
+        console.error(`[SiemGrouping] ${group.length} detections left for the recovery job:`, error);
+        total.failed.push(...group.map((r) => r.id));
+        return { done: group.map((r) => r.id) };
+      }
+    };
+
+    const done = new Set<string>();
+    let campaigns: DetectionRow[][];
+    try {
+      campaigns = await campaignCandidates(scope, slice);
+    } catch (error) {
+      console.error(`[SiemGrouping] ${slice.length} detections left for the recovery job:`, error);
+      total.failed.push(...slice.map((r) => r.id));
+      continue;
+    }
+    for (const group of campaigns) {
+      const step = await attempt(group, () => placeInCampaign(scope, group));
+      for (const id of step.done) done.add(id);
+    }
+
+    const byKey = new Map<string, DetectionRow[]>();
+    for (const row of slice) {
+      if (done.has(row.id) || row.grouping_key === null) continue;
+      byKey.set(row.grouping_key, [...(byKey.get(row.grouping_key) ?? []), row]);
+    }
+    for (const [key, group] of byKey) await attempt(group, () => placeByKey(scope, key, group));
+  }
+
+  total.opened = [...new Set(total.opened)];
+  total.updated = [...new Set(total.updated)].filter((id) => !total.opened.includes(id));
+  return total;
+}
+
+/** Outcome of one transaction; `done` are the detections nobody else has to look at. */
+interface Step {
+  done: string[];
+  opened?: string;
+  updated?: string;
+  muted?: string[];
+  addresses?: string[];
+}
+
+const publicAddresses = (rows: DetectionRow[]) => [
+  ...new Set(
+    rows
+      .filter((r) => isPublicAddressKey(r.grouping_key) && !isHashedValue(r.primary_entity_value!))
+      .map((r) => r.primary_entity_value!)
+  ),
+];
+
+async function loadPending(ids: string[], organizationId: string, trx?: Trx): Promise<DetectionRow[]> {
+  if (ids.length === 0) return [];
+  return (trx ?? db)
+    .selectFrom('detection_events')
+    .select(DETECTION_COLUMNS)
+    .where('organization_id', '=', organizationId)
+    .where('grouping_state', '=', 'pending')
+    .where('id', '=', sql<string>`ANY(${ids}::uuid[])`)
+    .orderBy('time')
+    .orderBy('id')
+    .execute();
+}
+
+const arrival = (rows: DetectionRow[]) => {
+  const times = rows.map((r) => new Date(r.time).getTime());
+  return { first: new Date(Math.min(...times)), last: new Date(Math.max(...times)) };
+};
+
+/** Same rows, read again inside a transaction that holds the lock. */
+async function reload(trx: Trx, scope: Scope, group: DetectionRow[]): Promise<DetectionRow[]> {
+  if (arrival(group).first.getTime() < Date.now() - COMPRESSED_AFTER_MS) await allowCompressedWrites(trx);
+  return loadPending(group.map((r) => r.id), scope.organizationId, trx);
+}
+
+function transaction(run: (trx: Trx) => Promise<Step>): Promise<Step> {
+  return withIncidentActor(db, { userId: null, reason: 'source_event' }, async (trx) => {
+    await sql`SELECT set_config('lock_timeout', '20s', true)`.execute(trx);
+    return run(trx);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Campaigns
+// ---------------------------------------------------------------------------
+
+/** Different addresses each rule fired from in the hour before `to`, without the closed incidents. */
+async function addressesPerRule(executor: Trx | typeof db, scope: Scope, ruleIds: string[], to: Date) {
+  const rows = await executor
+    .selectFrom('detection_events as d')
+    .leftJoin('incidents as i', 'i.id', 'd.incident_id')
+    .select(['d.sigma_rule_id', sql<number>`count(DISTINCT d.primary_entity_value)::int`.as('addresses')])
+    .where('d.organization_id', '=', scope.organizationId)
+    .where('d.project_id', scope.projectId === null ? 'is' : '=', scope.projectId)
+    .where('d.sigma_rule_id', '=', sql<string>`ANY(${ruleIds}::uuid[])`)
+    .where('d.time', '>', new Date(to.getTime() - HOUR_MS))
+    .where('d.time', '<', new Date(to.getTime() + 1))
+    .where('d.severity', 'in', [...OPENING_SEVERITIES])
+    .where('d.grouping_key', 'like', 'ip:%')
+    .where((eb) => eb.or([eb('d.incident_id', 'is', null), eb('i.status', 'in', ['open', 'investigating'])]))
+    .groupBy('d.sigma_rule_id')
+    .execute();
+  return new Map(rows.map((r) => [r.sigma_rule_id, r.addresses]));
+}
+
+/**
+ * Detections that may belong to a campaign, by rule: from a public address
+ * without an incident of its own, for a rule with a campaign (open or muted)
+ * or with enough addresses to start one. Read without locks to spare a
+ * transaction per rule; placeInCampaign decides.
+ */
+async function campaignCandidates(scope: Scope, rows: DetectionRow[]): Promise<DetectionRow[][]> {
+  const fromPublic = rows.filter((r) => isPublicAddressKey(r.grouping_key));
+  if (fromPublic.length === 0) return [];
+  const at = arrival(fromPublic).last;
+  const own = await liveKeys(db, scope, [...new Set(fromPublic.map((r) => r.grouping_key!))]);
+  const byRule = new Map<string, DetectionRow[]>();
+  for (const row of fromPublic) {
+    if (liveKeyTakes(own.get(row.grouping_key!), at)) continue;
+    byRule.set(row.sigma_rule_id, [...(byRule.get(row.sigma_rule_id) ?? []), row]);
+  }
+  if (byRule.size === 0) return [];
+
+  const ruleIds = [...byRule.keys()];
+  const [campaigns, addresses] = await Promise.all([
+    liveKeys(db, scope, ruleIds.map(campaignKey)),
+    addressesPerRule(db, scope, ruleIds, at),
+  ]);
+  return ruleIds
+    .filter((ruleId) => {
+      const campaign = campaigns.get(campaignKey(ruleId));
+      return (
+        liveKeyTakes(campaign, at) ||
+        isMuted(campaign, ruleId, at) ||
+        (addresses.get(ruleId) ?? 0) >= CAMPAIGN_ADDRESSES
+      );
+    })
+    .map((ruleId) => byRule.get(ruleId)!);
+}
+
+function placeInCampaign(scope: Scope, group: DetectionRow[]): Promise<Step> {
+  const ruleId = group[0].sigma_rule_id;
+  const key = campaignKey(ruleId);
+  return transaction(async (trx) => {
+    await lockNames(trx, [lockName(scope, key)]);
+    const pending = await reload(trx, scope, group);
+    if (pending.length === 0) return { done: group.map((r) => r.id) };
+    const at = arrival(pending).last;
+    const own = await liveKeys(trx, scope, [...new Set(pending.map((r) => r.grouping_key!))]);
+    const rows = pending.filter((r) => !liveKeyTakes(own.get(r.grouping_key!), at));
+    if (rows.length === 0) return { done: [] };
+
+    const live = (await liveKeys(trx, scope, [key])).get(key);
+    if (liveKeyTakes(live, at)) {
+      const incident = await lockTaker(trx, scope, key, live!, at);
+      return attach(trx, scope, incident, rows, live);
+    }
+    if (isMuted(live, ruleId, at)) return silence(trx, scope, rows);
+
+    const addresses = (await addressesPerRule(trx, scope, [ruleId], at)).get(ruleId) ?? 0;
+    if (addresses < CAMPAIGN_ADDRESSES) return { done: [] };
+    const waiting = await trx
+      .selectFrom('detection_events')
+      .select(DETECTION_COLUMNS)
+      .where('organization_id', '=', scope.organizationId)
+      .where('project_id', scope.projectId === null ? 'is' : '=', scope.projectId)
+      .where('sigma_rule_id', '=', ruleId)
+      .where('time', '>', new Date(at.getTime() - DAY_MS))
+      .where('grouping_state', '=', 'apart')
+      .where('incident_id', 'is', null)
+      .where('grouping_key', 'like', 'ip:%')
+      .execute();
+    return open(trx, scope, key, live, [...rows, ...waiting], rows);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// One key
+// ---------------------------------------------------------------------------
+
+function placeByKey(scope: Scope, key: string, group: DetectionRow[]): Promise<Step> {
+  return transaction(async (trx) => {
+    await lockNames(trx, [lockName(scope, key)]);
+    const pending = await reload(trx, scope, group);
+    const done = group.map((r) => r.id);
+    if (pending.length === 0) return { done };
+    const { first, last } = arrival(pending);
+
+    const live = (await liveKeys(trx, scope, [key])).get(key);
+    if (liveKeyTakes(live, last)) {
+      const incident = await lockTaker(trx, scope, key, live!, last);
+      return attach(trx, scope, incident, pending, live);
+    }
+
+    // A rule muted as a campaign stays silent from every single address too.
+    const ruleIds = [...new Set(pending.map((r) => r.sigma_rule_id))];
+    const campaigns = isPublicAddressKey(key)
+      ? await liveKeys(trx, scope, ruleIds.map(campaignKey))
+      : new Map<string, LiveKey>();
+    const mutedRows = pending.filter(
+      (r) =>
+        isMuted(live, r.sigma_rule_id, last) ||
+        isMuted(campaigns.get(campaignKey(r.sigma_rule_id)), r.sigma_rule_id, last)
+    );
+    const muted = mutedRows.length > 0 ? (await silence(trx, scope, mutedRows)).muted : undefined;
+    const rows = pending.filter((r) => !mutedRows.includes(r));
+    if (rows.length === 0) return { done, muted };
+
+    // With the ones that did not open anything yet and the ones of other jobs.
+    const isMutedHere = (ruleId: string) => isMuted(live, ruleId, last);
+    const unplaced = await trx
+      .selectFrom('detection_events')
+      .select(DETECTION_COLUMNS)
+      .where('organization_id', '=', scope.organizationId)
+      .where('project_id', scope.projectId === null ? 'is' : '=', scope.projectId)
+      .where('grouping_key', '=', key)
+      .where('time', '>', new Date(first.getTime() - DAY_MS))
+      .where('grouping_state', 'in', ['apart', 'pending'])
+      .where('incident_id', 'is', null)
+      .execute();
+    const waiting = unplaced.filter((r) => !isMutedHere(r.sigma_rule_id));
+
+    const linked = await incidentOfTrace(trx, scope, rows, last);
+    if (linked) {
+      await giveKey(trx, scope, key, linked.id, {
+        created: new Date(linked.created_at),
+        lastDetection: last,
+        byAnalyst: false,
+      });
+      return { ...(await attach(trx, scope, linked, waiting)), muted };
+    }
+
+    if (opensIncident((await countedForKey(trx, scope, key, first, last)).filter((d) => !isMutedHere(d.ruleId)))) {
+      return { ...(await open(trx, scope, key, live, waiting, rows)), muted };
+    }
+
+    await trx
+      .updateTable('detection_events')
+      .set({ grouping_state: 'apart' })
+      .where('organization_id', '=', scope.organizationId)
+      .where('id', 'in', rows.map((r) => r.id))
+      .where('time', '>=', first)
+      .where('time', '<', new Date(last.getTime() + 1))
+      .where('grouping_state', '=', 'pending')
+      .execute();
+    return { done, muted };
+  });
+}
+
+async function countedForKey(trx: Trx, scope: Scope, key: string, first: Date, last: Date): Promise<CountedDetection[]> {
+  const counted = await trx
+    .selectFrom('detection_events as d')
+    .leftJoin('incidents as i', 'i.id', 'd.incident_id')
+    .select(['d.time', 'd.severity', 'd.sigma_rule_id', 'd.incident_id'])
+    .where('d.organization_id', '=', scope.organizationId)
+    .where('d.project_id', scope.projectId === null ? 'is' : '=', scope.projectId)
+    .where('d.grouping_key', '=', key)
+    .where('d.time', '>', new Date(first.getTime() - HOUR_MS))
+    .where('d.time', '<', new Date(last.getTime() + 1))
+    .where('d.severity', 'in', [...OPENING_SEVERITIES])
+    .where((eb) => eb.or([eb('d.incident_id', 'is', null), eb('i.status', 'in', ['open', 'investigating'])]))
+    .orderBy('d.time', 'desc')
+    .limit(COUNTED_ROWS)
+    .execute();
+  return counted.map((d) => ({
+    time: new Date(d.time),
+    severity: d.severity,
+    ruleId: d.sigma_rule_id,
+    placed: d.incident_id !== null,
+  }));
+}
+
+/**
+ * The incident another entity of the same trace is in, locked. The trace id
+ * comes from the client: it joins a few entities, never a campaign, and never
+ * takes a detection away from an incident of its own.
+ */
+async function incidentOfTrace(trx: Trx, scope: Scope, rows: DetectionRow[], at: Date): Promise<IncidentDbRow | null> {
+  const traces = [...new Set(rows.map((r) => r.trace_id))].filter((t): t is string => !!t).slice(-TRACES);
+  if (traces.length === 0) return null;
+  const candidate = (id?: string) =>
+    trx
+      .selectFrom('detection_events as d')
+      .innerJoin('incidents as i', 'i.id', 'd.incident_id')
+      .select(['i.id', 'd.trace_id'])
+      .where('d.organization_id', '=', scope.organizationId)
+      .where('i.organization_id', '=', scope.organizationId)
+      .where('d.project_id', scope.projectId === null ? 'is' : '=', scope.projectId)
+      .where('d.trace_id', '=', sql<string>`ANY(${traces}::text[])`)
+      .where('d.time', '>', new Date(at.getTime() - DAY_MS))
+      .where('d.grouping_state', '=', 'grouped')
+      .where('i.source', '=', 'sigma')
+      .$if(id !== undefined, (q) => q.where('i.id', '=', id!))
+      .where('i.status', 'in', ['open', 'investigating'])
+      .where(
+        sql<SqlBool>`NOT EXISTS (SELECT 1 FROM incident_grouping_keys k WHERE k.incident_id = i.id AND k.grouping_key LIKE 'campaign:%')`
+      )
+      .groupBy(['i.id', 'd.trace_id'])
+      .having(sql<SqlBool>`count(DISTINCT d.grouping_key) < ${ENTITIES_PER_TRACE}`)
+      .orderBy(sql`max(d.time)`, 'desc')
+      .limit(1)
+      .executeTakeFirst();
+
+  const found = await candidate();
+  if (!found) return null;
+  const incident = (await lockIncidents(trx, scope.organizationId, [found.id])).get(found.id);
+  // Asked again now that nobody else can add an entity to it or close it.
+  if (!incident || !(await candidate(incident.id))) throw new RetryTransaction();
+  const clocks = { created_at: incident.created_at, last_detection_at: incident.last_event_at };
+  return takesDetections(clocks, incident, at) ? incident : null;
+}
+
+// ---------------------------------------------------------------------------
+// Writes
+// ---------------------------------------------------------------------------
+
+/** Locks the incident of a live key; starts again when an analyst closed, merged or moved it meanwhile. */
+async function lockTaker(trx: Trx, scope: Scope, key: string, live: LiveKey, at: Date): Promise<IncidentDbRow> {
+  const incident = (await lockIncidents(trx, scope.organizationId, [live.incident_id!])).get(live.incident_id!);
+  const now = (await liveKeys(trx, scope, [key])).get(key);
+  if (!incident || now?.incident_id !== incident.id || !takesDetections(now, incident, at)) throw new RetryTransaction();
+  return incident;
+}
+
+async function silence(trx: Trx, scope: Scope, rows: DetectionRow[]): Promise<Step> {
+  const { first, last } = arrival(rows);
+  const silenced = await trx
+    .updateTable('detection_events')
+    .set({ grouping_state: 'apart', grouping_key: null })
+    .where('organization_id', '=', scope.organizationId)
+    .where('id', 'in', rows.map((r) => r.id))
+    .where('time', '>=', first)
+    .where('time', '<', new Date(last.getTime() + 1))
+    .where('grouping_state', '=', 'pending')
+    .returning('id')
+    .execute();
+  const ids = silenced.map((r) => r.id);
+  return { done: rows.map((r) => r.id), muted: ids };
+}
+
+/** Links the rows nobody else linked in the meantime, and returns those. */
+async function claim(trx: Trx, scope: Scope, incidentId: string, rows: DetectionRow[]): Promise<DetectionRow[]> {
+  const { first, last } = arrival(rows);
+  const taken = await trx
+    .updateTable('detection_events')
+    .set({ incident_id: incidentId, grouping_state: 'grouped' })
+    .where('organization_id', '=', scope.organizationId)
+    .where('id', '=', sql<string>`ANY(${rows.map((r) => r.id)}::uuid[])`)
+    .where('time', '>=', first)
+    .where('time', '<', new Date(last.getTime() + 1))
+    .where('incident_id', 'is', null)
+    .where('grouping_state', 'in', ['pending', 'apart'])
+    .returning('id')
+    .execute();
+  const ids = new Set(taken.map((r) => r.id));
+  return rows.filter((r) => ids.has(r.id));
+}
+
+const isLoud = (severity: Severity) => severity === 'critical' || severity === 'high';
+
+function titlesByCount(rows: DetectionRow[]): string[] {
+  const rules = new Map<string, { title: string; severity: Severity; count: number }>();
+  for (const row of rows) {
+    const rule = rules.get(row.sigma_rule_id) ?? { title: row.rule_title, severity: row.severity, count: 0 };
+    rule.count++;
+    rules.set(row.sigma_rule_id, rule);
+  }
+  return [...rules.values()]
+    .sort((a, b) =>
+      a.severity === b.severity ? b.count - a.count : isMoreSevere(a.severity, b.severity) ? -1 : 1
+    )
+    .map((r) => r.title);
+}
+
+async function open(
+  trx: Trx,
+  scope: Scope,
+  key: string,
+  previous: LiveKey | undefined,
+  rows: DetectionRow[],
+  own: DetectionRow[]
+): Promise<Step> {
+  const id = randomUUID();
+  const facts = summarize(rows);
+  const campaign = key === campaignKey(own[0].sigma_rule_id);
+  const publicAddress = isPublicAddressKey(key);
+  const traces = new Set(rows.map((r) => r.trace_id));
+  const notice: PendingNoticeRow = { id: randomUUID(), kind: 'opened' };
+  await trx
+    .insertInto('incidents')
+    .values({
+      id,
+      organization_id: scope.organizationId,
+      project_id: scope.projectId,
+      title: titleFor(own[0], { campaign, publicAddress }),
+      description: describeRules(titlesByCount(rows)),
+      status: 'open',
+      source: 'sigma',
+      trace_id: traces.size === 1 ? [...traces][0] : null,
+      detection_count: rows.length,
+      previous_incident_id: previous?.incident_id ?? null,
+      pending_notice: JSON.stringify(notice),
+      ...facts,
+    })
+    .execute();
+  await trx
+    .insertInto('incident_history')
+    .values({
+      incident_id: id,
+      user_id: null,
+      action: 'created',
+      field_name: null,
+      old_value: null,
+      new_value: null,
+      metadata: { reason: 'source_event', ...(previous?.incident_id && { previousIncidentId: previous.incident_id }) },
+    })
+    .execute();
+
+  const taken = await claim(trx, scope, id, rows);
+  if (taken.length !== rows.length) throw new RetryTransaction();
+  await giveKey(trx, scope, key, id, { created: new Date(), lastDetection: facts.last_event_at, byAnalyst: false });
+  return { done: taken.map((r) => r.id), opened: id, addresses: publicAddresses(taken) };
+}
+
+async function attach(
+  trx: Trx,
+  scope: Scope,
+  incident: IncidentDbRow,
+  rows: DetectionRow[],
+  key?: LiveKey
+): Promise<Step> {
+  const ruleIds = [...new Set(rows.map((r) => r.sigma_rule_id))];
+  const seen = await sql<{ id: string }>`
+    SELECT r.id FROM unnest(${ruleIds}::uuid[]) AS r(id)
+    WHERE EXISTS (
+      SELECT 1 FROM detection_events d
+      WHERE d.incident_id = ${incident.id} AND d.organization_id = ${scope.organizationId} AND d.sigma_rule_id = r.id
+    )`.execute(trx);
+  const known = new Set(seen.rows.map((r) => r.id));
+
+  const taken = await claim(trx, scope, incident.id, rows);
+  const done = rows.map((r) => r.id);
+  if (taken.length === 0) return { done };
+
+  const set = withDetections(incident, taken);
+  const newRules = taken.filter((r) => !known.has(r.sigma_rule_id));
+  if (newRules.length > 0) {
+    const description = await refreshedDescription(trx, scope, incident);
+    if (description) set.description = description;
+  }
+  const loud = titlesByCount(newRules.filter((r) => isLoud(r.severity)));
+  if ((set.severity || loud.length > 0) && isActive(incident.status)) {
+    set.pending_notice = JSON.stringify(mergedNotice(incident, set.severity ? incident.severity : undefined, loud));
+  }
+  await trx
+    .updateTable('incidents')
+    .set(set)
+    .where('id', '=', incident.id)
+    .where('organization_id', '=', scope.organizationId)
+    .execute();
+  if (key) {
+    await trx
+      .updateTable('incident_grouping_keys')
+      .set({ last_detection_at: arrival(taken).last })
+      .where('id', '=', key.id)
+      .where('organization_id', '=', scope.organizationId)
+      .execute();
+  }
+  return { done, updated: incident.id, addresses: publicAddresses(taken) };
+}
+
+/** One notice per incident waits at a time; what happens meanwhile is added to it. */
+function mergedNotice(incident: IncidentDbRow, severityFrom: Severity | undefined, rules: string[]): PendingNoticeRow {
+  const waiting = incident.pending_notice;
+  if (waiting?.kind === 'opened') return waiting;
+  return {
+    // A new id: the notice says more than one that may already be queued.
+    id: randomUUID(),
+    kind: 'updated',
+    ...((waiting?.severityFrom ?? severityFrom) && { severityFrom: waiting?.severityFrom ?? severityFrom }),
+    rules: [...new Set([...(waiting?.rules ?? []), ...rules])].slice(0, 20),
+    ...(waiting?.held && { held: true }),
+  };
+}
+
+/** Null when somebody wrote the description by hand. */
+async function refreshedDescription(trx: Trx, scope: Scope, incident: IncidentDbRow): Promise<string | null> {
+  const edited = await trx
+    .selectFrom('incident_history')
+    .select('id')
+    .where('incident_id', '=', incident.id)
+    .where((eb) => eb.or([eb('action', '=', 'description_change'), eb.and([eb('action', '=', 'created'), eb('user_id', 'is not', null)])]))
+    .limit(1)
+    .executeTakeFirst();
+  if (edited) return null;
+  const rules = await trx
+    .selectFrom('detection_events')
+    .select([sql<string>`max(rule_title)`.as('title')])
+    .where('organization_id', '=', scope.organizationId)
+    .where('incident_id', '=', incident.id)
+    .groupBy('sigma_rule_id')
+    .orderBy(sql`max(CASE severity WHEN 'critical' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 WHEN 'low' THEN 2 ELSE 1 END)`, 'desc')
+    .orderBy(sql`count(*)`, 'desc')
+    .execute();
+  return rules.length > 0 ? describeRules(rules.map((r) => r.title)) : null;
+}

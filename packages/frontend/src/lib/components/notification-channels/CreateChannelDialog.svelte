@@ -19,6 +19,9 @@
 	import { detectWebhookFlavor } from '@logtide/shared';
 	import DestinationTypePicker from './DestinationTypePicker.svelte';
 	import DestinationTypeIcon from './DestinationTypeIcon.svelte';
+	import MessagingChannelFields from './MessagingChannelFields.svelte';
+	import { MESSAGING_FIELDS, isMessagingType } from './messaging-fields';
+	import * as Alert from '$lib/components/ui/alert';
 	import {
 		getDestinationType,
 		displayTypeOf,
@@ -80,6 +83,16 @@
 
 	// PagerDuty config
 	let routingKey = $state('');
+
+	// Telegram, Pushover, ntfy, Jira Service Management
+	let messagingValues = $state<Record<string, string>>({});
+	let hasSavedToken = $state(false);
+	let removeToken = $state(false);
+
+	let encryptionAvailable = $state<boolean | null>(null);
+	notificationChannelsStore.subscribe((state) => {
+		encryptionAvailable = state.encryptionAvailable;
+	});
 
 	const isEditing = $derived(!!channel);
 	const typeInfo = $derived(destType ? getDestinationType(destType) : null);
@@ -156,8 +169,39 @@
 			return null;
 		}
 
+		if (isMessagingType(destType)) {
+			const missing = MESSAGING_FIELDS[destType].find(
+				(f) => !f.optional && !(isEditing && f.secret) && !messagingValues[f.key]?.trim()
+			);
+			return missing ? `${missing.label} is required` : null;
+		}
+
 		if (urlError) return urlError;
 		return headersError;
+	});
+
+	/** What to know about how the secrets of this destination are stored. */
+	const secretNotice = $derived.by((): { text: string; urgent?: boolean } | null => {
+		if (isMessagingType(destType)) {
+			if (channel?.secretState === 'reconnect') {
+				return {
+					text: 'Reconnect: the saved secrets cannot be read with the current encryption key. Enter the secrets again.',
+					urgent: true,
+				};
+			}
+			if (encryptionAvailable === false) {
+				return {
+					text: 'This server has no encryption key, so these secrets are stored unencrypted. Set LOGTIDE_ENCRYPTION_KEY, then save the destination again to encrypt them.',
+				};
+			}
+			return null;
+		}
+		if (isEditing && channel?.type !== 'email') {
+			return {
+				text: 'The secrets of this destination, webhook URL included, are stored unencrypted. Encryption covers Telegram, Pushover, ntfy and Jira Service Management.',
+			};
+		}
+		return null;
 	});
 
 	// Inline message shown under the url field.
@@ -185,6 +229,9 @@
 		hasStoredAuthSecret = false;
 		storedAuthType = 'none';
 		routingKey = '';
+		messagingValues = {};
+		hasSavedToken = false;
+		removeToken = false;
 		testResult = null;
 		attempted = false;
 	}
@@ -232,6 +279,15 @@
 		} else if (ch.type === 'pagerduty') {
 			// The routing key is write-only; leave the field empty.
 			routingKey = '';
+		} else if (isMessagingType(ch.type)) {
+			const config = ch.config as unknown as Record<string, unknown>;
+			messagingValues = Object.fromEntries(
+				MESSAGING_FIELDS[ch.type]
+					.filter((f) => !f.secret && typeof config[f.key] === 'string')
+					.map((f) => [f.key, config[f.key] as string])
+			);
+			hasSavedToken = ch.type === 'ntfy' && !!config.token;
+			removeToken = false;
 		}
 
 		destType = display;
@@ -254,6 +310,17 @@
 			// A blank key in edit mode is omitted so the backend keeps the stored one.
 			const key = routingKey.trim();
 			return (key ? { routingKey: key } : {}) as PagerDutyChannelConfig;
+		}
+
+		if (isMessagingType(destType)) {
+			// A blank field is left out: the backend keeps a saved secret.
+			const entries: [string, string | null][] = MESSAGING_FIELDS[destType]
+				.map((f): [string, string] => [f.key, messagingValues[f.key]?.trim() ?? ''])
+				.filter(([, value]) => value !== '');
+			const values = Object.fromEntries(entries);
+			// null removes the saved ntfy token.
+			if (destType === 'ntfy' && removeToken) values.token = null;
+			return values as unknown as ChannelConfig;
 		}
 
 		const config: WebhookChannelConfig = {
@@ -422,6 +489,12 @@
 					handleSubmit();
 				}}
 			>
+				{#if secretNotice}
+					<Alert.Root variant={secretNotice.urgent ? 'destructive' : 'default'}>
+						<Alert.Description>{secretNotice.text}</Alert.Description>
+					</Alert.Root>
+				{/if}
+
 				<div class="space-y-2">
 					<Label for="channel-name">Name *</Label>
 					<Input
@@ -615,6 +688,17 @@
 							Testing creates and immediately resolves a low urgency incident.
 						</p>
 					</div>
+				{/if}
+
+				{#if isMessagingType(destType)}
+					<MessagingChannelFields
+						type={destType}
+						bind:values={messagingValues}
+						bind:removeToken
+						{isEditing}
+						{hasSavedToken}
+						disabled={submitting}
+					/>
 				{/if}
 
 				<div class="space-y-2">

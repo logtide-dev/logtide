@@ -232,7 +232,7 @@ describe('incidents REST API', () => {
     const res = await get(`/api/v1/incidents/${inc.id}?organizationId=${s.orgId}`, s.token);
     expect(res.statusCode).toBe(200);
     const body = res.json();
-    expect(Object.keys(body).sort()).toEqual(['comments', 'detections', 'history', 'incident', 'sourceEvents']);
+    expect(Object.keys(body).sort()).toEqual(['comments', 'detectionSummary', 'detections', 'history', 'incident', 'sourceEvents']);
     expect(body.incident).toMatchObject({ id: inc.id, title: 'mine', project: { id: s.project.id } });
 
     const foreignRes = await get(`/api/v1/incidents/${foreign.id}?organizationId=${s.orgId}`, s.token);

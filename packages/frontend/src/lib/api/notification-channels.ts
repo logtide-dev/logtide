@@ -7,10 +7,20 @@ import type {
   EmailChannelConfig,
   WebhookChannelConfig,
   PagerDutyChannelConfig,
+  TelegramChannelConfig,
+  PushoverChannelConfig,
+  NtfyChannelConfig,
+  JsmChannelConfig,
   ChannelDisplayType,
+  SecretState,
 } from '@logtide/shared';
 
 export type {
+  TelegramChannelConfig,
+  PushoverChannelConfig,
+  NtfyChannelConfig,
+  JsmChannelConfig,
+  SecretState,
   NotificationChannelType,
   NotificationEventType,
   ChannelConfig,
@@ -44,6 +54,8 @@ export interface NotificationChannel {
   config: ChannelConfig;
   /** Server-computed flavor; prefer it over deriving from the (host-only for members) URL. */
   displayType?: ChannelDisplayType;
+  /** How the server stores the secrets of this destination. */
+  secretState?: SecretState;
   description: string | null;
   createdBy: string | null;
   createdAt: string;
@@ -91,7 +103,12 @@ export const notificationChannelsAPI = {
    */
   async list(
     organizationId: string,
-    options?: { enabledOnly?: boolean; type?: NotificationChannelType }
+    options?: {
+      enabledOnly?: boolean;
+      type?: NotificationChannelType;
+      /** Told whether the server has a key to encrypt destination secrets. */
+      onEncryption?: (available: boolean) => void;
+    }
   ): Promise<NotificationChannel[]> {
     const params = new URLSearchParams({ organizationId });
     if (options?.enabledOnly) params.set('enabled', 'true');
@@ -105,6 +122,9 @@ export const notificationChannelsAPI = {
     }
 
     const data = await response.json();
+    if (typeof data.encryptionAvailable === 'boolean') {
+      options?.onEncryption?.(data.encryptionAvailable);
+    }
     return data.channels;
   },
 

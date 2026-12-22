@@ -16,6 +16,10 @@ export interface LogPipelineJobData {
   organizationId: string;
 }
 
+/**
+ * Pipelines run at ingestion, before logs are stored. This only drains the jobs
+ * queued before the upgrade: remove it, and its worker, in 1.11.
+ */
 export async function processLogPipeline(job: IJob<LogPipelineJobData>): Promise<void> {
   const { logs, projectId, organizationId } = job.data;
 

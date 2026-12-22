@@ -59,6 +59,7 @@ export function notStored(total: number, err: unknown, startedAt: number): Inges
 export async function findRefused(
   count: number,
   accepts: (start: number, end: number) => Promise<boolean>,
+  maxChecks = MAX_ROW_CHECKS,
 ): Promise<UnstoredRow[]> {
   const unstored: UnstoredRow[] = [];
   const deadline = Date.now() + ROW_CHECKS_MS;
@@ -66,7 +67,7 @@ export async function findRefused(
   /** Ranges that hold a refused row; `inferred` when the database did not say so of the range itself. */
   const open: Array<{ start: number; end: number; inferred: boolean }> = [{ start: 0, end: count, inferred: false }];
 
-  while (open.length > 0 && checks < MAX_ROW_CHECKS && Date.now() < deadline) {
+  while (open.length > 0 && checks < maxChecks && Date.now() < deadline) {
     const { start, end, inferred } = open[0].end - open[0].start > NARROW_ROWS ? open.shift()! : open.pop()!;
     if (end - start === 1) {
       // An error about the size of the batch as a whole must not cost its last row.

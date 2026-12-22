@@ -1,5 +1,5 @@
 import { sql } from 'kysely';
-import type { ExceptionCondition, SigmaException } from '@logtide/shared';
+import type { ExceptionCondition, SigmaException, SigmaExceptionListItem } from '@logtide/shared';
 import { db } from '../../database/index.js';
 import type { ActiveException } from './exceptions.js';
 import { isExceptionActive } from './exceptions.js';
@@ -72,6 +72,68 @@ export class SigmaExceptionsService {
       .returningAll()
       .executeTakeFirstOrThrow();
     return toApi(row as unknown as ExceptionRow);
+  }
+
+  /** Every exception of the organization with the rule it belongs to, newest first. */
+  async listAll(
+    organizationId: string,
+    filters: { ruleId?: string; state?: 'active' | 'expired'; limit: number; offset: number }
+  ): Promise<{ exceptions: SigmaExceptionListItem[]; total: number }> {
+    let query = db
+      .selectFrom('sigma_rule_exceptions as e')
+      .innerJoin('sigma_rules as r', 'r.id', 'e.sigma_rule_id')
+      .where('e.organization_id', '=', organizationId)
+      .where('r.organization_id', '=', organizationId);
+    if (filters.ruleId) query = query.where('e.sigma_rule_id', '=', filters.ruleId);
+    if (filters.state === 'expired') query = query.where('e.expires_at', '<=', sql<Date>`now()`);
+    if (filters.state === 'active') {
+      query = query.where((eb) =>
+        eb.or([eb('e.expires_at', 'is', null), eb('e.expires_at', '>', sql<Date>`now()`)])
+      );
+    }
+    const [rows, count] = await Promise.all([
+      query
+        .leftJoin('users as u', 'u.id', 'e.created_by')
+        .selectAll('e')
+        .select(['r.title as rule_title', 'r.project_id as rule_project_id', 'u.name as creator'])
+        .orderBy('e.created_at', 'desc')
+        .orderBy('e.id')
+        .limit(filters.limit)
+        .offset(filters.offset)
+        .execute(),
+      query.select(sql<number>`count(*)::int`.as('n')).executeTakeFirstOrThrow(),
+    ]);
+    return {
+      total: count.n,
+      exceptions: rows.map((row) => ({
+        ...toApi(row as unknown as ExceptionRow),
+        ruleTitle: row.rule_title,
+        projectId: row.rule_project_id,
+        createdByName: row.creator,
+      })),
+    };
+  }
+
+  /** Changes the given fields; null clears the reason or the expiry. Null when it is not there. */
+  async update(
+    id: string,
+    organizationId: string,
+    patch: { conditions?: ExceptionCondition[]; reason?: string | null; expiresAt?: string | null }
+  ): Promise<SigmaException | null> {
+    const row = await db
+      .updateTable('sigma_rule_exceptions')
+      .set({
+        // Always something to write, also for an empty patch.
+        organization_id: organizationId,
+        ...(patch.conditions && { conditions: JSON.stringify(patch.conditions) }),
+        ...(patch.reason !== undefined && { reason: patch.reason }),
+        ...(patch.expiresAt !== undefined && { expires_at: patch.expiresAt ? new Date(patch.expiresAt) : null }),
+      })
+      .where('id', '=', id)
+      .where('organization_id', '=', organizationId)
+      .returningAll()
+      .executeTakeFirst();
+    return row ? toApi(row as unknown as ExceptionRow) : null;
   }
 
   async remove(id: string, ruleId: string, organizationId: string): Promise<boolean> {

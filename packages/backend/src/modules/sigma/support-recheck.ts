@@ -53,6 +53,7 @@ function planOrRefuse(row: StoredRuleRow): RuleUpgradePlan {
 
 /** Rows that still need the check, of organizations that are not deleted. */
 function staleRules() {
+  // tenant-scope-ok: the caller adds the organization
   return db
     .selectFrom('sigma_rules')
     .where((eb) => eb.or([eb('support_version', 'is', null), eb('support_version', '<', SUPPORT_VERSION)]));

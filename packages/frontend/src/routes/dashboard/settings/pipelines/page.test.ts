@@ -46,10 +46,10 @@ describe('pipelines list page', () => {
     h.getProjects.mockReset();
     h.list.mockReset();
     h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'Checkout' }] });
-    h.list.mockResolvedValue([
-      pipe({ id: 'a', name: 'Org pipe' }),
-      pipe({ id: 'b', name: 'Proj pipe', projectId: 'p1' }),
-    ]);
+    h.list.mockResolvedValue({
+      pipelines: [pipe({ id: 'a', name: 'Org pipe' }), pipe({ id: 'b', name: 'Proj pipe', projectId: 'p1' })],
+      unreadableLogs24h: 0,
+    });
     authStore.setAuth({ id: 'user-1', email: 'a@b.c', name: 'Test User' }, 'token-1');
     organizationStore.clear();
     organizationStore.setCurrentOrganization(org('owner') as never);
@@ -60,7 +60,7 @@ describe('pipelines list page', () => {
     await screen.findByText('Proj pipe');
     await waitFor(() => {
       const badges = screen.getAllByTestId('pipeline-scope').map((b) => b.textContent?.trim());
-      expect(badges).toEqual(['All projects', 'Checkout']);
+      expect(badges).toEqual(['Organization-wide', 'Checkout']);
     });
   });
 
@@ -103,5 +103,49 @@ describe('pipelines list page', () => {
     await screen.findByText('Org pipe');
     expect(screen.getByRole('button', { name: /New pipeline/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Delete Org pipe' })).toBeInTheDocument();
+  });
+
+  it('shows the failures of the last 24 hours only when there are some', async () => {
+    h.list.mockResolvedValue({
+      pipelines: [
+        pipe({ id: 'a', name: 'Bad', failures24h: { error: 2, timeout: 1, overload: 0 } }),
+        pipe({ id: 'b', name: 'Good', projectId: 'p1', failures24h: { error: 0, timeout: 0, overload: 0 } }),
+      ],
+      unreadableLogs24h: 0,
+    });
+    render(Page);
+    await screen.findByText('Bad');
+    const lines = screen.getAllByTestId('pipeline-failures');
+    expect(lines).toHaveLength(1);
+    expect(lines[0].textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Step failures in the last 24 hours: 2 errors, 1 timeout'
+    );
+  });
+
+  it('says the pipeline is only for new logs', async () => {
+    render(Page);
+    expect((await screen.findByTestId('pipeline-timing')).textContent).toContain('Logs already stored are not changed');
+  });
+
+  it('offers to try again when pipelines or projects cannot be loaded', async () => {
+    h.list.mockRejectedValueOnce(new Error('List is down'));
+    h.getProjects.mockRejectedValueOnce(new Error('nope'));
+    render(Page);
+    await screen.findByText('List is down');
+    await screen.findByText('Could not load projects.');
+    for (const button of screen.getAllByRole('button', { name: 'Try again' })) await fireEvent.click(button);
+    await screen.findByText('Org pipe');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull());
+  });
+
+  it('says for how many logs pipelines could not be read, only when there are some', async () => {
+    const view = render(Page);
+    await screen.findByText('Org pipe');
+    expect(screen.queryByText(/Pipelines could not be read/)).toBeNull();
+    view.unmount();
+
+    h.list.mockResolvedValue({ pipelines: [], unreadableLogs24h: 12 });
+    render(Page);
+    expect(await screen.findByText('Pipelines could not be read for 12 logs in the last 24 hours')).toBeInTheDocument();
   });
 });

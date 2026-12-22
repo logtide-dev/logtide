@@ -8,6 +8,7 @@ import type { Expression, ExpressionBuilder, Kysely, Selectable, SqlBool } from 
 import type { StoredLogRecord } from '@logtide/reservoir';
 import { sql } from 'kysely';
 import type { Database } from '../../database/types.js';
+import { issuesOfGroups, moveIssueToGroup } from '../integrations/issue-rows.js';
 import { reservoir } from '../../database/reservoir.js';
 import { ErrorGroupTriageService } from './triage-service.js';
 import type {
@@ -379,7 +380,9 @@ export class ExceptionService {
     }
 
     const results = await query.execute();
-    return { groups: results.map(mapErrorGroupRow), total };
+    const groups = results.map(mapErrorGroupRow);
+    const issues = await issuesOfGroups(filters.organizationId, groups.map((g) => g.id), this.db);
+    return { groups: groups.map((g) => ({ ...g, issue: issues.get(g.id) ?? null })), total };
   }
 
   /**
@@ -470,6 +473,17 @@ export class ExceptionService {
     organizationId: string
   ): Promise<ErrorGroup | null> {
     await this.db.transaction().execute(async (trx) => {
+      // Held until the end: an issue cannot be taken on a group while it is
+      // being merged away. Always in id order, so two merges cannot deadlock.
+      await trx
+        .selectFrom('error_groups')
+        .select('id')
+        .where('organization_id', '=', organizationId)
+        .where('id', 'in', [targetId, ...sourceIds])
+        .orderBy('id')
+        .forUpdate()
+        .execute();
+
       const target = await trx
         .selectFrom('error_groups')
         .select([
@@ -548,6 +562,9 @@ export class ExceptionService {
         .where('id', '=', targetId)
         .where('organization_id', '=', organizationId)
         .execute();
+
+      // Deleting a group drops its issue: the target takes one if it has none.
+      await moveIssueToGroup(trx, organizationId, sources.map((s) => s.id), targetId);
 
       await trx
         .deleteFrom('error_groups')

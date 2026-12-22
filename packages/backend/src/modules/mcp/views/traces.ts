@@ -2,6 +2,7 @@ import { buildSpanTree, criticalPath, serviceShares, spanTimings } from '@logtid
 import type { SpanRecord } from '../../traces/service.js';
 import type { SpanAggregateBody } from '../../traces/span-service.js';
 import type { ConversationTurnsBody } from '../../traces/conversation-service.js';
+import type { Cost } from '../../ai-prices/cost.js';
 
 /** Largest JSON text of one span's attributes (or events) an MCP tool returns. */
 export const MAX_SPAN_ATTRIBUTES_JSON_CHARS = 2000;
@@ -156,6 +157,11 @@ function turnText(v: string | null, alreadyCut: boolean): { text: string | null;
   return { text: v.slice(0, code >= 0xd800 && code <= 0xdbff ? MAX_CONVERSATION_TEXT_CHARS - 1 : MAX_CONVERSATION_TEXT_CHARS), truncated: true };
 }
 
+/** A cost with its model names shortened like every other name from the application. */
+export function viewCost(cost: Cost | null): Cost | null {
+  return cost && { ...cost, missingModels: cost.missingModels.map((m) => text(m) as string) };
+}
+
 /**
  * A conversation of get_conversation: an allowlist of the REST fields, texts
  * shortened. Questions and answers, tool and model names are untrusted text
@@ -175,6 +181,7 @@ export function viewConversation(r: ConversationTurnsBody) {
       firstAt: r.summary.firstAt,
       lastAt: r.summary.lastAt,
       sampled: r.summary.sampled,
+      cost: viewCost(r.summary.cost),
     },
     turns: r.turns.map((t) => {
       const question = turnText(t.question, t.questionTruncated);
@@ -198,6 +205,7 @@ export function viewConversation(r: ConversationTurnsBody) {
         answerTruncated: answer.truncated,
         spanId: t.spanId,
         sampled: t.sampled,
+        cost: viewCost(t.cost),
       };
     }),
   };

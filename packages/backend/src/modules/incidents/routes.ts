@@ -15,6 +15,7 @@ import {
   type IncidentBulkResult,
   type IncidentDetailResponse,
   type IncidentSortKey,
+  createExceptionSchema,
 } from '@logtide/shared';
 import { db } from '../../database/index.js';
 import { authenticate } from '../auth/middleware.js';
@@ -22,6 +23,12 @@ import { OrganizationsService } from '../organizations/service.js';
 import { auditLogService } from '../audit-log/service.js';
 import type { AuditAction } from '../audit-log/actions.js';
 import { SiemService } from '../siem/service.js';
+import { projectsService } from '../projects/service.js';
+import { listDetections, summarizeIncident } from '../siem/detections-query.js';
+import { enrichmentService } from '../siem/enrichment-service.js';
+import { PROPOSED_RULES, proposeExceptions, withExceptions } from '../siem/exception-tools.js';
+import { flushNotices } from '../siem/grouping/notify.js';
+import { addDetections, createFromDetections, mergeIncidents } from '../siem/incident-actions.js';
 import { incidentsService } from './service.js';
 import { metricIncidentDetail } from '../alerts/incident-detail.js';
 import { listParam } from './query-params.js';
@@ -83,6 +90,71 @@ const commentBodySchema = z.object({
   comment: z.string().min(1).max(10000),
 });
 
+const ENTITY_TYPES = ['ip', 'user', 'host', 'service'] as const;
+const DETECTIONS_PER_PAGE = 50;
+
+/** Detections by id, or rows of the grouped list sent back as they came. */
+const selectionShape = {
+  detectionEventIds: z.array(z.string().guid()).max(500).optional(),
+  detectionGroups: z
+    .array(
+      z.object({
+        sigmaRuleId: z.string().guid(),
+        projectId: z.string().guid().nullable(),
+        service: z.string().max(255),
+        severity: z.enum(SEVERITIES),
+        entity: z.object({ type: z.enum(ENTITY_TYPES), value: z.string().max(500) }).nullable(),
+        incidentId: z.string().guid().nullable(),
+        from: z.string().datetime({ offset: true }),
+        to: z.string().datetime({ offset: true }),
+      })
+    )
+    .max(50)
+    .optional(),
+  /** Take detections out of the open incident they are in. */
+  move: z.boolean().optional(),
+};
+const hasSelection = (b: { detectionEventIds?: unknown[]; detectionGroups?: unknown[] }) =>
+  (b.detectionEventIds?.length ?? 0) + (b.detectionGroups?.length ?? 0) > 0;
+
+const createBodySchema = z
+  .object({
+    organizationId: z.string().guid(),
+    projectId: z.string().guid().optional(),
+    title: z.string().min(1).max(500).optional(),
+    description: z.string().max(10000).optional(),
+    severity: z.enum(SEVERITIES).optional(),
+    status: z.enum(INCIDENT_STATUSES).optional(),
+    assigneeId: z.string().guid().optional(),
+    traceId: z.string().guid().optional(),
+    ...selectionShape,
+  })
+  .refine((b) => hasSelection(b) || (b.title !== undefined && b.severity !== undefined), {
+    message: 'title and severity are required without detections',
+    path: ['title'],
+  });
+
+const addBodySchema = z
+  .object({ organizationId: z.string().guid(), ...selectionShape })
+  .refine(hasSelection, { message: 'Choose at least one detection', path: ['detectionEventIds'] });
+
+const mergeBodySchema = z.object({ organizationId: z.string().guid(), otherIncidentId: z.string().guid() });
+
+const incidentDetectionsQuerySchema = orgQuerySchema.extend({
+  ruleId: listParam(z.string().guid()),
+  limit: z.coerce.number().int().min(1).max(100).default(DETECTIONS_PER_PAGE),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+const falsePositiveBodySchema = z.object({
+  organizationId: z.string().guid(),
+  /** Empty = just mark: the rules of the incident stay silent for its keys for 24 hours. */
+  exceptions: z
+    .array(createExceptionSchema.extend({ ruleId: z.string().guid() }))
+    .max(PROPOSED_RULES)
+    .default([]),
+});
+
 const READ_LIMIT = { rateLimit: { max: 60, timeWindow: '1 minute' } };
 const WRITE_LIMIT = { rateLimit: { max: 30, timeWindow: '1 minute' } };
 const BULK_LIMIT = { rateLimit: { max: 20, timeWindow: '1 minute' } };
@@ -116,7 +188,7 @@ function handleError(error: unknown, request: FastifyRequest, reply: FastifyRepl
     return reply.status(400).send({ error: 'Validation error', details: error.issues });
   }
   if (error instanceof IncidentError) {
-    return reply.status(error.statusCode).send({ error: error.message, code: error.code });
+    return reply.status(error.statusCode).send({ error: error.message, code: error.code, ...error.details });
   }
   if (typeof (error as { statusCode?: unknown } | null)?.statusCode === 'number') {
     throw error;
@@ -173,6 +245,203 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
     }
   });
 
+  fastify.post(base, { config: BULK_LIMIT }, async (request, reply) => {
+    try {
+      const body = createBodySchema.parse(request.body);
+      const { organizationId } = body;
+      if (!(await requireMember(request, reply, organizationId))) return reply;
+      if (body.projectId && !(await projectsService.projectBelongsToOrg(body.projectId, organizationId))) {
+        return reply.status(404).send({ error: 'Project not found' });
+      }
+      if (body.assigneeId) await incidentsService.assertAssignableUser(organizationId, body.assigneeId);
+
+      const userId = currentUser(request).id;
+      let id: string;
+      if (hasSelection(body)) {
+        id = await createFromDetections(
+          {
+            organizationId,
+            detectionIds: body.detectionEventIds,
+            groups: body.detectionGroups,
+            move: body.move,
+            projectId: body.projectId,
+            title: body.title,
+            description: body.description,
+            severity: body.severity,
+            assigneeId: body.assigneeId,
+          },
+          { userId }
+        );
+        await siemService.enrichIncidentIpData(id, enrichmentService, organizationId);
+        // Still waiting if this fails: the recovery job sends it.
+        await flushNotices(organizationId).catch((err) => request.log.error({ err }, 'Incident notice not queued'));
+      } else {
+        const created = await siemService.createIncident(
+          {
+            source: 'manual',
+            organizationId,
+            projectId: body.projectId,
+            title: body.title!,
+            description: body.description,
+            severity: body.severity!,
+            status: body.status,
+            assigneeId: body.assigneeId,
+            traceId: body.traceId,
+          },
+          userId
+        );
+        id = created.id;
+      }
+      await auditLogService.record({
+        action: 'incident.created',
+        target: { type: 'incident', id },
+        organizationId,
+        actor: auditActor(request),
+      });
+      return reply.status(201).send(await incidentsService.getItem(id, organizationId));
+    } catch (error) {
+      return handleError(error, request, reply, 'Failed to create incident');
+    }
+  });
+
+  fastify.get(`${base}/:id/detections`, { config: READ_LIMIT }, async (request, reply) => {
+    try {
+      const { id } = idParamsSchema.parse(request.params);
+      const query = incidentDetectionsQuerySchema.parse(request.query);
+      const { organizationId } = query;
+      if (!(await requireMember(request, reply, organizationId))) return reply;
+      if (!(await incidentsService.getItem(id, organizationId))) {
+        return reply.status(404).send({ error: 'Incident not found' });
+      }
+      return reply.send(
+        await listDetections(
+          { organizationId, incidentId: id, ruleIds: query.ruleId },
+          { limit: query.limit, offset: query.offset }
+        )
+      );
+    } catch (error) {
+      return handleError(error, request, reply, 'Failed to get detections');
+    }
+  });
+
+  fastify.post(`${base}/:id/detections`, { config: WRITE_LIMIT }, async (request, reply) => {
+    try {
+      const { id } = idParamsSchema.parse(request.params);
+      const body = addBodySchema.parse(request.body);
+      const { organizationId } = body;
+      if (!(await requireMember(request, reply, organizationId))) return reply;
+      const added = await addDetections(
+        id,
+        { organizationId, detectionIds: body.detectionEventIds, groups: body.detectionGroups, move: body.move },
+        { userId: currentUser(request).id }
+      );
+      if (added === null) return reply.status(404).send({ error: 'Incident not found' });
+      if (added > 0) {
+        await siemService.enrichIncidentIpData(id, enrichmentService, organizationId);
+        await auditLogService.record({
+          action: 'incident.updated',
+          target: { type: 'incident', id },
+          organizationId,
+          actor: auditActor(request),
+          metadata: { detectionsAdded: added },
+        });
+      }
+      return reply.send({ added, incident: await incidentsService.getItem(id, organizationId) });
+    } catch (error) {
+      return handleError(error, request, reply, 'Failed to add detections');
+    }
+  });
+
+  fastify.post(`${base}/:id/merge`, { config: WRITE_LIMIT }, async (request, reply) => {
+    try {
+      const { id } = idParamsSchema.parse(request.params);
+      const { organizationId, otherIncidentId } = mergeBodySchema.parse(request.body);
+      if (!(await requireMember(request, reply, organizationId))) return reply;
+      const merged = await mergeIncidents(organizationId, [id, otherIncidentId], { userId: currentUser(request).id });
+      if (!merged) return reply.status(404).send({ error: 'Incident not found' });
+      await auditLogService.record({
+        action: 'incident.merged',
+        target: { type: 'incident', id: merged.targetId },
+        organizationId,
+        actor: auditActor(request),
+        metadata: { absorbedIncidentId: merged.absorbedId },
+      });
+      return reply.send({
+        incident: await incidentsService.getItem(merged.targetId, organizationId),
+        absorbedIncidentId: merged.absorbedId,
+      });
+    } catch (error) {
+      return handleError(error, request, reply, 'Failed to merge incidents');
+    }
+  });
+
+  // What the false positive dialog shows; nothing changes until the POST.
+  fastify.get(`${base}/:id/false-positive`, { config: READ_LIMIT }, async (request, reply) => {
+    try {
+      const { id } = idParamsSchema.parse(request.params);
+      const { organizationId } = orgQuerySchema.parse(request.query);
+      if (!(await requireMember(request, reply, organizationId))) return reply;
+      if (!(await incidentsService.getItem(id, organizationId))) {
+        return reply.status(404).send({ error: 'Incident not found' });
+      }
+      return reply.send({ proposals: await proposeExceptions(organizationId, id) });
+    } catch (error) {
+      return handleError(error, request, reply, 'Failed to propose exceptions');
+    }
+  });
+
+  fastify.post(`${base}/:id/false-positive`, { config: BULK_LIMIT }, async (request, reply) => {
+    try {
+      const { id } = idParamsSchema.parse(request.params);
+      const { organizationId, exceptions } = falsePositiveBodySchema.parse(request.body);
+      if (!(await requireMember(request, reply, organizationId))) return reply;
+      const userId = currentUser(request).id;
+      if (exceptions.length > 0 && !(await organizationsService.isOwnerOrAdmin(organizationId, userId))) {
+        return reply.status(403).send({ error: 'Only organization owners and admins can change exceptions' });
+      }
+      if (!(await incidentsService.getItem(id, organizationId))) {
+        return reply.status(404).send({ error: 'Incident not found' });
+      }
+      const ruleIds = [...new Set(exceptions.map((e) => e.ruleId))];
+      const known =
+        ruleIds.length === 0
+          ? []
+          : await db
+              .selectFrom('sigma_rules')
+              .select('id')
+              .where('organization_id', '=', organizationId)
+              .where('id', 'in', ruleIds)
+              .execute();
+      if (known.length !== ruleIds.length) return reply.status(404).send({ error: 'Sigma rule not found' });
+
+      const result = await withExceptions(organizationId, userId, exceptions, async (created) => ({
+        incident: await incidentsService.update(id, organizationId, { status: 'false_positive' }, userId, {
+          mute: created.length === 0,
+        }),
+        exceptions: created,
+      }));
+      await auditLogService.record({
+        action: 'incident.status_changed',
+        target: { type: 'incident', id },
+        organizationId,
+        actor: auditActor(request),
+        metadata: { status: 'false_positive', exceptions: result.exceptions.length },
+      });
+      for (const exception of result.exceptions) {
+        await auditLogService.record({
+          action: 'rule.updated',
+          target: { type: 'sigma_rule', id: exception.ruleId },
+          organizationId,
+          actor: auditActor(request),
+          metadata: { exception: 'added', exceptionId: exception.id, incidentId: id },
+        });
+      }
+      return reply.send(result);
+    } catch (error) {
+      return handleError(error, request, reply, 'Failed to mark the incident as false positive');
+    }
+  });
+
   fastify.post(`${base}/bulk`, { config: BULK_LIMIT }, async (request, reply) => {
     try {
       const body = bulkBodySchema.parse(request.body);
@@ -210,9 +479,10 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
       const { organizationId } = orgQuerySchema.parse(request.query);
       if (!(await requireMember(request, reply, organizationId))) return reply;
 
-      const [incident, detections, comments, history, sourceEvents] = await Promise.all([
+      const [incident, detections, detectionSummary, comments, history, sourceEvents] = await Promise.all([
         incidentsService.getItem(id, organizationId),
-        siemService.getIncidentDetections(id, organizationId),
+        siemService.getIncidentDetections(id, organizationId, DETECTIONS_PER_PAGE),
+        summarizeIncident(organizationId, id),
         incidentsService.listComments(id, organizationId),
         incidentsService.listHistory(id, organizationId),
         incidentsService.listSourceEvents(id, organizationId),
@@ -235,6 +505,7 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
       const response: IncidentDetailResponse = {
         incident,
         detections,
+        detectionSummary,
         comments: comments ?? [],
         history: history ?? [],
         sourceEvents: sourceEvents ?? [],

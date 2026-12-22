@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
 const store = vi.hoisted(() => ({ create: vi.fn(), update: vi.fn() }));
-const api = vi.hoisted(() => ({ getMonitorChannels: vi.fn(), setMonitorChannels: vi.fn() }));
+const api = vi.hoisted(() => ({ getMonitorChannels: vi.fn(), setMonitorChannels: vi.fn(), previewDomain: vi.fn() }));
 const logs = vi.hoisted(() => ({ getServices: vi.fn() }));
 const caps = vi.hoisted(() => ({ floor: null as number | null }));
 
@@ -323,5 +323,35 @@ describe('MonitorForm', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Create monitor' }));
     expect(store.create).not.toHaveBeenCalled();
     expect(screen.getAllByText("Checks every 5 minutes or slower on this organization's plan.").length).toBeGreaterThan(0);
+  });
+});
+
+describe('MonitorForm for a domain', () => {
+  const domain = () =>
+    existing({
+      type: 'domain',
+      target: 'google.de',
+      intervalSeconds: 43200,
+      httpConfig: null,
+      checkConfig: { warningDays: 30, criticalDays: 7 },
+    });
+
+  it('shows the reduction, hides the up/down settings and asks for the date', async () => {
+    api.getMonitorChannels.mockResolvedValue({ channels: [] });
+    api.previewDomain.mockResolvedValue({
+      domain: 'google.de',
+      unicode: 'google.de',
+      reduced: false,
+      manualDateRequired: true,
+    });
+    renderForm({ mode: 'edit', monitor: domain() });
+
+    expect((await screen.findByTestId('domain-preview')).textContent).toContain('google.de');
+    expect(screen.queryByLabelText('Failure threshold')).toBeNull();
+    expect(screen.queryByLabelText('Severity')).toBeNull();
+
+    await fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+    expect(await screen.findByText('Enter the expiry date')).toBeTruthy();
+    expect(store.update).not.toHaveBeenCalled();
   });
 });

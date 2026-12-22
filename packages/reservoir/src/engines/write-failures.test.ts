@@ -305,7 +305,7 @@ describe('ClickHouse', () => {
     const engine = new ClickHouseEngine(CONFIG, { client: client as never, skipInitialize: true });
     return { engine, client, inserts, stored };
   }
-  function isCheck(table: string) { return table.includes(' FROM input('); }
+  function isCheck(table: string) { return table.startsWith('FUNCTION'); }
   const real = (inserts: string[]) => inserts.filter((t) => !isCheck(t));
 
   it('finds the refused rows without storing anything, then inserts the rest once', async () => {
@@ -315,7 +315,7 @@ describe('ClickHouse', () => {
     expect(result.rows.map((r) => r.message)).toEqual(['a', 'b', 'c']);
     expect(stored).toEqual({ logs: ['a', 'b', 'c'] });
     expect(real(inserts)).toEqual(['logs', 'logs']);
-    expect(inserts[1]).toBe("logs (`message`, `level`) SELECT * FROM input('`message` String, `level` Enum8(\\'a\\\\\\'b\\' = 1)') WHERE ignore(*)");
+    expect(inserts[1]).toBe("FUNCTION null('`message` String, `level` Enum8(\\'a\\\\\\'b\\' = 1)')");
   });
 
   it('a batch of refused rows only is not inserted again', async () => {
@@ -329,7 +329,7 @@ describe('ClickHouse', () => {
     ['the connection is lost', { insert: () => new Error('socket hang up') }, 1],
     ['the rows are fine and the error is about something else', { insert: (t: string) => (t === 'logs' ? coded('27') : null) }, 1],
     ['the columns cannot be read', { insert: () => coded('27'), columns: () => { throw new Error('down'); } }, 1],
-    ['the rows cannot be checked', { insert: (t: string) => coded(t === 'logs' ? '27' : '497') }, 1],
+    ['the rows cannot be checked', { insert: (t: string) => coded(t === 'logs' ? '27' : '241') }, 1],
     ['the service fails on the rest', { insert: (t: string, nth: number) => (t === 'logs' && nth > 1 ? coded('241') : null) }, 2],
   ])('is a failed write when %s', async (name, opts, writes) => {
     const { engine, inserts, stored } = setup(['bad'], opts);
@@ -338,6 +338,34 @@ describe('ClickHouse', () => {
     expect(result).toMatchObject({ ingested: 0, failed: 2 });
     expect(real(inserts)).toHaveLength(writes);
     expect(stored).toEqual({});
+  });
+
+  describe('a user that may not use null()', () => {
+    const denied = (then: (table: string, nth: number) => Error | null = () => null) =>
+      ({ insert: (t: string, nth: number) => (isCheck(t) ? coded('497') : then(t, nth)) });
+
+    it('has the rows inserted in pieces, and the refused one left out', async () => {
+      const { engine, stored } = setup(['bad'], denied());
+      const result = await engine.ingestReturning(logs('a', 'b', 'bad', 'c'));
+      expect(result).toMatchObject({ ingested: 3, unstored: [{ index: 2, refused: true }] });
+      expect(result.rows.map((r) => r.message)).toEqual(['a', 'b', 'c']);
+      expect(stored.logs.sort()).toEqual(['a', 'b', 'c']);
+    });
+
+    it('hears which rows are not in when the service fails halfway', async () => {
+      // 1: the batch, 2: the check, 3: the batch again, 4: a and b, then nothing.
+      const { engine, stored } = setup(['bad'], denied((_t, nth) => (nth > 4 ? coded('241') : null)));
+      const result = await engine.ingest(logs('a', 'b', 'c', 'bad'));
+      expect(stored.logs).toEqual(['a', 'b']);
+      expect(result).toMatchObject({ ingested: 2, unstored: [{ index: 2, refused: false }, { index: 3, refused: false }] });
+      expect(isWriteFailed(result)).toBe(false);
+    });
+
+    it('is asked for the batch again when none is in', async () => {
+      const { engine, stored } = setup(['bad'], denied((_t, nth) => (nth > 1 ? coded('241') : null)));
+      expect(isWriteFailed(await engine.ingest(logs('a', 'bad')))).toBe(true);
+      expect(stored).toEqual({});
+    });
   });
 
   it('stores a row with half an emoji after cleaning it', async () => {

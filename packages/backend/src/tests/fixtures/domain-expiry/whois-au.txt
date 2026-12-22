@@ -1,0 +1,24 @@
+Domain Name: google.com.au
+Registry Domain ID: 92bb371462a94cd584a36765406a795d-AU
+Registrar WHOIS Server: whois.auda.org.au
+Registrar URL: https://whois-webform.markmonitor.com/whois/
+Last Modified: 2026-08-15T21:50:56Z
+Registrar Name: MarkMonitor Corporate Services Inc
+Reseller Name: 
+Status: clientDeleteProhibited https://identitydigital.au/whois-status-codes#clientDeleteProhibited
+Status: serverDeleteProhibited https://identitydigital.au/whois-status-codes#serverDeleteProhibited
+Status Reason: Registry Lock
+Status: serverRenewProhibited https://identitydigital.au/whois-status-codes#serverRenewProhibited
+Status Reason: Not Currently Eligible For Renewal
+Status: serverTransferProhibited https://identitydigital.au/whois-status-codes#serverTransferProhibited
+Status Reason: Registry Lock
+Status: clientUpdateProhibited https://identitydigital.au/whois-status-codes#clientUpdateProhibited
+Status: serverUpdateProhibited https://identitydigital.au/whois-status-codes#serverUpdateProhibited
+Status Reason: Registry Lock
+Name Server: ns1.google.com
+Name Server: ns2.google.com
+Name Server: ns3.google.com
+Name Server: ns4.google.com
+DNSSEC: unsigned
+>>> Last update of WHOIS database: 2026-12-21T22:58:26Z <<<
+

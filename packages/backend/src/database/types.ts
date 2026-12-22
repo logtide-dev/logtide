@@ -1,4 +1,5 @@
 import type { ColumnType } from 'kysely';
+import type { PriceTier } from '../modules/ai-prices/catalog.js';
 import type {
   LogLevel,
   MetricAlertConfig,
@@ -168,6 +169,7 @@ export interface OrganizationsTable {
   deleted_at: Generated<Timestamp | null>;
   /** Proxy and NAT addresses that never identify an attacker (migration 107). */
   siem_proxy_ips: Generated<string[] | null>;
+  siem_summary_at: Generated<Timestamp | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
 }
@@ -361,6 +363,7 @@ export interface SigmaRulesTable {
   eval_error_count: Generated<number>;
   eval_error_message: Generated<string | null>;
   eval_error_at: Generated<Timestamp | null>;
+  last_notified_at: Generated<Timestamp | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
 }
@@ -384,12 +387,25 @@ export interface DetectionEntityRow {
   isPublicIp: boolean;
 }
 
+/** Notice of a security incident still to be queued. */
+export interface PendingNoticeRow {
+  id: string;
+  kind: 'opened' | 'updated';
+  /** Severity before it rose. */
+  severityFrom?: Severity;
+  /** Critical and high rules that joined since the last notice. */
+  rules?: string[];
+  /** Waits for the next summary instead of going out alone. */
+  held?: boolean;
+}
+
 export interface IncidentGroupingKeysTable {
   id: Generated<string>;
   organization_id: string;
   project_id: string | null;
   grouping_key: string;
   incident_id: string | null;
+  released_at: Generated<Timestamp | null>;
   last_detection_at: Generated<Timestamp>;
   muted_until: Generated<Timestamp | null>;
   muted_rule_ids: Generated<string[] | null>;
@@ -663,6 +679,8 @@ export interface DetectionEventsTable {
   primary_entity_value: Generated<string | null>;
   grouping_state: Generated<DetectionGroupingState | null>;
   grouping_key: Generated<string | null>;
+  /** Time of the log; `time` is when the detection was stored. */
+  log_time: Generated<Timestamp | null>;
 }
 
 export interface IncidentsTable {
@@ -699,6 +717,7 @@ export interface IncidentsTable {
   merged_into_incident_id: Generated<string | null>;
   manual_severity: Generated<Severity | null>;
   notified_at: Generated<Timestamp | null>;
+  pending_notice: ColumnType<PendingNoticeRow | null, string | null | undefined, string | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
   resolved_at: Timestamp | null;
@@ -708,7 +727,7 @@ export interface IncidentsTable {
 // SERVICE HEALTH MONITORING TABLES
 // ============================================================================
 
-export type MonitorType = 'http' | 'tcp' | 'heartbeat' | 'log_heartbeat' | 'ssl' | 'dns';
+export type MonitorType = 'http' | 'tcp' | 'heartbeat' | 'log_heartbeat' | 'ssl' | 'dns' | 'domain';
 export type MonitorStatusValue = 'up' | 'down' | 'unknown';
 
 export interface MonitorHttpConfig {
@@ -756,7 +775,23 @@ export interface MonitorStatusTable {
   incident_id: string | null;
   // W12: last check detail (ssl certificate facts, dns records)
   detail: unknown | null;
+  // Domain expiry (migration 105)
+  expiry_state: ColumnType<unknown, string | null | undefined, string | null>;
+  expiry_notice: ColumnType<unknown, string | null | undefined, string | null>;
   updated_at: Generated<Timestamp>;
+}
+
+/** Registry lookups shared by every domain monitor; global, no tenant data. */
+export interface DomainExpiryLookupsTable {
+  domain: string;
+  reason: string | null;
+  expires_at: Timestamp | null;
+  source: string | null;
+  read_at: Timestamp | null;
+  attempted_at: Timestamp | null;
+  failures: Generated<number>;
+  next_attempt_at: Timestamp;
+  claimed_until: Timestamp | null;
 }
 
 export interface MonitorResultsTable {
@@ -1560,7 +1595,31 @@ export interface SavedSearchesTable {
   updated_at: Generated<Timestamp>;
 }
 
+/** `tiers` is jsonb: read parsed, written as JSON text. */
+export interface AiPricesTable {
+  provider: string;
+  model: string;
+  valid_from: ColumnType<Date, string, string>;
+  tiers: ColumnType<PriceTier[], string, string>;
+  source: Generated<'bundled' | 'downloaded'>;
+  missed: Generated<number>;
+  missed_on: ColumnType<Date | null, string | null | undefined, string | null>;
+  created_at: Generated<Timestamp>;
+}
+
+export interface AiPriceOverridesTable {
+  organization_id: string;
+  provider: string;
+  model: string;
+  valid_from: ColumnType<Date, string, string>;
+  tiers: ColumnType<PriceTier[], string, string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 export interface Database {
+  ai_prices: AiPricesTable;
+  ai_price_overrides: AiPriceOverridesTable;
   logs: LogsTable;
   users: UsersTable;
   sessions: SessionsTable;
@@ -1624,6 +1683,10 @@ export interface Database {
   // Event correlation
   log_identifiers: LogIdentifiersTable;
   identifier_patterns: IdentifierPatternsTable;
+  // Issue trackers
+  issue_integrations: IssueIntegrationsTable;
+  error_group_issues: ErrorGroupIssuesTable;
+  project_issue_destinations: ProjectIssueDestinationsTable;
   // Notification channels
   notification_channels: NotificationChannelsTable;
   alert_rule_channels: AlertRuleChannelsTable;
@@ -1661,6 +1724,7 @@ export interface Database {
   monitors: MonitorsTable;
   monitor_status: MonitorStatusTable;
   monitor_results: MonitorResultsTable;
+  domain_expiry_lookups: DomainExpiryLookupsTable;
   monitor_uptime_daily: MonitorUptimeDailyTable;
   // Status page incidents & maintenances
   status_incidents: StatusIncidentsTable;
@@ -1757,6 +1821,58 @@ export interface AlertMetricInstancesTable {
   last_notified_at: Timestamp | null;
   no_data_since: Timestamp | null;
   no_data_evaluations: Generated<number>;
+  updated_at: Generated<Timestamp>;
+}
+
+// ============================================================================
+// ISSUE TRACKERS
+// ============================================================================
+
+export interface ErrorGroupIssuesTable {
+  id: Generated<string>;
+  organization_id: string;
+  error_group_id: string;
+  integration_id: string | null;
+  provider: 'github' | 'linear' | 'jira';
+  state: 'creating' | 'linked' | 'needs_check';
+  claim: Generated<string>;
+  destination_name: string | null;
+  issue_key: string | null;
+  issue_url: string | null;
+  issue_scope: string | null;
+  issue_external_id: ColumnType<string | null, string | null | undefined, string | null>;
+  issue_state: 'open' | 'closed' | null;
+  state_checked_at: Timestamp | null;
+  created_by: string | null;
+  created_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface IssueIntegrationsTable {
+  id: Generated<string>;
+  organization_id: string;
+  provider: 'github' | 'linear' | 'jira';
+  name: string;
+  account: string;
+  config: ColumnType<Record<string, unknown>, Record<string, unknown> | undefined, Record<string, unknown>>;
+  /** Sealed token, see utils/secret-box. */
+  secret: string;
+  status: Generated<'ok' | 'reconnect'>;
+  paused_until: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  created_by: string | null;
+  created_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface ProjectIssueDestinationsTable {
+  project_id: string;
+  organization_id: string;
+  integration_id: string;
+  destination_id: string;
+  destination_name: string;
+  issue_type_id: string | null;
+  issue_type_name: string | null;
+  labels: Generated<string[]>;
   updated_at: Generated<Timestamp>;
 }
 

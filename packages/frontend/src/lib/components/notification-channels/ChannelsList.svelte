@@ -4,6 +4,7 @@
 	import { organizationStore } from '$lib/stores/organization';
 	import { toastStore } from '$lib/stores/toast';
 	import Button from '$lib/components/ui/button/button.svelte';
+	import Badge from '$lib/components/ui/badge/badge.svelte';
 	import { Switch } from '$lib/components/ui/switch';
 	import {
 		DropdownMenu,
@@ -110,6 +111,17 @@
 		if (channel.type === 'pagerduty') {
 			return 'Routing key set';
 		}
+		if (channel.type === 'telegram') {
+			return `Chat ${(channel.config as { chatId?: string }).chatId ?? ''}`;
+		}
+		if (channel.type === 'pushover') return 'Keys set';
+		if (channel.type === 'jsm') return 'API key set';
+		if (channel.type === 'ntfy') {
+			const { serverUrl = '', topic } = channel.config as { serverUrl?: string; topic?: string };
+			const host = URL.canParse(serverUrl) ? new URL(serverUrl).host : serverUrl;
+			// Members only get the host: whoever knows a topic can use it.
+			return topic && canManage ? `${host}/${topic}` : host;
+		}
 		const config = channel.config as { url?: string };
 		try {
 			return new URL(config.url ?? '').hostname;
@@ -138,7 +150,14 @@
 
 {#snippet nameCell(channel: NotificationChannel)}
 	<div class="min-w-0">
-		<div class="font-medium">{channel.name}</div>
+		<div class="flex flex-wrap items-center gap-2">
+			<span class="font-medium">{channel.name}</span>
+			{#if channel.secretState === 'reconnect'}
+				<Badge variant="destructive">Reconnect</Badge>
+			{:else if channel.secretState === 'plain'}
+				<Badge variant="outline">Not encrypted</Badge>
+			{/if}
+		</div>
 		{#if channel.description}
 			<div class="text-sm text-muted-foreground">{channel.description}</div>
 		{/if}
@@ -227,7 +246,7 @@
 		<EmptyState
 			variant="no-data"
 			title="No destinations yet"
-			description="Add an email, webhook, Slack, Microsoft Teams, Discord or PagerDuty destination to get notified."
+			description="Add a destination such as email, webhook, Slack, Telegram or PagerDuty to get notified."
 		>
 			{#snippet actions()}
 				{#if canManage}
@@ -239,6 +258,18 @@
 			{/snippet}
 		</EmptyState>
 	{:else}
+		{#if channels.some((c) => c.secretState === 'reconnect')}
+			<p class="text-sm text-muted-foreground">
+				Destinations marked Reconnect cannot send: the encryption key changed. Edit them and enter their secrets again.
+			</p>
+		{/if}
+		{#if channels.some((c) => c.secretState === 'plain')}
+			<p class="text-sm text-muted-foreground">
+				Destinations marked Not encrypted keep their secrets unencrypted in the database. Webhook and PagerDuty
+				destinations are always stored this way. Telegram, Pushover, ntfy and Jira Service Management are
+				encrypted when the server has an encryption key, from the next time they are saved.
+			</p>
+		{/if}
 		<div class="rounded-md border">
 			<DataTable {columns} rows={channels} rowKey={(c: NotificationChannel) => c.id} {loading} />
 		</div>

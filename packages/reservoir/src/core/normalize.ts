@@ -37,6 +37,7 @@ import {
   SPAN_TIMESERIES_MIN_BUCKET_SECONDS,
   TRACE_FACETS_DEFAULT_LIMIT,
   TRACE_FACETS_MAX_LIMIT,
+  SPAN_TOKEN_USAGE_MAX_THRESHOLDS,
 } from './constants.js';
 import { decodeSessionCursor, facetFieldName } from './aggregation-helpers.js';
 import { checkComparisons } from './numeric-filter.js';
@@ -52,6 +53,8 @@ import type {
   SpanConversationSortBy,
   SpanConversationsParams,
   SpanConversationTurnsParams,
+  SpanModelsParams,
+  SpanTokenUsageParams,
   SpanAggregateParams,
   SpanAttributeKeysParams,
   SpanDurationRankParams,
@@ -664,6 +667,49 @@ export function normalizeSpanConversationTurnsParams(params: SpanConversationTur
     to: params.to,
     limit: clampLimit(params.limit, SPAN_CONVERSATION_TURNS_MAX_LIMIT, SPAN_CONVERSATION_TURNS_MAX_LIMIT, 'limit'),
   };
+}
+
+/** getSpanTokenUsage params as engines receive them. */
+export type SpanTokenUsageScope = Omit<SpanTokenUsageParams, 'service'> & { service?: string[] };
+
+/**
+ * getSpanTokenUsage: the scope rules of the conversation reads, `service` as a
+ * list (empty dropped), the ids deduplicated (at most
+ * SPAN_CONVERSATIONS_MAX_LIMIT, each a conversation id) and the thresholds
+ * deduplicated and ascending.
+ */
+export function normalizeSpanTokenUsageParams(params: SpanTokenUsageParams): SpanTokenUsageScope {
+  const projectId = checkConversationScope(params);
+  const service = normalizeNameFilter(params.service, 'service');
+  const conversationIds = [...new Set(params.conversationIds)];
+  if (conversationIds.length > SPAN_CONVERSATIONS_MAX_LIMIT) {
+    throw new RangeError(`conversationIds can be at most ${fmt(SPAN_CONVERSATIONS_MAX_LIMIT)}`);
+  }
+  if (conversationIds.some((id) => typeof id !== 'string' || id === '' || id.length > SPAN_CONVERSATION_ID_MAX_LENGTH)) {
+    throw new RangeError(`Each conversation id must be 1 to ${fmt(SPAN_CONVERSATION_ID_MAX_LENGTH)} characters`);
+  }
+  const contextThresholds = [...new Set(params.contextThresholds)].sort((a, b) => a - b);
+  if (contextThresholds.length > SPAN_TOKEN_USAGE_MAX_THRESHOLDS || contextThresholds.some((t) => !Number.isSafeInteger(t) || t < 0)) {
+    throw new RangeError(`contextThresholds must be at most ${fmt(SPAN_TOKEN_USAGE_MAX_THRESHOLDS)} non-negative integers`);
+  }
+  return {
+    projectId,
+    from: params.from,
+    to: params.to,
+    ...(service !== undefined ? { service: Array.isArray(service) ? service : [service] } : {}),
+    conversationIds,
+    groupByTrace: params.groupByTrace === true,
+    contextThresholds,
+  };
+}
+
+/** getSpanModels: one project or several, a range of at most SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS. */
+export function normalizeSpanModelsParams(params: SpanModelsParams): SpanModelsParams {
+  const projectId = checkConversationScope(params);
+  if (params.to.getTime() - params.from.getTime() > SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS) {
+    throw new RangeError(`The time range can be at most ${fmt(SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS / 86_400_000)} days`);
+  }
+  return { projectId, from: params.from, to: params.to };
 }
 
 /**

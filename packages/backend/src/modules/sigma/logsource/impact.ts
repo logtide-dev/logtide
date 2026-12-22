@@ -9,7 +9,9 @@ import { db } from '../../../database/connection.js';
 import { reservoir } from '../../../database/reservoir.js';
 import { SigmaDetectionEngine, type EngineRule } from '../detection-engine.js';
 import { sigmaExceptionsService } from '../exceptions-service.js';
-import { matchesException } from '../exceptions.js';
+import { exceptionInput, matchesException } from '../exceptions.js';
+import { loadEntityContext } from '../../siem/grouping/context.js';
+import { createLogReader, type LogReader } from '../../siem/grouping/reader.js';
 import { appliesToProject, loadRuleScopes } from '../override-scope.js';
 import { createResolver, mappedLog, matchesLogsource, patternMatcher, type LogsourceResolver } from './resolver.js';
 import { loadAliasRows, loadMappingRows, assertOwnProject } from './mapping-service.js';
@@ -100,6 +102,7 @@ export async function previewMappingImpact(input: ImpactInput): Promise<MappingI
   const exceptions = await sigmaExceptionsService.loadActiveForRules(input.organizationId, rules.map((r) => r.id), to);
   const fieldsOf = new Map<string, Set<string>>();
   const woken = new Set<string>();
+  const readers = new Map<string, LogReader>();
 
   // The rules whose answer the mapping can change, per project and service.
   const candidatesCache = new Map<string, EngineRule[]>();
@@ -171,8 +174,16 @@ export async function previewMappingImpact(input: ImpactInput): Promise<MappingI
         for (const rule of list) {
           const match = SigmaDetectionEngine.matchRule(rule, entry, flat, undefined, after);
           if (!match || SigmaDetectionEngine.matchRule(rule, entry, flat, undefined, before)) continue;
-          const withAliases = match.aliased ? { ...match.aliased, ...flat } : flat;
-          if (exceptions.get(rule.id)?.some((e) => matchesException(withAliases, e))) continue;
+          const excepted = exceptions.get(rule.id);
+          if (excepted?.length) {
+            let read = readers.get(record.projectId);
+            if (!read) {
+              const context = await loadEntityContext(input.organizationId, record.projectId);
+              readers.set(record.projectId, (read = createLogReader(context, pair.proposed)));
+            }
+            const { fields, scope } = exceptionInput(read(entry, match.quiet ?? false), match);
+            if (excepted.some((e) => matchesException(fields, e, scope))) continue;
+          }
           counts.set(rule.id, (counts.get(rule.id) ?? 0) + 1);
         }
       }

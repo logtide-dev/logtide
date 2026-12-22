@@ -28,7 +28,7 @@ import {
 
   TRACE_FACETS_DEFAULT_LIMIT,
 } from '../core/constants.js';
-import { callTokens, conversationIdOf, isModelCall } from '../core/conversation.js';
+import { billedTokens, callTokens, conversationIdOf, isBilledCall, isModelCall, modelOf, providerOf } from '../core/conversation.js';
 import { traceFacetScopes } from '../core/normalize.js';
 import {
   buildFacet,
@@ -117,6 +117,10 @@ import {
   type SpanConversationTurn,
   type SpanConversationTurnsParams,
   type SpanConversationTurnsResult,
+  type SpanModel,
+  type SpanModelsParams,
+  type SpanTokenUsage,
+  type SpanTokenUsageParams,
   type SpanAggregateGroup,
   type SpanAggregateParams,
   type SpanAggregateResult,
@@ -929,6 +933,55 @@ export class ReferenceEngine {
       conversations: rows.slice(offset, offset + (params.limit ?? SPAN_CONVERSATIONS_DEFAULT_LIMIT)),
       total: Math.min(rows.length, SPAN_AGGREGATE_TOTAL_GROUPS_CAP),
     };
+  }
+
+  async getSpanTokenUsage(params: SpanTokenUsageParams): Promise<SpanTokenUsage[]> {
+    const rows = new Map<string, SpanTokenUsage>();
+    for (const { id, span } of this.conversationSpans({ ...params, service: asList(params.service) })) {
+      if (!params.conversationIds.includes(id) || !isBilledCall(span.attributes)) continue;
+      const { contextInput, missingUsage, cacheOutsideInput, ...tokens } = billedTokens(span.attributes);
+      const group = {
+        conversationId: id,
+        projectId: span.projectId,
+        traceId: params.groupByTrace ? span.traceId : null,
+        model: modelOf(span.attributes),
+        provider: providerOf(span.attributes),
+        day: span.time.toISOString().slice(0, 10),
+        contextBand: params.contextThresholds.filter((t) => contextInput > t).length,
+      };
+      const key = JSON.stringify(group);
+      const row = rows.get(key) ?? {
+        ...group,
+        calls: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+        hasUnpricedTokens: false, callsWithoutUsage: 0, cacheOutsideInput: false,
+      };
+      row.calls += 1;
+      row.inputTokens += tokens.inputTokens;
+      row.outputTokens += tokens.outputTokens;
+      row.cacheReadTokens += tokens.cacheReadTokens;
+      row.cacheWriteTokens += tokens.cacheWriteTokens;
+      row.hasUnpricedTokens ||= tokens.hasUnpricedTokens;
+      row.callsWithoutUsage += missingUsage ? 1 : 0;
+      row.cacheOutsideInput ||= cacheOutsideInput;
+      rows.set(key, row);
+    }
+    return [...rows.values()];
+  }
+
+  async getSpanModels(params: SpanModelsParams): Promise<SpanModel[]> {
+    const projects = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
+    const rows = new Map<string, SpanModel>();
+    for (const span of this.spans) {
+      if (!projects.includes(span.projectId) || !inRange(span.time.getTime(), params) || !isBilledCall(span.attributes)) continue;
+      const model = modelOf(span.attributes);
+      if (model === null) continue;
+      const provider = providerOf(span.attributes);
+      const key = JSON.stringify([provider, model]);
+      const row = rows.get(key) ?? { provider, model, calls: 0 };
+      row.calls += 1;
+      rows.set(key, row);
+    }
+    return [...rows.values()];
   }
 
   async getSpanConversationTurns(params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult> {

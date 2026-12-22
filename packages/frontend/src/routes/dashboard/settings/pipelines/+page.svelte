@@ -14,8 +14,10 @@
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import ReadOnlyNotice from '$lib/components/settings/ReadOnlyNotice.svelte';
-  import PipelineEngineNotice from '$lib/components/pipelines/PipelineEngineNotice.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
+  import LoadError from '$lib/components/pipelines/LoadError.svelte';
+  import PipelineNotes from '$lib/components/pipelines/PipelineNotes.svelte';
+  import PipelineFailures from '$lib/components/pipelines/PipelineFailures.svelte';
   import Plus from '@lucide/svelte/icons/plus';
   import Pencil from '@lucide/svelte/icons/pencil';
   import Trash2 from '@lucide/svelte/icons/trash-2';
@@ -28,6 +30,18 @@
   let deleteTarget = $state<Pipeline | null>(null);
   let deleteDialogOpen = $state(false);
   let projectNames = $state<Record<string, string>>({});
+  let projectsFailed = $state(false);
+
+  async function loadProjects(orgId: string) {
+    projectsFailed = false;
+    try {
+      const res = await projectsAPI.getProjects(orgId);
+      projectNames = Object.fromEntries(res.projects.map((p) => [p.id, p.name]));
+    } catch {
+      projectNames = {};
+      projectsFailed = true;
+    }
+  }
 
   authStore.subscribe((s) => {
     token = s.token;
@@ -45,14 +59,7 @@
     }
     if (organizationId) {
       pipelineStore.load(organizationId);
-      projectsAPI
-        .getProjects(organizationId)
-        .then((res) => {
-          projectNames = Object.fromEntries(res.projects.map((p) => [p.id, p.name]));
-        })
-        .catch(() => {
-          projectNames = {};
-        });
+      loadProjects(organizationId);
     }
   });
 
@@ -90,7 +97,7 @@
 <PageHeader
   title="Pipelines"
   appliesTo="organization"
-  description="Define steps to parse and enrich log messages. Extracted fields are added shortly after a log is stored."
+  description="Define steps to parse and enrich log messages. Extracted fields are added before a log is stored."
 />
 
 <div class="space-y-6">
@@ -98,16 +105,18 @@
     <ReadOnlyNotice what="log pipelines" />
   {/if}
 
-  <PipelineEngineNotice {organizationId} />
+  <PipelineNotes />
 
-  <p class="text-sm text-muted-foreground" data-testid="pipeline-timing">
-    A log is stored first and the pipeline adds its fields a few seconds later. Sigma rules, exception parsing and
-    alerts run on the log as it arrived, so they do not see fields extracted by a pipeline yet.
-  </p>
+  {#if $pipelineStore.unreadableLogs24h > 0}
+    {@const count = $pipelineStore.unreadableLogs24h}
+    <p class="text-sm text-warning-text">
+      Pipelines could not be read for {count} {count === 1 ? 'log' : 'logs'} in the last 24 hours
+    </p>
+  {/if}
 
-  <p class="text-sm text-muted-foreground" data-testid="pipeline-precedence">
-    A project pipeline runs instead of the organization-wide pipeline for that project. They are not chained.
-  </p>
+  {#if projectsFailed && organizationId}
+    <LoadError message="Could not load projects." onRetry={() => loadProjects(organizationId!)} />
+  {/if}
 
   <Card>
     <CardHeader>
@@ -136,7 +145,9 @@
           <span class="ml-2 text-sm text-muted-foreground">Loading pipelines...</span>
         </div>
       {:else if $pipelineStore.error}
-        <div class="text-destructive-text text-sm py-4">{$pipelineStore.error}</div>
+        <div class="py-4">
+          <LoadError message={$pipelineStore.error} onRetry={() => pipelineStore.load(organizationId!)} />
+        </div>
       {:else if $pipelineStore.pipelines.length === 0}
         <div class="flex flex-col items-center justify-center py-16 text-center gap-4">
           <GitBranch class="w-10 h-10 text-muted-foreground/50" />
@@ -167,7 +178,7 @@
                       {projectNames[pipeline.projectId] ?? 'Project'}
                     </Badge>
                   {:else}
-                    <Badge variant="outline" class="text-xs" data-testid="pipeline-scope">All projects</Badge>
+                    <Badge variant="outline" class="text-xs" data-testid="pipeline-scope">Organization-wide</Badge>
                   {/if}
                   <Badge variant={pipeline.enabled ? 'default' : 'secondary'} class="text-xs">
                     {pipeline.enabled ? 'Enabled' : 'Disabled'}
@@ -179,6 +190,7 @@
                 <p class="text-xs text-muted-foreground mt-1">
                   {pipeline.steps.length} step{pipeline.steps.length !== 1 ? 's' : ''}
                 </p>
+                <PipelineFailures failures={pipeline.failures24h} />
               </div>
               <div class="flex items-center gap-3 flex-shrink-0">
                 <Switch

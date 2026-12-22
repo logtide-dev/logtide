@@ -91,6 +91,9 @@ function handled(handler: (request: FastifyRequest, reply: FastifyReply) => Prom
 
 const slow = { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } };
 
+// One impact preview at a time per organization (in process).
+const runningPreviews = new Set<string>();
+
 /** Registered inside sigmaRoutes, which authenticates every request. */
 export async function logsourceRoutes(fastify: FastifyInstance) {
 
@@ -153,7 +156,15 @@ export async function logsourceRoutes(fastify: FastifyInstance) {
   fastify.post('/api/v1/sigma/logsource/preview', slow, handled(async (request, reply) => {
     const body = previewBody.parse(request.body);
     if (!(await authorize(request, reply, body.organizationId, 'admin'))) return reply;
-    return previewMappingImpact(body);
+    if (runningPreviews.has(body.organizationId)) {
+      return reply.code(429).send({ error: 'A preview is already running for this organization' });
+    }
+    runningPreviews.add(body.organizationId);
+    try {
+      return await previewMappingImpact(body);
+    } finally {
+      runningPreviews.delete(body.organizationId);
+    }
   }));
 
   fastify.get('/api/v1/sigma/logsource/suggestions', slow, handled(async (request, reply) => {

@@ -83,7 +83,7 @@ describe('logsource mappings', () => {
     await runJob(s);
     const quiet = await events(s);
     expect(quiet).toHaveLength(1);
-    expect(quiet[0].grouping_state).toBe('apart');
+    expect(quiet[0]).toMatchObject({ grouping_state: 'apart', grouping_key: null });
     expect(quiet[0].matched_fields).toEqual({ 'cs-user-agent': 'sqlmap/1.7' });
     expect(queueAdd).not.toHaveBeenCalled();
 
@@ -97,7 +97,8 @@ describe('logsource mappings', () => {
     await runJob(s);
     const after = await events(s);
     expect(after).toHaveLength(2);
-    expect(after[1].grouping_state).not.toBe('apart');
+    // Alone it opens nothing, but it counts towards an incident.
+    expect(after[1].grouping_key).not.toBeNull();
     expect(queueAdd).toHaveBeenCalledTimes(1);
 
     const audit = await db.selectFrom('audit_log').select('action').where('organization_id', '=', s.orgId).execute();
@@ -210,7 +211,7 @@ describe('logsource mappings', () => {
       logsource: { product: 'linux', service: 'auditd' },
       detection: { selection: { type: 'EXECVE', a0: 'arecord' }, condition: 'selection' },
     });
-    await createTestLog({ projectId: s.projectId, service: 'auditd', metadata: { type: 'SYSCALL', a0: 'x' }, time: minutesAgo(5000) });
+    await createTestLog({ projectId: s.projectId, service: 'auditd', metadata: { product: 'linux', type: 'SYSCALL', a0: 'x' }, time: minutesAgo(5000) });
     await db.insertInto('logs').values(
       Array.from({ length: 1500 }, (_, i) => ({
         project_id: s.projectId, service: 'api', level: 'info' as const, message: 'busy', metadata: { user_id: i }, time: minutesAgo(1),
@@ -224,9 +225,9 @@ describe('logsource mappings', () => {
     expect((await state()).get(s.rule.id)).toMatchObject({ state: 'no_logs' });
 
     await createMapping(s);
-    expect(await runDueReadiness({ pauseMs: 0 })).toBeGreaterThan(0);
+    expect(await runDueReadiness({ pauseMs: 0, maxProjects: 1000 })).toBeGreaterThan(0);
     expect((await state()).get(s.rule.id)).toMatchObject({ state: 'missing_fields', missing: ['cs-user-agent'] });
-    expect(await runDueReadiness({ pauseMs: 0 })).toBe(0);
+    expect(await runDueReadiness({ pauseMs: 0, maxProjects: 1000 })).toBe(0);
     expect((await readinessForProject(s.orgId, second.id)).map((r) => r.state)).toEqual(['no_logs', 'no_logs']);
 
     const all = (await app.inject({ method: 'GET', url: `/api/v1/sigma/readiness?organizationId=${s.orgId}`, headers: s.headers })).json();

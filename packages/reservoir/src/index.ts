@@ -64,6 +64,10 @@ export type {
   SpanConversationsResult,
   SpanConversation,
   SpanConversationTurnsParams,
+  SpanModel,
+  SpanModelsParams,
+  SpanTokenUsage,
+  SpanTokenUsageParams,
   SpanConversationTurnsResult,
   SpanConversationSummary,
   SpanConversationTurn,
@@ -183,17 +187,22 @@ export {
   SPAN_CONVERSATIONS_MAX_OFFSET,
   SPAN_CONVERSATION_ID_MAX_LENGTH,
   SPAN_CONVERSATION_TURNS_MAX_LIMIT,
+  SPAN_TOKEN_USAGE_OPERATIONS,
+  SPAN_CACHE_TOKEN_KEYS,
+  SPAN_UNPRICED_TOKEN_KEYS,
   SPAN_GROUP_ATTRIBUTE_MAX_LENGTH,
   SPAN_ATTRIBUTE_KEYS_SAMPLE,
   SPAN_ATTRIBUTE_KEYS_MAX,
 } from './core/constants.js';
-export { conversationIdOf, isModelCall } from './core/conversation.js';
+export { conversationIdOf, isModelCall, isBilledCall, billedTokens, modelOf, providerOf } from './core/conversation.js';
 export {
   normalizeSpanRecord,
   normalizeSpanFilterParams,
   normalizeSpanAggregateParams,
   normalizeSpanConversationsParams,
   normalizeSpanConversationTurnsParams,
+  normalizeSpanModelsParams,
+  normalizeSpanTokenUsageParams,
 
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,

@@ -7,7 +7,8 @@
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import { Button } from '$lib/components/ui/button';
   import * as Tabs from '$lib/components/ui/tabs';
-  import type { SpanRecord, TraceRecord, TraceErrorGroup } from '$lib/api/traces';
+  import { tracesAPI, type Cost, type SpanRecord, type TraceRecord, type TraceErrorGroup } from '$lib/api/traces';
+  import CostValue from './CostValue.svelte';
   import { extractExceptions, matchErrorGroup } from '$lib/utils/span-events';
   import { errorGroupUrl, spanLogsUrl, traceLogsUrl } from '$lib/utils/trace-links';
   import { isTypingTarget } from '$lib/utils/keyboard';
@@ -66,6 +67,30 @@
   const resourceAttributes = $derived((span.resource_attributes ?? {}) as Record<string, unknown>);
   const badges = $derived(spanBadges(span));
   const genAi = $derived(genAiSummary(span.attributes));
+
+  /** The operations whose tokens are billed. */
+  const BILLED = ['chat', 'text_completion', 'generate_content', 'embeddings'];
+  const billed = $derived(BILLED.includes(String(attributes['gen_ai.operation.name'])));
+  // One read covers every model call of the trace in the project of the span.
+  const costKey = $derived(billed ? `${span.project_id ?? projectId}\n${span.trace_id}` : null);
+  let costs = $state.raw<{ key: string; bySpan: Record<string, Cost> } | null>(null);
+  $effect(() => {
+    const key = costKey;
+    if (!key) return;
+    const [project, traceId] = key.split('\n');
+    let current = true;
+    tracesAPI
+      .getSpanCosts(project, traceId)
+      .then((bySpan) => {
+        if (current) costs = { key, bySpan };
+      })
+      // The panel is whole without a cost.
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  });
+  const cost = $derived(costs && costs.key === costKey ? (costs.bySpan[span.span_id] ?? null) : null);
 
   const timing = $derived(tv.timings.get(span.span_id));
   const duration = $derived(timing?.duration ?? span.duration_ms);
@@ -171,6 +196,12 @@
         <span class="block text-xs text-muted-foreground">% of trace</span>
         <b class="text-xs font-semibold">{percent.toFixed(1)}%</b>
       </div>
+      {#if cost}
+        <div data-testid="fact-cost" class="col-span-2">
+          <span class="block text-xs text-muted-foreground">Cost</span>
+          <b class="text-xs font-semibold"><CostValue {cost} explain /></b>
+        </div>
+      {/if}
       {#if rank}
         <div data-testid="fact-rank" class="col-span-2">
           <span class="block text-xs text-muted-foreground">vs same operation</span>

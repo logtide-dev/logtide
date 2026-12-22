@@ -19,6 +19,7 @@ import { processLogPipeline, type LogPipelineJobData } from './queue/jobs/log-pi
 import { processDigestGeneration } from './queue/jobs/digest-generation.js';
 import type { DigestJobPayload } from './modules/digests/scheduler.js';
 import { processWebhookDelivery } from './queue/jobs/webhook-delivery.js';
+import { WEBHOOK_DELIVERY_QUEUE, WEBHOOK_RENDERED_QUEUE } from './modules/webhooks/queues.js';
 import type { WebhookDeliveryJobData } from './modules/webhooks/types.js';
 import { processReceiverEvent, sweepReceiverEvents, type ReceiverEventJobData } from './queue/jobs/receiver-event.js';
 import { alertsService } from './modules/alerts/index.js';
@@ -31,6 +32,8 @@ import { sigmaSyncService } from './modules/sigma/sync-service.js';
 import { runSupportRecheck } from './modules/sigma/support-recheck.js';
 import { runDueReadiness } from './modules/sigma/logsource/readiness.js';
 import { digestScheduler } from './modules/digests/scheduler.js';
+import { downloadPrices } from './modules/ai-prices/download.js';
+import { recordShippedPrices } from './modules/ai-prices/history.js';
 import { processDigestDispatch } from './queue/jobs/digest-dispatch.js';
 import { initializeWorkerLogging, shutdownInternalLogging, isInternalLoggingEnabled } from './utils/internal-logger.js';
 import { hub } from '@logtide/core';
@@ -118,7 +121,10 @@ const digestDispatchWorker = createWorker<Record<string, never>>('digest-dispatc
 await digestScheduler.registerDispatchCron();
 
 // Create worker for outbound webhook delivery (#218)
-const webhookDeliveryWorker = createWorker<WebhookDeliveryJobData>('webhook-delivery', async (job) => {
+const webhookDeliveryWorker = createWorker<WebhookDeliveryJobData>(WEBHOOK_DELIVERY_QUEUE, async (job) => {
+  await processWebhookDelivery(job);
+});
+const renderedDeliveryWorker = createWorker<WebhookDeliveryJobData>(WEBHOOK_RENDERED_QUEUE, async (job) => {
   await processWebhookDelivery(job);
 });
 
@@ -401,6 +407,17 @@ webhookDeliveryWorker.on('failed', (job, err) => {
   }
 });
 
+renderedDeliveryWorker.on('failed', (job, err) => {
+  console.error(`Webhook delivery job ${job?.id} failed:`, err);
+  if (isInternalLoggingEnabled()) {
+    hub.captureLog('error', `Webhook delivery job failed: ${err.message}`, {
+      error: { name: err.name, message: err.message, stack: err.stack },
+      jobId: job?.id,
+      deliveryId: job?.data?.deliveryId,
+    });
+  }
+});
+
 receiverEventsWorker.on('failed', (job, err) => {
   console.error(`Receiver event job ${job?.id} failed:`, err);
   if (isInternalLoggingEnabled()) {
@@ -546,6 +563,28 @@ setInterval(updateEnrichmentDatabases, 60 * 60 * 1000);
 
 // Check for updates on start (after 30 seconds delay)
 setTimeout(updateEnrichmentDatabases, 30000);
+
+// ============================================================================
+// AI model prices (daily)
+// ============================================================================
+
+async function updateAiPrices() {
+  await context.runAsSystem('cron:ai-prices', async () => {
+    const result = await downloadPrices();
+    if (result.status === 'failed') {
+      console.warn('[Worker] AI prices not updated, the previous ones stay:', result.reason);
+    } else if (result.status === 'ok' && result.changed > 0) {
+      console.log(`[Worker] AI prices updated: ${result.changed} changed`);
+    }
+  });
+}
+
+// The prices of this release join the history, download or not.
+context
+  .runAsSystem('cron:ai-prices', () => recordShippedPrices())
+  .catch((error) => console.warn('[Worker] AI prices not recorded:', (error as Error).message));
+setInterval(updateAiPrices, 24 * 60 * 60 * 1000);
+setTimeout(updateAiPrices, 60000);
 
 // ============================================================================
 // Log Retention Cleanup (Daily at 2 AM)
@@ -985,6 +1024,24 @@ setInterval(runMonitorChecks, 30000);
 // Run immediately on start
 runMonitorChecks();
 
+// Domain expiry lookups on their own: a slow registry must not hold the probes.
+// The service skips a run while the previous one is still going.
+async function runDomainChecks() {
+  await context.runAsSystem('cron:domain-checks', async () => {
+    try {
+      await monitorService.runDueDomainChecks();
+    } catch (error) {
+      console.error('[Worker] Domain check error:', error);
+      if (isInternalLoggingEnabled()) {
+        hub.captureLog('error', `Domain check failed: ${(error as Error).message}`);
+      }
+    }
+  });
+}
+
+setInterval(runDomainChecks, 30000);
+runDomainChecks();
+
 // ============================================================================
 // Scheduled Maintenance Transitions (every 60 seconds)
 // ============================================================================
@@ -1192,6 +1249,7 @@ async function gracefulShutdown(signal: string) {
     await digestWorker.close();
     await digestDispatchWorker.close();
     await webhookDeliveryWorker.close();
+    await renderedDeliveryWorker.close();
     await receiverEventsWorker.close();
     console.log('[Worker] Workers closed');
 
