@@ -21,6 +21,7 @@
 	import RefreshControl from '$lib/components/app/RefreshControl.svelte';
 	import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
+	import LoadError from '$lib/components/pipelines/LoadError.svelte';
 	import ScopeBar from '$lib/components/app/ScopeBar.svelte';
 	import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
 	import Button from '$lib/components/ui/button/button.svelte';
@@ -56,6 +57,9 @@
 	let history = $state<AlertHistory[]>([]);
 	let historyTotal = $state(0);
 	let detections = $state<DetectionEvent[]>([]);
+	let historyError = $state(false);
+	let detectionsError = $state(false);
+	const historyFailed = $derived(historyError || detectionsError);
 	let projects = $state<{ id: string; name: string }[]>([]);
 	let channelNames = $state<Record<string, string>>({});
 	let loading = $state(true);
@@ -281,12 +285,19 @@
 			if (historyRes.status === 'fulfilled') {
 				history = historyRes.value.history ?? [];
 				historyTotal = historyRes.value.total ?? history.length;
+				historyError = false;
 			} else if (!quiet) {
 				history = [];
 				historyTotal = 0;
+				historyError = true;
 			}
-			if (detectionsRes.status === 'fulfilled') detections = detectionsRes.value.detections ?? [];
-			else if (!quiet) detections = [];
+			if (detectionsRes.status === 'fulfilled') {
+				detections = detectionsRes.value.detections ?? [];
+				detectionsError = false;
+			} else if (!quiet) {
+				detections = [];
+				detectionsError = true;
+			}
 			if (projectsRes.status === 'fulfilled') projects = projectsRes.value.projects.map((p) => ({ id: p.id, name: p.name }));
 			else if (!quiet) projects = [];
 			if (channelsRes.status === 'fulfilled') {
@@ -323,6 +334,8 @@
 			historyTotal = 0;
 		}
 		detections = detectionsRes.status === 'fulfilled' ? (detectionsRes.value.detections ?? []) : [];
+		historyError = historyRes.status === 'rejected';
+		detectionsError = detectionsRes.status === 'rejected';
 	}
 
 	$effect(() => {
@@ -629,6 +642,7 @@
 					selectable={canManage}
 					bind:selected={selectedIds}
 					{history}
+					historyUnknown={historyError}
 					{projectNames}
 					{channelNames}
 					{highlightRuleId}
@@ -670,15 +684,20 @@
 			</TabsContent>
 
 			<TabsContent value="history" class="space-y-4">
-				<AlertHistoryTable
-					alerts={shownHistory}
-					detections={shownDetections}
-					{rules}
-					{projectNames}
-					{loading}
-					hasMore={hasMoreHistory && !loadingMore}
-					onLoadMore={loadMoreHistory}
-				/>
+				{#if historyFailed && !loading}
+					<LoadError message={historyError ? 'Could not load alert history' : 'Could not load detections'} onRetry={reloadRules} />
+				{/if}
+				{#if !historyFailed || loading || shownHistory.length + shownDetections.length > 0}
+					<AlertHistoryTable
+						alerts={shownHistory}
+						detections={shownDetections}
+						{rules}
+						{projectNames}
+						{loading}
+						hasMore={hasMoreHistory && !loadingMore}
+						onLoadMore={loadMoreHistory}
+					/>
+				{/if}
 			</TabsContent>
 		</Tabs>
 	{/if}
