@@ -95,12 +95,12 @@ describe('synchronization of a source', () => {
   });
 
   it('swaps the places of the rules of one file', async () => {
-    await sync(at('c1', { 'a.yml': `${text('one', '1')}---\n${text('two', '2')}---\n${text('three', '3')}` }));
+    await sync(at('c1', { 'a.yml': `${text('one', 'id-1')}---\n${text('two', 'id-2')}---\n${text('three', 'id-3')}` }));
     const ids = Object.fromEntries((await rules()).map((r) => [r.sigma_id, r.id]));
-    await sync(at('c2', { 'a.yml': `${text('three', '3')}---\n${text('two', '2')}` }));
+    await sync(at('c2', { 'a.yml': `${text('three', 'id-3')}---\n${text('two', 'id-2')}` }));
     const now = await rules();
-    expect(now.filter((r) => r.repository_position >= 0).map((r) => [r.sigma_id, r.repository_position, r.id])).toEqual([['3', 0, ids['3']], ['2', 1, ids['2']]]);
-    expect(now.find((r) => r.sigma_id === '1')).toMatchObject({ state: 'off', id: ids['1'] });
+    expect(now.filter((r) => r.repository_position >= 0).map((r) => [r.sigma_id, r.repository_position, r.id])).toEqual([['id-3', 0, ids['id-3']], ['id-2', 1, ids['id-2']]]);
+    expect(now.find((r) => r.sigma_id === 'id-1')).toMatchObject({ state: 'off', id: ids['id-1'] });
   });
 
   it('turns off a rule that is gone, tells the admins, and never deletes it', async () => {
