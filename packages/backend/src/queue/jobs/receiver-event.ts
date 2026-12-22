@@ -14,7 +14,7 @@ import { logSchema, type LogInput } from '@logtide/shared';
 import { context } from '@logtide/shared/context';
 import { reservoir } from '../../database/reservoir.js';
 import type { IJob } from '../abstractions/types.js';
-import { receiversService, ReceiversService, type EventWithReceiver } from '../../modules/receivers/service.js';
+import { receiversService, ReceiversService, type EventWithReceiver, type PendingEvent } from '../../modules/receivers/service.js';
 import { getAdapter, type AdapterResult } from '../../modules/receivers/adapters/index.js';
 import { ingestionService, type IngestResult } from '../../modules/ingestion/service.js';
 import { StorageUnavailableError } from '../../modules/ingestion/storage-write.js';
@@ -31,8 +31,13 @@ const ATTEMPT_LEASE_MS = 5 * 60_000;
 const JOB_GRACE_MS = 60_000;
 /** For how long the storage is tried. The payload stays on the failed event. */
 const GIVE_UP_AFTER_MS = 3 * 24 * 60 * 60_000;
-const SWEEP_LIMIT = 500;
-/** The storage is not there: the other events can wait for the next sweep. */
+/** Events a sweep reads at a time. */
+const SWEEP_LIMIT = 1_000;
+/** Receivers drained side by side. */
+const SWEEP_CONCURRENCY = 8;
+/** Events of a receiver written together: a write can wait seconds for its flush. Payloads are up to 256 KB. */
+const GROUP_SIZE = 50;
+/** The storage is not there: the other receivers can wait for the next sweep. */
 const SWEEP_MAX_UNAVAILABLE = 3;
 
 export interface ReceiverEventJobData {
@@ -57,11 +62,12 @@ function parseNote(text: string | null): AttemptNote | null {
   return match ? { attempt: Number(match[1]), at: Date.parse(match[2]), running: match[3] !== undefined } : null;
 }
 
-function isDue(event: { error: string | null; receivedAt: Date }, now: number): boolean {
+/** Whether a sweep can take the event. `ignoreWait`: the storage is known to be back. */
+function isDue(event: { error: string | null; receivedAt: Date }, now: number, ignoreWait: boolean): boolean {
   const note = parseNote(event.error);
   if (!note) return now - event.receivedAt.getTime() >= JOB_GRACE_MS;
   if (note.running) return now - note.at >= ATTEMPT_LEASE_MS;
-  return now - note.at >= RETRY_DELAYS_MS[Math.min(note.attempt, RETRY_DELAYS_MS.length) - 1];
+  return ignoreWait || now - note.at >= RETRY_DELAYS_MS[Math.min(note.attempt, RETRY_DELAYS_MS.length) - 1];
 }
 
 /** The same id for the same log of the same event, so that a second attempt can tell what the first one stored. */
@@ -71,57 +77,140 @@ function logId(eventId: string, index: number): string {
 }
 
 export async function processReceiverEvent(job: IJob<ReceiverEventJobData>): Promise<void> {
-  await processEvent(job.data.eventId);
+  await processEvents([job.data.eventId]);
 }
 
 /**
- * Takes up the pending events nobody is working on, oldest first. Runs
- * periodically in the worker; two workers sweeping at once share them out.
+ * Takes up the pending events nobody is working on. The receivers are drained
+ * side by side, the events of each in the order they came. Runs periodically
+ * in the worker; two workers sweeping at once share the events out.
+ *
+ * The oldest event is always tried: it tells whether the storage is back, and
+ * then the others do not wait for their time.
  */
 export async function sweepReceiverEvents(now = Date.now()): Promise<number> {
   let taken = 0;
   let unavailable = 0;
-  for (const event of await receiversService.listPendingEvents(SWEEP_LIMIT)) {
-    if (!isDue(event, now)) continue;
-    const outcome = await processEvent(event.id).catch((err: unknown) => {
-      console.error(`[ReceiverEvent] event ${event.id} left pending:`, err instanceof Error ? err.name : err);
-      return 'unavailable' as const;
+  let back = false;
+
+  /** False when nothing went through: the storage is not there, or not for these. */
+  const attempt = async (ids: string[]): Promise<boolean> => {
+    const { done, waiting } = await processEvents(ids).catch((err: unknown) => {
+      console.error(`[ReceiverEvent] ${ids.length} event(s) left pending:`, err instanceof Error ? err.name : err);
+      return { done: 0, waiting: ids.length };
     });
-    if (outcome !== 'skipped') taken++;
-    if (outcome === 'unavailable' && ++unavailable >= SWEEP_MAX_UNAVAILABLE) break;
+    taken += done + waiting;
+    if (done > 0) back = true;
+    else if (waiting > 0) unavailable++;
+    return done > 0 || waiting === 0;
+  };
+
+  const drain = async (events: PendingEvent[]): Promise<void> => {
+    let rest = events;
+    while (back || unavailable < SWEEP_MAX_UNAVAILABLE) {
+      const group = rest.filter((event) => isDue(event, now, back)).slice(0, GROUP_SIZE);
+      if (group.length === 0) return;
+      rest = rest.filter((event) => !group.includes(event));
+      if (!(await attempt(group.map((event) => event.id)))) return;
+    }
+  };
+
+  let events = await receiversService.listPendingEvents(SWEEP_LIMIT);
+  const oldest = events.find((event) => isDue(event, now, true));
+  if (oldest && !isDue(oldest, now, false)) await attempt([oldest.id]);
+
+  for (;;) {
+    const byReceiver = new Map<string, PendingEvent[]>();
+    for (const event of events) {
+      const own = byReceiver.get(event.receiverId);
+      if (own) own.push(event);
+      else byReceiver.set(event.receiverId, [event]);
+    }
+    const queues = [...byReceiver.values()];
+    await Promise.all(
+      Array.from({ length: SWEEP_CONCURRENCY }, async () => {
+        for (let own = queues.shift(); own; own = queues.shift()) await drain(own);
+      })
+    );
+    // Another page only when this one was full, and moved.
+    if (events.length < SWEEP_LIMIT || !back) return taken;
+    const next = await receiversService.listPendingEvents(SWEEP_LIMIT);
+    if (next[0]?.id === events[0].id) return taken;
+    events = next;
   }
-  return taken;
 }
 
-async function processEvent(eventId: string): Promise<'done' | 'skipped' | 'unavailable'> {
-  const event = await receiversService.getEventWithReceiver(eventId);
-  if (!event) {
-    console.warn(`[ReceiverEvent] event ${eventId} not found, skipping`);
-    return 'skipped';
-  }
-  if (event.status !== 'pending') {
-    return 'skipped'; // idempotent: already terminal
-  }
-  const previous = parseNote(event.error);
-  if (previous?.running && Date.now() - previous.at < ATTEMPT_LEASE_MS) return 'skipped';
-  const current = { attempt: (previous?.attempt ?? 0) + 1, at: Date.now(), running: true };
-  if (!(await receiversService.notePending(event.eventId, event.error, formatNote(current)))) return 'skipped';
+/** An event this process took, with what its adapter made of it. */
+interface Attempt {
+  event: EventWithReceiver;
+  note: AttemptNote;
+  logs: LogInput[];
+  ids: string[];
+  /** Logs of the adapter that are not valid. */
+  invalid: number;
+  /** Known before anything is written. */
+  outcome?: Outcome;
+  /** What the adapter made besides logs. */
+  extra?: Pick<Extract<AdapterResult, { kind: 'logs' }>, 'incidents' | 'detections'>;
+}
 
-  const outcome = await runAttempt(event, current.attempt);
-  if (outcome === null) {
-    // Without the database the note stays as it is, and its lease ends.
-    await receiversService.notePending(event.eventId, formatNote(current), formatNote({ ...current, at: Date.now(), running: false }));
-    return 'unavailable';
+/**
+ * Incidents and detections of an event, after its logs. Both can be applied
+ * twice. An event they could not be applied to stays pending.
+ */
+async function deliver(attempt: Attempt): Promise<void> {
+  const { event, extra } = attempt;
+  if (!extra) return;
+  const settle = (delivered: 'again' | { error: string } | undefined) => {
+    if (delivered === 'again') attempt.outcome = undefined;
+    // An event whose logs still wait stays pending: it gets its error once they are stored.
+    else if (delivered && attempt.outcome) {
+      attempt.outcome = { status: 'failed', normalized: attempt.outcome.normalized, error: delivered.error };
+    }
+  };
+  // Also when the logs wait: an alert about a storage that is down still opens its incident.
+  if (extra.incidents) settle(await deliverIncidents(event, extra.incidents));
+  // Detections take the logs as they are stored, masked.
+  if (extra.detections?.length && attempt.outcome?.status === 'processed') {
+    const stored = (attempt.outcome.normalized ?? []) as LogInput[];
+    settle(await deliverDetections(event, extra.detections, stored.map((log, i) => ({ ...log, id: attempt.ids[i] }))));
   }
-  await receiversService.completeEvent(event.eventId, outcome);
-  await finalize(event.id);
-  return 'done';
+}
+
+/** Events of one receiver, written together in this order. */
+async function processEvents(eventIds: string[]): Promise<{ done: number; waiting: number }> {
+  const attempts: Attempt[] = [];
+  for (const eventId of eventIds) {
+    const event = await receiversService.getEventWithReceiver(eventId);
+    if (!event) {
+      console.warn(`[ReceiverEvent] event ${eventId} not found, skipping`);
+      continue;
+    }
+    if (event.status !== 'pending') continue; // idempotent: already terminal
+    const previous = parseNote(event.error);
+    if (previous?.running && Date.now() - previous.at < ATTEMPT_LEASE_MS) continue;
+    const note = { attempt: (previous?.attempt ?? 0) + 1, at: Date.now(), running: true };
+    if (await receiversService.notePending(event.eventId, event.error, formatNote(note))) attempts.push(prepare(event, note));
+  }
+
+  await write(attempts.filter((attempt) => !attempt.outcome));
+  for (const attempt of attempts) await deliver(attempt);
+
+  const done = attempts.filter((attempt) => attempt.outcome);
+  const waiting = attempts.filter((attempt) => !attempt.outcome);
+  for (const { event, note } of waiting) {
+    // Without the database the note stays as it is, and its lease ends.
+    await receiversService.notePending(event.eventId, formatNote(note), formatNote({ ...note, at: Date.now(), running: false }));
+  }
+  for (const { event, outcome } of done) await receiversService.completeEvent(event.eventId, outcome!);
+  for (const receiverId of new Set(done.map(({ event }) => event.id))) await finalize(receiverId);
+  return { done: done.length, waiting: waiting.length };
 }
 
 type Outcome = Parameters<ReceiversService['completeEvent']>[1];
 
-/** What becomes of the event, null when it has to be tried again: the storage was not available. */
-async function runAttempt(event: EventWithReceiver, attempt: number): Promise<Outcome | null> {
+function prepare(event: EventWithReceiver, note: AttemptNote): Attempt {
+  const attempt: Attempt = { event, note, logs: [], ids: [], invalid: 0 };
   let result: AdapterResult;
   try {
     const adapter = getAdapter(event.adapterType);
@@ -136,71 +225,98 @@ async function runAttempt(event: EventWithReceiver, attempt: number): Promise<Ou
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { status: 'failed', error: `adapter error: ${message}` };
+    return { ...attempt, outcome: { status: 'failed', error: `adapter error: ${message}` } };
   }
 
-  if (result.kind === 'skipped') return { status: 'skipped', error: result.reason };
+  if (result.kind === 'skipped') return { ...attempt, outcome: { status: 'skipped', error: result.reason } };
+  attempt.extra = { incidents: result.incidents, detections: result.detections };
+  if (result.logs.length === 0 && result.incidents) return { ...attempt, outcome: { status: 'processed' } };
 
-  // Before the logs: an alert about a storage that is down still opens its incident.
-  if (result.incidents) {
-    const delivered = await deliverIncidents(event, result.incidents);
-    if (delivered === 'again') return null;
-    if (delivered) return { status: 'failed', error: delivered.error };
-    if (result.logs.length === 0) return { status: 'processed' };
-  }
-
-  const valid: LogInput[] = [];
+  const logs: LogInput[] = [];
   const invalid: string[] = [];
   for (const log of result.logs) {
     const parsed = logSchema.safeParse(log);
-    if (parsed.success) valid.push(parsed.data);
+    if (parsed.success) logs.push(parsed.data);
     else invalid.push(parsed.error.issues.map((e) => e.message).join('; '));
   }
 
-  if (valid.length === 0) {
+  if (logs.length === 0) {
     return {
-      status: 'failed',
-      normalized: result.logs,
-      error: `adapter produced no valid logs: ${invalid.join(' | ')}`,
+      ...attempt,
+      outcome: { status: 'failed', normalized: result.logs, error: `adapter produced no valid logs: ${invalid.join(' | ')}` },
     };
   }
+  return { ...attempt, logs, ids: logs.map((_, i) => logId(event.eventId, i)), invalid: invalid.length };
+}
 
+/** Stores the logs of the events and sets their outcomes. An event has none when the storage was not available for it. */
+async function write(attempts: Attempt[], mayBeThere = false): Promise<void> {
+  if (attempts.length === 0) return;
+  const { projectId } = attempts[0].event;
   try {
-    const ids = valid.map((_, i) => logId(event.eventId, i));
-    const stored = attempt > 1 ? await findStored(ids, event.projectId) : new Map<string, LogInput>();
-    const missing = valid.map((_, i) => i).filter((i) => !stored.has(ids[i]));
+    // Only logs that were tried before can be there: a write can go through and its answer be lost.
+    const again = attempts.filter(({ note }) => mayBeThere || note.attempt > 1).flatMap(({ ids }) => ids);
+    const stored = again.length > 0 ? await findStored(again, projectId) : new Map<string, LogInput>();
+    const missing = attempts.flatMap((attempt) =>
+      attempt.logs
+        // A copy: masking works in place, and another try has to start from the clear text.
+        .map((log, i) => ({ attempt, i, log: structuredClone(log), id: attempt.ids[i] }))
+        .filter(({ id }) => !stored.has(id))
+    );
     const { received, rejected } = missing.length === 0
       ? { received: 0, rejected: [] }
-      : await ingest(event, missing.map((i) => valid[i]), missing.map((i) => ids[i]));
+      : await ingest(attempts[0].event, missing.map(({ log }) => log), missing.map(({ id }) => id));
+    // Fewer than were sent: a hook dropped some, and only the storage tells which.
+    const there = received + rejected.length === missing.length
+      ? null
+      : await findStored(attempts.flatMap(({ ids }) => ids), projectId);
 
-    // After the logs, which masking has changed by now: a second run stores nothing twice.
-    if (result.detections?.length) {
-      const delivered = await deliverDetections(
-        event,
-        result.detections,
-        valid.map((log, i) => ({ ...(stored.get(ids[i]) ?? log), id: ids[i] }))
-      );
-      if (delivered === 'again') return null;
-      if (delivered) return { status: 'failed', normalized: valid, error: delivered.error };
+    // The event shows its logs as they are stored, masked.
+    for (const { attempt, i, log } of missing) attempt.logs[i] = log;
+    const reasons = new Map<Attempt, string[]>();
+    for (const { index, reason } of rejected) {
+      const owner = index === null ? undefined : missing[index].attempt;
+      if (owner) reasons.set(owner, [...(reasons.get(owner) ?? []), reason]);
     }
-
-    if (received + stored.size === 0) {
-      const reasons = rejected.map((r) => r.reason).join('; ');
-      return { status: 'failed', normalized: valid, error: `all logs rejected by ingestion: ${reasons}` };
+    for (const attempt of attempts) {
+      const refused = reasons.get(attempt) ?? [];
+      const lost = refused.length + attempt.invalid;
+      const none = refused.length === attempt.logs.length || (there !== null && !attempt.ids.some((id) => there.has(id)));
+      attempt.outcome = none
+        ? { status: 'failed', normalized: attempt.logs, error: `all logs rejected by ingestion: ${refused.join('; ')}` }
+        : {
+            status: 'processed',
+            normalized: attempt.logs.map((log, i) => stored.get(attempt.ids[i]) ?? log),
+            error: lost > 0 ? `${lost} of ${attempt.logs.length + attempt.invalid} logs rejected` : null,
+          };
     }
-    return {
-      status: 'processed',
-      // Masking changed the ones just stored in place; the others are shown as they were stored.
-      normalized: valid.map((log, i) => stored.get(ids[i]) ?? log),
-      error: rejected.length > 0 ? `${rejected.length} of ${result.logs.length} logs rejected` : null,
-    };
   } catch (err) {
-    if (err instanceof StorageUnavailableError) {
-      if (Date.now() - event.receivedAt.getTime() < GIVE_UP_AFTER_MS) return null;
-      return { status: 'failed', normalized: valid, error: 'the storage was not available for 3 days' };
+    if (attempts.length > 1) {
+      if (!(err instanceof StorageUnavailableError)) {
+        // A refusal (a quota, a hook) can be about one of them: each hears its own.
+        for (const attempt of attempts) await write([attempt], true);
+        return;
+      }
+      // The storage is not there, or one of them breaks the write of all. When one
+      // at an end goes in it is the second, and the others are tried in halves.
+      const [first, final] = [attempts[0], attempts[attempts.length - 1]];
+      await write([first], true);
+      if (!first.outcome) await write([final], true);
+      if (!first.outcome && !final.outcome) return;
+      const rest = attempts.filter((attempt) => attempt !== first && !attempt.outcome);
+      const half = Math.ceil(rest.length / 2);
+      await write(rest.slice(0, half), true);
+      await write(rest.slice(half), true);
+      return;
     }
     const message = err instanceof Error ? err.message : String(err);
-    return { status: 'failed', normalized: valid, error: `ingestion failed: ${message}` };
+    for (const attempt of attempts) {
+      if (!(err instanceof StorageUnavailableError)) {
+        attempt.outcome = { status: 'failed', error: `ingestion failed: ${message}` };
+      } else if (Date.now() - attempt.event.receivedAt.getTime() >= GIVE_UP_AFTER_MS) {
+        attempt.outcome = { status: 'failed', error: 'the storage was not available for 3 days' };
+      }
+    }
   }
 }
 

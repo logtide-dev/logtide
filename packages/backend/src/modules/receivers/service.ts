@@ -51,6 +51,7 @@ export interface EventWithReceiver extends IngestReceiver {
 
 export interface PendingEvent {
   id: string;
+  receiverId: string;
   error: string | null;
   receivedAt: Date;
 }
@@ -244,12 +245,12 @@ export class ReceiversService {
   async listPendingEvents(limit: number): Promise<PendingEvent[]> {
     const rows = await db
       .selectFrom('receiver_events')
-      .select(['id', 'error', 'received_at'])
+      .select(['id', 'receiver_id', 'error', 'received_at'])
       .where('status', '=', 'pending')
       .orderBy('received_at', 'asc')
       .limit(limit)
       .execute();
-    return rows.map((r) => ({ id: r.id, error: r.error, receivedAt: new Date(r.received_at) }));
+    return rows.map((r) => ({ id: r.id, receiverId: r.receiver_id, error: r.error, receivedAt: new Date(r.received_at) }));
   }
 
   /**
