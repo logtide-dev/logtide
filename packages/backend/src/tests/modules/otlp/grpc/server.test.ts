@@ -1,0 +1,331 @@
+/**
+ * The transport against clients that behave badly. No database: who the caller
+ * is and what is stored are stand-ins.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import * as grpc from '@grpc/grpc-js';
+import http2 from 'node:http2';
+import net from 'node:net';
+import { gzipSync } from 'node:zlib';
+import {
+  startOtlpGrpcServer,
+  type OtlpGrpcOptions,
+  type OtlpGrpcServer,
+} from '../../../../modules/otlp/grpc/server.js';
+import { GrpcStatusError } from '../../../../modules/otlp/grpc/status.js';
+import { StorageUnavailableError } from '../../../../modules/ingestion/storage-write.js';
+import { call, connect, PATHS } from './client.js';
+
+const GZIP = { 'grpc.default_compression_algorithm': grpc.compressionAlgorithms.gzip };
+const KEY = { 'x-api-key': 'good' };
+
+const servers: OtlpGrpcServer[] = [];
+const clients: grpc.Client[] = [];
+const sockets: Array<{ destroy(): void }> = [];
+
+async function setup(options: Partial<OtlpGrpcOptions> = {}, store?: (body: Buffer) => Promise<void>) {
+  const received: Buffer[] = [];
+  const handle = async (body: Buffer) => {
+    await store?.(body);
+    received.push(body);
+    return new Uint8Array();
+  };
+  const server = await startOtlpGrpcServer(
+    {
+      authenticate: async (metadata) => {
+        const key = String(metadata.get('x-api-key')[0] ?? '');
+        if (!key.startsWith('good')) throw new GrpcStatusError(grpc.status.UNAUTHENTICATED, 'Invalid API key');
+        return { projectId: key, organizationId: 'org' };
+      },
+      handlers: { logs: handle, traces: handle, metrics: handle },
+    },
+    { host: '127.0.0.1', port: 0, ...options }
+  );
+  servers.push(server);
+  return { server, received };
+}
+
+function client(port: number, options: grpc.ChannelOptions = {}) {
+  const c = connect(port, options);
+  clients.push(c);
+  return c;
+}
+
+/** A frame of the gRPC protocol; `length` can lie about what follows. */
+function frame(payload: Buffer, compressed = false, length = payload.length): Buffer {
+  const header = Buffer.alloc(5);
+  header.writeUInt8(compressed ? 1 : 0, 0);
+  header.writeUInt32BE(length, 1);
+  return Buffer.concat([header, payload]);
+}
+
+/** Opens a call by hand, to send what a gRPC library would not. */
+function rawCall(port: number, headers: Record<string, string> = {}) {
+  const session = http2.connect(`http://127.0.0.1:${port}`);
+  session.on('error', () => {});
+  sockets.push(session);
+  const stream = session.request({
+    ':method': 'POST',
+    ':path': PATHS.logs,
+    'content-type': 'application/grpc+proto',
+    te: 'trailers',
+    ...headers,
+  });
+  stream.on('error', () => {});
+  stream.resume();
+  const status = new Promise<number | null>((resolve) => {
+    const read = (h: http2.IncomingHttpHeaders) => {
+      if (h['grpc-status'] !== undefined) resolve(Number(h['grpc-status']));
+    };
+    stream.on('response', read);
+    stream.on('trailers', read);
+    stream.on('close', () => resolve(null));
+  });
+  const closed = new Promise<void>((resolve) => stream.on('close', () => resolve()));
+  return { session, stream, status, closed };
+}
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(condition: () => boolean, ms = 3000) {
+  const end = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > end) throw new Error('condition not met in time');
+    await wait(10);
+  }
+}
+
+afterEach(async () => {
+  clients.splice(0).forEach((c) => c.close());
+  sockets.splice(0).forEach((s) => s.destroy());
+  await Promise.all(servers.splice(0).map((s) => s.close()));
+});
+
+describe('OTLP gRPC server', () => {
+  it('hands the bytes of each signal to its service, plain or gzip', async () => {
+    const { server, received } = await setup();
+    for (const path of Object.values(PATHS)) {
+      expect((await call(client(server.port), path, Buffer.from('abc'), KEY)).code).toBe(grpc.status.OK);
+      expect((await call(client(server.port, GZIP), path, Buffer.alloc(5000, 7), KEY)).code).toBe(grpc.status.OK);
+    }
+    expect(received.map((b) => b.length)).toEqual([3, 5000, 3, 5000, 3, 5000]);
+  });
+
+  it('refuses a caller without a key before taking the message', async () => {
+    const { server, received } = await setup();
+    const result = await call(client(server.port), PATHS.logs, Buffer.alloc(1024 * 1024), {});
+    expect(result.code).toBe(grpc.status.UNAUTHENTICATED);
+    const raw = rawCall(server.port);
+    raw.stream.write(frame(Buffer.alloc(100), false, 1000));
+    expect(await raw.status).toBe(grpc.status.UNAUTHENTICATED);
+    // The stream is closed by the server although the client never finished.
+    await raw.closed;
+    expect(received).toHaveLength(0);
+    expect(server.stats().requests).toBe(0);
+  });
+
+  it('answers UNIMPLEMENTED for another method', async () => {
+    const { server } = await setup();
+    const result = await call(client(server.port), '/opentelemetry.proto.Nope/Export', Buffer.from('a'), KEY);
+    expect(result.code).toBe(grpc.status.UNIMPLEMENTED);
+  });
+
+  it('refuses a gzip message that is over 16 MB once decompressed', async () => {
+    const { server, received } = await setup();
+    const bomb = Buffer.alloc(17 * 1024 * 1024);
+    const result = await call(client(server.port, GZIP), PATHS.logs, bomb, KEY);
+    expect(result.code).toBe(grpc.status.RESOURCE_EXHAUSTED);
+    expect(result.retrySeconds).toBeNull();
+    expect(received).toHaveLength(0);
+    await until(() => server.stats().requests === 0);
+  });
+
+  it('takes a message of almost 16 MB', async () => {
+    const { server, received } = await setup();
+    const result = await call(client(server.port, GZIP), PATHS.logs, Buffer.alloc(16 * 1024 * 1024), KEY);
+    expect(result.code).toBe(grpc.status.OK);
+    expect(received[0].length).toBe(16 * 1024 * 1024);
+  });
+
+  it('refuses a message announced over 16 MB before reading it', async () => {
+    const { server, received } = await setup();
+    const raw = rawCall(server.port, KEY);
+    raw.stream.write(frame(Buffer.alloc(10), false, 2 ** 31));
+    expect(await raw.status).toBe(grpc.status.RESOURCE_EXHAUSTED);
+    await raw.closed;
+    expect(received).toHaveLength(0);
+  });
+
+  it('never decompresses a second time', async () => {
+    const { server, received } = await setup();
+    const inner = gzipSync(Buffer.alloc(1024));
+    await call(client(server.port), PATHS.logs, inner, KEY);
+    expect(received[0]).toEqual(inner);
+  });
+
+  it('stores nothing of a call cut halfway and frees it', async () => {
+    const { server, received } = await setup();
+    const raw = rawCall(server.port, KEY);
+    raw.stream.write(frame(Buffer.alloc(1000), false, 100_000));
+    await until(() => server.stats().requests === 1);
+    raw.session.destroy();
+    await until(() => server.stats().requests === 0 && server.stats().connections === 0);
+    expect(received).toHaveLength(0);
+  });
+
+  it('stores nothing of a message that ends short', async () => {
+    const { server, received } = await setup();
+    const raw = rawCall(server.port, KEY);
+    raw.stream.end(frame(Buffer.alloc(1000), false, 100_000));
+    expect(await raw.status).not.toBe(grpc.status.OK);
+    expect(received).toHaveLength(0);
+  });
+
+  it('asks a slow sender to send again and closes its stream', async () => {
+    const { server, received } = await setup({ receiveTimeoutMs: 200 });
+    const raw = rawCall(server.port, KEY);
+    raw.stream.write(frame(Buffer.alloc(1000), false, 100_000));
+    expect(await raw.status).toBe(grpc.status.UNAVAILABLE);
+    await raw.closed;
+    await until(() => server.stats().requests === 0);
+    expect(received).toHaveLength(0);
+  });
+
+  it('closes the stream of a call whose deadline passed before its message', async () => {
+    const { server } = await setup();
+    const raw = rawCall(server.port, { ...KEY, 'grpc-timeout': '100m' });
+    raw.stream.write(frame(Buffer.alloc(1000), false, 100_000));
+    expect(await raw.status).toBe(grpc.status.DEADLINE_EXCEEDED);
+    await raw.closed;
+    await until(() => server.stats().requests === 0);
+  });
+
+  it('turns away what is over the limit of calls at once, to be sent again', async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const { server, received } = await setup({ maxConcurrentRequests: 4 }, () => gate);
+    const c = client(server.port);
+    // Three of one project (its share of four), one of another.
+    const first = ['good-a', 'good-a', 'good-a', 'good-b'].map((key) => call(c, PATHS.logs, Buffer.from('a'), { 'x-api-key': key }));
+    await until(() => server.stats().requests === 4);
+    const over = await call(c, PATHS.logs, Buffer.from('a'), { 'x-api-key': 'good-c' });
+    expect(over.code).toBe(grpc.status.UNAVAILABLE);
+    expect(over.retrySeconds).toBe(1);
+    open();
+    expect((await Promise.all(first)).map((r) => r.code)).toEqual([0, 0, 0, 0]);
+    expect(received).toHaveLength(4);
+    await until(() => server.stats().requests === 0);
+  });
+
+  it('leaves room to other projects', async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const { server } = await setup({ maxConcurrentRequests: 4 }, () => gate);
+    const c = client(server.port);
+    const first = [1, 2, 3].map(() => call(c, PATHS.logs, Buffer.from('a'), { 'x-api-key': 'good-a' }));
+    await until(() => server.stats().requests === 3);
+    expect((await call(c, PATHS.logs, Buffer.from('a'), { 'x-api-key': 'good-a' })).code).toBe(grpc.status.UNAVAILABLE);
+    const other = call(c, PATHS.logs, Buffer.from('a'), { 'x-api-key': 'good-b' });
+    open();
+    expect((await other).code).toBe(grpc.status.OK);
+    await Promise.all(first);
+  });
+
+  it('keeps the slot of a call that is being stored after the client left', async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const { server, received } = await setup({}, () => gate);
+    const c = client(server.port);
+    const pending = call(c, PATHS.logs, Buffer.from('a'), KEY, { deadline: Date.now() + 200 });
+    expect((await pending).code).toBe(grpc.status.DEADLINE_EXCEEDED);
+    expect(server.stats().requests).toBe(1);
+    open();
+    await until(() => server.stats().requests === 0);
+    expect(received).toHaveLength(1);
+  });
+
+  it('refuses metadata of 200 KB and keeps serving', async () => {
+    const { server, received } = await setup();
+    const huge = await call(client(server.port), PATHS.logs, Buffer.from('a'), { ...KEY, big: 'x'.repeat(200_000) });
+    expect(huge.code).not.toBe(grpc.status.OK);
+    expect((await call(client(server.port), PATHS.logs, Buffer.from('a'), KEY)).code).toBe(grpc.status.OK);
+    expect(received).toHaveLength(1);
+  });
+
+  it('limits the connections', async () => {
+    const { server } = await setup({ maxConnections: 5 });
+    const open = Array.from({ length: 30 }, () => {
+      const socket = net.connect(server.port, '127.0.0.1');
+      socket.on('error', () => {});
+      sockets.push(socket);
+      return socket;
+    });
+    await until(() => open.filter((s) => s.destroyed || s.readableEnded).length >= 25 || server.stats().connections === 5);
+    expect(server.stats().connections).toBeLessThanOrEqual(5);
+  });
+
+  it('closes a connection left without calls', async () => {
+    const { server } = await setup({ idleTimeoutMs: 200 });
+    const socket = net.connect(server.port, '127.0.0.1');
+    socket.on('error', () => {});
+    socket.resume();
+    sockets.push(socket);
+    await until(() => server.stats().connections === 1);
+    await until(() => server.stats().connections === 0);
+  });
+
+  it('survives garbage on the port', async () => {
+    const { server } = await setup();
+    const socket = net.connect(server.port, '127.0.0.1');
+    socket.on('error', () => {});
+    socket.end('GET / HTTP/1.1\r\n\r\n\u0000\u0001garbage');
+    sockets.push(socket);
+    await wait(100);
+    expect((await call(client(server.port), PATHS.logs, Buffer.from('a'), KEY)).code).toBe(grpc.status.OK);
+  });
+
+  it('allows few streams at once on a connection', async () => {
+    const { server } = await setup();
+    const raw = rawCall(server.port, KEY);
+    await new Promise<void>((resolve) => raw.session.once('remoteSettings', () => resolve()));
+    expect(raw.session.remoteSettings.maxConcurrentStreams).toBe(16);
+  });
+
+  it('answers UNAVAILABLE with a delay when storage fails', async () => {
+    const { server } = await setup({}, async () => {
+      throw new StorageUnavailableError();
+    });
+    const result = await call(client(server.port), PATHS.logs, Buffer.from('a'), KEY);
+    expect(result).toMatchObject({ code: grpc.status.UNAVAILABLE, retrySeconds: 5 });
+  });
+
+  it('finishes the calls in progress when it stops', async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const { server, received } = await setup({}, () => gate);
+    const pending = call(client(server.port), PATHS.logs, Buffer.from('a'), KEY);
+    await until(() => server.stats().requests === 1);
+    const closing = server.close();
+    await wait(50);
+    open();
+    expect((await pending).code).toBe(grpc.status.OK);
+    await closing;
+    expect(received).toHaveLength(1);
+    expect((await call(client(server.port), PATHS.logs, Buffer.from('a'), KEY)).code).toBe(grpc.status.UNAVAILABLE);
+  });
+
+  it('does not wait for ever when it stops', async () => {
+    const { server } = await setup({ shutdownGraceMs: 200 }, () => new Promise<void>(() => {}));
+    const pending = call(client(server.port), PATHS.logs, Buffer.from('a'), KEY);
+    await until(() => server.stats().requests === 1);
+    await server.close();
+    expect((await pending).code).not.toBe(grpc.status.OK);
+  });
+
+  it('rejects when the port is taken', async () => {
+    const taken = net.createServer();
+    await new Promise<void>((resolve) => taken.listen(0, '127.0.0.1', () => resolve()));
+    const { port } = taken.address() as net.AddressInfo;
+    await expect(setup({ port })).rejects.toMatchObject({ code: 'EADDRINUSE' });
+    taken.close();
+  });
+});

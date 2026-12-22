@@ -101,6 +101,17 @@ const configSchema = z.object({
   // Frontend URL for OIDC redirects (defaults to localhost:5173 in development)
   FRONTEND_URL: z.string().url().optional(),
 
+  // OTLP over gRPC (see modules/otlp/grpc). The values are read when the server
+  // starts, where a wrong one turns gRPC off instead of stopping the process.
+  OTLP_GRPC_ENABLED: z.string().default('true').transform((val) => !['false', '0'].includes(val.trim().toLowerCase())),
+  OTLP_GRPC_PORT: z.string().default('4317'),
+  OTLP_GRPC_TLS_CERT: z.string().optional(),
+  OTLP_GRPC_TLS_KEY: z.string().optional(),
+  OTLP_GRPC_MAX_CONNECTIONS: z.string().optional(),
+  OTLP_GRPC_MAX_CONCURRENT_REQUESTS: z.string().optional(),
+  // Address clients use when it is not the API host with OTLP_GRPC_PORT.
+  OTLP_GRPC_PUBLIC_URL: z.string().optional(),
+
   // Database
   DATABASE_URL: z.string().url(),
 
