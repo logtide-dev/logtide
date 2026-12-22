@@ -77,6 +77,17 @@ describe('uptime page', () => {
   });
 });
 
+describe('uptime page opened from a volume detector', () => {
+  it('starts the new monitor as a log heartbeat of that service', async () => {
+    (page as { url: URL }).url = new URL(
+      'http://localhost/dashboard/uptime?create=1&type=log_heartbeat&service=cron&project=p1',
+    );
+    render(Page);
+    const field = (await screen.findByLabelText('Service name')) as HTMLInputElement;
+    expect(field.value).toBe('cron');
+  });
+});
+
 describe('uptime page when the monitors cannot be loaded', () => {
   it('shows the error and not an empty list', async () => {
     h.listMonitors.mockRejectedValue(new Error('Internal Server Error'));
