@@ -7,8 +7,9 @@ import { Slots } from '../../utils/slots.js';
 import { hookAllowsEvaluation } from './evaluation-hook.js';
 import { usesInstances } from './metric-evaluator.js';
 import { ProcessLock } from './process-lock.js';
-import { RULE_CONNECTIONS } from './query-limit.js';
+import { evaluationsStopped, RULE_CONNECTIONS, StoppedError, untilHandedOver } from './query-limit.js';
 import {
+  evaluatedThisMinute,
   hasFailure,
   hasOpenChecks,
   lastAttempt,
@@ -49,21 +50,36 @@ interface PassOptions {
 
 const lock = new ProcessLock('log-alert-pass');
 
-/** Work going on in this process, by organization. The token makes sure that only who took an entry gives it back. */
-type Busy = Map<string, symbol>;
+/** Work going on in this process, by organization. Only who made an entry takes it away. */
+type Busy = Map<string, { since: number; warnAt: number }>;
 const lanes: Busy = new Map();
 const slowTurns: Busy = new Map();
 
+const OLD_WORK_MS = 3 * 60_000;
+const WARN_AGAIN_MS = 10 * 60_000;
+
+/** A line in the log for work that goes on for minutes: its rules are not checked meanwhile. */
+function warnAboutOldWork(busy: Busy, what: string): void {
+  const now = performance.now();
+  for (const [organizationId, entry] of busy) {
+    if (now < entry.warnAt) continue;
+    entry.warnAt = now + WARN_AGAIN_MS;
+    const minutes = Math.round((now - entry.since) / 60_000);
+    console.warn(`[Alerts] ${what} of organization ${organizationId} have been going on for ${minutes} minutes`);
+  }
+}
+
 /** `work` as the only one of `organizationId` in `busy`; call it only when there is none. */
 async function alone(busy: Busy, organizationId: string, work: () => Promise<void>): Promise<void> {
-  const token = Symbol(organizationId);
-  busy.set(organizationId, token);
+  const since = performance.now();
+  const entry = { since, warnAt: since + OLD_WORK_MS };
+  busy.set(organizationId, entry);
   try {
     await work();
   } catch (err) {
     console.error(`[Alerts] The alert rules of organization ${organizationId} were not all evaluated:`, err);
   } finally {
-    if (busy.get(organizationId) === token) busy.delete(organizationId);
+    if (busy.get(organizationId) === entry) busy.delete(organizationId);
   }
 }
 
@@ -104,6 +120,7 @@ function noteOutcome(rule: Rule, now: Date, timeout: boolean): void {
 const isSlow = (rule: Rule) => rule.consecutive_timeouts > 0;
 
 function isDue(rule: Rule, now: Date): boolean {
+  if (evaluatedThisMinute(rule, now)) return false;
   // A time to come is one of before the clock was moved back.
   const outageOver = outageEndedAt <= now.getTime() && lastAttempt(rule) <= outageEndedAt;
   if (isSlow(rule) && outageOver) return true;
@@ -113,6 +130,9 @@ function isDue(rule: Rule, now: Date): boolean {
 const oldestFirst = (rules: Rule[]) => [...rules].sort((a, b) => lastAttempt(a) - lastAttempt(b));
 
 export async function runLogAlertPass(options: PassOptions): Promise<AlertEvaluationResult[]> {
+  if (evaluationsStopped()) return [];
+  warnAboutOldWork(lanes, 'The alert rules');
+  warnAboutOldWork(slowTurns, 'The slow alert rules');
   const results = await lock.run(async () => {
     const rules = await db
       .selectFrom('alert_rules')
@@ -159,14 +179,15 @@ async function runOrganization(
 ): Promise<AlertEvaluationResult[]> {
   const { deliver, evaluate } = options;
   const clock = () => options.now ?? new Date();
-  const startedAt = Date.now();
+  const startedAt = performance.now();
   const results: AlertEvaluationResult[] = [];
   let mayTell = rules.some(hasOpenChecks);
 
   /** Evaluates one rule in a place and hands its results over; null when nothing was evaluated. */
-  const attempt = async (listed: Rule, slow: boolean): Promise<{ rule: Rule; at: Date } | null> => {
-    if (!(await hookAllowsEvaluation(listed))) return null;
+  const attempt = (listed: Rule, slow: boolean) => untilHandedOver(async (): Promise<{ rule: Rule; at: Date } | null> => {
+    if (evaluationsStopped() || !(await hookAllowsEvaluation(listed))) return null;
     const run = async () => {
+      if (evaluationsStopped()) return null;
       const at = clock();
       // As it is now: the list can be minutes old.
       const rule = await db
@@ -184,6 +205,7 @@ async function runOrganization(
         if (hasFailure(rule)) await recordRuleSuccess(rule, at);
         return { rule, at, found };
       } catch (err) {
+        if (err instanceof StoppedError) return null;
         console.error(`[Alerts] Rule ${rule.id} skipped, evaluation failed:`, err);
         if (asQueryTimeout(err, 0)) noteOutcome(rule, at, true);
         await recordRuleFailure(rule, err, at, QUERY_FAILURE_TEXTS, longestPause(rule));
@@ -205,7 +227,7 @@ async function runOrganization(
       console.error(`[Alerts] Rule ${listed.id} skipped:`, err);
       return null;
     }
-  };
+  });
 
   const due = oldestFirst(rules.filter((rule) => isDue(rule, clock())));
   const fast = due.filter((rule) => !isSlow(rule));
@@ -216,7 +238,7 @@ async function runOrganization(
       alone(lanes, organizationId, async () => {
         const evaluated: Array<{ rule: Rule; at: Date }> = [];
         for (const rule of fast) {
-          if (!mayStartInPass(rule, Date.now() - startedAt)) break;
+          if (!mayStartInPass(rule, performance.now() - startedAt)) break;
           const done = await attempt(rule, false);
           if (done && !hasFailure(done.rule)) evaluated.push(done);
         }
@@ -234,7 +256,7 @@ async function runOrganization(
   }
   await Promise.all(work);
 
-  if (mayTell) {
+  if (mayTell && !evaluationsStopped()) {
     try {
       const offer = (message: AlertChecksNotificationData) => offerMessage(message, deliver);
       results.push(...(await tellAboutChecks(organizationId, clock(), offer, (step) => places.run(step))));

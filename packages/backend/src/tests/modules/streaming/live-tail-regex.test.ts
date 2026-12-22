@@ -34,6 +34,10 @@ describe('regexes of live tail', () => {
     }
   });
 
+  it('a NUL character in one log does not spoil the answers for the others', async () => {
+    expect(await matchInPostgres('org', regex('^fine'), ['fine', 'with\0nul', 'fine\0too'])).toEqual([true, false, true]);
+  });
+
   it('has no answer for a value of millions of characters, and answers for the others', async () => {
     const values = ['one', 'x'.repeat(4_000_001), 'y'.repeat(3_000_000), 'z'.repeat(3_000_000), 'two'];
     expect(await matchLiveValues('org', regex('^[a-z]'), values, liveTailPool, async () => null)).toEqual([

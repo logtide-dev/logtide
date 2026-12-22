@@ -6,7 +6,10 @@ import { db, pool } from '../../database/connection.js';
 import type { AlertRulesTable } from '../../database/types.js';
 import { hookAllowsEvaluation } from './evaluation-hook.js';
 import { whileRuleEnabled } from './metric-evaluator.js';
+import { takeLock } from './process-lock.js';
+import { evaluationsStopped, StoppedError, untilHandedOver } from './query-limit.js';
 import {
+  evaluatedThisMinute,
   hasFailure,
   hasOpenChecks,
   lastAttempt,
@@ -142,9 +145,7 @@ export function mayStartInPass(rule: Pick<SpanRule, 'consecutive_timeouts'>, ela
  * in the pause after a timeout. Whole minutes, so timer jitter skips no run.
  */
 function isDue(rule: SpanRule, now: Date): boolean {
-  const minute = minuteOf(now.getTime());
-  if (rule.last_evaluated_at && minuteOf(new Date(rule.last_evaluated_at).getTime()) >= minute) return false;
-  return pauseIsOver(rule, now);
+  return !evaluatedThisMinute(rule, now) && pauseIsOver(rule, now);
 }
 
 /**
@@ -177,28 +178,15 @@ export function spanAlertConcurrency(setting: number, poolSize: number): number 
 
 /**
  * Runs `fn` while holding the pass lock, or returns null when another worker
- * holds it. The lock belongs to a transaction on a connection of its own: it
- * goes away with the process or the connection.
+ * holds it.
  */
 async function withPassLock<T>(fn: () => Promise<T>): Promise<T | null> {
-  const client = await pool.connect();
-  let broken: Error | undefined;
-  // A checked out client reports a lost connection here; without a listener it would end the process.
-  const onError = (err: Error) => {
-    broken = err;
-  };
-  client.on('error', onError);
+  const lock = await takeLock(PASS_LOCK);
+  if (!lock) return null;
   try {
-    await client.query('BEGIN');
-    const lock = await client.query('SELECT pg_try_advisory_xact_lock(hashtext($1)) AS acquired', [PASS_LOCK]);
-    if (!lock.rows[0].acquired) return null;
     return await fn();
   } finally {
-    await client.query('ROLLBACK').catch((err: Error) => {
-      broken = err;
-    });
-    client.off('error', onError);
-    client.release(broken);
+    await lock.release();
   }
 }
 
@@ -310,13 +298,14 @@ export async function runSpanAlertPass(options: {
     // Organizations with something to say about failing rules.
     const toTell = new Set(rules.filter(hasOpenChecks).map((rule) => rule.organization_id));
 
-    const evaluate = async (rule: SpanRule): Promise<AlertEvaluationResult[]> => {
+    const evaluate = (rule: SpanRule) => untilHandedOver(async (): Promise<AlertEvaluationResult[]> => {
       if (!(await hookAllowsEvaluation(rule))) return [];
       const now = clock();
       let evaluated: AlertEvaluationResult[];
       try {
         evaluated = await evaluateSpanRule(rule, now);
       } catch (err) {
+        if (err instanceof StoppedError) return [];
         console.error(`[Alerts] Span rule ${rule.id} skipped, evaluation failed:`, err);
         await recordRuleFailure(rule, err, now, SPAN_FAILURE_TEXTS);
         toTell.add(rule.organization_id);
@@ -331,13 +320,13 @@ export async function runSpanAlertPass(options: {
         }
       }
       return evaluated;
-    };
+    });
     const evaluated = await runFairly(
       rules,
       {
         limit: spanAlertConcurrency(config.SPAN_ALERT_CONCURRENCY, pool.options.max ?? 10),
         groupOf: (rule) => rule.organization_id,
-        mayStart: (rule) => mayStartInPass(rule, Date.now() - startedAt),
+        mayStart: (rule) => !evaluationsStopped() && mayStartInPass(rule, Date.now() - startedAt),
       },
       evaluate
     );

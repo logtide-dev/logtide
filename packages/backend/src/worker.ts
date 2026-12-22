@@ -25,6 +25,7 @@ import { WEBHOOK_DELIVERY_QUEUE, WEBHOOK_RENDERED_QUEUE } from './modules/webhoo
 import type { WebhookDeliveryJobData } from './modules/webhooks/types.js';
 import { processReceiverEvent, sweepReceiverEvents, type ReceiverEventJobData } from './queue/jobs/receiver-event.js';
 import { alertsService } from './modules/alerts/index.js';
+import { stopEvaluations } from './modules/alerts/query-limit.js';
 import type {
   AlertChecksNotificationData,
   AlertNotificationData,
@@ -1214,6 +1215,8 @@ async function gracefulShutdown(signal: string) {
   console.log(`Received ${signal}, shutting down gracefully...`);
 
   try {
+    // First: what the alert passes already decided must reach the queue.
+    await stopEvaluations();
     // Stop accepting new jobs
     await alertWorker.close();
     await alertChecksWorker.close();

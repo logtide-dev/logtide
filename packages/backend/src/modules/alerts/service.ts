@@ -44,7 +44,7 @@ import {
 } from './metric-evaluator.js';
 import { runLogAlertPass } from './log-pass.js';
 import { withinReadLimit } from './query-limit.js';
-import { checksStopped, WITHOUT_CHECKS } from './rule-health.js';
+import { checksStopped, keepSustainedChecks, sustainedChecks, WITHOUT_EVALUATION_STATE } from './rule-health.js';
 import { runSpanAlertPass, type DeliverAlertResults } from './span-pass.js';
 import { spanAlertSource, spanInstanceContext } from './span-evaluator.js';
 import type { AlertEvaluationResult, AlertNotificationJobData, AlertNotificationKind } from './types.js';
@@ -243,9 +243,6 @@ function logThreshold(row: { alert_type?: string | null; threshold: number }): n
 }
 
 export class AlertsService {
-  // In-memory state for sustained check tracking (resets on worker restart - acceptable)
-  private sustainedState = new Map<string, { count: number; lastCheck: number }>();
-
   /**
    * Create a new alert rule
    */
@@ -731,7 +728,7 @@ export class AlertsService {
 
       const row = await trx
         .updateTable('alert_rules')
-        .set({ ...set, enabled: false, state: 'ok', metadata: WITHOUT_CHECKS })
+        .set({ ...set, enabled: false, state: 'ok', metadata: WITHOUT_EVALUATION_STATE })
         .where('id', '=', id)
         .where('organization_id', '=', organizationId)
         .returningAll()
@@ -1030,7 +1027,7 @@ export class AlertsService {
 
     if (!baseline || baseline.value < minBaseline) {
       // Reset sustained state - baseline too low or no data
-      if (!inCooldown) this.sustainedState.delete(rule.id);
+      if (!inCooldown) await keepSustainedChecks(rule, null);
       return recovered();
     }
 
@@ -1055,7 +1052,7 @@ export class AlertsService {
     // Check if deviation exceeds multiplier
     if (deviationRatio < deviationMultiplier) {
       // Reset sustained state - not exceeding threshold
-      if (!inCooldown) this.sustainedState.delete(rule.id);
+      if (!inCooldown) await keepSustainedChecks(rule, null);
       return recovered(currentValue, baselineMetadata);
     }
 
@@ -1065,27 +1062,26 @@ export class AlertsService {
     // Sustained check: anomaly must persist for sustained_minutes
     // We track consecutive checks (each ~60s apart)
     const requiredChecks = Math.max(1, Math.ceil(sustainedMin / 1)); // 1 check per minute
-    const state = this.sustainedState.get(rule.id);
+    const state = sustainedChecks(rule);
     const nowMs = now.getTime();
 
     if (state && (nowMs - state.lastCheck) < 3 * 60 * 1000) {
       // Within 3 minutes of last check - increment counter
       const newCount = state.count + 1;
-      this.sustainedState.set(rule.id, { count: newCount, lastCheck: nowMs });
-
       if (newCount < requiredChecks) {
+        await keepSustainedChecks(rule, { count: newCount, lastCheck: nowMs });
         return { signal: 'pending', currentValue, baselineMetadata }; // Not yet sustained enough
       }
     } else {
       // First check or gap too large - start counting
-      this.sustainedState.set(rule.id, { count: 1, lastCheck: nowMs });
       if (requiredChecks > 1) {
+        await keepSustainedChecks(rule, { count: 1, lastCheck: nowMs });
         return { signal: 'pending', currentValue, baselineMetadata }; // Need more checks
       }
     }
 
     // Reset sustained state after an anomaly
-    this.sustainedState.delete(rule.id);
+    await keepSustainedChecks(rule, null);
 
     return { signal: 'anomaly', currentValue, baselineMetadata };
   }

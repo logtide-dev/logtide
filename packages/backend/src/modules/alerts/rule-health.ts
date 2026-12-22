@@ -67,6 +67,16 @@ export function lastAttempt(rule: Pick<Rule, 'last_evaluated_at' | 'last_error_a
   return Math.max(timeOf(rule.last_evaluated_at), timeOf(rule.last_error_at));
 }
 
+/**
+ * Whether a rule was already evaluated in this minute, by another worker or an earlier
+ * pass. One minute ahead counts too: the clocks of two workers are never the same.
+ */
+export function evaluatedThisMinute(rule: Pick<Rule, 'last_evaluated_at'>, now: Date): boolean {
+  if (!rule.last_evaluated_at) return false;
+  const ahead = minuteOf(timeOf(rule.last_evaluated_at)) - minuteOf(now.getTime());
+  return ahead === 0 || ahead === 1;
+}
+
 /** Whether the pause after the last failure is over. Whole minutes, so timer jitter skips no run. */
 export function pauseIsOver(
   rule: Pick<Rule, 'last_error_at' | 'consecutive_timeouts'>,
@@ -137,8 +147,36 @@ export function hasFailure(rule: Pick<Rule, 'metadata' | 'last_error_at'>): bool
   return rule.last_error_at !== null || checksOf(rule).failingSince !== undefined;
 }
 
-/** `metadata` without `checks`, for a rule that is turned off. */
-export const WITHOUT_CHECKS = sql<Record<string, unknown> | null>`CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata - 'checks' ELSE metadata END`;
+/** `metadata` without what the evaluation keeps there, for a rule that is turned off. */
+export const WITHOUT_EVALUATION_STATE = sql<Record<string, unknown> | null>`CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata - 'checks' - 'sustained' ELSE metadata END`;
+
+/** Checks in a row in which an anomaly was seen, in `metadata.sustained`: any worker can go on counting. */
+export interface SustainedChecks {
+  count: number;
+  /** Epoch milliseconds. */
+  lastCheck: number;
+}
+
+export function sustainedChecks(rule: Pick<Rule, 'metadata'>): SustainedChecks | null {
+  const kept = rule.metadata?.sustained as SustainedChecks | null | undefined;
+  return kept && typeof kept.count === 'number' && typeof kept.lastCheck === 'number' ? kept : null;
+}
+
+/** Keeps the count on the rule, or forgets it with null. */
+export async function keepSustainedChecks(rule: Pick<Rule, 'id' | 'organization_id' | 'metadata'>, next: SustainedChecks | null): Promise<void> {
+  if (!next && !sustainedChecks(rule)) return;
+  const metadata = sql`CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END`;
+  await db
+    .updateTable('alert_rules')
+    .set({
+      metadata: next
+        ? sql<Record<string, unknown>>`(${metadata}) || ${JSON.stringify({ sustained: next })}::jsonb`
+        : sql<Record<string, unknown>>`(${metadata}) - 'sustained'`,
+    })
+    .where('id', '=', rule.id)
+    .where('organization_id', '=', rule.organization_id)
+    .execute();
+}
 
 /** `ranges` and [from, to], merged, without what is older than the window. */
 function addBlind(ranges: Array<[number, number]>, from: number, to: number, minute: number): Array<[number, number]> {
