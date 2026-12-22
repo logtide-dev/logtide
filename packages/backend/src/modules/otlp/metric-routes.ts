@@ -11,14 +11,13 @@
  */
 
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
-import { parseOtlpMetricsJson, parseOtlpMetricsProtobuf, transformOtlpToMetrics } from './metric-transformer.js';
+import { parseOtlpMetricsJson, parseOtlpMetricsProtobuf } from './metric-transformer.js';
 import { detectContentType, isGzipCompressed, decompressGzip } from './parser.js';
-import { metricsService } from '../metrics/service.js';
+import { ingestOtlpMetrics } from './ingest-metrics.js';
+import { findProjectOrganization } from './project.js';
 import { config } from '../../config/index.js';
-import { db } from '../../database/index.js';
-import { context } from '@logtide/shared/context';
-import { assertOrganizationActive, assertWithinUsageQuota, CapabilityError } from '../../capabilities/index.js';
-import { asIngestError, StorageUnavailableError } from '../ingestion/storage-write.js';
+import { CapabilityError } from '../../capabilities/index.js';
+import { StorageUnavailableError } from '../ingestion/storage-write.js';
 import { upgradeHintFor } from '../organizations/upgrade-handoff.js';
 
 const collectStreamToBuffer = (stream: NodeJS.ReadableStream): Promise<Buffer> =>
@@ -149,16 +148,9 @@ const otlpMetricRoutes: FastifyPluginAsync = async (fastify) => {
         });
       }
 
-      const project = await db
-        .selectFrom('projects')
-        .select(['organization_id'])
-        .where('id', '=', projectId)
-        .executeTakeFirst()
-        .catch((err: unknown) => {
-          throw asIngestError(err);
-        });
+      const organizationId = await findProjectOrganization(projectId);
 
-      if (!project) {
+      if (!organizationId) {
         return reply.code(401).send({
           partialSuccess: {
             rejectedDataPoints: -1,
@@ -193,35 +185,12 @@ const otlpMetricRoutes: FastifyPluginAsync = async (fastify) => {
           otlpRequest = parseOtlpMetricsJson(request.body);
         }
 
-        const records = transformOtlpToMetrics(otlpRequest);
-
-        if (records.length === 0) {
-          return {
-            partialSuccess: {
-              rejectedDataPoints: 0,
-              errorMessage: '',
-            },
-          };
-        }
-
-        // Capability: hard-block metrics ingestion when over the datapoint quota
-        // (metrics only; logs and spans have their own quotas) or over the
-        // combined telemetry byte quota (shared by logs, traces and metrics).
-        const { rejected } = await context.runAsSystem('otlp:metric-ingest', async () => {
-          return context.with({ organizationId: project.organization_id }, async () => {
-            await assertOrganizationActive(project.organization_id);
-            await assertWithinUsageQuota('metrics.max_datapoints_monthly');
-            await assertWithinUsageQuota('telemetry.max_bytes_monthly');
-            return metricsService.ingestMetrics(records, projectId, project.organization_id);
-          });
-        }).catch((err: unknown) => {
-          throw asIngestError(err);
-        });
+        const outcome = await ingestOtlpMetrics(otlpRequest, projectId, organizationId);
 
         return {
           partialSuccess: {
-            rejectedDataPoints: rejected,
-            errorMessage: rejected > 0 ? `${rejected} data ${rejected === 1 ? 'point' : 'points'} not stored` : '',
+            rejectedDataPoints: outcome.rejected,
+            errorMessage: outcome.errorMessage,
           },
         };
       } catch (error) {
