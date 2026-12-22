@@ -15,7 +15,8 @@ const redis = vi.hoisted(() => {
 });
 vi.mock('../../../queue/connection.js', () => ({ getConnection: () => redis }));
 
-import { limitSignIn, REDIS_WAIT_MS } from '../../../modules/auth/login-throttle.js';
+import { limitSignIn } from '../../../modules/auth/login-throttle.js';
+import { REDIS_WAIT_MS } from '../../../utils/redis-ask.js';
 
 const wrong = new Error('wrong');
 const attempt = (right: boolean) =>

@@ -3,10 +3,11 @@
  * body: room is taken for the bytes before they are read, then for what they
  * become before they are parsed or decoded, and given back with the answer.
  */
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { errorCodes, type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { decompressGzip, isGzipCompressed, PayloadTooLargeError } from './parser.js';
 import { measureExport } from './grpc/shape.js';
-import { exportCost, ingestMemory, jsonCost, SMALL_BYTES, TOO_LARGE_MESSAGE, type IngestMemory } from './memory-budget.js';
+import { exportCost, ingestMemory, jsonCost, TOO_LARGE_MESSAGE, type IngestMemory } from './memory-budget.js';
+import { addressKey } from '../../utils/address-key.js';
 import { measureJson } from '../../utils/json-bounds.js';
 import type { OtlpSignal } from './wire.js';
 
@@ -14,18 +15,25 @@ declare module 'fastify' {
   interface FastifyInstance {
     boundBodies?: true;
   }
+  interface FastifyContextConfig {
+    /** The longest multipart body the route takes; without it, the body limit. */
+    multipartLimit?: number;
+  }
 }
 
 const WAIT_MS = 5000;
 export const RETRY_AFTER_SECONDS = 5;
 /** Room taken for a body that does not say its length. */
 const UNKNOWN_LENGTH = 1024 * 1024;
-/** For a handler that never answers a client that is gone. */
-const ABANDONED_MS = 120_000;
+/** The last resort, for a handler that never ends after its client is gone. */
+export const ABANDONED_MS = 60 * 60_000;
 const ALL = { records: Infinity, messages: Infinity };
 
-/** A large body gets the time it needs at 100 KB a second, within two minutes: until then it holds room. */
+/** A body gets the time it needs at 100 KB a second, from 30 seconds to two minutes: until then it holds room. */
 const receiveMs = (length: number) => Math.min(Math.max(30_000, length / 100), 120_000);
+/** An upload may take as long as it needs while this much of it comes in each step: 16 KB a second. */
+export const UPLOAD_STEP_MS = 30_000;
+const UPLOAD_STEP_BYTES = 16 * 1024 * 30;
 
 /** No room in time: the sender keeps what it sent and comes again. */
 export class ServerBusyError extends Error {
@@ -55,8 +63,8 @@ interface Held {
   bytes?: () => void;
   heap?: () => void;
   slow?: NodeJS.Timeout;
-  /** The handler was called: it answers, also when the client is gone. */
-  handled: boolean;
+  /** An async handler was called and did not end. */
+  working: boolean;
   closed: boolean;
 }
 
@@ -67,6 +75,33 @@ function give(held: Held): void {
   held.bytes?.();
   held.heap?.();
   held.bytes = held.heap = undefined;
+}
+
+/** Lets go of a sender that stops, or sends too slowly to hold room for it. */
+function watch(held: Held, { raw }: FastifyRequest, length: number, upload: boolean): void {
+  let seen = raw.socket?.bytesRead;
+  const check = () => {
+    if (raw.complete) return;
+    const came = raw.socket?.bytesRead - seen;
+    // With bytes still to be read here, it is not the sender who is slow.
+    if (upload && (came >= UPLOAD_STEP_BYTES || raw.readableLength > 0)) {
+      seen += came;
+      return wait(UPLOAD_STEP_MS);
+    }
+    raw.destroy();
+  };
+  const wait = (ms: number) => {
+    held.slow = setTimeout(check, ms);
+    held.slow.unref();
+  };
+  wait(upload ? UPLOAD_STEP_MS : receiveMs(length));
+}
+
+/** Who a body counts for: its key, its user, or the address before either is known. */
+function senderOf(request: FastifyRequest): string {
+  const { apiKeyId, user } = request as { apiKeyId?: string; user?: { id?: string } };
+  if (apiKeyId) return `key:${apiKeyId}`;
+  return user?.id ? `user:${user.id}` : `ip:${addressKey(request.ip)}`;
 }
 
 function busy(held: Held): ServerBusyError {
@@ -154,41 +189,59 @@ export function boundBodies(fastify: FastifyInstance, memory: IngestMemory = ing
     const { handler } = route;
     route.handler = function (request, reply) {
       const held = requests.get(request);
-      if (held) held.handled = true;
-      return handler.call(this, request, reply);
+      if (!held) return handler.call(this, request, reply);
+      const result: unknown = handler.call(this, request, reply);
+      if (result instanceof Promise) {
+        held.working = true;
+        const ended = () => {
+          held.working = false;
+          if (held.closed) give(held);
+        };
+        result.then(ended, ended);
+      }
+      return result;
     };
   });
 
   fastify.addHook('preParsing', async (request, reply, payload) => {
     const { headers } = request;
     if (headers['content-length'] === undefined && headers['transfer-encoding'] === undefined) return payload;
-    const length = Number(headers['content-length'] ?? UNKNOWN_LENGTH) || 0;
-    const multipart = /^multipart\//i.test(headers['content-type'] ?? '');
+    const upload = /^multipart\//i.test(headers['content-type'] ?? '');
+    const { bodyLimit, config } = request.routeOptions;
+    const limit = (upload && config?.multipartLimit) || bodyLimit!;
+    // An upload is not counted again once it is here: without a length it takes room for the longest.
+    const length = Number(headers['content-length'] ?? (upload ? limit : UNKNOWN_LENGTH)) || 0;
     // Refused by its length before any of it is read.
-    if (length > request.routeOptions.bodyLimit! && !multipart) return payload;
+    if (length > limit) {
+      if (!upload) return payload;
+      reply.header('connection', 'close');
+      throw new errorCodes.FST_ERR_CTP_BODY_TOO_LARGE();
+    }
 
     const { authenticated, user } = request as { authenticated?: boolean; user?: unknown };
     const known = Boolean(authenticated || user);
-    const held: Held = { memory, reply, known, charged: length, handled: false, closed: false };
+    const held: Held = { memory, reply, known, charged: length, working: false, closed: false };
+    // A client that left during the hooks before this one is not announced again.
+    const gone = () => held.closed || reply.raw.destroyed || request.raw.socket?.destroyed;
+    if (gone()) throw busy(held);
     requests.set(request, held);
     reply.raw.once('close', () => {
       held.closed = true;
-      // What the handler works on is in memory until it ends, and it ends in onSend.
-      if (!held.handled || reply.sent) return give(held);
-      setTimeout(give, ABANDONED_MS, held).unref();
+      // Nothing works on a body that did not arrive, or after the answer.
+      if (!held.bytes || !request.raw.complete || (reply.sent && !held.working)) return give(held);
+      // The rest is in memory until the handler ends, or a hook before it answers.
+      clearTimeout(held.slow);
+      held.slow = setTimeout(give, ABANDONED_MS, held);
+      held.slow.unref();
     });
     // Its sender is not read until there is room for it.
-    held.bytes = (await memory.takeBytes(length, WAIT_MS, known)) ?? undefined;
+    held.bytes = (await memory.takeBytes(length, WAIT_MS, known, senderOf(request))) ?? undefined;
     if (!held.bytes) throw busy(held);
-    if (held.closed) {
+    if (gone()) {
       give(held);
       throw busy(held);
     }
-    if (length > SMALL_BYTES && !multipart) {
-      held.slow = setTimeout(() => request.raw.destroy(), receiveMs(length));
-      held.slow.unref();
-      payload.once('end', () => clearTimeout(held.slow));
-    }
+    watch(held, request, length, upload);
     return payload;
   });
 

@@ -13,6 +13,7 @@
 
 import { createHash } from 'node:crypto';
 import { getConnection } from '../../queue/connection.js';
+import { ask } from '../../utils/redis-ask.js';
 
 export const FREE_FAILURES = 5;
 export const FIRST_WAIT_MS = 15_000;
@@ -50,28 +51,6 @@ function localSet(key: string, value: number, ttlMs: number): void {
   local.delete(key);
   if (local.size >= MAX_LOCAL_ENTRIES) local.delete(local.keys().next().value!);
   local.set(key, { value, until: Date.now() + ttlMs });
-}
-
-/** How long a sign-in waits for Redis before it goes on without it. */
-export const REDIS_WAIT_MS = 500;
-
-type Redis = NonNullable<ReturnType<typeof getConnection>>;
-
-/**
- * The client keeps commands until it is connected again: nothing is asked of
- * it while it is not, and an answer that does not come is not waited for.
- */
-async function ask<T>(redis: Redis, command: () => Promise<T>, fallback: T): Promise<T> {
-  if (redis.status === 'reconnecting' || redis.status === 'close' || redis.status === 'end') return fallback;
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<T>((resolve) => {
-    timer = setTimeout(resolve, REDIS_WAIT_MS, fallback);
-  });
-  try {
-    return await Promise.race([command().catch(() => fallback), late]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 /** A counter store that cannot be reached counts nothing: sign-in goes on. */

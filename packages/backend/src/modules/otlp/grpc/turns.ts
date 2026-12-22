@@ -72,10 +72,10 @@ export class KeyedTurns {
 
   constructor(private readonly budget: number) {}
 
-  async take(key: string, waitMs: number): Promise<(() => void) | null> {
+  async take(key: string, waitMs: number, cost = 1): Promise<(() => void) | null> {
     let turns = this.turns.get(key);
     if (!turns) this.turns.set(key, (turns = new Turns(this.budget)));
-    const free = await turns.take(1, waitMs);
+    const free = await turns.take(cost, waitMs);
     const tidy = () => {
       if (turns.idle) this.turns.delete(key);
     };

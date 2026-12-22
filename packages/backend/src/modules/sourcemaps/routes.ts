@@ -22,6 +22,10 @@ import { CapabilityError } from '../../capabilities/errors.js';
 
 const organizationsService = new OrganizationsService();
 
+const MAX_FILE_BYTES = 50 * 1024 * 1024;
+/** The file, with its fields and the text around them. */
+const MAX_UPLOAD_BYTES = MAX_FILE_BYTES + 1024 * 1024;
+
 async function authenticate(request: any, reply: any) {
   const token = request.headers.authorization?.replace('Bearer ', '');
   if (!token) {
@@ -42,7 +46,7 @@ async function checkOrgMembership(userId: string, orgId: string): Promise<boolea
 export async function sourcemapsRoutes(fastify: FastifyInstance) {
   // Register multipart for this scope only
   await fastify.register(multipart, {
-    limits: { fileSize: 50 * 1024 * 1024 }, // 50MB max per source map
+    limits: { fileSize: MAX_FILE_BYTES }, // 50MB max per source map
   });
 
   // ==========================================================================
@@ -54,6 +58,7 @@ export async function sourcemapsRoutes(fastify: FastifyInstance) {
     {
       config: {
         rateLimit: { max: 100, timeWindow: '1 minute' },
+        multipartLimit: MAX_UPLOAD_BYTES,
       },
     },
     async (request: any, reply) => {
