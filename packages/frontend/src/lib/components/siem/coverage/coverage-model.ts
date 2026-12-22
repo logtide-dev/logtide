@@ -98,12 +98,15 @@ export interface CoverageFilter {
   state: CoverageState | '';
   platform: string;
   text: string;
+  /** Only what an external source saw, whatever the rules cover. */
+  external?: boolean;
 }
 
 function matches(t: TechniqueCoverage, filter: CoverageFilter): boolean {
   const text = filter.text.trim().toLowerCase();
   return (
     (!filter.state || t.state === filter.state) &&
+    (!filter.external || t.externalDetections > 0) &&
     (!filter.platform || t.platforms.includes(filter.platform)) &&
     (!text || t.id.toLowerCase().includes(text) || t.name.toLowerCase().includes(text))
   );

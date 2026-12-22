@@ -221,7 +221,7 @@ export function navigatorLayer(
   const day = (instant: string) => instant.slice(0, 10);
   const period = `${day(meta.from)} to ${day(meta.to)}`;
   const exported = day(new Date().toISOString());
-    const listed = (t: TechniqueCoverage) => t.state !== 'not_covered' || t.detections > 0 || t.externalDetections > 0;
+  const listed = (t: TechniqueCoverage) => t.state !== 'not_covered' || t.detections > 0 || t.externalDetections > 0;
   const entry = (t: TechniqueCoverage, showSubtechniques: boolean) => ({
     techniqueID: t.id,
     score: LAYER[t.state].score,

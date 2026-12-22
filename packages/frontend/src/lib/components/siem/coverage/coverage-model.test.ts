@@ -36,6 +36,12 @@ describe('coverage model', () => {
     expect(ids({ state: '', platform: '', text: 't1078' })).toEqual(['T1078']);
   });
 
+  it('keeps only what an external source saw, parents of it included', () => {
+    const seen = [technique('T1059', { subtechniques: [technique('T1059.001', { externalDetections: 2 })] }), all[1]];
+    const filter = { state: '' as const, platform: '', text: '', external: true };
+    expect(listRows(seen, filter).map((t) => t.id)).toEqual(['T1059', 'T1059.001']);
+  });
+
   it('puts a technique in every tactic it has, in matrix order, counting before the filter', () => {
     const columns = tacticColumns(all, [all[1]]);
     expect(columns.map((c) => c.key)).toEqual(['initial-access', 'execution', 'persistence']);
