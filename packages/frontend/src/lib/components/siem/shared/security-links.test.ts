@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { incidentsLink, detectionLink, toSecurityRange } from './overview-links';
+import { incidentsLink, detectionLink } from './security-links';
 
 describe('incidentsLink', () => {
   it('encodes ruleId and keeps source=sigma first', () => {
@@ -44,34 +44,5 @@ describe('detectionLink', () => {
 
   it('is null without a logId', () => {
     expect(detectionLink({ ...base, logId: '', incidentId: null })).toBeNull();
-  });
-});
-
-describe('toSecurityRange', () => {
-  const preset = (p: string) => ({ kind: 'preset', preset: p }) as never;
-
-  it('keeps 24h, 7d and 30d', () => {
-    expect(toSecurityRange(preset('24h'))).toBe('24h');
-    expect(toSecurityRange(preset('7d'))).toBe('7d');
-    expect(toSecurityRange(preset('30d'))).toBe('30d');
-  });
-
-  it('maps 6h to 24h, 3d to 7d, 14d to 30d', () => {
-    expect(toSecurityRange(preset('6h'))).toBe('24h');
-    expect(toSecurityRange(preset('3d'))).toBe('7d');
-    expect(toSecurityRange(preset('14d'))).toBe('30d');
-  });
-
-  it('maps custom spans to the smallest covering range', () => {
-    const day = 24 * 3600 * 1000;
-    const from = new Date('2026-08-01T00:00:00Z');
-    const mk = (days: number) => ({
-      kind: 'custom' as const,
-      from: from.toISOString(),
-      to: new Date(from.getTime() + days * day).toISOString(),
-    });
-    expect(toSecurityRange(mk(40))).toBe('30d');
-    expect(toSecurityRange(mk(5))).toBe('7d');
-    expect(toSecurityRange(mk(0.5))).toBe('24h');
   });
 });

@@ -11,16 +11,17 @@
 
 	interface Props {
 		data: TimelineBucket[] | undefined;
-		timeRange?: '24h' | '7d' | '30d';
+		/** Length of the window shown: up to two days the axis says hours. */
+		spanMs?: number;
 	}
 
-	let { data, timeRange = '24h' }: Props = $props();
+	let { data, spanMs = 86_400_000 }: Props = $props();
 
 	let chartContainer: HTMLDivElement;
 	let chart: echarts.ECharts | null = null;
 
 	function formatTimeLabel(timestamp: string | Date): string {
-		if (timeRange === '24h') {
+		if (spanMs <= 2 * 86_400_000) {
 			return formatTimestamp(timestamp, { precision: 'minute', withDate: false });
 		}
 		return formatDateShort(timestamp);
