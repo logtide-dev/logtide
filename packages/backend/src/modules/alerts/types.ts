@@ -95,7 +95,7 @@ export interface AlertChecksNotificationData {
   at: string;
   /** ISO time it was handed to the queue. */
   offered_at: string;
-  /** Rules of the organization people were told about and that still fail. */
+  /** Rules of the organization the on-call incident is still about once this message is out; 0 closes it. */
   still_failing: number;
   rules: Array<{
     id: string;

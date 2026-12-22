@@ -78,6 +78,10 @@
 		return `${ids.length.toLocaleString('en-US')} ${ids.length === 1 ? 'channel' : 'channels'}`;
 	}
 
+	/** A hole in the checks is worth a line for a day. */
+	const GAP_SHOWN_MS = 24 * 60 * 60_000;
+	const recentGap = (r: AlertRule) => (r.lastGap && Date.now() - Date.parse(r.lastGap.to) < GAP_SHOWN_MS ? r.lastGap : null);
+
 	// Snippets declared in the template are typed loosely by svelte-check.
 	const asCell = (s: unknown) => s as Snippet<[AlertRule]>;
 
@@ -113,6 +117,12 @@
 	{#if r.lastError}
 		<span class="block max-w-[32rem] break-words text-xs {levelTone('error').text}" data-testid="rule-error">
 			Last check failed{#if r.lastErrorAt}&nbsp;(<Timestamp value={r.lastErrorAt} precision="minute" showZone />){/if}: {r.lastError}
+		</span>
+	{/if}
+	{#if recentGap(r)}
+		{@const gap = recentGap(r)!}
+		<span class="block text-xs {levelTone('warn').text}" data-testid="rule-gap">
+			Not checked from <Timestamp value={gap.from} precision="minute" showZone /> to <Timestamp value={gap.to} precision="minute" showZone />
 		</span>
 	{/if}
 {/snippet}

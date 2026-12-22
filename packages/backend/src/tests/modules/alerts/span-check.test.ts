@@ -101,7 +101,7 @@ describe('runFairly', () => {
 
   it('the limit leaves most of the pool to everyone else', () => {
     expect(spanAlertConcurrency(3, 20)).toBe(3);
-    expect(spanAlertConcurrency(16, 20)).toBe(5);
+    expect(spanAlertConcurrency(16, 20)).toBe(3);
     expect(spanAlertConcurrency(3, 5)).toBe(1);
     expect(spanAlertConcurrency(3, 1)).toBe(1);
   });

@@ -8,7 +8,7 @@ import { baselineCalculator } from '../../../modules/alerts/baseline-calculator.
 import { takeLock } from '../../../modules/alerts/process-lock.js';
 import { allowEvaluations, stopEvaluations } from '../../../modules/alerts/query-limit.js';
 import { dueWindows } from '../../../modules/alerts/minute-windows.js';
-import { minuteIsOver } from '../../../modules/alerts/rule-health.js';
+import { minuteIsOver } from '../../../modules/alerts/checks-state.js';
 import { incidentsService } from '../../../modules/incidents/service.js';
 import type { AlertEvaluationResult } from '../../../modules/alerts/types.js';
 import { createTestAlertRule, createTestContext } from '../../helpers/factories.js';
@@ -79,6 +79,14 @@ describe('several workers', () => {
     expect([...seen.values()].map((times) => times.length)).toEqual([10, 10, 10, 10]);
   });
 
+  it('a lane that takes most of a minute loses no rule', async () => {
+    const seen = await evaluationsAt(minutes, 10, 4);
+    for (const times of seen.values()) {
+      expect(times).toHaveLength(10);
+      expect(Math.max(...times.slice(1).map((t, i) => t - times[i]))).toBeLessThanOrEqual(64);
+    }
+  });
+
   it.each([1, 10, 20, 29, 30, 31, 34, 36, 45, 59])('two workers %i seconds apart settle at one evaluation a minute', async (apart) => {
     const seen = await evaluationsAt(minutes.flatMap((m) => [m, m + apart]).sort((a, b) => a - b), 2, 3);
     for (const times of seen.values()) {
@@ -88,6 +96,15 @@ describe('several workers', () => {
       const gaps = times.slice(1).map((t, i) => t - times[i]);
       expect(Math.max(...gaps)).toBeLessThanOrEqual(65);
     }
+  });
+
+  // Moved back by up to two and a half minutes it takes the last check for one that is still to come.
+  it.each([[-30, 2], [-90, 3], [-150, 4], [-600, 2], [-3600, 2], [600, 2]])('a clock moved by %i s costs at most %i minutes', async (jump, atMost) => {
+    const seen = await evaluationsAt(minutes.map((m) => (m < 300 ? m : m + jump)), 1, 0);
+    const times = [...seen.values()][0];
+    expect(times.slice(0, 5)).toEqual([0, 60, 120, 180, 240]);
+    const real = times.map((t, i) => (i < 5 ? t : t - jump));
+    expect(Math.max(...real.slice(1).map((t, i) => t - real[i]))).toBeLessThanOrEqual(atMost * 60);
   });
 
   it('the clocks of two workers may differ, a clock moved back stops nothing', () => {
@@ -222,6 +239,41 @@ describe('after an outage', () => {
     expect(told.map(([, id]) => id).sort()).toEqual([holding.organization.id, waiting.organization.id].sort());
     expect(Math.max(...told.map(([minute]) => minute))).toBeLessThanOrEqual(16);
   }, 30_000);
+});
+
+describe('telling people while every place is taken', () => {
+  it('a quarter of an hour is a quarter of an hour, however many organizations time out', async () => {
+    const DAY = 5 * 24 * 60;
+    const orgs: string[] = [];
+    for (let i = 0; i < 12; i++) orgs.push((await logRule({ name: `rule ${i}` })).organization.id);
+    let end = false;
+    // Two places for twelve organizations: a query holds one for much longer than a pass.
+    vi.spyOn(reservoir, 'count').mockImplementation(async () => {
+      if (!end) await new Promise((r) => setTimeout(r, 100));
+      throw new QueryTimeoutError(30_000);
+    });
+    const told = new Map<string, number>();
+    const triedFirst = new Map<string, number>();
+    const passes: Array<Promise<unknown>> = [];
+    for (let minute = 0; minute < 40; minute++) {
+      passes.push(
+        alertsService.checkAlertRules({
+          now: at(DAY + minute),
+          deliver: async (results) => {
+            for (const r of results) if (r.kind === 'checks_failing' && !told.has(r.organization_id)) told.set(r.organization_id, minute);
+          },
+        })
+      );
+      await new Promise((r) => setTimeout(r, 60));
+      for (const row of await db.selectFrom('alert_rules').select('organization_id').where('organization_id', 'in', orgs).where('last_error', 'is not', null).execute()) {
+        if (!triedFirst.has(row.organization_id)) triedFirst.set(row.organization_id, minute);
+      }
+    }
+    end = true;
+    await Promise.all(passes);
+    expect(told.size).toBe(12);
+    for (const id of orgs) expect(told.get(id)! - triedFirst.get(id)!).toBeLessThanOrEqual(17);
+  }, 40_000);
 });
 
 describe('what a pass leaves to everyone else', () => {

@@ -171,6 +171,20 @@ describe('a log rule whose query fails', () => {
   });
 });
 
+describe('a hole in the checks of a log rule', () => {
+  it('is left on the rule when it is longer than the window', async () => {
+    const { rule, organization } = await logRule({ timeWindow: 5 });
+    vi.spyOn(reservoir, 'count').mockResolvedValue({ count: 0 });
+    const gap = async () => (await alertsService.getAlertRule(rule.id, organization.id))!.lastGap;
+    await run(0);
+    await run(5);
+    expect(await gap()).toBeNull();
+    await run(60);
+    // The check of minute 60 read the logs from minute 55 on.
+    expect(await gap()).toEqual({ from: at(5).toISOString(), to: at(55).toISOString() });
+  });
+});
+
 describe('telling people about a failing rule', () => {
   it('once after 15 minutes, once when it works again', async () => {
     const { rule } = await logRule();
@@ -246,6 +260,29 @@ describe('telling people about a failing rule', () => {
     expect(messages.map(({ minute, result }) => [minute, result.kind])).toEqual([
       [15, 'checks_failing'], [25, 'checks_recovered'], [75, 'checks_failing'],
     ]);
+  });
+
+  it('one rule works again, another only seems to: the incident stays open until both do', async () => {
+    const { rule } = await logRule({ name: 'A' });
+    const flapping = await createTestAlertRule({
+      organizationId: rule.organization_id, projectId: rule.project_id, name: 'X', threshold: 1, timeWindow: 5, level: ['error'], service: 'flap',
+    });
+    let minute = 0;
+    vi.spyOn(reservoir, 'count').mockImplementation(async ({ service }) => {
+      const flap = JSON.stringify(service ?? '').includes('flap');
+      if (flap ? minute === 24 || minute === 25 || minute >= 200 : minute >= 20) return { count: 0 };
+      throw new Error('down');
+    });
+    const messages: Array<[string, string[], number]> = [];
+    for (; minute < 240; minute++) {
+      for (const r of await run(minute)) if ('rules' in r) messages.push([r.kind, r.rules.map((q) => q.name), r.still_failing]);
+    }
+    expect(messages).toEqual([
+      ['checks_failing', ['A', 'X'], 2],
+      ['checks_recovered', ['A'], 1],
+      ['checks_recovered', ['X'], 0],
+    ]);
+    expect((await getRuleRow(flapping.id)).last_error).toBeNull();
   });
 
   it('a message the queue refuses is offered again until it is taken, always the same one', async () => {
@@ -395,9 +432,9 @@ describe('a slow rule and the other rules', () => {
       return { count: 0 };
     });
     await everyMinute(0, 3);
-    expect(calls).toBe(12);
+    // The three that failed just before are tried again at once.
+    expect(calls).toBe(15);
     // Alone, a rule that timed out for the third time would wait until minute 5.
-    await run(4);
     for (const r of rules) expect((await getRuleRow(r.id)).last_error).toBeNull();
   });
 });

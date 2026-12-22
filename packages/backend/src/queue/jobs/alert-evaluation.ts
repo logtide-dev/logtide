@@ -16,7 +16,7 @@ import type { AlertEvaluationResult, AlertNotificationJobData } from '../../modu
  */
 export function alertNotificationJobKey(result: AlertEvaluationResult): string {
   if ('rules' in result) {
-    const about = createHash('sha1').update(result.rules.map((r) => r.id).join()).digest('hex').slice(0, 16);
+    const about = createHash('sha1').update(result.rules.map((r) => r.id).sort().join()).digest('hex').slice(0, 16);
     return `alert-${result.kind.replace('_', '-')}-${Date.parse(result.at)}-${about}`;
   }
   if (result.kind === 'resolved') {

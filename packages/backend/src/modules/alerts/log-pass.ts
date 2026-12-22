@@ -4,26 +4,34 @@ import { config } from '../../config/index.js';
 import { db, pool } from '../../database/connection.js';
 import type { AlertRulesTable } from '../../database/types.js';
 import { Slots } from '../../utils/slots.js';
-import { hookAllowsEvaluation } from './evaluation-hook.js';
-import { usesInstances } from './metric-evaluator.js';
-import { dueWindows } from './minute-windows.js';
-import { ProcessLock } from './process-lock.js';
-import { evaluationsStopped, RULE_CONNECTIONS, StoppedError, untilHandedOver } from './query-limit.js';
 import {
-  failingSince,
   hasFailure,
   hasOpenChecks,
   lastAttempt,
   minuteIsOver,
+  MINUTE_MS,
   pauseIsOver,
+  TELL_AFTER_MINUTES,
+  timeOf,
+} from './checks-state.js';
+import { hookAllowsEvaluation } from './evaluation-hook.js';
+import { usesInstances } from './metric-evaluator.js';
+import { dueWindows, logsLost } from './minute-windows.js';
+import { ProcessLock } from './process-lock.js';
+import { evaluationsStopped, RULE_CONNECTIONS, StoppedError, untilHandedOver } from './query-limit.js';
+import {
+  changeChecks,
+  NOT_REACHED_TEXT,
   QUERY_FAILURE_TEXTS,
+  recordGap,
   recordRuleFailure,
   recordRuleSuccess,
   tellAboutChecks,
+  type ChangeChecks,
 } from './rule-health.js';
-import { SlowLine } from './slow-line.js';
-import { deliverInTime, mayStartInPass, offerMessage, type DeliverAlertResults } from './span-pass.js';
-import type { AlertChecksNotificationData, AlertEvaluationResult } from './types.js';
+import { nextTry, OutageWatch, roundOf } from './slow-rounds.js';
+import { deliverInTime, offerMessage, type DeliverAlertResults } from './span-pass.js';
+import type { AlertEvaluationResult } from './types.js';
 
 /**
  * The evaluation pass of log and metric alert rules, once a minute.
@@ -31,21 +39,22 @@ import type { AlertChecksNotificationData, AlertEvaluationResult } from './types
  * - Every organization has a lane of its own: its rules run one after the other, and a
  *   lane still going at the next minute is left alone while the others start again. A
  *   slow query therefore delays the rules of its own organization only.
- * - Rules that timed out last time leave the lane for the slow turn of their organization:
- *   it waits in line for one of the few slow places (slow-line.ts) while the lane goes on
- *   without them. Every slow rule gets its try, however busy the others are.
- * - When the storage comes back after an outage, the rules that only failed since then go
- *   straight back to the lane of their organization.
+ * - Rules that timed out last time leave the lane for the line of slow rules, which works in
+ *   rounds on few places (slow-rounds.ts). When the storage comes back after an outage, the
+ *   lanes try the rules that only failed since then too: whoever gets to one first.
  * - A few rules run at a time over all organizations, bounded by the database pool. Quick
  *   ones share a place, or an organization would wait once for each of them.
- * - A lane starts no rule after 50 s. Rules left over come first at the next pass.
+ * - A lane and the line start no rule after 50 s; the next pass goes on.
  * - One worker process evaluates at a time, and one evaluation of a rule at a time in it.
- * - Failures are recorded on the rule and told to people, see rule-health.ts.
+ * - Failures are recorded on the rule and told to people, see checks-state.ts.
  */
 
 type Rule = Selectable<AlertRulesTable>;
 
-/** Evaluates one rule; `projectIds` are the projects of its organization, for log rules. */
+/**
+ * Evaluates one rule; `projectIds` are the projects of its organization, for log rules. One whose
+ * own project is not among them counts nothing.
+ */
 export type EvaluateLogRule = (
   rule: Rule,
   projectIds: string[],
@@ -54,62 +63,55 @@ export type EvaluateLogRule = (
   worked: () => void
 ) => Promise<AlertEvaluationResult[]>;
 
-interface PassOptions {
+export interface PassOptions {
   now?: Date;
   deliver?: DeliverAlertResults;
   evaluate: EvaluateLogRule;
 }
 
-const lock = new ProcessLock('log-alert-pass');
-
-/** Work going on in this process, by organization. Only who made an entry takes it away. */
-type Busy = Map<string, { since: number; warnAt: number }>;
-const lanes: Busy = new Map();
-const slowTurns: Busy = new Map();
-
-const OLD_WORK_MS = 3 * 60_000;
-const WARN_AGAIN_MS = 10 * 60_000;
-
-/** A line in the log for work that goes on for minutes: its rules are not checked meanwhile. */
-function warnAboutOldWork(busy: Busy, what: string): void {
-  const now = performance.now();
-  for (const [organizationId, entry] of busy) {
-    if (now < entry.warnAt) continue;
-    entry.warnAt = now + WARN_AGAIN_MS;
-    const minutes = Math.round((now - entry.since) / 60_000);
-    console.warn(`[Alerts] ${what} of organization ${organizationId} have been going on for ${minutes} minutes`);
-  }
+/** The start of an evaluation that worked. */
+interface Evaluated {
+  id: string;
+  at: Date;
 }
 
-/** `work` as the only one of `organizationId` in `busy`; call it only when there is none. */
-async function alone(busy: Busy, organizationId: string, work: () => Promise<void>): Promise<void> {
-  const since = performance.now();
-  const entry = { since, warnAt: since + OLD_WORK_MS };
-  busy.set(organizationId, entry);
-  try {
-    await work();
-  } catch (err) {
-    console.error(`[Alerts] The alert rules of organization ${organizationId} were not all evaluated:`, err);
-  } finally {
-    if (busy.get(organizationId) === entry) busy.delete(organizationId);
-  }
+/** What a pass reads and writes. The database in production, memory in the simulation of the tests. */
+export interface PassStore {
+  /** `work` while this process is the one that evaluates, null when another one is. */
+  exclusive<T>(work: () => Promise<T>): Promise<T | null>;
+  /** The enabled log and metric rules. */
+  rules(): Promise<Rule[]>;
+  /** The enabled rules that timed out last time, and the highest round number on any rule. */
+  slowRules(): Promise<{ rules: Rule[]; lastRound: number }>;
+  /** A rule as it is now, when it is still enabled. */
+  rule(listed: Rule): Promise<Rule | undefined>;
+  /** Writes `round` on a slow rule that had no try in it yet, and returns the rule as it is now. */
+  startTry(listed: Rule, round: number): Promise<Rule | undefined>;
+  /** The projects of each of these organizations. */
+  projectsOf(organizationIds: string[]): Promise<Map<string, string[]>>;
+  failed(rule: Rule, err: unknown, at: Date, longestPause: number): Promise<void>;
+  worked(rule: Rule, at: Date): Promise<void>;
+  gap(rule: Rule, gap: { from: string; to: string }): Promise<void>;
+  evaluated(organizationId: string, done: Evaluated[]): Promise<void>;
+  checks: ChangeChecks;
 }
 
 /**
- * Rules evaluated at once. One holds up to RULE_CONNECTIONS connections, so together they
- * use at most half of the pool. At least two, or one slow rule would hold up everybody.
+ * Rules evaluated at once. One holds up to RULE_CONNECTIONS connections, and the lock and telling
+ * people one each: together at most half of the pool, which has other users. At least two rules,
+ * or a slow one would hold up everybody.
  */
 export function logAlertConcurrency(setting: number, poolSize: number): number {
-  return Math.max(2, Math.min(setting, Math.floor(poolSize / (2 * RULE_CONNECTIONS))));
+  return Math.max(2, Math.min(setting, Math.floor((poolSize / 2 - 2) / RULE_CONNECTIONS)));
 }
 
-const concurrency = logAlertConcurrency(config.LOG_ALERT_CONCURRENCY, pool.options?.max ?? 10);
-const places = new Slots(concurrency);
-const slowPlaces = new SlowLine(Math.floor(concurrency / 2));
-
-/** How long a lane goes on in the same place, and a slow turn as long as its rules work. */
+/** A lane, and the line, start no rule later than this in a pass. */
+const START_LIMIT_MS = 50_000;
+/** How long a lane goes on in the same place. */
 const LANE_HOLD_MS = 5_000;
-const SLOW_HOLD_MS = 30_000;
+
+const OLD_WORK_MS = 3 * MINUTE_MS;
+const WARN_AGAIN_MS = 10 * MINUTE_MS;
 
 /**
  * Longest pause after timeouts, in minutes. Shorter than for span rules: after an outage
@@ -118,239 +120,389 @@ const SLOW_HOLD_MS = 30_000;
 const MAX_PAUSE_MINUTES = 2;
 const longestPause = (rule: Rule) => Math.max(1, Math.min(MAX_PAUSE_MINUTES, rule.time_window));
 
-const OUTAGE_RULES = 3;
-/** Clocks of a pass and starts of queries are not exact to the minute. */
-const OUTAGE_SLACK_MS = 2 * 60_000;
-/** Rules that timed out since the storage answered last, and when that was. */
-const timedOut = new Set<string>();
-let answeredAt = 0;
-/** The last outage: several rules timed out with no answer in between, then one worked. */
-let outage: { from: number; to: number } | null = null;
-
-function noteAnswer(at: number): void {
-  if (timedOut.size >= OUTAGE_RULES) outage = { from: answeredAt - OUTAGE_SLACK_MS, to: at };
-  timedOut.clear();
-  answeredAt = Math.max(answeredAt, at);
-}
-
-const timeOf = (value: Date | null) => (value ? new Date(value).getTime() : 0);
-
-/** Marked as slow by an outage that is over: it worked until then and was not tried since. */
-function outageVictim(rule: Rule, now: Date): boolean {
-  if (!outage || outage.to > now.getTime()) return false;
-  return timeOf(rule.last_error_at) <= outage.to && failingSince(rule) >= outage.from;
-}
-
-const isSlow = (rule: Rule, now: Date) => rule.consecutive_timeouts > 0 && !outageVictim(rule, now);
-
 /** Metric rules read whole minutes, each one once (minute-windows.ts). */
 const readsMinutes = (rule: Rule) => usesInstances(rule.alert_type);
 
-const isDue = (rule: Rule, now: Date) =>
-  outageVictim(rule, now) ||
-  (pauseIsOver(rule, now, longestPause(rule)) &&
-    (readsMinutes(rule) ? dueWindows(rule, now).length > 0 : minuteIsOver(rule, now)));
+type Outcome = 'worked' | 'failed' | 'skipped';
 
-const oldestFirst = (rules: Rule[]) => [...rules].sort((a, b) => lastAttempt(a) - lastAttempt(b));
+export class LogAlertPass {
+  /** Lanes going on, by organization. */
+  private readonly lanes = new Map<string, { since: number; warnAt: number }>();
+  private readonly places: Slots;
+  /** Telling people has a place of its own: when every query times out, and all places are taken, is when it matters. */
+  private readonly tellPlace = new Slots(1);
 
-export async function runLogAlertPass(options: PassOptions): Promise<AlertEvaluationResult[]> {
-  if (evaluationsStopped()) return [];
-  warnAboutOldWork(lanes, 'The alert rules');
-  warnAboutOldWork(slowTurns, 'The slow alert rules');
-  const results = await lock.run(async () => {
-    const rules = await db
-      .selectFrom('alert_rules')
-      .selectAll()
-      .where('enabled', '=', true)
-      // tenant-scope-ok: system pass over every organization, each rule is evaluated in its own.
-      // Span rules have their own pass (span-pass.ts).
-      .where('alert_type', '!=', 'span')
-      .orderBy('id')
-      .execute();
-    const projects = await projectsOfLogRules(rules);
-    const now = (options.now ?? new Date()).getTime();
-    if (answeredAt === 0 || answeredAt > now + OUTAGE_SLACK_MS) {
-      // Just started, or the clock was moved back: the rules know when the storage answered last.
-      answeredAt = rules.reduce((last, { last_evaluated_at: at }) => (timeOf(at) <= now ? Math.max(last, timeOf(at)) : last), 0);
-      // An outage can be going on since before this process: these timed out since the last answer.
-      outage = null;
-      timedOut.clear();
+  private readonly slowPlaces: number;
+  private slowRunners = 0;
+  private readonly choosing = new Slots(1);
+  private readonly slowBusy = new Set<string>();
+  /** Rules in line that could not be evaluated in this pass, because a hook said no: not again before the next. */
+  private readonly passedBy = new Set<string>();
+  /** Time each organization had in the round `round`. It only gives the order inside it. */
+  private used = { round: 0, ms: new Map<string, number>() };
+
+  /** Rules being evaluated: the line and a lane may both want one after an outage. */
+  private readonly running = new Set<string>();
+  private readonly outage = new OutageWatch();
+  private latest: PassOptions | null = null;
+  /** The projects of every organization with a log rule, read in one query at the start of a pass, for the lanes. */
+  private projects = { readAt: -Infinity, of: new Map<string, string[]>() };
+  private firstPassAt: number | null = null;
+  /** Rules a hook keeps from being evaluated: that nobody checks them is what somebody wants. */
+  private readonly heldBack = new Set<string>();
+
+  constructor(
+    private readonly store: PassStore,
+    concurrency: number,
+    private readonly clock: () => Date = () => new Date()
+  ) {
+    this.places = new Slots(concurrency);
+    this.slowPlaces = Math.max(1, Math.floor(concurrency / 2));
+  }
+
+  async run(options: PassOptions): Promise<AlertEvaluationResult[]> {
+    if (evaluationsStopped()) return [];
+    this.warnAboutOldLanes();
+    const results = await this.store.exclusive(async () => {
+      this.latest = options;
+      this.passedBy.clear();
+      const rules = await this.store.rules();
+      const now = this.now();
+      this.outage.begin(rules, now);
+      await this.noteUnreached(rules, now);
+      const readAt = performance.now();
+      const withLogRules = new Set(rules.filter((rule) => !readsMinutes(rule)).map((rule) => rule.organization_id));
+      this.projects = { readAt, of: await this.store.projectsOf([...withLogRules]) };
+
+      const byOrganization = new Map<string, Rule[]>();
       for (const rule of rules) {
-        if (rule.consecutive_timeouts > 0 && timeOf(rule.last_error_at) > answeredAt) timedOut.add(rule.id);
+        const own = byOrganization.get(rule.organization_id);
+        if (own) own.push(rule);
+        else byOrganization.set(rule.organization_id, [rule]);
       }
-    }
+      const slowRules = rules.some((rule) => rule.consecutive_timeouts > 0);
+      const line = Array.from({ length: slowRules ? this.slowPlaces - this.slowRunners : 0 }, () => this.runLine());
+      const lanes = [...byOrganization].map(([id, own]) => this.runOrganization(id, own));
+      return (await Promise.all([...lanes, ...line])).flat();
+    });
+    return results ?? [];
+  }
 
-    const byOrganization = new Map<string, Rule[]>();
+  /** The time of the latest pass in tests, which fix it; work of an earlier one goes on with it. */
+  private now(): Date {
+    return this.latest?.now ?? this.clock();
+  }
+
+  /** Whether a lane leaves the rule to the line. */
+  private isSlow(rule: Rule, now: Date): boolean {
+    return rule.consecutive_timeouts > 0 && !this.outage.marked(rule, now);
+  }
+
+  private isDue(rule: Rule, now: Date): boolean {
+    if (this.outage.marked(rule, now)) return true;
+    if (!pauseIsOver(rule, now, longestPause(rule))) return false;
+    return readsMinutes(rule) ? dueWindows(rule, now).length > 0 : minuteIsOver(rule, now);
+  }
+
+  private warnAboutOldLanes(): void {
+    const now = performance.now();
+    for (const [organizationId, lane] of this.lanes) {
+      if (now < lane.warnAt) continue;
+      lane.warnAt = now + WARN_AGAIN_MS;
+      const minutes = Math.round((now - lane.since) / MINUTE_MS);
+      console.warn(`[Alerts] The alert rules of organization ${organizationId} have been going on for ${minutes} minutes`);
+    }
+  }
+
+  /**
+   * Rules with no error on them, and that no lane got to for as long as people are told after. They
+   * fail since their last check, or since they were switched on, so the message comes now. Not before
+   * this process ran passes for as long: after a stop of all workers every rule is late.
+   */
+  private async noteUnreached(rules: Rule[], now: Date): Promise<void> {
+    const patience = TELL_AFTER_MINUTES * MINUTE_MS;
+    if (this.firstPassAt === null || this.firstPassAt > now.getTime()) this.firstPassAt = now.getTime();
+    if (now.getTime() - this.firstPassAt < patience) return;
     for (const rule of rules) {
-      const own = byOrganization.get(rule.organization_id);
-      if (own) own.push(rule);
-      else byOrganization.set(rule.organization_id, [rule]);
+      const last = lastAttempt(rule) || timeOf(rule.updated_at);
+      if (rule.last_error !== null || this.heldBack.has(rule.id) || now.getTime() - last < patience) continue;
+      await this.store.failed(rule, new RangeError(NOT_REACHED_TEXT), new Date(last), 1);
     }
-    const done = await Promise.all(
-      [...byOrganization].map(([id, own]) => runOrganization(id, own, projects.get(id) ?? [], options))
-    );
-    return done.flat();
-  });
-  return results ?? [];
-}
+  }
 
-/** The projects of every organization with a log rule, in one query. */
-async function projectsOfLogRules(rules: Rule[]): Promise<Map<string, string[]>> {
-  const projects = new Map<string, string[]>();
-  const ids = [...new Set(rules.filter((r) => !usesInstances(r.alert_type)).map((r) => r.organization_id))];
-  if (ids.length === 0) return projects;
-  const rows = await db.selectFrom('projects').select(['id', 'organization_id']).where('organization_id', 'in', ids).execute();
-  for (const id of ids) projects.set(id, []);
-  for (const row of rows) projects.get(row.organization_id)?.push(row.id);
-  return projects;
-}
+  // -------------------------------------------------------------------------
+  // Lanes
+  // -------------------------------------------------------------------------
 
-/** One rule of a pass; `marked` when its success was already written. */
-type Worked = { kind: 'worked'; id: string; at: Date; marked: boolean };
-type Outcome = Worked | { kind: 'failed' } | { kind: 'skipped' };
-
-/** What a lane may still start is not limited like a rule that timed out. */
-const FAST = { consecutive_timeouts: 0 };
-
-/** Starts what is not going already for an organization, waits for it, then tells about failing rules. */
-async function runOrganization(
-  organizationId: string,
-  rules: Rule[],
-  projectIds: string[],
-  options: PassOptions
-): Promise<AlertEvaluationResult[]> {
-  const { deliver, evaluate } = options;
-  const clock = () => options.now ?? new Date();
-  const startedAt = performance.now();
-  const results: AlertEvaluationResult[] = [];
-  let mayTell = rules.some(hasOpenChecks);
-
-  /** As it is now: the list can be minutes old. */
-  const current = (listed: Rule) =>
-    db
-      .selectFrom('alert_rules')
-      .selectAll()
-      .where('id', '=', listed.id)
-      .where('organization_id', '=', organizationId)
-      .where('enabled', '=', true)
-      .executeTakeFirst();
-
-  /** Evaluates a rule at `at` and hands its results over. */
-  const evaluateAt = async (rule: Rule, at: Date) => {
-    const found = await evaluate(rule, projectIds, at, () => noteAnswer(clock().getTime()));
-    if (hasFailure(rule)) await recordRuleSuccess(rule, at);
-    results.push(...found);
-    if (deliver && found.length > 0) {
-      await deliverInTime(rule, found, deliver).catch((err) =>
-        console.error(`[Alerts] Failed to hand over the notifications of rule ${rule.id}:`, err)
+  /** Runs the lane of an organization unless it is still going, then tells about failing rules. */
+  private async runOrganization(organizationId: string, rules: Rule[]): Promise<AlertEvaluationResult[]> {
+    const results: AlertEvaluationResult[] = [];
+    let mayTell = rules.some(hasOpenChecks);
+    if (!this.lanes.has(organizationId)) {
+      const now = this.now();
+      // Also those that will be due only when the lane gets to them.
+      const later = new Date(now.getTime() + START_LIMIT_MS);
+      const waiting = rules
+        .filter((rule) => !this.isSlow(rule, now) && this.isDue(rule, later))
+        .sort((a, b) => lastAttempt(a) - lastAttempt(b));
+      if (waiting.length > 0) mayTell = (await this.runLane(organizationId, waiting, results)) || mayTell;
+    }
+    if (mayTell && !evaluationsStopped()) {
+      const { deliver } = this.latest!;
+      results.push(
+        ...(await tellAboutChecks(
+          organizationId,
+          () => this.now(),
+          (message) => offerMessage(message, deliver),
+          (step) => this.tellPlace.run(step),
+          this.store.checks
+        ))
       );
     }
-  };
+    return results;
+  }
 
-  /** One rule of the list. The caller has a place. */
-  const attempt = (listed: Rule, slow: boolean) => untilHandedOver(async (): Promise<Outcome> => {
-    if (evaluationsStopped() || !(await hookAllowsEvaluation(listed))) return { kind: 'skipped' };
-    const at = clock();
-    let rule = await current(listed);
-    // What turned slow, or fast again, is for the other of the two: never both at a time.
-    if (!rule || isSlow(rule, at) !== slow || !isDue(rule, at)) return { kind: 'skipped' };
-    // A metric rule writes the time of each window itself, a success after a failure as well.
-    const marked = readsMinutes(rule) || hasFailure(rule);
-    const id = rule.id;
+  /** Returns whether a rule failed. */
+  private async runLane(organizationId: string, waiting: Rule[], results: AlertEvaluationResult[]): Promise<boolean> {
+    const since = performance.now();
+    this.lanes.set(organizationId, { since, warnAt: since + OLD_WORK_MS });
+    const done: Evaluated[] = [];
+    let failed = false;
+    try {
+      while (waiting.length > 0 && performance.now() - since < START_LIMIT_MS) {
+        await this.places.run(async () => {
+          const heldSince = performance.now();
+          let outcome: Outcome;
+          do {
+            const listed = waiting.shift()!;
+            outcome = await this.attempt(listed, results, async (at) => {
+              // Checked at its own turn: the lane can take most of a minute to get here.
+              if (!this.isDue(listed, at)) return undefined;
+              const rule = await this.store.rule(listed);
+              return rule && !this.isSlow(rule, at) && this.isDue(rule, at) ? rule : undefined;
+            }, false, done);
+            failed ||= outcome === 'failed';
+          } while (outcome !== 'failed' && waiting.length > 0 && performance.now() - heldSince < LANE_HOLD_MS);
+        });
+      }
+      await this.places.run(() => this.store.evaluated(organizationId, done));
+    } catch (err) {
+      console.error(`[Alerts] The alert rules of organization ${organizationId} were not all evaluated:`, err);
+    } finally {
+      this.lanes.delete(organizationId);
+    }
+    return failed;
+  }
+
+  // -------------------------------------------------------------------------
+  // The line of slow rules
+  // -------------------------------------------------------------------------
+
+  /** One place of the line, until nobody can start or the time of the pass is over. */
+  private async runLine(): Promise<AlertEvaluationResult[]> {
+    const results: AlertEvaluationResult[] = [];
+    const since = performance.now();
+    this.slowRunners++;
+    try {
+      while (!evaluationsStopped() && performance.now() - since < START_LIMIT_MS) {
+        if (!(await this.places.run(() => this.tryNext(results)))) break;
+      }
+    } catch (err) {
+      console.error('[Alerts] The line of slow alert rules stopped until the next pass:', err);
+    } finally {
+      this.slowRunners--;
+    }
+    return results;
+  }
+
+  private async tryNext(results: AlertEvaluationResult[]): Promise<boolean> {
+    const rule = await this.choosing.run(() => this.chooseNext());
+    if (!rule) return false;
+    const { round } = this.used;
+    const since = performance.now();
+    try {
+      if ((await this.attempt(rule, results, async () => rule, true)) === 'skipped') this.passedBy.add(rule.id);
+    } finally {
+      this.slowBusy.delete(rule.organization_id);
+      if (this.used.round === round) {
+        const before = this.used.ms.get(rule.organization_id) ?? 0;
+        this.used.ms.set(rule.organization_id, before + performance.now() - since);
+      }
+    }
+    return true;
+  }
+
+  /** Everything is read now, so what was marked, edited or switched off since counts. */
+  private async chooseNext(): Promise<Rule | undefined> {
+    for (let refused = 0; refused < 10; refused++) {
+      const now = this.now();
+      const { rules, lastRound } = await this.store.slowRules();
+      const due = rules.filter((rule) => !this.running.has(rule.id) && !this.passedBy.has(rule.id) && this.isDue(rule, now));
+      if (this.used.round !== lastRound) this.used = { round: lastRound, ms: new Map() };
+      const next = nextTry(due, lastRound, this.slowBusy, this.used.ms);
+      if (!next) return undefined;
+      const rule = await this.store.startTry(next.rule, next.round);
+      // Changed in this moment: whoever is next now.
+      if (!rule) continue;
+      if (this.used.round !== next.round) this.used = { round: next.round, ms: new Map() };
+      this.slowBusy.add(rule.organization_id);
+      return rule;
+    }
+    return undefined;
+  }
+
+  // -------------------------------------------------------------------------
+  // One rule
+  // -------------------------------------------------------------------------
+
+  /** Evaluates a rule and hands its results over. `take` gives the rule as it is now, or nothing to do. */
+  private attempt(
+    listed: Rule,
+    results: AlertEvaluationResult[],
+    take: (at: Date) => Promise<Rule | undefined>,
+    inLine: boolean,
+    done: Evaluated[] = []
+  ): Promise<Outcome> {
+    return untilHandedOver(async () => {
+      if (evaluationsStopped() || this.running.has(listed.id)) return 'skipped';
+      this.running.add(listed.id);
+      try {
+        return await this.evaluateNow(listed, results, take, inLine, done);
+      } finally {
+        this.running.delete(listed.id);
+      }
+    });
+  }
+
+  private async evaluateNow(
+    listed: Rule,
+    results: AlertEvaluationResult[],
+    take: (at: Date) => Promise<Rule | undefined>,
+    inLine: boolean,
+    done: Evaluated[]
+  ): Promise<Outcome> {
+    const at = this.now();
+    let rule = await take(at);
+    if (!rule) return 'skipped';
+    if (!(await hookAllowsEvaluation(rule))) {
+      this.heldBack.add(rule.id);
+      return 'skipped';
+    }
+    this.heldBack.delete(rule.id);
+    // A metric rule writes the time of each window itself, and so does a success after a failure.
+    const written = readsMinutes(rule) || hasFailure(rule);
     try {
       for (const time of readsMinutes(rule) ? dueWindows(rule, at) : [at]) {
-        rule ??= await current(listed);
+        // The next window goes on from what the one before wrote.
+        rule ??= await this.store.rule(listed);
         if (!rule) break;
-        await evaluateAt(rule, time);
-        // The next window goes on from what this one wrote.
+        await this.evaluateAt(rule, await this.projectsFor(rule, inLine), time, results);
         rule = undefined;
       }
     } catch (err) {
-      if (err instanceof StoppedError) return { kind: 'skipped' };
-      console.error(`[Alerts] Rule ${id} skipped, evaluation failed:`, err);
-      if (asQueryTimeout(err, 0)) timedOut.add(id);
-      if (rule) await recordRuleFailure(rule, err, at, QUERY_FAILURE_TEXTS, longestPause(rule));
-      mayTell = true;
-      return { kind: 'failed' };
+      if (err instanceof StoppedError) return 'skipped';
+      console.error(`[Alerts] Rule ${listed.id} skipped, evaluation failed:`, err);
+      if (asQueryTimeout(err, 0)) this.outage.timeout(listed.id);
+      if (rule) await this.store.failed(rule, err, at, longestPause(rule));
+      return 'failed';
     }
-    return { kind: 'worked', id, at, marked };
-  });
+    if (!written) done.push({ id: listed.id, at });
+    return 'worked';
+  }
 
-  /** Rules of `waiting` one after the other in the same place, for as long as they are quick and work. */
-  const several = async (waiting: Rule[], slow: boolean, holdMs: number, onWorked: (done: Worked) => void = () => {}) => {
-    const heldSince = performance.now();
-    while (waiting.length > 0) {
-      const rule = waiting.shift()!;
+  /** The projects of the organization of a log rule. In line they are read at the try, in a lane they are a minute old at most. */
+  private async projectsFor(rule: Rule, inLine: boolean): Promise<string[]> {
+    if (readsMinutes(rule)) return [];
+    const read = this.projects.of.get(rule.organization_id);
+    if (read && !inLine && performance.now() - this.projects.readAt < MINUTE_MS) return read;
+    return (await this.store.projectsOf([rule.organization_id])).get(rule.organization_id) ?? [];
+  }
+
+  private async evaluateAt(rule: Rule, projectIds: string[], at: Date, results: AlertEvaluationResult[]): Promise<void> {
+    const { evaluate, deliver } = this.latest!;
+    const found = await evaluate(rule, projectIds, at, () => this.outage.answer(this.now()));
+    if (hasFailure(rule)) await this.store.worked(rule, at);
+    const gap = rule.alert_type === 'threshold' ? logsLost(rule, at) : null;
+    if (gap) await this.store.gap(rule, gap);
+    results.push(...found);
+    if (!deliver || found.length === 0) return;
+    await deliverInTime(rule, found, deliver).catch((err) =>
+      console.error(`[Alerts] Failed to hand over the notifications of rule ${rule.id}:`, err)
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The database
+// ---------------------------------------------------------------------------
+
+const lock = new ProcessLock('log-alert-pass');
+
+/** Enabled rules of this pass; span rules have their own (span-pass.ts). */
+const passRules = () =>
+  db
+    .selectFrom('alert_rules')
+    .selectAll()
+    .where('enabled', '=', true)
+    // tenant-scope-ok: system pass over every organization, each rule is evaluated in its own
+    .where('alert_type', '!=', 'span');
+
+export const databaseStore: PassStore = {
+  exclusive: (work) => lock.run(work),
+  rules: () => passRules().orderBy('id').execute(),
+  async slowRules() {
+    const rules = await passRules()
+      .where((eb) => eb.or([eb('consecutive_timeouts', '>', 0), sql<boolean>`metadata ? 'slowRound'`]))
+      .execute();
+    return {
+      rules: rules.filter((rule) => rule.consecutive_timeouts > 0),
+      lastRound: rules.reduce((last, rule) => Math.max(last, roundOf(rule)), 0),
+    };
+  },
+  rule: (listed) =>
+    passRules().where('id', '=', listed.id).where('organization_id', '=', listed.organization_id).executeTakeFirst(),
+  startTry: (listed, round) =>
+    db
+      .updateTable('alert_rules')
+      .set({
+        metadata: sql<Record<string, unknown>>`(CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) || jsonb_build_object('slowRound', ${round}::int)`,
+      })
+      .where('id', '=', listed.id)
+      .where('organization_id', '=', listed.organization_id)
+      .where('enabled', '=', true)
+      .where('consecutive_timeouts', '>', 0)
+      .where(sql<boolean>`COALESCE((metadata->>'slowRound')::int, 0) < ${round}::int`)
+      .returningAll()
+      .executeTakeFirst(),
+  async projectsOf(organizationIds) {
+    const projects = new Map(organizationIds.map((id): [string, string[]] => [id, []]));
+    if (organizationIds.length === 0) return projects;
+    const rows = await db.selectFrom('projects').select(['id', 'organization_id']).where('organization_id', 'in', organizationIds).execute();
+    for (const row of rows) projects.get(row.organization_id)!.push(row.id);
+    return projects;
+  },
+  failed: (rule, err, at, pause) => recordRuleFailure(rule, err, at, QUERY_FAILURE_TEXTS, pause),
+  worked: recordRuleSuccess,
+  gap: recordGap,
+  /** A failure is logged and never drops notifications: their transitions are already committed. */
+  async evaluated(organizationId, done) {
+    const BATCH = 1000;
+    for (let i = 0; i < done.length; i += BATCH) {
+      const batch = done.slice(i, i + BATCH);
       try {
-        const outcome = await attempt(rule, slow);
-        if (outcome.kind === 'worked') onWorked(outcome);
-        if (outcome.kind === 'failed') return;
+        await sql`
+          UPDATE alert_rules SET last_evaluated_at = done.at
+          FROM unnest(${batch.map(({ id }) => id)}::uuid[], ${batch.map(({ at }) => at.toISOString())}::timestamptz[]) AS done(id, at)
+          WHERE alert_rules.id = done.id AND alert_rules.organization_id = ${organizationId}
+        `.execute(db);
       } catch (err) {
-        console.error(`[Alerts] Rule ${rule.id} skipped:`, err);
-        return;
+        console.error('[Alerts] Failed to record last_evaluated_at:', err);
       }
-      if (performance.now() - heldSince >= holdMs) return;
     }
-  };
+  },
+  checks: changeChecks,
+};
 
-  const now = clock();
-  const due = rules.filter((rule) => isDue(rule, now));
-  const fast = oldestFirst(due.filter((rule) => !isSlow(rule, now)));
-  const slow = due.filter((rule) => isSlow(rule, now)).sort((a, b) => timeOf(b.last_evaluated_at) - timeOf(a.last_evaluated_at));
-  const work: Promise<void>[] = [];
-  if (fast.length > 0 && !lanes.has(organizationId)) {
-    work.push(
-      alone(lanes, organizationId, async () => {
-        const evaluated: Worked[] = [];
-        while (fast.length > 0 && mayStartInPass(FAST, performance.now() - startedAt)) {
-          await places.run(() => several(fast, false, LANE_HOLD_MS, (done) => !done.marked && evaluated.push(done)));
-        }
-        await places.run(() => markEvaluated(organizationId, evaluated));
-      })
-    );
-  }
-  if (slow.length > 0 && !slowTurns.has(organizationId)) {
-    work.push(
-      alone(slowTurns, organizationId, async () => {
-        // Back in line after a rule that failed: those of other organizations come in between.
-        while (slow.length > 0) {
-          await slowPlaces.run(timeOf(slow[0].last_evaluated_at), () =>
-            places.run(() => several(slow, true, SLOW_HOLD_MS))
-          );
-        }
-      })
-    );
-  }
-  await Promise.all(work);
+const pass = new LogAlertPass(databaseStore, logAlertConcurrency(config.LOG_ALERT_CONCURRENCY, pool.options?.max ?? 10));
 
-  if (mayTell && !evaluationsStopped()) {
-    try {
-      const offer = (message: AlertChecksNotificationData) => offerMessage(message, deliver);
-      results.push(...(await tellAboutChecks(organizationId, clock, offer, (step) => places.run(step))));
-    } catch (err) {
-      console.error(`[Alerts] Failed to tell about the failing rules of organization ${organizationId}:`, err);
-    }
-  }
-  return results;
-}
-
-/**
- * `last_evaluated_at` of the rules evaluated in a lane, each with the start of its own
- * evaluation. A failure is logged and never drops notifications (their transitions are
- * already committed).
- */
-async function markEvaluated(organizationId: string, evaluated: Worked[]): Promise<void> {
-  const BATCH = 1000;
-  for (let i = 0; i < evaluated.length; i += BATCH) {
-    const batch = evaluated.slice(i, i + BATCH);
-    try {
-      await sql`
-        UPDATE alert_rules SET last_evaluated_at = done.at
-        FROM unnest(${batch.map(({ id }) => id)}::uuid[], ${batch.map(({ at }) => at.toISOString())}::timestamptz[]) AS done(id, at)
-        WHERE alert_rules.id = done.id AND alert_rules.organization_id = ${organizationId}
-      `.execute(db);
-    } catch (err) {
-      console.error('[Alerts] Failed to record last_evaluated_at:', err);
-    }
-  }
-}
+export const runLogAlertPass = (options: PassOptions): Promise<AlertEvaluationResult[]> => pass.run(options);

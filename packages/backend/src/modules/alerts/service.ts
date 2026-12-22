@@ -36,6 +36,7 @@ import {
 import { openAlertIncident, resolveAlertIncident } from './incident-sync.js';
 import {
   evaluateMetricRule,
+  forgetBreaches,
   metricInstancePayload,
   metricWindowFromConfig,
   takeMetricInstances,
@@ -44,6 +45,7 @@ import {
 } from './metric-evaluator.js';
 import { runLogAlertPass } from './log-pass.js';
 import { withinReadLimit } from './query-limit.js';
+import { gapOf, NOT_EVALUATED_WHILE_OFF, type CheckGap } from './minute-windows.js';
 import { checksStopped, keepSustainedChecks, sustainedChecks, WITHOUT_EVALUATION_STATE, WITHOUT_SUSTAINED } from './rule-health.js';
 import { runSpanAlertPass, type DeliverAlertResults } from './span-pass.js';
 import { spanAlertSource, spanInstanceContext } from './span-evaluator.js';
@@ -161,6 +163,8 @@ export interface AlertRule {
   /** Why the last evaluation failed; null when it succeeded. */
   lastError: string | null;
   lastErrorAt: string | null;
+  /** The last time nobody checked the rule for (the worker was down, or it failed for long); null when never. */
+  lastGap: CheckGap | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -479,6 +483,8 @@ export class AlertsService {
       updateData.metadata = WITHOUT_SUSTAINED;
     }
 
+    if (input.enabled === true) updateData.last_evaluated_at = NOT_EVALUATED_WHILE_OFF;
+
     if (input.enabled === false) {
       // A disabled rule is no longer evaluated (row A1): it is flipped to
       // disabled and ok under the rule row lock, then its incident is
@@ -489,13 +495,26 @@ export class AlertsService {
       return this.mapAlertRule(stopped.row);
     }
 
-    const rule = await db
-      .updateTable('alert_rules')
-      .set(updateData)
-      .where('id', '=', id)
-      .where('organization_id', '=', organizationId)
-      .returningAll()
-      .executeTakeFirst();
+    const definition = input.metricConfig ?? input.spanConfig;
+    const rule = await db.transaction().execute(async (trx) => {
+      if (definition) {
+        const stored = await trx
+          .selectFrom('alert_rules')
+          .select(sql<boolean>`COALESCE(metric_config, span_config) IS DISTINCT FROM ${JSON.stringify(definition)}::jsonb`.as('changed'))
+          .where('id', '=', id)
+          .where('organization_id', '=', organizationId)
+          .forUpdate()
+          .executeTakeFirst();
+        if (stored?.changed) await forgetBreaches(trx, { id, organization_id: organizationId });
+      }
+      return trx
+        .updateTable('alert_rules')
+        .set(updateData)
+        .where('id', '=', id)
+        .where('organization_id', '=', organizationId)
+        .returningAll()
+        .executeTakeFirst();
+    });
 
     return rule ? this.mapAlertRule(rule) : null;
   }
@@ -771,7 +790,7 @@ export class AlertsService {
     if (!enabled) return this.stopRule(id, organizationId, set, trx);
     await trx
       .updateTable('alert_rules')
-      .set({ ...set, enabled: true })
+      .set({ ...set, enabled: true, last_evaluated_at: NOT_EVALUATED_WHILE_OFF })
       .where('id', '=', id)
       .where('organization_id', '=', organizationId)
       .execute();
@@ -1925,6 +1944,7 @@ export class AlertsService {
       spanConfig: row.span_config ?? null,
       lastError: row.last_error ?? null,
       lastErrorAt: row.last_error_at ? new Date(row.last_error_at).toISOString() : null,
+      lastGap: gapOf(row.metadata),
       createdAt: new Date(row.created_at),
       updatedAt: new Date(row.updated_at),
     };

@@ -289,7 +289,7 @@ const configSchema = z.object({
   SPAN_ALERT_CONCURRENCY: z.string().default('3').transform(Number).pipe(z.number().int().min(1).max(16)),
 
   // Log and metric alert rules evaluated at the same time by the worker, one per
-  // organization. Never more than a quarter of the database pool (see log-pass.ts).
+  // organization. Bounded by the database pool too (logAlertConcurrency in log-pass.ts).
   LOG_ALERT_CONCURRENCY: z.string().default('5').transform(Number).pipe(z.number().int().min(2).max(16)),
 
   // Outbound webhook dispatcher (#218).
