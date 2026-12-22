@@ -26,6 +26,7 @@ import {
   allowCompressedWrites,
   campaignable,
   DETECTION_COLUMNS,
+  fileIntegrityOnly,
   giveKey,
   isActive,
   isMuted,
@@ -244,6 +245,8 @@ async function entitiesPerRule(executor: Trx | typeof db, scope: Scope, ruleIds:
     .where('d.time', '<', new Date(to.getTime() + 1))
     .where('d.severity', 'in', [...OPENING_SEVERITIES])
     .where(campaignable('d'))
+    // One update on many machines is not a campaign.
+    .where((eb) => eb.not(fileIntegrityOnly('d')))
     .where((eb) => eb.or([eb('d.incident_id', 'is', null), eb('i.status', 'in', ['open', 'investigating'])]))
     .groupBy(sourceIdSql('d'))
     .execute();
@@ -518,12 +521,15 @@ function withOwn(own: DetectionRow[], waiting: DetectionRow[]): DetectionRow[] {
 
 const isOpening = (severity: Severity) => (OPENING_SEVERITIES as readonly Severity[]).includes(severity);
 
-const countedRow = (d: Pick<DetectionRow, 'time' | 'severity' | 'incident_id' | keyof SourceColumns>): CountedDetection => ({
+const countedRow = (
+  d: Pick<DetectionRow, 'time' | 'severity' | 'incident_id' | keyof SourceColumns> & { passive?: SqlBool }
+): CountedDetection => ({
   time: new Date(d.time),
   severity: d.severity,
   ruleId: sourceIdOf(d),
   placed: d.incident_id !== null,
   immediate: d.detector_id !== null,
+  passive: !!d.passive,
 });
 
 function countedForKeys(trx: Trx, scope: Scope, keys: string[], first: Date, last: Date, limit: number) {
@@ -531,6 +537,7 @@ function countedForKeys(trx: Trx, scope: Scope, keys: string[], first: Date, las
     .selectFrom('detection_events as d')
     .leftJoin('incidents as i', 'i.id', 'd.incident_id')
     .select(['d.time', 'd.severity', 'd.sigma_rule_id', 'd.detector_id', 'd.external_rule_id', 'd.incident_id', 'd.grouping_key'])
+    .select(fileIntegrityOnly('d').as('passive'))
     .where('d.organization_id', '=', scope.organizationId)
     .where('d.project_id', scope.projectId === null ? 'is' : '=', scope.projectId)
     .where('d.grouping_key', '=', sql<string>`ANY(${keys}::text[])`)

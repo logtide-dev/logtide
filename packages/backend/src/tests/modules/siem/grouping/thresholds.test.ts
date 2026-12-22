@@ -30,3 +30,24 @@ describe('opensIncident', () => {
     ['another high rule besides the campaign', [at(0, 'high', 'r1', true), at(1, 'high', 'r2')], true],
   ])('%s', (_name, detections, expected) => expect(opensIncident(detections)).toBe(expected));
 });
+
+describe('file integrity detections', () => {
+  const at = (n: number, extra: object = {}) =>
+    Array.from({ length: n }, (_, i) => ({
+      time: new Date(2026, 0, 1, 10, i),
+      severity: 'medium' as const,
+      ruleId: 'fim',
+      placed: false,
+      passive: true,
+      ...extra,
+    }));
+
+  it('open nothing alone, however many', () => {
+    expect(opensIncident(at(50))).toBe(false);
+  });
+
+  it('count with a detection of another kind', () => {
+    expect(opensIncident([...at(4), ...at(1, { passive: false, ruleId: 'other' })])).toBe(true);
+  });
+});
+

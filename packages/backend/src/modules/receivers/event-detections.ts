@@ -15,6 +15,7 @@ import { passingError } from './event-incidents.js';
 const MAX_ID = 256;
 /** For how long a database that does not answer keeps the event pending, like the logs. */
 const GIVE_UP_AFTER_MS = 3 * 24 * 60 * 60_000;
+const RESENT_WITHIN_MS = 24 * 60 * 60_000;
 /** Fields of the log an analyst and an exception look at. */
 const MATCHED = ['User', 'SourceIp', 'DestinationIp', 'hostname', 'TargetFilename'] as const;
 
@@ -22,6 +23,8 @@ export interface DetectionEventSource {
   /** Of the receiver. */
   id: string;
   eventId: string;
+  /** Of what was sent, when it says: the same sent again is stored once. */
+  identity?: string;
   projectId: string;
   organizationId: string;
   receivedAt: Date;
@@ -75,7 +78,11 @@ export async function deliverDetections(
         ruleLevel: detection.severity,
         mitreTactics: detection.mitreTactics ?? undefined,
         mitreTechniques: detection.mitreTechniques ?? undefined,
-        matchedFields: Object.fromEntries(MATCHED.filter((name) => fields[name] !== undefined).map((n) => [n, fields[n]])),
+        matchedFields: {
+          ...Object.fromEntries(MATCHED.filter((name) => fields[name] !== undefined).map((n) => [n, fields[n]])),
+          // Read back by grouping (countedForKey).
+          ...(detection.fileIntegrity && { wazuh_group: 'syscheck' }),
+        },
       });
     }
     if (matches.length === 0) return undefined;
@@ -87,7 +94,11 @@ export async function deliverDetections(
       logs,
       matches,
       entities: (match) => read(logs[match.logIndex], match.quiet ?? false),
-      job: { id: `receiver-event:${event.eventId}`, queuedAt: event.receivedAt },
+      job: {
+        id: `receiver-event:${event.identity ?? event.eventId}`,
+        // The first copy of an alert can have been stored long before this one.
+        queuedAt: new Date(event.receivedAt.getTime() - (event.identity ? RESENT_WITHIN_MS : 0)),
+      },
     });
     const stored = ids.filter((id, i): id is string => id !== null && !silent[i]);
     // Whatever fails from here on stays pending for the recovery job.

@@ -93,6 +93,17 @@ export function campaignable(table?: string) {
 }
 
 /**
+ * A file that changed, as Wazuh reports it. It counts with others but opens
+ * nothing alone, for one machine or for many. Raised to high or critical by
+ * whoever runs Wazuh, it opens like any other.
+ */
+export function fileIntegrityOnly(table: string) {
+  const column = (name: string) => sql.ref(`${table}.${name}`);
+  return sql<SqlBool>`(${column('external_rule_id')} IS NOT NULL AND ${column('severity')} IN ('medium', 'low')
+    AND coalesce(${column('matched_fields')} ->> 'wazuh_group' = 'syscheck', false))`;
+}
+
+/**
  * Detections of a key without an incident, newest first. For the key of a
  * campaign: the ones of its rule, about anybody, that opened nothing.
  */
