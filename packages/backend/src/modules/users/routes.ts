@@ -79,7 +79,7 @@ function logVerificationError(message: string, userId: string | null, error: unk
 
 // Accounts with a password send it; SSO-only accounts send their email address.
 const deleteUserSchema = z.object({
-  password: z.string().min(1).max(1024).max(1024).optional(),
+  password: z.string().min(1).max(1024).optional(),
   confirmEmail: z.string().max(320).optional(),
 });
 

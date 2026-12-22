@@ -6,6 +6,12 @@
 import yaml from 'js-yaml';
 
 const MAX_DEPTH = 32;
+/**
+ * A list or mapping is counted once for every level above it, so everything
+ * read is allowed to add up to several times the document, within a cap.
+ */
+const LEVELS_COUNTED = 8;
+const MAX_TOTAL_BYTES = 32 * 2 ** 20;
 
 /** Bytes as JSON. Infinity past `stopAt` or when nested too deeply: it stops looking there. */
 export function writtenOutBytes(value: unknown, stopAt: number): number {
@@ -54,6 +60,10 @@ export function loadYaml(text: string, limits: YamlLimits): unknown {
 
   // Each list and mapping is measured once, from the sizes of what it holds.
   const sizes = new WeakMap<object, number>();
+  // Everything read so far. The parser can copy a list before what holds it is
+  // closed, so one limit on each is not enough.
+  let total = 0;
+  const maxTotalBytes = Math.min(LEVELS_COUNTED * maxWrittenBytes, MAX_TOTAL_BYTES);
   const sizeOf = (node: unknown): number => {
     if (typeof node === 'string') return Buffer.byteLength(node) + 3;
     if (node === null || typeof node !== 'object' || node instanceof Date) return 8;
@@ -63,10 +73,14 @@ export function loadYaml(text: string, limits: YamlLimits): unknown {
   const document = yaml.load(text, {
     ...(schema ? { schema } : {}),
     listener: (event, state) => {
-      // An alias closes with no kind: what it points to is measured already.
       const { kind, result } = state as unknown as { kind: string | null; result: unknown };
-      if (event !== 'close' || (kind !== 'sequence' && kind !== 'mapping')) return;
-      if (result === null || typeof result !== 'object') return;
+      if (event !== 'close' || result === null || typeof result !== 'object') return;
+      // An alias closes with no kind. A list it points to can be written out
+      // again where it stands, so it counts each time.
+      if (kind !== 'sequence' && kind !== 'mapping') {
+        if (Array.isArray(result) && (total += sizeOf(result)) > maxTotalBytes) throw tooLarge();
+        return;
+      }
       let bytes = 2;
       if (Array.isArray(result)) {
         for (const item of result) if ((bytes += sizeOf(item)) > maxWrittenBytes) break;
@@ -75,7 +89,8 @@ export function loadYaml(text: string, limits: YamlLimits): unknown {
           if ((bytes += Buffer.byteLength(key) + 4 + sizeOf(item)) > maxWrittenBytes) break;
         }
       }
-      if (bytes > maxWrittenBytes) throw tooLarge();
+      total += bytes;
+      if (bytes > maxWrittenBytes || total > maxTotalBytes) throw tooLarge();
       sizes.set(result, bytes);
     },
   });

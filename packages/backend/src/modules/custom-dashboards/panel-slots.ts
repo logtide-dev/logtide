@@ -7,6 +7,10 @@ import { Slots } from '../../utils/slots.js';
 
 export const PANELS_AT_ONCE_PER_REQUEST = 5;
 export const PANELS_AT_ONCE_PER_ORGANIZATION = 8;
+/** All organizations together, so the pool keeps connections for everything else. */
+export const PANELS_AT_ONCE = 12;
+
+const instance = new Slots(PANELS_AT_ONCE);
 
 const organizations = new Map<string, { slots: Slots; users: number }>();
 
@@ -24,7 +28,7 @@ export async function settlePanels<T, R>(
   share.users++;
   try {
     return await mapWithConcurrency(panels, PANELS_AT_ONCE_PER_REQUEST, (panel) =>
-      share.slots.run(() => read(panel)).then(
+      share.slots.run(() => instance.run(() => read(panel))).then(
         (value): PromiseSettledResult<R> => ({ status: 'fulfilled', value }),
         (reason): PromiseSettledResult<R> => ({ status: 'rejected', reason }),
       ),

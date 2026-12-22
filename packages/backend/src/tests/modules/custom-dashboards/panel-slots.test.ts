@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   settlePanels,
+  PANELS_AT_ONCE,
   PANELS_AT_ONCE_PER_ORGANIZATION,
   PANELS_AT_ONCE_PER_REQUEST,
 } from '../../../modules/custom-dashboards/panel-slots.js';
@@ -34,6 +35,12 @@ describe('panels read at once', () => {
     const { read, seen } = counter();
     await Promise.all(Array.from({ length: 6 }, () => settlePanels('org', numbers.slice(0, 20), read)));
     expect(seen.most).toBe(PANELS_AT_ONCE_PER_ORGANIZATION);
+  });
+
+  it('are bounded for all organizations together', async () => {
+    const { read, seen } = counter();
+    await Promise.all(['a', 'b', 'c', 'd'].map((org) => settlePanels(org, numbers.slice(0, 20), read)));
+    expect(seen.most).toBe(PANELS_AT_ONCE);
   });
 
   it('leave another organization its own share', async () => {
