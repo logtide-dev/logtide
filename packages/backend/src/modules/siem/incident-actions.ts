@@ -9,6 +9,7 @@ import { stricterTlp, type DetectionGroupRef, type IncidentHistoryAction, type S
 import { db } from '../../database/connection.js';
 import { withIncidentActor } from '../incidents/actor.js';
 import { IncidentError } from '../incidents/types.js';
+import { inheritedLabel, noteInheritedLabel } from '../incidents/inherited-label.js';
 import { restrictDeliveriesOfDeleted } from '../incidents/outgoing.js';
 import { fromSources, sourceIdOf } from './detection-source.js';
 import { describeRules, summarize, titleFor, withDetections } from './grouping/aggregate.js';
@@ -19,6 +20,7 @@ import {
   DETECTION_COLUMNS,
   giveKey,
   isActive,
+  liveKeys,
   lockIncidents,
   lockName,
   lockNames,
@@ -229,6 +231,11 @@ export async function createFromDetections(input: CreateFromDetectionsInput, act
     const rules = new Set(locked.rows.map(sourceIdOf));
     const people = new Set(locked.rows.map((r) => `${r.primary_entity_type}:${r.primary_entity_value}`));
     const id = randomUUID();
+    // Taken out of an incident, or of an attacker whose last incident had a label.
+    const label = await inheritedLabel(trx, input.organizationId, [
+      { from: 'split', ids: [...locked.incidents.keys()] },
+      { from: 'previous', ids: await lastIncidentsOf(trx, locked.keys) },
+    ]);
     await trx
       .insertInto('incidents')
       .values({
@@ -247,17 +254,32 @@ export async function createFromDetections(input: CreateFromDetectionsInput, act
         assignee_id: input.assigneeId ?? null,
         detection_count: locked.rows.length,
         ...facts,
-        // What is moved out of an incident keeps its label.
-        tlp: strictestTlp([...locked.incidents.values()]),
+        tlp: label?.tlp ?? null,
         severity: input.severity ?? facts.severity,
         manual_severity: input.severity ?? null,
         pending_notice: JSON.stringify({ id: randomUUID(), kind: 'opened' }),
       })
       .execute();
     await writeHistory(trx, id, actor, 'created', { detections: locked.rows.length });
+    await noteInheritedLabel(trx, id, label, actor.userId);
     await moveInto(trx, input.organizationId, id, true, locked, actor);
     return id;
   });
+}
+
+/** The incidents these keys feed or fed last. */
+async function lastIncidentsOf(trx: Trx, keys: ScopedKey[]): Promise<(string | null)[]> {
+  const byProject = new Map<string | null, { scope: Scope; keys: string[] }>();
+  for (const { scope, key } of keys) {
+    const known = byProject.get(scope.projectId) ?? { scope, keys: [] };
+    known.keys.push(key);
+    byProject.set(scope.projectId, known);
+  }
+  const found: (string | null)[] = [];
+  for (const { scope, keys: own } of byProject.values()) {
+    for (const live of (await liveKeys(trx, scope, own)).values()) found.push(live.incident_id);
+  }
+  return found;
 }
 
 function strictestTlp(incidents: IncidentDbRow[]): Tlp | null {

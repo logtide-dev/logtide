@@ -8,13 +8,14 @@
  */
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
-import type { IncidentStatus, ReceiverIncidentSettings, Severity } from '@logtide/shared';
+import { stricterTlp, type IncidentStatus, type ReceiverIncidentSettings, type Severity } from '@logtide/shared';
 import { db } from '../../database/connection.js';
 import { incidentNotificationQueue } from '../../queue/jobs/incident-notification.js';
 import type { ExternalEntity } from '../receivers/adapters/types.js';
 import { isActive, type IncidentDbRow, type Trx } from '../siem/grouping/store.js';
 import { isMoreSevere } from '../siem/grouping/thresholds.js';
 import { withIncidentActor } from './actor.js';
+import { inheritedLabel, noteInheritedLabel } from './inherited-label.js';
 import { planStatusChange } from './status.js';
 
 /** Above this many new incidents of one receiver in an hour, the rest go into one. */
@@ -270,7 +271,7 @@ async function apply(trx: Trx, source: Source, input: ExternalInput): Promise<Ex
       })
       .execute();
   }
-  if (flood) await describeFlood(trx, source, flood.id, input);
+  if (flood) await describeFlood(trx, source, flood.id, input, incident?.id ?? null);
   if (late && !flood) {
     await note(trx, source, incidentId, input, 'The source had already reported it resolved');
     await touch(trx, source, incidentId, { status: 'resolved', resolved_at: new Date() });
@@ -386,6 +387,7 @@ const servicesOf = (input: ExternalInput) => (input.entity?.type === 'service' ?
 async function create(trx: Trx, source: Source, input: ExternalInput, previousId: string | null): Promise<string> {
   const id = randomUUID();
   const now = new Date();
+  const label = await inheritedLabel(trx, source.organizationId, [{ from: 'previous', ids: [previousId] }]);
   await trx
     .insertInto('incidents')
     .values({
@@ -403,6 +405,7 @@ async function create(trx: Trx, source: Source, input: ExternalInput, previousId
       time_window_start: now,
       last_event_at: now,
       previous_incident_id: previousId,
+      tlp: label?.tlp ?? null,
     })
     .execute();
   await trx
@@ -424,6 +427,7 @@ async function create(trx: Trx, source: Source, input: ExternalInput, previousId
       },
     })
     .execute();
+  await noteInheritedLabel(trx, id, label);
   return id;
 }
 
@@ -497,8 +501,16 @@ async function floodIncident(
 }
 
 /** How many alerts it holds and from where. */
-async function describeFlood(trx: Trx, source: Source, incidentId: string, input: ExternalInput): Promise<void> {
+async function describeFlood(
+  trx: Trx,
+  source: Source,
+  incidentId: string,
+  input: ExternalInput,
+  previousId: string | null
+): Promise<void> {
   const incident = (await lockIncident(trx, source, incidentId))!;
+  // It lists the title of the alert, whose own incident may have had a label.
+  const label = await inheritedLabel(trx, source.organizationId, [{ from: 'previous', ids: [previousId] }]);
   const { n } = await trx
     .selectFrom('external_incidents')
     .select(sql<number>`count(*)::int`.as('n'))
@@ -510,6 +522,7 @@ async function describeFlood(trx: Trx, source: Source, incidentId: string, input
   if (listed.length < TITLES_LISTED && !listed.includes(`- ${input.title}`)) listed.push(`- ${input.title}`);
   const kind = KIND_NAMES[source.adapterType] ?? 'an external tool';
   await touch(trx, source, incidentId, {
+    ...(label && { tlp: stricterTlp(incident.tlp, label.tlp) }),
     title: `${n} ${n === 1 ? 'alert' : 'alerts'} from ${source.name}, grouped together`,
     description: [
       `More than ${NEW_INCIDENTS_PER_HOUR} new incidents in an hour from ${source.name} (${kind}): the ones after that are collected here.`,
