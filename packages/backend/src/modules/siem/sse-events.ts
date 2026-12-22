@@ -16,7 +16,7 @@ import { settingsService } from '../settings/service.js';
 import { bootstrapService } from '../bootstrap/service.js';
 import { streamTicketService } from '../streaming/stream-ticket-service.js';
 import { createSseStream } from '../streaming/bounded-stream.js';
-import { takeStreamSlot, TOO_MANY_STREAMS } from '../streaming/stream-slots.js';
+import { leftBeforeSetup, takeStreamSlot, TOO_MANY_STREAMS } from '../streaming/stream-slots.js';
 import { ACCESS_REMOVED, isActiveUser, watchAccess } from '../streaming/access-watch.js';
 
 const siemService = new SiemService(db);
@@ -221,8 +221,8 @@ export async function registerSiemSseRoutes(fastify: FastifyInstance) {
 
         const release = await takeStreamSlot(user.id);
         if (!release) return reply.status(429).send({ error: TOO_MANY_STREAMS });
+        if (leftBeforeSetup(reply, release)) return;
         reply.raw.once('close', release);
-        if (reply.raw.destroyed) release();
 
         // Set CORS headers (required when using reply.raw)
         const origin = request.headers.origin || 'http://localhost:3000';

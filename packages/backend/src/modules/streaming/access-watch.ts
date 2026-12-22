@@ -4,6 +4,7 @@
  */
 import { EventEmitter } from 'node:events';
 import { db } from '../../database/index.js';
+import { settingsService } from '../settings/service.js';
 
 export const ACCESS_CHECK_MS = 60_000;
 export const ACCESS_REMOVED = 'Access to this project was removed.';
@@ -33,6 +34,15 @@ export async function isActiveApiKey(apiKeyId: string, projectId: string): Promi
     .where('project_id', '=', projectId)
     .executeTakeFirst();
   return !!key && !key.revoked;
+}
+
+/**
+ * The same for a stream of no user: its API key, or, with no key either, the
+ * instance still being one without accounts.
+ */
+export async function isActiveCaller(apiKeyId: string | undefined, projectId: string): Promise<boolean> {
+  if (apiKeyId) return isActiveApiKey(apiKeyId, projectId);
+  return (await settingsService.getAuthMode()) === 'none';
 }
 
 export interface AccessWatch {

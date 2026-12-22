@@ -9,8 +9,8 @@ import { createLiveTailPoll } from './live-tail.js';
 import { resolveTraceLookupProjects } from './trace-scope.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { createSseStream } from '../streaming/bounded-stream.js';
-import { takeStreamSlot, TOO_MANY_STREAMS } from '../streaming/stream-slots.js';
-import { ACCESS_REMOVED, isActiveApiKey, isActiveUser, watchAccess } from '../streaming/access-watch.js';
+import { leftBeforeSetup, takeStreamSlot, TOO_MANY_STREAMS } from '../streaming/stream-slots.js';
+import { ACCESS_REMOVED, isActiveCaller, isActiveUser, watchAccess } from '../streaming/access-watch.js';
 
 /** Span cap of GET /api/v1/traces/:traceId/spans (also the default limit). */
 const TRACE_SPANS_MAX_LIMIT = 10000;
@@ -233,8 +233,8 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
 
       const release = await takeStreamSlot(request.user?.id ?? `key:${request.apiKeyId}`);
       if (!release) return reply.code(429).send({ error: TOO_MANY_STREAMS });
+      if (leftBeforeSetup(reply, release)) return;
       reply.raw.once('close', release);
-      if (reply.raw.destroyed) release();
 
       reply.raw.setHeader('Access-Control-Allow-Origin', '*');
       reply.raw.setHeader('Access-Control-Allow-Credentials', 'false');
@@ -283,7 +283,7 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
       const unwatch = watchAccess({
         userId,
         stillAllowed: async () => {
-          if (!userId) return isActiveApiKey(request.apiKeyId, request.projectId);
+          if (!userId) return isActiveCaller(request.apiKeyId, request.projectId);
           if (!(await isActiveUser(userId))) return false;
           return Array.isArray(scope.projectId)
             ? (await resolveProjectsAccess(scope.projectId, userId)) !== null

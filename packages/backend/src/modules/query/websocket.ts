@@ -106,6 +106,11 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
       socket.close(1008, TOO_MANY_STREAMS);
       return;
     }
+    // A client that left during the checks above emits no close event any more.
+    if (socket.readyState !== 1) {
+      release();
+      return;
+    }
     // Also for the ways out below, before the stream is set up.
     socket.once('close', release);
 
@@ -323,9 +328,6 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
         // Socket may already be closed
       }
     });
-
-    // A client that left during the checks above emits no close event any more.
-    if (socket.readyState !== 1) cleanup();
   });
 };
 

@@ -17,8 +17,8 @@ import { requireFullAccess, resolveQueryProjectId } from '../auth/guards.js';
 import { auditLogService } from '../audit-log/service.js';
 import { resolveTraceLookupProjects } from '../traces/trace-scope.js';
 import { createSseStream } from '../streaming/bounded-stream.js';
-import { takeStreamSlot, TOO_MANY_STREAMS } from '../streaming/stream-slots.js';
-import { ACCESS_REMOVED, isActiveApiKey, isActiveUser, watchAccess } from '../streaming/access-watch.js';
+import { leftBeforeSetup, takeStreamSlot, TOO_MANY_STREAMS } from '../streaming/stream-slots.js';
+import { ACCESS_REMOVED, isActiveCaller, isActiveUser, watchAccess } from '../streaming/access-watch.js';
 
 
 async function verifyProjectAccess(projectId: string, userId: string): Promise<boolean> {
@@ -707,8 +707,8 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
 
       const release = await takeStreamSlot(request.user?.id ?? `key:${request.apiKeyId}`);
       if (!release) return reply.code(429).send({ error: TOO_MANY_STREAMS });
+      if (leftBeforeSetup(reply, release)) return;
       reply.raw.once('close', release);
-      if (reply.raw.destroyed) release();
 
       reply.raw.setHeader('Access-Control-Allow-Origin', '*');
       reply.raw.setHeader('Access-Control-Allow-Credentials', 'false');
@@ -796,7 +796,7 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
         stillAllowed: async () =>
           userId
             ? (await isActiveUser(userId)) && (await verifyProjectAccess(projectId, userId))
-            : isActiveApiKey(request.apiKeyId, request.projectId),
+            : isActiveCaller(request.apiKeyId, request.projectId),
         revoke: () => {
           clearInterval(intervalId);
           stream.end(`data: ${JSON.stringify({ type: 'stopped', reason: ACCESS_REMOVED })}\n\n`);
