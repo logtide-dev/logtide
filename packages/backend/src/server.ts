@@ -365,6 +365,8 @@ async function start() {
     quotaEvaluator.stop();
     storageSnapshotJob.stop();
     await shutdownInOrder([
+      // Sends what it holds to this server, so while it still listens.
+      [{ name: 'internal logging', run: () => shutdownInternalLogging(), timeoutMs: 3000 }],
       // No more requests. The ones in progress still record usage and write to
       // the storage, so nothing is closed under them.
       [
@@ -381,7 +383,6 @@ async function start() {
       [
         { name: 'metering', run: () => meteringRecorder.stop(), timeoutMs: 5000 },
         { name: 'audit log', run: () => auditLogService.shutdown(), timeoutMs: 5000 },
-        { name: 'internal logging', run: () => shutdownInternalLogging(), timeoutMs: 3000 },
       ],
       [{ name: 'notifications', run: () => notificationManager.shutdown(), timeoutMs: 3000 }],
       [{ name: 'storage', run: () => shutdownReservoir(), timeoutMs: 8000 }],
