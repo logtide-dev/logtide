@@ -136,7 +136,7 @@
     { key: 'what', header: 'What was found', class: 'w-full max-w-0 min-w-52', cell: snip(whatCell) },
     { key: 'severity', header: 'Severity', cell: snip(severityCell) },
     { key: 'when', header: 'When', class: 'whitespace-nowrap max-lg:hidden', cell: snip(whenCell) },
-    { key: 'incident', header: 'Incident', class: 'whitespace-nowrap max-lg:hidden', cell: snip(incidentCell) },
+    { key: 'incident', header: 'Incident', class: 'whitespace-nowrap max-xl:hidden', cell: snip(incidentCell) },
   ]);
 </script>
 

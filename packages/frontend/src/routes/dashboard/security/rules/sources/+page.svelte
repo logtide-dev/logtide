@@ -279,7 +279,7 @@
   const snip = (s: unknown) => s as Snippet<[Row]>;
   const columns = $derived<DataTableColumn<Row>[]>([
     { key: 'name', header: 'Source', class: 'w-full max-w-0 min-w-52', cell: snip(nameCell) },
-    { key: 'rules', header: 'Rules', class: 'whitespace-nowrap max-lg:hidden', cell: snip(rulesCell) },
+    { key: 'rules', header: 'Rules', class: 'min-w-32 max-xl:hidden', cell: snip(rulesCell) },
     { key: 'sync', header: 'Last sync', class: 'min-w-48 max-w-72', cell: snip(syncCell) },
     { key: 'changes', header: 'Changes', class: 'whitespace-nowrap', cell: snip(changesCell) },
     { key: 'actions', header: '', class: 'w-10', cell: snip(actionsCell) },

@@ -186,7 +186,7 @@
   const snip = (s: unknown) => s as Snippet<[SigmaExceptionListItem]>;
   const columns = $derived.by<DataTableColumn<SigmaExceptionListItem>[]>(() => [
     { key: 'what', header: 'What is ignored', class: 'w-full max-w-0 min-w-64', cell: snip(whatCell) },
-    { key: 'where', header: 'Found by', class: 'max-w-48 max-lg:hidden', cell: snip(whereCell) },
+    { key: 'where', header: 'Found by', class: 'max-w-48 max-xl:hidden', cell: snip(whereCell) },
     { key: 'hits', header: 'Held back', class: 'whitespace-nowrap text-right', cell: snip(hitsCell) },
     ...(canManage ? [{ key: 'actions', header: '', class: 'w-10', cell: snip(actionsCell) }] : []),
   ]);

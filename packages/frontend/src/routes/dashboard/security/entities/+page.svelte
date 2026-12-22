@@ -149,7 +149,7 @@
   const columns = $derived<DataTableColumn<EntitySummary>[]>([
     { key: 'entity', header: 'Entity', class: 'w-full max-w-0 min-w-52', cell: snip(entityCell) },
     { key: 'score', header: 'Score', class: 'min-w-52', cell: snip(scoreCell) },
-    { key: 'change', header: 'Last 24 hours', class: 'whitespace-nowrap max-lg:hidden', cell: snip(changeCell) },
+    { key: 'change', header: 'Last 24 hours', class: 'whitespace-nowrap max-xl:hidden', cell: snip(changeCell) },
     { key: 'activity', header: 'What was seen', class: 'min-w-48 max-xl:hidden', cell: snip(activityCell) },
     { key: 'incident', header: 'Incident', class: 'whitespace-nowrap', cell: snip(incidentCell) },
   ]);
