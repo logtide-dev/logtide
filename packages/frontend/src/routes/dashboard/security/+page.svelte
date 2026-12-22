@@ -61,6 +61,9 @@
 	const severalProjects = $derived($scopeStore.projectIds.length > 1);
 	const timeWindow = $derived(toSecurityWindow($scopeStore.range));
 
+	// A range chosen by hand is fixed: nothing new arrives in it.
+	const reachesNow = $derived($scopeStore.range.kind === 'preset');
+
 	let coverage = $state<CoverageSummary | null>(null);
 	let coverageFailed = $state(false);
 	let coverageSequence = 0;
@@ -71,14 +74,22 @@
 	// A burst of detections arrives as one stream event each: reload once
 	// after the burst instead of once per event.
 	const REALTIME_RELOAD_DELAY_MS = 1000;
+	// Events that never pause must not keep the reload waiting for ever.
+	const REALTIME_RELOAD_MAX_WAIT_MS = 5000;
+	let burstStartedAt = 0;
 	let realtimeReloadTimer: ReturnType<typeof setTimeout> | null = null;
 
 	function scheduleRealtimeReload() {
 		if (realtimeReloadTimer) clearTimeout(realtimeReloadTimer);
-		realtimeReloadTimer = setTimeout(() => {
-			realtimeReloadTimer = null;
-			loadAll();
-		}, REALTIME_RELOAD_DELAY_MS);
+		else burstStartedAt = Date.now();
+		const left = burstStartedAt + REALTIME_RELOAD_MAX_WAIT_MS - Date.now();
+		realtimeReloadTimer = setTimeout(
+			() => {
+				realtimeReloadTimer = null;
+				loadAll();
+			},
+			Math.max(0, Math.min(REALTIME_RELOAD_DELAY_MS, left))
+		);
 	}
 
 	onDestroy(() => {
@@ -230,7 +241,9 @@
 	>
 		{#snippet meta()}
 			<span role="status" class="text-xs">
-				{#if $sseStatus === 'live'}
+				{#if !reachesNow}
+					<span class="text-muted-foreground">Not live: a past range</span>
+				{:else if $sseStatus === 'live'}
 					<span class="flex items-center gap-1 {stateTone('ok').text}">
 						<Radio class="w-3 h-3 animate-pulse" aria-hidden="true" />
 						Live
@@ -247,7 +260,7 @@
 			<RefreshControl
 				refresh={autoRefresh}
 				busy={$dashboardLoading}
-				note={$sseStatus === 'live' ? 'Also reloads when an incident changes' : 'Not updating by itself'}
+				note={reachesNow && $sseStatus === 'live' ? 'Also reloads when an incident changes' : 'Not updating by itself'}
 			/>
 			<Button variant="outline" size="sm" class="h-8 max-md:h-11 max-md:flex-1" href={incidentsLink({})}>View incidents</Button>
 		{/snippet}
