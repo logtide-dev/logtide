@@ -368,7 +368,7 @@ describe('risk score beside rule grouping', () => {
     await enable(s);
     const before = { ...limits };
     // Every entity with more than 10 detections is summed by the database.
-    Object.assign(limits, { history: 10, sharePerMinuteMs: 0 });
+    Object.assign(limits, { history: 10, sharePerMinuteMs: 0, sumsPerMinuteMs: 0 });
     try {
       const rules = [];
       for (let i = 0; i < 20; i++) rules.push(await s.rule('low'));
@@ -382,7 +382,7 @@ describe('risk score beside rule grouping', () => {
       await sweepRisk(new Date(Date.now() + 1_000));
       expect(await riskIncidents(s.orgId)).toEqual([]);
       // Enough to pay off what the job spent, however soon the next pass comes.
-      limits.sharePerMinuteMs = 1e12;
+      limits.sumsPerMinuteMs = 1e12;
       await sweepRisk(new Date(Date.now() + 2_000));
       expect((await riskIncidents(s.orgId)).map((i) => i.title).sort()).toEqual(
         times(5, (i) => `High risk host: h${i}`)
@@ -425,7 +425,7 @@ describe('risk score beside rule grouping', () => {
     const s = await setup();
     await enable(s);
     const before = { ...limits };
-    Object.assign(limits, { history: 10, sharePerMinuteMs: 0 });
+    Object.assign(limits, { history: 10, sharePerMinuteMs: 0, sumsPerMinuteMs: 0 });
     try {
       const apart = () => db.updateTable('detection_events').set({ grouping_state: 'apart' }).where('organization_id', '=', s.orgId).execute();
       const rules = async (n: number, level: 'low' | 'high') => {
@@ -445,6 +445,33 @@ describe('risk score beside rule grouping', () => {
       Object.assign(limits, before);
     }
   });
+
+  it('noise that goes on does not keep the recovery job from the sums', async () => {
+    const s = await setup();
+    await enable(s);
+    const before = { ...limits };
+    // Every computation counts as slow, and jobs have no share left at all.
+    Object.assign(limits, { history: 10, slowMs: -1, sharePerMinuteMs: 0 });
+    try {
+      const rules = [];
+      for (let i = 0; i < 20; i++) rules.push(await s.rule('low'));
+      const hosts = 6;
+      const noise = async () => {
+        const ids = await record(s, times(20 * hosts, (i) => ({ rule: rules[Math.floor(i / hosts)], metadata: { host: `h${i % hosts}` } })));
+        await db.updateTable('detection_events').set({ grouping_state: 'apart' }).where('id', 'in', ids).execute();
+        return evaluateRisk(s.orgId, ids);
+      };
+      // The first jobs find out which hosts are too many to read; from then on they read none.
+      for (let i = 0; i < hosts + 1; i++) await noise();
+      const later = await noise();
+      expect(later.deferred).toBe(hosts);
+      await sweepRisk(new Date(Date.now() + 1_000));
+      await noise();
+      expect((await riskIncidents(s.orgId)).map((i) => i.title).sort()).toEqual(times(hosts, (i) => `High risk host: h${i}`));
+    } finally {
+      Object.assign(limits, before);
+    }
+  }, 120_000);
 
   it('forgets a reset, and the name in it, after 21 days', async () => {
     const s = await setup();
