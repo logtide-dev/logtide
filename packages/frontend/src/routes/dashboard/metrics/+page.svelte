@@ -238,35 +238,32 @@
   const hostCell = (s: unknown) => s as Snippet<[HostSourceSummary]>;
   const svcCell = (s: unknown) => s as Snippet<[ServiceSourceSummary]>;
 
-  // Columns that do not fit next to the sidebar below 1536px are hidden there
-  // (the table must never scroll sideways at 1280-1440px); the same facts stay
-  // on the detail page. px-2 keeps the cells tight.
+  // What leaves on a narrow window is on the detail page; only the figures that matter most are kept in the row.
   const CELL = 'px-2';
-  const WIDE_ONLY = 'hidden px-2 2xl:table-cell';
 
   const hostColumns: DataTableColumn<HostSourceSummary>[] = [
-    { key: 'status', header: 'Status', sortable: true, class: 'w-12 px-2', cell: hostCell(hostStatusCell) },
-    { key: 'name', header: 'Host', sortable: true, class: 'max-w-56 px-2', cell: hostCell(hostNameCell) },
-    { key: 'hardware', header: 'Hardware', sortable: true, class: CELL, cell: hostCell(hostHardwareCell) },
-    { key: 'cpu', header: 'CPU', sortable: true, class: CELL, cell: hostCell(hostCpuCell) },
-    { key: 'memory', header: 'Memory', sortable: true, class: CELL, cell: hostCell(hostMemoryCell) },
-    { key: 'disk', header: 'Disk', sortable: true, class: CELL, cell: hostCell(hostDiskCell) },
-    { key: 'network', header: 'Network', sortable: true, class: CELL, cell: hostCell(hostNetworkCell) },
-    { key: 'load', header: 'Load 5m', sortable: true, class: WIDE_ONLY, cell: hostCell(hostLoadCell) },
-    { key: 'trend', header: 'CPU trend', class: WIDE_ONLY, cell: hostCell(hostTrendCell) },
-    { key: 'services', header: 'Services', sortable: true, class: `${WIDE_ONLY} max-w-48`, cell: hostCell(hostServicesCell) },
-    { key: 'lastSeen', header: 'Last seen', sortable: true, class: CELL, cell: hostCell(lastSeenCell) },
+    { key: 'status', header: 'Status', sortable: true, priority: 1, fold: 'plain', class: 'w-12 px-2', cell: hostCell(hostStatusCell) },
+    { key: 'name', header: 'Host', sortable: true, main: true, class: 'px-2', cell: hostCell(hostNameCell) },
+    { key: 'hardware', header: 'Hardware', sortable: true, priority: 5, class: CELL, cell: hostCell(hostHardwareCell) },
+    { key: 'cpu', header: 'CPU', sortable: true, priority: 2, class: CELL, cell: hostCell(hostCpuCell) },
+    { key: 'memory', header: 'Memory', sortable: true, priority: 3, class: CELL, cell: hostCell(hostMemoryCell) },
+    { key: 'disk', header: 'Disk', sortable: true, priority: 4, class: CELL, cell: hostCell(hostDiskCell) },
+    { key: 'network', header: 'Network', sortable: true, priority: 7, fold: false, class: CELL, cell: hostCell(hostNetworkCell) },
+    { key: 'load', header: 'Load 5m', sortable: true, priority: 8, fold: false, class: CELL, cell: hostCell(hostLoadCell) },
+    { key: 'trend', header: 'CPU trend', priority: 10, fold: false, class: CELL, cell: hostCell(hostTrendCell) },
+    { key: 'services', header: 'Services', sortable: true, priority: 9, fold: false, class: CELL, cell: hostCell(hostServicesCell) },
+    { key: 'lastSeen', header: 'Last seen', sortable: true, priority: 6, class: CELL, cell: hostCell(lastSeenCell) },
   ];
 
   const serviceColumns: DataTableColumn<ServiceSourceSummary>[] = [
-    { key: 'status', header: 'Status', sortable: true, class: 'w-12 px-2', cell: svcCell(serviceStatusCell) },
-    { key: 'name', header: 'Service', sortable: true, class: 'max-w-64 px-2', cell: svcCell(serviceNameCell) },
-    { key: 'requestRate', header: 'Requests/s', sortable: true, class: CELL, cell: svcCell(requestRateCell) },
-    { key: 'errorRate', header: 'Errors', sortable: true, class: CELL, cell: svcCell(errorRateCell) },
-    { key: 'p95', header: 'p95', sortable: true, class: CELL, cell: svcCell(p95Cell) },
-    { key: 'hosts', header: 'Hosts', sortable: true, class: `${WIDE_ONLY} max-w-48`, cell: svcCell(serviceHostsCell) },
-    { key: 'redSource', header: 'RED source', class: WIDE_ONLY, cell: svcCell(redSourceCell) },
-    { key: 'lastSeen', header: 'Last seen', sortable: true, class: CELL, cell: svcCell(lastSeenCell) },
+    { key: 'status', header: 'Status', sortable: true, priority: 1, fold: 'plain', class: 'w-12 px-2', cell: svcCell(serviceStatusCell) },
+    { key: 'name', header: 'Service', sortable: true, main: true, class: 'px-2', cell: svcCell(serviceNameCell) },
+    { key: 'requestRate', header: 'Requests/s', sortable: true, priority: 2, class: CELL, cell: svcCell(requestRateCell) },
+    { key: 'errorRate', header: 'Errors', sortable: true, priority: 3, class: CELL, cell: svcCell(errorRateCell) },
+    { key: 'p95', header: 'p95', sortable: true, priority: 4, class: CELL, cell: svcCell(p95Cell) },
+    { key: 'hosts', header: 'Hosts', sortable: true, priority: 6, fold: false, class: CELL, cell: svcCell(serviceHostsCell) },
+    { key: 'redSource', header: 'RED source', priority: 7, fold: false, class: CELL, cell: svcCell(redSourceCell) },
+    { key: 'lastSeen', header: 'Last seen', sortable: true, priority: 5, class: CELL, cell: svcCell(lastSeenCell) },
   ];
 
   const hostKey = (h: HostSourceSummary) => `host:${h.name}`;

@@ -1,3 +1,4 @@
+import { chooseRowAction, openRowMenu } from '$lib/test-utils/row-menu';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/svelte';
 import { toastStore } from '$lib/stores/toast';
@@ -94,11 +95,11 @@ describe('AnalyzeTable', () => {
   it('row actions call back with the group', async () => {
     const p = props({ dims: [{ attribute: 'http.route' }], groups: [g(['/users'], 5), g(['/cart'], 3)] });
     render(AnalyzeTable, p as never);
-    await fireEvent.click(screen.getAllByRole('button', { name: /^Filter to/ })[0]);
+    await chooseRowAction('/users', 'Filter to this');
     expect(p.onFilter).toHaveBeenCalledWith(p.groups[0]);
-    await fireEvent.click(screen.getAllByRole('button', { name: /^Exclude/ })[0]);
+    await chooseRowAction('/users', 'Exclude');
     expect(p.onExclude).toHaveBeenCalledWith(p.groups[0]);
-    await fireEvent.click(screen.getAllByRole('button', { name: /^View spans/ })[1]);
+    await chooseRowAction('/cart', 'View spans');
     expect(p.onViewSpans).toHaveBeenCalledWith(p.groups[1]);
   });
 
@@ -109,43 +110,23 @@ describe('AnalyzeTable', () => {
     expect(p.onViewSpans).toHaveBeenCalledWith(p.groups[1]);
   });
 
-  it('Exclude is disabled with a reason for built-in dimensions', async () => {
+  it('Exclude says why it is not possible for built-in dimensions', async () => {
+    const info = vi.spyOn(toastStore, 'info').mockImplementation(() => '' as never);
     const p = props();
     render(AnalyzeTable, p as never);
-    const buttons = screen.getAllByRole('button', { name: /^Exclude/ });
-    expect(buttons).toHaveLength(3);
-    for (const b of buttons) {
-      expect(b).toHaveAttribute('aria-disabled', 'true');
-      expect(b.getAttribute('title')).toMatch(/only be filtered/);
-    }
-    await fireEvent.click(buttons[0]);
+    expect(await openRowMenu('cart')).toEqual(['View spans', 'Filter to this', expect.stringMatching(/^Exclude\s+.*only be filtered/)]);
+    await fireEvent.click(screen.getByRole('menuitem', { name: /^Exclude/ }));
     expect(p.onExclude).not.toHaveBeenCalled();
-    expect(screen.getAllByRole('button', { name: /^Filter to/ })).toHaveLength(3);
+    expect(info).toHaveBeenLastCalledWith(expect.stringMatching(/only be filtered/));
+    info.mockRestore();
   });
 
-  it('I6 I7: actions the filters cannot express exactly are disabled with a reason, and never called', async () => {
-    const p = props({
-      dims: [{ attribute: 'host' }],
-      groups: [g(['h1'], 5)],
-    });
-    render(AnalyzeTable, p as never);
-    for (const name of [/^Filter to/, /^Exclude/, /^View spans/]) {
-      const b = screen.getByRole('button', { name });
-      expect(b).toHaveAttribute('aria-disabled', 'true');
-      expect(b.getAttribute('title')).toMatch(/host/);
-    }
-    await fireEvent.click(within(dataRows()[0]).getByText('h1'));
-    expect(p.onViewSpans).not.toHaveBeenCalled();
-  });
-
-  it('a blocked action stays focusable and says why when used, also from the row', async () => {
+  it('I6 I7: actions the filters cannot express exactly say why, and are never done, also from the row', async () => {
     const info = vi.spyOn(toastStore, 'info').mockImplementation(() => '' as never);
     const p = props({ dims: [{ attribute: 'host' }], groups: [g(['h1'], 5)] });
     render(AnalyzeTable, p as never);
-    const b = screen.getByRole('button', { name: /^Filter to/ });
-    b.focus();
-    expect(b).toHaveFocus();
-    await fireEvent.click(b);
+    for (const item of await openRowMenu('h1')) expect(item).toMatch(/host/);
+    await fireEvent.click(screen.getByRole('menuitem', { name: /^Filter to/ }));
     expect(info).toHaveBeenLastCalledWith(expect.stringMatching(/host/));
     info.mockClear();
     await fireEvent.click(within(dataRows()[0]).getByText('h1'));
@@ -155,25 +136,27 @@ describe('AnalyzeTable', () => {
     info.mockRestore();
   });
 
-  it('I7: an empty service group cannot be filtered or opened', () => {
+  it('I7: an empty service group cannot be filtered or opened', async () => {
     render(AnalyzeTable, props({ groups: [g([''], 5)] }) as never);
-    expect(screen.getByRole('button', { name: /^Filter to/ })).toHaveAttribute('aria-disabled', 'true');
-    expect(screen.getByRole('button', { name: /^View spans/ })).toHaveAttribute('aria-disabled', 'true');
+    await fireEvent.keyDown(screen.getByRole('button', { name: /^Actions for/ }), { key: 'Enter' });
+    const words = (await screen.findAllByRole('menuitem')).map((i) => i.textContent?.trim());
+    expect(words[0]).not.toBe('View spans');
+    expect(words[1]).not.toBe('Filter to this');
   });
 
-  it('I6: excluding a two attribute group is disabled', () => {
+  it('I6: excluding a two attribute group is not possible', async () => {
     render(AnalyzeTable, props({ dims: [{ attribute: 'a.b' }, { attribute: 'c.d' }], groups: [g(['1', '2'], 5)] }) as never);
-    expect(screen.getByRole('button', { name: /^Exclude/ })).toHaveAttribute('aria-disabled', 'true');
-    expect(screen.getByRole('button', { name: /^Filter to/ })).not.toHaveAttribute('aria-disabled', 'true');
+    await fireEvent.keyDown(screen.getByRole('button', { name: /^Actions for/ }), { key: 'Enter' });
+    const words = (await screen.findAllByRole('menuitem')).map((i) => i.textContent?.trim());
+    expect(words[1]).toBe('Filter to this');
+    expect(words[2]).not.toBe('Exclude');
   });
 
-  it('Exclude of the null group is disabled, and the group renders as (not set) with an explanation', () => {
-    render(AnalyzeTable, props({ dims: [{ attribute: 'http.route' }], groups: [g(['/users'], 5), g([null], 3)] }) as never);
-    // Excluding the group that lacks the attribute is not offered (the exists clause would also match object values).
-    expect(screen.getAllByRole('button', { name: /^Exclude/ })[1]).toHaveAttribute('aria-disabled', 'true');
-    expect(screen.getAllByRole('button', { name: /^Exclude/ })[0]).not.toHaveAttribute('aria-disabled', 'true');
-    expect(screen.getByText('(not set)')).toBeInTheDocument();
+  it('Exclude of the null group is not possible, and the group renders as (not set) with an explanation', async () => {
+    render(AnalyzeTable, props({ dims: [{ attribute: 'http.route' }], groups: [g([null], 3)] }) as never);
     expect(screen.getByText('(not set)').getAttribute('title')).toMatch(/object|array/);
+    // Excluding the group that lacks the attribute is not offered (the exists clause would also match object values).
+    expect((await openRowMenu('(not set)'))[2]).toMatch(/cannot be excluded/);
   });
 
   it('an empty string value is distinct from the null group', () => {

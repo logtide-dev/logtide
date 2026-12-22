@@ -27,12 +27,12 @@
   const asCell = (s: unknown) => s as Snippet<[UserBasic]>;
 
   const columns: DataTableColumn<UserBasic>[] = [
-    { key: 'email', header: 'User', sortable: true, class: 'min-w-[14rem] max-w-[24rem]', cell: asCell(userCell) },
-    { key: 'role', header: 'Role', cell: asCell(roleCell) },
-    { key: 'status', header: 'Status', cell: asCell(statusCell) },
-    { key: 'orgs', header: 'Organizations', class: 'text-right tabular-nums', cell: asCell(orgsCell) },
-    { key: 'last_login', header: 'Last login', sortable: true, class: 'whitespace-nowrap', cell: asCell(lastLoginCell) },
-    { key: 'created_at', header: 'Created', sortable: true, class: 'whitespace-nowrap', cell: asCell(createdCell) },
+    { key: 'email', header: 'User', sortable: true, main: true, cell: asCell(userCell) },
+    { key: 'role', header: 'Role', priority: 2, fold: 'plain', cell: asCell(roleCell) },
+    { key: 'status', header: 'Status', priority: 1, fold: 'plain', cell: asCell(statusCell) },
+    { key: 'orgs', header: 'Organizations', priority: 4, class: 'text-right tabular-nums', cell: asCell(orgsCell) },
+    { key: 'last_login', header: 'Last login', sortable: true, priority: 3, cell: asCell(lastLoginCell) },
+    { key: 'created_at', header: 'Created', sortable: true, priority: 5, cell: asCell(createdCell) },
   ];
 </script>
 

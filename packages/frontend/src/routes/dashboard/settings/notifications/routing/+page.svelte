@@ -13,8 +13,8 @@
 	import type { DataTableColumn } from '$lib/components/app/data-table';
 	import {
 		DefaultChannelsSettings,
-		DestinationTypeIcon,
 	} from '$lib/components/notification-channels';
+	import DestinationIcons from '$lib/components/notification-channels/DestinationIcons.svelte';
 	import type { RoutingOverride } from '$lib/api/notification-channels';
 	import type { OrganizationWithRole } from '@logtide/shared';
 	import { canManageMembers, NOTIFICATION_EVENT_LABELS } from '@logtide/shared';
@@ -70,14 +70,14 @@
 	const asCell = (cell: unknown) => cell as Snippet<[RoutingOverride]>;
 
 	const columns: DataTableColumn<RoutingOverride>[] = [
-		{ key: 'rule', header: 'Rule', cell: asCell(ruleCell) },
-		{ key: 'event', header: 'Event', cell: asCell(eventCell) },
-		{ key: 'destinations', header: 'Destinations', cell: asCell(destinationsCell) },
+		{ key: 'rule', header: 'Rule', main: true, cell: asCell(ruleCell) },
+		{ key: 'event', header: 'Event', priority: 1, fold: 'plain', cell: asCell(eventCell) },
+		{ key: 'destinations', header: 'Destinations', priority: 2, fold: 'plain', cell: asCell(destinationsCell) },
 	];
 </script>
 
 {#snippet ruleCell(row: RoutingOverride)}
-	<a href={overrideHref(row)} class="font-medium hover:underline">{row.name}</a>
+	<a href={overrideHref(row)} class="block truncate font-medium hover:underline">{row.name}</a>
 {/snippet}
 
 {#snippet eventCell(row: RoutingOverride)}
@@ -85,14 +85,7 @@
 {/snippet}
 
 {#snippet destinationsCell(row: RoutingOverride)}
-	<div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-		{#each row.channels as channel (channel.id)}
-			<span class="inline-flex items-center gap-1.5 text-sm">
-				<DestinationTypeIcon type={channel.type} class="!size-6" />
-				{channel.name}
-			</span>
-		{/each}
-	</div>
+	<DestinationIcons destinations={row.channels} />
 {/snippet}
 
 <svelte:head>

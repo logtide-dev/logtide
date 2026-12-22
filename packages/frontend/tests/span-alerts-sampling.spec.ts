@@ -136,10 +136,10 @@ test.describe('Span alerts journey', () => {
 
   test('2. Operations row: Create alert seeds the operation and saves a rule', async ({ page }) => {
     await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces/operations?project=${ctx.projectId}`);
-    const rowButton = page.getByRole('button', { name: `Create alert for ${operation}` }).first();
+    const rowButton = page.getByRole('button', { name: `Actions for ${operation}` }).first();
     await expect(rowButton).toBeAttached({ timeout: 30000 });
-    await rowButton.focus();
     await rowButton.click();
+    await page.getByRole('menuitem', { name: 'Create alert' }).click();
 
     const dialog = page.getByTestId('span-alert-dialog');
     await expect(dialog).toBeVisible();

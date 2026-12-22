@@ -109,25 +109,25 @@
     const asCell = <T,>(s: unknown) => s as Snippet<[T]>;
 
     const keyColumns: DataTableColumn<ApiKey>[] = [
-        { key: "name", header: "Key name", class: "font-medium", cell: asCell<ApiKey>(keyNameCell) },
-        { key: "type", header: "Type", cell: asCell<ApiKey>(keyTypeCell) },
-        { key: "origins", header: "Allowed origins", class: "min-w-[12rem]", cell: asCell<ApiKey>(keyOriginsCell) },
-        { key: "created", header: "Created", class: "whitespace-nowrap", cell: asCell<ApiKey>(keyCreatedCell) },
-        { key: "last_used", header: "Last used", class: "whitespace-nowrap", cell: asCell<ApiKey>(keyUsedCell) },
-        { key: "status", header: "Status", cell: asCell<ApiKey>(keyStatusCell) },
+        { key: "name", header: "Key name", main: true, class: "font-medium", cell: asCell<ApiKey>(keyNameCell) },
+        { key: "type", header: "Type", priority: 2, fold: 'plain', cell: asCell<ApiKey>(keyTypeCell) },
+        { key: "origins", header: "Allowed origins", priority: 4, cell: asCell<ApiKey>(keyOriginsCell) },
+        { key: "created", header: "Created", priority: 5, cell: asCell<ApiKey>(keyCreatedCell) },
+        { key: "last_used", header: "Last used", priority: 3, cell: asCell<ApiKey>(keyUsedCell) },
+        { key: "status", header: "Status", priority: 1, fold: 'plain', cell: asCell<ApiKey>(keyStatusCell) },
     ];
 
     const ruleColumns: DataTableColumn<AlertRule>[] = [
-        { key: "name", header: "Rule", class: "font-medium", cell: asCell<AlertRule>(ruleNameCell) },
-        { key: "status", header: "Status", cell: asCell<AlertRule>(ruleStatusCell) },
-        { key: "created", header: "Created", class: "whitespace-nowrap", cell: asCell<AlertRule>(ruleCreatedCell) },
+        { key: "name", header: "Rule", main: true, class: "font-medium", cell: asCell<AlertRule>(ruleNameCell) },
+        { key: "status", header: "Status", priority: 1, fold: 'plain', cell: asCell<AlertRule>(ruleStatusCell) },
+        { key: "created", header: "Created", priority: 2, cell: asCell<AlertRule>(ruleCreatedCell) },
     ];
 
     const sigmaColumns: DataTableColumn<SigmaRule>[] = [
-        { key: "title", header: "Rule", class: "font-medium", cell: asCell<SigmaRule>(sigmaTitleCell) },
-        { key: "level", header: "Severity", cell: asCell<SigmaRule>(sigmaLevelCell) },
-        { key: "status", header: "Status", cell: asCell<SigmaRule>(sigmaStatusCell) },
-        { key: "created", header: "Created", class: "whitespace-nowrap", cell: asCell<SigmaRule>(sigmaCreatedCell) },
+        { key: "title", header: "Rule", main: true, class: "font-medium", cell: asCell<SigmaRule>(sigmaTitleCell) },
+        { key: "level", header: "Severity", priority: 2, fold: 'plain', cell: asCell<SigmaRule>(sigmaLevelCell) },
+        { key: "status", header: "Status", priority: 1, fold: 'plain', cell: asCell<SigmaRule>(sigmaStatusCell) },
+        { key: "created", header: "Created", priority: 3, cell: asCell<SigmaRule>(sigmaCreatedCell) },
     ];
 </script>
 

@@ -1,3 +1,4 @@
+import { chooseRowAction } from '$lib/test-utils/row-menu';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Every echarts instance, with the element it was created on, so a test can drive the
@@ -1967,7 +1968,8 @@ describe('TracesExplorer analyze: final fix wave', () => {
     });
     setPageUrl('/analyze?project=p1&range=24h&viz=table&gb=status');
     render(TracesExplorer);
-    await fireEvent.click(await screen.findByRole('button', { name: /View spans of UNSET/ }));
+    await screen.findByRole('button', { name: 'Actions for UNSET' });
+    await chooseRowAction('UNSET', 'View spans');
     await waitFor(() => expect(lastGotoUrl().searchParams.getAll('spanStatus')).toEqual(['UNSET']));
     await waitFor(() => expect(api.searchSpans).toHaveBeenCalled());
     expect(api.searchSpans.mock.calls.at(-1)![0].status).toEqual(['UNSET']);
@@ -2013,8 +2015,8 @@ describe('TracesExplorer create alert (EP05)', () => {
   it('seeds from an operation row', async () => {
     setPageUrl('/operations?project=p1&range=24h');
     render(TracesExplorer);
-    const button = await screen.findByRole('button', { name: 'Create alert for slow' });
-    await fireEvent.click(button);
+    await screen.findByRole('button', { name: 'Actions for slow' });
+    await chooseRowAction('slow', 'Create alert');
     const d = await screen.findByTestId('span-dialog');
     expect(JSON.parse(d.getAttribute('data-seed')!)).toEqual({
       measure: 'p95Ms',

@@ -21,21 +21,22 @@
 
   type Cell = DataTableColumn<HardwareHostSummary>['cell'];
 
+  const plural = (n: number) => `${n.toLocaleString('en-US')} ${n === 1 ? 'finding' : 'findings'}`;
+
   const columns = $derived<DataTableColumn<HardwareHostSummary>[]>([
-    { key: 'status', header: 'Status', cell: statusCell as unknown as Cell },
-    { key: 'host', header: 'Host', class: 'min-w-[10rem]', cell: hostCell as unknown as Cell },
+    { key: 'status', header: 'Status', priority: 1, fold: 'plain', cell: statusCell as unknown as Cell },
+    { key: 'host', header: 'Host', main: true, cell: hostCell as unknown as Cell },
     ...(projectNames
-      ? [{ key: 'project', header: 'Project', class: 'hidden lg:table-cell', cell: projectCell as unknown as Cell }]
+      ? [{ key: 'project', header: 'Project', priority: 4, cell: projectCell as unknown as Cell }]
       : []),
-    { key: 'components', header: 'Components', class: 'min-w-[16rem]', cell: componentsCell as unknown as Cell },
-    { key: 'findings', header: 'Findings', class: 'hidden sm:table-cell', cell: findingsCell as unknown as Cell },
-    { key: 'seen', header: 'Last seen', class: 'hidden md:table-cell', cell: seenCell as unknown as Cell },
+    { key: 'components', header: 'Components', priority: 3, fold: 'plain', class: 'min-w-64', cell: componentsCell as unknown as Cell },
+    { key: 'findings', header: 'Findings', priority: 2, fold: (h: HardwareHostSummary) => (h.findingsCount > 0 ? plural(h.findingsCount) : null), cell: findingsCell as unknown as Cell },
+    { key: 'seen', header: 'Last seen', priority: 5, cell: seenCell as unknown as Cell },
   ]);
 
   // A row opens the Hardware tab of the host page.
   const hostHref = (h: HardwareHostSummary) => hardwareHostHref(h);
 
-  const plural = (n: number) => `${n.toLocaleString('en-US')} ${n === 1 ? 'finding' : 'findings'}`;
 </script>
 
 {#snippet statusCell(h: HardwareHostSummary)}

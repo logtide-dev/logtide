@@ -29,6 +29,7 @@
   import CopyButton from '$lib/components/app/CopyButton.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import MoreActions from '$lib/components/app/MoreActions.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import { Badge } from '$lib/components/ui/badge';
@@ -269,21 +270,21 @@
   const asCell = <T,>(snippet: unknown) => snippet as DataTableColumn<T>['cell'];
 
   const columns = $derived<DataTableColumn<AccessTokenDto>[]>([
-    { key: 'name', header: 'Name', cell: asCell<AccessTokenDto>(nameCell) },
-    { key: 'scopes', header: 'Data kinds', cell: asCell<AccessTokenDto>(scopesCell) },
-    { key: 'projects', header: 'Projects', class: 'whitespace-nowrap', cell: asCell<AccessTokenDto>(projectsCell) },
-    { key: 'lastUsed', header: 'Last used', class: 'whitespace-nowrap', cell: asCell<AccessTokenDto>(lastUsedCell) },
-    { key: 'expires', header: 'Expires', class: 'whitespace-nowrap', cell: asCell<AccessTokenDto>(expiresCell) },
-    { key: 'actions', header: '', class: 'w-10 text-right', cell: asCell<AccessTokenDto>(actionsCell) },
+    { key: 'name', header: 'Name', main: true, cell: asCell<AccessTokenDto>(nameCell) },
+    { key: 'scopes', header: 'Data kinds', priority: 1, fold: 'plain', cell: asCell<AccessTokenDto>(scopesCell) },
+    { key: 'projects', header: 'Projects', priority: 4, fold: 'plain', cell: asCell<AccessTokenDto>(projectsCell) },
+    { key: 'lastUsed', header: 'Last used', priority: 3, cell: asCell<AccessTokenDto>(lastUsedCell) },
+    { key: 'expires', header: 'Expires', priority: 2, cell: asCell<AccessTokenDto>(expiresCell) },
+    { key: 'actions', header: '', cell: asCell<AccessTokenDto>(actionsCell) },
   ]);
 </script>
 
 {#snippet nameCell(t: AccessTokenDto)}
   <div class="min-w-0 space-y-0.5">
-    <div class="font-medium">{t.name}</div>
+    <div class="truncate font-medium">{t.name}</div>
     <code class="block font-mono text-xs text-muted-foreground">{t.tokenPrefix}...</code>
     {#if mode === 'organization'}
-      <div class="whitespace-nowrap text-xs text-muted-foreground">
+      <div class="truncate text-xs text-muted-foreground">
         Created by <span>{t.createdBy ? t.createdBy.name : 'Former member'}</span>
       </div>
     {/if}
@@ -293,17 +294,17 @@
 {#snippet scopesCell(t: AccessTokenDto)}
   {@const write = kindLabels(t, true)}
   {@const read = kindLabels(t, false)}
-  <dl class="min-w-[11rem] space-y-0.5 text-sm">
+  <dl class="min-w-0 space-y-0.5">
     {#if write.length > 0}
       <div class="flex gap-2">
         <dt class="w-10 shrink-0 text-muted-foreground">Write</dt>
-        <dd>{write.join(', ')}</dd>
+        <dd class="min-w-0 truncate">{write.join(', ')}</dd>
       </div>
     {/if}
     {#if read.length > 0}
       <div class="flex gap-2">
         <dt class="w-10 shrink-0 text-muted-foreground">Read</dt>
-        <dd class={write.length > 0 ? 'text-muted-foreground' : ''}>{read.join(', ')}</dd>
+        <dd class="min-w-0 truncate {write.length > 0 ? 'text-muted-foreground' : ''}">{read.join(', ')}</dd>
       </div>
     {/if}
   </dl>
@@ -337,16 +338,11 @@
 {/snippet}
 
 {#snippet actionsCell(t: AccessTokenDto)}
-  <Button
-    variant="ghost"
-    size="icon"
-    aria-label="Revoke access token {t.name}"
-    title="Revoke"
-    onclick={() => (tokenToRevoke = t)}
-    class="h-8 w-8 text-destructive-text hover:text-destructive-text"
-  >
-    <Trash2 class="h-4 w-4" aria-hidden="true" />
-  </Button>
+  <MoreActions
+    row
+    label="Actions for {t.name}"
+    actions={[{ label: 'Revoke', icon: Trash2, destructive: true, onSelect: () => (tokenToRevoke = t) }]}
+  />
 {/snippet}
 
 {#snippet mobileRow(t: AccessTokenDto)}

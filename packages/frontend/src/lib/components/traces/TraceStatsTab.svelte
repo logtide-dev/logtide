@@ -67,12 +67,12 @@
   const emptySnippet = emptyRows as unknown as Snippet;
 
   const columns: DataTableColumn<StatsRow>[] = [
-    { key: 'key', header: 'Name', sortable: true, cell: cell(nameCell) },
-    { key: 'count', header: 'Count', sortable: true, class: 'text-right', cell: cell(countCell) },
-    { key: 'errors', header: 'Errors', sortable: true, class: 'text-right', cell: cell(errorsCell) },
-    { key: 'totalMs', header: 'Total', sortable: true, class: 'text-right', cell: cell(totalCell) },
-    { key: 'selfMs', header: 'Self time', sortable: true, class: 'text-right', cell: cell(selfCell) },
-    { key: 'criticalMs', header: 'Critical path', sortable: true, class: 'text-right', cell: cell(criticalCell) },
+    { key: 'key', header: 'Name', sortable: true, main: true, cell: cell(nameCell) },
+    { key: 'count', header: 'Count', sortable: true, priority: 3, class: 'text-right', cell: cell(countCell) },
+    { key: 'errors', header: 'Errors', sortable: true, priority: 2, class: 'text-right', cell: cell(errorsCell) },
+    { key: 'totalMs', header: 'Total', sortable: true, priority: 1, class: 'text-right', cell: cell(totalCell) },
+    { key: 'selfMs', header: 'Self time', sortable: true, priority: 4, class: 'text-right', cell: cell(selfCell) },
+    { key: 'criticalMs', header: 'Critical path', sortable: true, priority: 5, class: 'text-right', cell: cell(criticalCell) },
   ];
 </script>
 
@@ -80,14 +80,14 @@
   {#if clickable}
     <button
       type="button"
-      class="max-w-[28rem] truncate rounded px-1 text-left font-mono text-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      class="max-w-full truncate rounded px-1 text-left font-mono text-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       title={r.key}
       onclick={() => open(r)}
     >
       {r.key}
     </button>
   {:else}
-    <span class="font-mono text-sm">{r.key}</span>
+    <span class="block truncate font-mono text-sm">{r.key}</span>
   {/if}
 {/snippet}
 
