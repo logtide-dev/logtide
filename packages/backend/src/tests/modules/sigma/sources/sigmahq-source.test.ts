@@ -7,6 +7,7 @@ import { sigmaSyncService } from '../../../../modules/sigma/sync-service.js';
 import { listSyncChanges, listSyncRuns } from '../../../../modules/sigma/sync-results.js';
 import { currentRelease, forgetReleases, latestRelease, namedRelease, openPackage, storedReleases } from '../../../../modules/sigma/sources/sigmahq-releases.js';
 import { addMissingSigmaHQRows, claimSigmaHQ, sigmahqView, updateSigmaHQ } from '../../../../modules/sigma/sources/sigmahq-source.js';
+import { decideRun } from '../../../../modules/sigma/sources/runs.js';
 import { runDueSources } from '../../../../modules/sigma/sources/sync.js';
 import { createTestContext, createTestSigmaRule } from '../../../helpers/factories.js';
 
@@ -189,6 +190,46 @@ describe('SigmaHQ as a source', () => {
     github({ tag: 'r2026-11-01', at: '2026-11-09T00:00:00Z', files: { 'rules/linux/a.yml': counting('alpha three') } }, OCTOBER, JULY);
     await night();
     expect((await rules())[0]).toMatchObject({ title: 'Finds alpha three', state: 'production' });
+  });
+
+  it('can be paused, and asks GitHub nothing then', async () => {
+    github(JULY);
+    await take('a');
+    await updateSigmaHQ(orgId, { enabled: false });
+    const asked = github(OCTOBER, JULY);
+    await night();
+    expect(asked).toEqual([]);
+    expect(await sigmahqView(orgId)).toMatchObject({ enabled: false, nextCheckAt: null });
+    await updateSigmaHQ(orgId, { enabled: true });
+    await runDueSources('sigmahq');
+    expect((await rules())[0].title).toBe('Finds alpha two');
+  });
+
+  it('updates the other rules when one in production is dropped, and asks only about that one', async () => {
+    github(JULY);
+    await take('a', 'b', 'c');
+    await db.updateTable('sigma_rules').set({ state: 'production' }).where('organization_id', '=', orgId).execute();
+    github(OCTOBER, JULY);
+    await night();
+    expect((await rules()).map((r) => [r.sigma_id, r.title, r.state])).toEqual([['A', 'Finds alpha two', 'production'], ['B', 'Finds beta', 'production'], ['C', 'Finds gamma', 'production']]);
+    expect((await runs())[0]).toMatchObject({ state: 'waiting', removed: 1, changed: 0 });
+    expect(await sigmahqView(orgId)).toMatchObject({ currentRelease: 'r2026-10-01' });
+  });
+
+  it('does not go back to an older proposal after a newer import', async () => {
+    github(JULY);
+    await take('a');
+    await updateSigmaHQ(orgId, { updateMode: 'review' });
+    github(OCTOBER, JULY);
+    await night();
+    const [run] = await runs();
+    expect(run.state).toBe('waiting');
+    github({ ...OCTOBER, tag: 'r2026-11-01', at: '2026-11-09T00:00:00Z', files: { ...OCTOBER.files, 'rules/linux/a.yml': text('alpha three', 'A') } }, OCTOBER, JULY);
+    await latestRelease();
+    expect(await take('a')).toMatchObject({ imported: 1 });
+    await decideRun(orgId, run.id, (await db.selectFrom('users').select('id').limit(1).executeTakeFirstOrThrow()).id, true);
+    await night();
+    expect((await rules())[0].title).toBe('Finds alpha three');
   });
 
   it('does not import while the nightly update writes', async () => {

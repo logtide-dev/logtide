@@ -24,7 +24,7 @@ describe('pack scan', () => {
     const base = blob('x'.repeat(100));
     const delta = Buffer.concat([varint(100), varint(5000), Buffer.from([0x90, 100])]);
     const pack = packOf([base, raw(objectHeader('ofs', delta.length), Buffer.from([base.raw.length]), deflateSync(delta))]);
-    expect(scan(pack)).toEqual({ objects: 2, inflatedBytes: 5100, largestBytes: 5000 });
+    expect(scan(pack)).toEqual({ objects: 2, inflatedBytes: 5100, largestBytes: 5000, fromDeltasBytes: 5000 });
   });
 
   it.each([

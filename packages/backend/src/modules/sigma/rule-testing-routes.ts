@@ -12,6 +12,7 @@ import {
   loadPreviewResolvers,
   loadPreviewTarget,
   PREVIEW_MAX_RUNNING,
+  PREVIEW_WAIT_MS,
   previewRule,
   resolvePreviewProjectIds,
   type PreviewTarget,
@@ -33,6 +34,7 @@ import { ruleManagementService } from './rule-management-service.js';
 import { SigmaService } from './service.js';
 import { checkRuleSupport } from './support-check.js';
 import { SigmaRuleUnsupportedError } from './support-state.js';
+import { NoTurn, Turns } from './turns.js';
 import type { ParsedSigmaRule } from './types.js';
 import { assertYamlWithinLimit, YamlTooLargeError } from './yaml.js';
 
@@ -89,21 +91,19 @@ class Refused extends Error {
   }
 }
 
-/** One preview at a time per organization, and few in the process. */
-const runningPreviews = new Set<string>();
+/** One preview at a time per organization, and few in the process: the others wait for their turn. */
+const previews = new Turns(PREVIEW_MAX_RUNNING, PREVIEW_WAIT_MS);
 
 async function onePreview<T>(organization: string, run: () => Promise<T>): Promise<T> {
-  if (runningPreviews.has(organization)) {
-    throw new Refused(429, { error: 'A preview is already running for this organization' });
-  }
-  if (runningPreviews.size >= PREVIEW_MAX_RUNNING) {
-    throw new Refused(429, { error: 'Other previews are running, try again in a moment' });
-  }
-  runningPreviews.add(organization);
   try {
-    return await run();
-  } finally {
-    runningPreviews.delete(organization);
+    return await previews.run(organization, run);
+  } catch (error) {
+    if (!(error instanceof NoTurn)) throw error;
+    throw new Refused(429, {
+      error: error.reason === 'own'
+        ? 'A preview is already running for this organization'
+        : 'Other previews are running, try again in a moment',
+    });
   }
 }
 

@@ -70,19 +70,22 @@ export async function assertRoomForRules(organizationId: string, adding: number)
 /**
  * Move rules to a state. Ids of other organizations are ignored. All or
  * nothing against the plan limit: CapabilityError propagates and nothing has
- * changed.
+ * changed. A rule that is `unless` when it is written stays as it is.
  */
 export async function setRuleState(
   ids: string[],
   state: SigmaRuleState,
-  actor: RuleActor
+  actor: RuleActor,
+  unless?: SigmaRuleState
 ): Promise<SetRuleStateResult> {
   if (ids.length === 0) return { found: [], changed: [], unsupported: [] };
-  if (!isRunning(state)) return change([...new Set(ids)], state, actor);
-  return withLimitLock(actor.organizationId, 'sigma.max_active_rules', () => change([...new Set(ids)], state, actor));
+  if (!isRunning(state)) return change([...new Set(ids)], state, actor, unless);
+  return withLimitLock(actor.organizationId, 'sigma.max_active_rules', () => change([...new Set(ids)], state, actor, unless));
 }
 
-async function change(ids: string[], state: SigmaRuleState, actor: RuleActor): Promise<SetRuleStateResult> {
+async function change(
+  ids: string[], state: SigmaRuleState, actor: RuleActor, unless?: SigmaRuleState
+): Promise<SetRuleStateResult> {
   const { organizationId, userId } = actor;
   const rows = await db
     .selectFrom('sigma_rules')
@@ -114,7 +117,7 @@ async function change(ids: string[], state: SigmaRuleState, actor: RuleActor): P
       .select(['id', 'title', 'state', 'alert_rule_id', 'linked_alert_paused'])
       .where('organization_id', '=', organizationId)
       .where('id', '=', sql<string>`ANY(${movable.map((r) => r.id)}::uuid[])`)
-      .where('state', '!=', state)
+      .where('state', 'not in', unless ? [state, unless] : [state])
       .orderBy('id')
       .forUpdate()
       .execute();

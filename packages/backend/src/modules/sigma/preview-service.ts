@@ -32,6 +32,8 @@ const SAMPLE_MESSAGE_MAX = 500;
 const PREVIEW_MAX_PAUSE_MS = 250;
 /** Previews running at once in a process, one per organization. */
 export const PREVIEW_MAX_RUNNING = 2;
+/** How long a request waits for its turn. */
+export const PREVIEW_WAIT_MS = 20_000;
 
 const DAY_MS = 24 * 3_600_000;
 const RANGE_MS: Record<PreviewRange, number> = { '24h': DAY_MS, '7d': 7 * DAY_MS, '30d': 30 * DAY_MS };
@@ -159,13 +161,16 @@ export async function previewRule(
       }
       if (!matched) continue;
 
-      if (exceptions.length > 0) {
+      const reading = () => {
         let read = readers.get(record.projectId);
         if (!read) {
           const context = input.contexts?.get(record.projectId) ?? EMPTY_ENTITY_CONTEXT;
           readers.set(record.projectId, (read = createLogReader(context, resolver ?? null)));
         }
-        const { fields, scope } = exceptionInput(read(entry, matched.quiet ?? false), matched);
+        return read(entry, matched.quiet ?? false);
+      };
+      if (exceptions.length > 0) {
+        const { fields, scope } = exceptionInput(reading(), matched);
         if (exceptions.some((e) => matchesException(fields, e, scope))) {
           result.suppressed++;
           continue;
@@ -174,7 +179,10 @@ export async function previewRule(
 
       result.matches++;
       if (result.samples.length < PREVIEW_MAX_SAMPLES) {
-        result.samples.push(toSample(record, matched.matchedFields ?? {}));
+        result.samples.push({
+          ...toSample(record, matched.matchedFields ?? {}),
+          entities: reading().all.map(({ type, value }) => ({ type, value })),
+        });
       }
     }
 
@@ -229,7 +237,7 @@ async function servicesToScan(
   );
 }
 
-function toSample(record: StoredLogRecord, matchedFields: Record<string, unknown>): SigmaPreviewSample {
+function toSample(record: StoredLogRecord, matchedFields: Record<string, unknown>): Omit<SigmaPreviewSample, 'entities'> {
   return {
     id: record.id,
     time: new Date(record.time).toISOString(),

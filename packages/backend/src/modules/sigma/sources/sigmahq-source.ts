@@ -6,7 +6,7 @@ import { db } from '../../../database/connection.js';
 import { Claim, claimSource, nextNight, type SourceRow } from './claims.js';
 import type { SourceReader } from './reading.js';
 import { SourceRequestError } from './request-error.js';
-import { lookAgain } from './runs.js';
+import { lookAgain, startOver } from './runs.js';
 import { latestRelease, namedRelease, openPackage, releaseToBrowse, storedReleases } from './sigmahq-releases.js';
 import { statusOf } from './status.js';
 import { countFromLaterCommit } from './stored-rules.js';
@@ -96,7 +96,8 @@ export async function updateSigmaHQ(
   const row = await sigmahqRow(organizationId);
   const followsOther = input.pinnedRelease !== undefined && input.pinnedRelease !== row.pinned_commit;
   const reconsider = followsOther || (input.enabled === true && !row.enabled) || (input.updateMode !== undefined && input.updateMode !== row.update_mode);
-  if (reconsider) await lookAgain(row);
+  if (followsOther) await startOver(row);
+  else if (reconsider) await lookAgain(row);
   await db
     .updateTable('sigma_repositories')
     .set({

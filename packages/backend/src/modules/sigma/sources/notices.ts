@@ -68,13 +68,22 @@ export function tellStopped(source: NoticeSource, rules: { id: string; title: st
   );
 }
 
-export function tellWaiting(source: NoticeSource, removed: number, runId: string, becauseOfRemovals: boolean): Promise<void> {
+export function tellWaiting(source: NoticeSource, runId: string): Promise<void> {
   return tellAdmins(
     source,
     `Rule changes from ${source.name} wait for you`,
-    becauseOfRemovals
-      ? `The last synchronization would turn off ${removed} ${removed === 1 ? 'rule' : 'rules'} that ${source.name} no longer has. Nothing has changed yet: check that this is what you want, then accept or dismiss the changes.`
-      : `Nothing has changed yet: review the changes, then accept or dismiss them.`,
+    'Nothing has changed yet: review the changes, then accept or dismiss them.',
+    { event: 'waiting', runId }
+  );
+}
+
+/** The others of the same synchronization have been applied. */
+export function tellHeld(source: NoticeSource, titles: string[], runId: string): Promise<void> {
+  const one = titles.length === 1;
+  return tellAdmins(
+    source,
+    `${titles.length} ${one ? 'rule waits' : 'rules wait'} for your decision`,
+    `${source.name} no longer has ${one ? 'this rule' : 'these rules'}, or has a text for ${one ? 'it' : 'them'} that the engine cannot run or that may be another rule: ${listTitles(titles)}. ${one ? 'It goes' : 'They go'} on as ${one ? 'it is' : 'they are'} until you accept or dismiss the change. Everything else has been updated.`,
     { event: 'waiting', runId }
   );
 }

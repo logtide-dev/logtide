@@ -8,6 +8,8 @@ import { comesBack, ruleManagementService } from './rule-management-service.js';
 import { checkRuleSupport, valueWarnings } from './support-check.js';
 import { canRun, supportColumns, unsupportedNotes, SigmaRuleUnsupportedError } from './support-state.js';
 import { ignoresCount } from './rule-upgrade.js';
+import { assertRoomForRuleBytes } from './organization-size.js';
+import { loadedBytes } from './rule-size.js';
 import { countRunningRules, setRuleState } from './rule-state.js';
 import { recordVersion, yamlOf } from './rule-versions.js';
 
@@ -157,6 +159,7 @@ export class SigmaService {
     state: SigmaRuleState,
     userId: string | null
   ): Promise<SigmaRuleRecord> {
+    await assertRoomForRuleBytes(organizationId, loadedBytes(rule), Buffer.byteLength(rawYaml));
     // Extract MITRE tags
     const mitre = this.extractMitreTags(rule.tags);
 
@@ -302,6 +305,9 @@ export class SigmaService {
         .forUpdate()
         .executeTakeFirst();
       if (!current) return null;
+      const growth = loadedBytes(rule) - loadedBytes(current);
+      const longer = Buffer.byteLength(rawYaml) - Buffer.byteLength(current.raw_yaml ?? '');
+      if (growth > 0 || longer > 0) await assertRoomForRuleBytes(organizationId, Math.max(growth, 0), Math.max(longer, 0));
       // Editing a rule that runs with its count ignored must not switch it off
       // by surprise: the edit is refused and the rule stays as it is.
       if (!support.supported && ignoresCount(current.support_problems)) {

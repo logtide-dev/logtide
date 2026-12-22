@@ -138,6 +138,15 @@ describe('git client', () => {
     expect((await read(simple(many), {}, { limits: { files: 10 } })).code).toBe('TOO_MANY_FILES');
   });
 
+  it('refuses what does not fit in the memory there is, before it takes it', async () => {
+    const repository = simple({ 'a.yml': 'title: a\n', 'big.bin': Buffer.alloc(15 * 2 ** 20) });
+    expect((await read(repository, {}, { limits: { memoryBytes: 200 * 2 ** 20 } })).result).not.toBeNull();
+    expect((await read(repository, {}, { limits: { memoryBytes: 150 * 2 ** 20 } })).code).toBe('NOT_ENOUGH_MEMORY');
+    const endless = async function* () { for (;;) yield band(1, Buffer.alloc(65_000)); };
+    const cut = await read({ ...simple({}), answer: endless }, {}, { limits: { memoryBytes: 90 * 2 ** 20 } });
+    expect(cut.code).toBe('NOT_ENOUGH_MEMORY');
+  });
+
   it('refuses names that leave the folder', async () => {
     const x = gitObject('blob', Buffer.from('title: x\n'));
     expect((await read(simple({ 'a.yml': 'a: 1' }, [['100644', '..', x.oid]], [x]))).code).toBe('BAD_REPOSITORY');

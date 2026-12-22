@@ -118,8 +118,8 @@ export async function ruleSourceRoutes(fastify: FastifyInstance) {
   fastify.delete('/api/v1/sigma/repositories/:id', handled(async (request) => {
     const { id } = idParams.parse(request.params);
     const query = removeQuery.parse(request.query);
-    await authorize(request, query.organizationId, 'admin');
-    const removed = await repositoryService.remove(query.organizationId, id, query.rules);
+    const userId = await authorize(request, query.organizationId, 'admin');
+    const removed = await repositoryService.remove(query.organizationId, id, query.rules, userId);
     await audit(request, 'rulesource.deleted', query.organizationId, id, { name: removed.name, rules: query.rules, count: removed.rules });
     return { success: true, rules: removed.rules };
   }));

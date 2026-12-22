@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
 import { SigmaConditionEvaluator, UNCHECKED_FILTER_NOTE } from './condition-evaluator.js';
 import { SigmaFieldMatcher, newBudget } from './field-matcher.js';
@@ -289,7 +290,12 @@ export class SigmaDetectionEngine {
 
     let query = db
       .selectFrom('sigma_rules')
-      .selectAll()
+      // What counts towards the size limits (organization-size.ts), and little else.
+      .select([
+        'id', 'project_id', 'title', 'description', 'level', 'status', 'logsource', 'detection', 'tags', 'state', 'quiet_until',
+        'sigma_id', 'sigmahq_path', 'repository_id', 'conversion_status', 'support_version', 'support_problems',
+        sql<boolean>`raw_yaml IS NOT NULL`.as('has_text'),
+      ])
       .where('organization_id', '=', organizationId)
       .where('conversion_status', 'in', ['success', 'partial'])
       .where('state', 'in', RUNNING_STATES);
@@ -323,7 +329,8 @@ export class SigmaDetectionEngine {
       let upgrade: ReturnType<typeof planRuleUpgrade> | null = null;
       if (isStale(rule)) {
         try {
-          upgrade = planRuleUpgrade({ ...rule, conversion_status: rule.conversion_status ?? 'success' });
+          // Whether it has a text of its own is all the plan needs to know of it here.
+          upgrade = planRuleUpgrade({ ...rule, raw_yaml: rule.has_text ? 'title: kept' : null, conversion_status: rule.conversion_status ?? 'success' });
         } catch (error) {
           console.error('[SigmaDetectionEngine] Error checking rule %s:', rule.id, error);
         }

@@ -15,6 +15,7 @@ import { assertRoomForRules, auditActionFor, stateForEnabled } from './rule-stat
 import { trySamples } from './rule-samples.js';
 import { ruleTestingRoutes } from './rule-testing-routes.js';
 import { isRunning } from './types.js';
+import { RulesTooLargeError } from './organization-size.js';
 import { sigmaRuleRoutes } from './rule-routes.js';
 import { ruleSourceRoutes } from './sources/routes.js';
 import { SourceRequestError } from './sources/request-error.js';
@@ -156,7 +157,7 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
 
         return reply.send(result);
       } catch (error) {
-        if (error instanceof CapabilityError) {
+        if (error instanceof CapabilityError || error instanceof RulesTooLargeError) {
           throw error;
         }
         if (error instanceof z.ZodError) {
