@@ -13,6 +13,7 @@ import { tracesTableDdl } from './traces-table.js';
 import {
   HOURLY, HOURLY_KEYS, HOURLY_LOCK, HOURLY_NEW, HOURLY_SPLIT, HOURLY_STATE, HOURLY_TOTALS, HOURLY_TOUCHED, traceHour, TRACES_ALWAYS_BY_HOUR, TracesByHour, type TracesByHourOptions,
 } from './traces-by-hour.js';
+import { TOUCH_HOURS_SQL } from './traces-by-hour-sql.js';
 
 const DATABASE = process.env.TRACES_BY_HOUR_TEST_DATABASE ?? 'logtide_test_traces_by_hour';
 const CONFIG = { host: 'localhost', port: 18123, database: DATABASE, username: 'default', password: '' };
@@ -570,6 +571,54 @@ describe('ClickHouse traces by hour (integration)', { timeout: 30_000 }, () => {
     await readers[0].dropOlderThan(at(-30 * DAY)); // nor does the nightly check find one
     expect(await totalled(DAY, 8 * DAY, ['p1', 'p2'])).toHaveLength(7 * 24);
   }, 120_000);
+
+  // The touch of an arrival and the record of its splits are two statements: a
+  // partial stored between them is recorded by the second, unseen by the first.
+  it('a partial of a new hour that arrives while splits are recorded leaves no total behind', async () => {
+    // As in real life, where a record takes far less than the quiet time of an hour: the touch again of a slow one stays out of it.
+    const patient = { totals: { ...QUICK, quietMs: 600_000 } };
+    const engine = await start({ tracesByHourOptions: { ...FAST, ...patient } });
+    (engine as any).tracesByHour.stop(); // every step is taken here
+    const writer = await plain();
+    const hour = (h: number) => traceHour(BASE + h * HOUR);
+    const range = { projectId: 'p1', from: at(0), to: at(10 * HOUR - 1) };
+    const keeper = byHour({ totals: QUICK });
+    await writer.upsertTraces([partial('x', HOUR, HOUR + 5), partial('y', 5 * HOUR, 5 * HOUR + 5)]);
+    await expect.poll(async () => { await keeper.pass(); return (await totalled(0, 10 * HOUR)).length; }, { timeout: 30_000, interval: 200 }).toBe(10);
+
+    // Nothing of y is left to look at: merged into a later part it would touch hour 5 again, by chance.
+    await command(`TRUNCATE TABLE ${HOURLY_NEW} SYNC`);
+    await writer.upsertTraces([partial('x', HOUR + 10, HOUR + 20)]);
+    // Something else arrived in hour 5: it is to be counted again, once it rests.
+    await command(TOUCH_HOURS_SQL, { p: 'p1', hours: [hour(5)] });
+    await new Promise((r) => setTimeout(r, 200));
+    let arrived = false;
+    let counted: unknown;
+    const settling = byHour(patient, runner({
+      command: async (query, query_params) => {
+        if (!arrived && query.startsWith(`INSERT INTO ${HOURLY_SPLIT}`)) {
+          arrived = true;
+          // The trace goes on in hour 5, and a count of that hour runs before its split is recorded.
+          await writer.upsertTraces([partial('x', 5 * HOUR + 10, 5 * HOUR + 20)]);
+          await (byHour({ totals: QUICK }) as any).totals.keep(1, () => false);
+          counted = await rows(`SELECT toString(argMax(traces, at)) AS n FROM ${HOURLY_TOTALS} WHERE project_id = 'p1' AND hour = ${hour(5)}`);
+        }
+        await command(query, query_params);
+      },
+    }));
+    await settling.settle();
+    expect(arrived).toBe(true);
+    // The window was hit: hour 5 was counted with x as a trace that starts there.
+    expect(counted).toEqual([{ n: '2' }]);
+    await byHour(patient).settle(); // the arrival itself is looked at
+
+    const truth = await (await plain()).getTraceStats(range);
+    expect(truth.total).toBe(2);
+    expect(await engine.getTraceStats(range), 'at once').toEqual(truth);
+    await keeper.pass();
+    await audit();
+    expect(await engine.getTraceStats(range), 'after a count and an audit').toEqual(truth);
+  }, 60_000);
 
   // Found by the review of the totals (chlist-review.md).
 
