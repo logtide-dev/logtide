@@ -115,7 +115,7 @@ export async function processSignIns(batch: SignInBatch, lookup: PlaceLookup = g
   for (const detector of detectors) {
     // A detector without incidents tells once all are judged, to say how many an address hit.
     const later: Raised[] = [];
-    const laterLogs: string[] = [];
+    const laterLogs = new Map<string, string[]>();
     for (const [user, signIns] of await extract(detector, batch.logs, lookup)) {
       try {
         const raised = await processUser(detector, batch, user, signIns);
@@ -123,7 +123,7 @@ export async function processSignIns(batch: SignInBatch, lookup: PlaceLookup = g
           await follow(detector, batch.organizationId, raised);
         } else if (raised.length > 0) {
           later.push(...raised);
-          laterLogs.push(...signIns.map((s) => s.logId));
+          laterLogs.set(user, signIns.map((s) => s.logId));
         }
       } catch (error) {
         console.error(`[Travel] Sign-ins of one user not judged (detector ${detector.id}):`, error);
@@ -135,12 +135,23 @@ export async function processSignIns(batch: SignInBatch, lookup: PlaceLookup = g
       await follow(detector, batch.organizationId, later);
     } catch (error) {
       console.error(`[Travel] Channels not told (detector ${detector.id}):`, error);
-      for (const id of laterLogs) failed.add(id);
+      const users = error instanceof NotTold ? error.users : laterLogs.keys();
+      for (const user of users) for (const id of laterLogs.get(user) ?? []) failed.add(id);
       cause = error;
     }
   }
   // The other users are done. Running these again stores and raises nothing twice.
   if (failed.size > 0) throw new SignInsNotDone(failed, cause);
+}
+
+/** Some notices did not go out: the users they are about. */
+class NotTold extends Error {
+  constructor(
+    readonly users: Set<string>,
+    override readonly cause: unknown,
+  ) {
+    super('Channel notices not delivered');
+  }
 }
 
 interface Raised {
@@ -846,29 +857,39 @@ async function tellChannels(detector: ActiveDetector, organizationId: string, ra
     .where('id', '=', organizationId)
     .executeTakeFirst();
   const names = await hiddenNames(organizationId, raised.map((r) => r.alert.userKey));
-  let unheard = 0;
+  // One that fails never holds the others back.
+  const unheard = new Set<string>();
+  let cause: unknown;
   for (const { id, alert, address, toTell } of raised) {
     if (!Array.isArray(toTell)) continue;
-    const from = alert.from.place!;
-    const to = alert.to.place!;
-    // Those the same address hit and no message has counted yet.
-    const others = address ? await uncounted(detector, organizationId, address, alert.userKey) : { users: 0, ids: [] };
-    const more = others.users ? ` and ${others.users} ${others.users === 1 ? 'other' : 'others'}` : '';
-    // An analyst may have put it in a TLP:RED incident already.
-    const held = await restrictedIncident(organizationId, { detectionIds: [id] });
-    const context = held ? restrictedContext({ id: organizationId, name: organization?.name ?? '' }, held.incidentId) : {
-      organizationId,
-      organizationName: organization?.name ?? '',
-      eventType: 'sigma' as const,
-      title: `${withoutNames(`${RULE_TITLE}: user ${alert.userKey}`, names)}${more}`,
-      message: `Sign-ins from ${from.city}, ${from.countryCode} and ${to.city}, ${to.countryCode}, ${Math.round(alert.distanceKm)} km apart.`,
-      severity: detector.severity,
-    };
-    const results = await notificationChannelsService.sendToChannels(toTell, organizationId, context);
-    const left = toTell.filter((channel) => results?.get(channel)?.success === false);
-    unheard += left.length;
-    if (address && left.length < toTell.length) await markCounted(organizationId, [id, ...others.ids]);
-    await stillToTell(organizationId, id, left.length > 0 ? left : false);
+    try {
+      const from = alert.from.place!;
+      const to = alert.to.place!;
+      // Those the same address hit and no message has counted yet.
+      const others = address ? await uncounted(detector, organizationId, address, alert.userKey) : { users: 0, ids: [] };
+      const more = others.users ? ` and ${others.users} ${others.users === 1 ? 'other' : 'others'}` : '';
+      // An analyst may have put it in a TLP:RED incident already.
+      const held = await restrictedIncident(organizationId, { detectionIds: [id] });
+      const context = held ? restrictedContext({ id: organizationId, name: organization?.name ?? '' }, held.incidentId) : {
+        organizationId,
+        organizationName: organization?.name ?? '',
+        eventType: 'sigma' as const,
+        title: `${withoutNames(`${RULE_TITLE}: user ${alert.userKey}`, names)}${more}`,
+        message: `Sign-ins from ${from.city}, ${from.countryCode} and ${to.city}, ${to.countryCode}, ${Math.round(alert.distanceKm)} km apart.`,
+        severity: detector.severity,
+      };
+      const results = await notificationChannelsService.sendToChannels(toTell, organizationId, context);
+      const left = toTell.filter((channel) => results?.get(channel)?.success === false);
+      if (left.length > 0) {
+        unheard.add(alert.userKey);
+        cause ??= new Error(`${left.length} channel notices not delivered`);
+      }
+      if (address && left.length < toTell.length) await markCounted(organizationId, [id, ...others.ids]);
+      await stillToTell(organizationId, id, left.length > 0 ? left : false);
+    } catch (error) {
+      unheard.add(alert.userKey);
+      cause = error;
+    }
   }
-  if (unheard > 0) throw new Error(`${unheard} channel notices not delivered`);
+  if (unheard.size > 0) throw new NotTold(unheard, cause);
 }
