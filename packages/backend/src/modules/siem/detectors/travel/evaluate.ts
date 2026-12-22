@@ -1,29 +1,26 @@
 import { distanceKm } from './distance.js';
-import { comparableIp, companyExits, ipMatcher, pairKey, placeKey, skipReason, userKey } from './places.js';
+import { comparableIp, ipMatcher, pairKey, placeKey, sharedAddresses, skipReason, userKey } from './places.js';
 import type { SignIn, TravelAlert, TravelInput, TravelResult, TravelSettings } from './types.js';
 
 export const DEFAULT_SETTINGS: TravelSettings = {
   maxSpeedKmh: 900,
   minDistanceKm: 500,
-  listedRanges: [],
-  proxyRanges: [],
+  officeRanges: [],
+  vpnRanges: [],
 };
 export const PROPOSAL_DAYS = 3;
 export const CONFIRMATION_DAYS = 180;
-/** A user's first sign-ins at an address: this long from the first one. */
-const FIRST_USE_MS = 86_400_000;
 
 /** Shown to users next to the detector. */
 export const TRAVEL_LIMITS =
   'This detector compares sign-ins of one user that are close in time. ' +
   'It does not see someone who signs in when the real user has been away long enough to have travelled there, ' +
-  'for example only at night. Nor does it see sign-ins from places within 500 km, or from listed or private ' +
-  'addresses. Sign-ins from an address several users share, such as an office or a company VPN, ' +
-  'are not compared at all.';
+  'for example only at night. Nor does it see sign-ins from places within 500 km, from private addresses, ' +
+  'or from addresses marked as VPN or proxy.';
 const HOUR_MS = 3_600_000;
 const HALF_EARTH_KM = 20_040;
 
-interface Violation extends Omit<TravelAlert, 'key' | 'userKey'> {
+interface Violation extends Omit<TravelAlert, 'key' | 'userKey' | 'aboutIp' | 'underReview'> {
   fresh: boolean;
 }
 
@@ -88,27 +85,34 @@ function observe(signIns: SignIn[], fresh: Set<string>, settings: TravelSettings
 }
 
 /**
- * The addresses where this user's first sign-ins are part of an impossible
- * pair. Judged as if there were no company exits, so that an address cannot
- * excuse the very sign-ins that would tell it apart from one.
+ * The address an alert most likely hangs on: one already seen in an attack,
+ * else the one this user started using last, else the one waiting for review,
+ * else the one fewer users have, else that of the later sign-in.
  */
-function suspectAddresses(signIns: SignIn[], pairs: Map<string, PairHistory>, confirmed: Map<string, number>) {
-  const firstUse = new Map<string, number>();
-  for (const s of signIns) {
-    const ip = comparableIp(s.ip);
-    if (ip && !firstUse.has(ip)) firstUse.set(ip, s.at.getTime());
-  }
-  const suspect = new Set<string>();
-  for (const [key, pair] of pairs) {
-    for (const v of pair.violations) {
-      if (v.to.at.getTime() <= (confirmed.get(key) ?? -Infinity)) continue;
-      for (const side of [v.from, v.to]) {
-        const ip = comparableIp(side.ip);
-        if (ip && side.at.getTime() - firstUse.get(ip)! <= FIRST_USE_MS) suspect.add(ip);
-      }
-    }
-  }
-  return suspect;
+function addressOf(
+  alert: Violation,
+  context: {
+    firstUse: Map<string, number>;
+    users: (ip: string) => number;
+    isOffice: (ip: string) => boolean;
+    pending: Set<string>;
+    attack: Set<string>;
+  },
+): string | null {
+  const { firstUse, users, isOffice, pending, attack } = context;
+  const sides = [alert.to, alert.from].map((s) => comparableIp(s.ip)).filter((ip): ip is string => ip !== null);
+  const known = sides.find((ip) => attack.has(ip));
+  if (known) return known;
+  return (
+    sides
+      .filter((ip) => !isOffice(ip))
+      .sort(
+        (a, b) =>
+          firstUse.get(b)! - firstUse.get(a)! ||
+          Number(pending.has(b)) - Number(pending.has(a)) ||
+          users(a) - users(b),
+      )[0] ?? null
+  );
 }
 
 /**
@@ -116,77 +120,38 @@ function suspectAddresses(signIns: SignIn[], pairs: Map<string, PairHistory>, co
  *
  * Returns the alerts of every pair of places that a fresh sign-in makes
  * impossible, including alerts already raised: the caller keeps one per `key`.
- * Nothing is learned: only a confirmed pair is silent.
- *
- * An address is a company exit when three users share it within seven days,
- * not counting those whose first sign-ins there were impossible, and never for
- * a user who is one of those.
+ * Nothing is learned and no address is excused by itself: only what an analyst
+ * confirmed or marked is silent. `underReview` never removes an alert.
  *
  * The caller must, in one transaction that holds a lock on the user (two
  * workers storing one half each would otherwise both see nothing):
  * store the fresh sign-ins, read all of the user's sign-ins and pairs, call
- * this, insert the alerts with `key` unique, and store `suspectIps`.
+ * this, store the address proposals (unique per address) and insert the alerts
+ * with `key` unique. Alerts with the same `aboutIp` share one incident while the
+ * proposal waits: the first opens it and notifies, those `underReview` join it
+ * without a notice, opening it with one if it does not exist yet.
  */
 export function evaluateTravel(input: TravelInput): TravelResult {
   const settings = { ...DEFAULT_SETTINGS, ...input.settings };
   const all = [...new Map(input.signIns.map((s) => [s.id, s])).values()].sort(byTime);
-  const result: TravelResult = { alerts: [], proposals: [], suspectIps: [], exitProposals: [], skipped: [] };
+  const result: TravelResult = { alerts: [], proposals: [], addressProposals: [], skipped: [] };
   if (input.excludedUsers.some((u) => userKey(u) === input.userKey)) {
     result.skipped = all.map((s) => ({ id: s.id, reason: 'excluded_user' }));
     return result;
   }
 
-  const filters = {
-    isListed: ipMatcher(settings.listedRanges),
-    isProxy: ipMatcher(settings.proxyRanges),
-    isExit: () => false,
-  };
-  const candidates = all.filter((signIn) => {
-    const reason = skipReason(signIn, filters);
+  const isVpn = ipMatcher(settings.vpnRanges);
+  const isOffice = ipMatcher(settings.officeRanges);
+  const usable = all.filter((signIn) => {
+    const reason = skipReason(signIn, isVpn);
     if (reason) result.skipped.push({ id: signIn.id, reason });
     return !reason;
   });
 
-  const fresh = new Set(input.fresh);
   const confirmed = new Map(input.confirmedPairs.map((c) => [c.pairKey, c.expiresAt.getTime()]));
-  const ownSuspect = suspectAddresses(all, observe(candidates, fresh, settings), confirmed);
-  result.suspectIps = [...ownSuspect].sort();
-
-  const uses = [
-    ...input.ipUses,
-    ...all.flatMap((s) => (s.ip ? [{ ip: s.ip, userKey: input.userKey, at: s.at }] : [])),
-  ];
-  const id = (ip: string, user: string) => `${comparableIp(ip)} ${user}`;
-  const suspect = new Set(input.suspectUses.map((u) => id(u.ip, u.userKey)));
-  const known = new Set(suspect);
-  for (const ip of ownSuspect) suspect.add(id(ip, input.userKey));
-  const shared = companyExits(uses);
-  const trusted = companyExits(uses.filter((u) => !suspect.has(id(u.ip, u.userKey))));
-
-  const proposedExits = new Set<string>();
-  const usable = candidates.filter((signIn) => {
-    const ip = comparableIp(signIn.ip);
-    if (!ip) return true;
-    if (trusted(ip, signIn.at) && !suspect.has(id(ip, input.userKey))) {
-      result.skipped.push({ id: signIn.id, reason: 'company_exit' });
-      return false;
-    }
-    if (shared(ip, signIn.at)) proposedExits.add(ip);
-    return true;
-  });
-  result.exitProposals = [...proposedExits].sort().map((ip) => ({
-    ip,
-    users: new Set(uses.filter((u) => comparableIp(u.ip) === ip).map((u) => u.userKey)).size,
-  }));
-
-  // An address that has just turned suspect brings back sign-ins never judged.
-  for (const signIn of usable) {
-    const ip = comparableIp(signIn.ip);
-    if (ip && ownSuspect.has(ip) && !known.has(id(ip, input.userKey))) fresh.add(signIn.id);
-  }
-
   const alerted = new Set(input.alertedPairs);
-  for (const [key, pair] of observe(usable, fresh, settings)) {
+  const violations: Violation[] = [];
+  for (const [key, pair] of observe(usable, new Set(input.fresh), settings)) {
     const expires = confirmed.get(key) ?? -Infinity;
 
     if (pair.violations.some((v) => v.fresh)) {
@@ -195,10 +160,10 @@ export function evaluateTravel(input: TravelInput): TravelResult {
         (a, b) => byTime(a.to, b.to) || (b.speedKmh ?? Infinity) - (a.speedKmh ?? Infinity),
       );
       const days = new Set<string>();
-      for (const { fresh: _fresh, ...violation } of inOrder) {
+      for (const violation of inOrder) {
         if (violation.to.at.getTime() <= expires || days.has(violation.day)) continue;
         days.add(violation.day);
-        result.alerts.push({ key: `${input.userKey}|${key}|${violation.day}`, userKey: input.userKey, ...violation });
+        violations.push(violation);
       }
     }
 
@@ -208,6 +173,54 @@ export function evaluateTravel(input: TravelInput): TravelResult {
       result.proposals.push({ pairKey: key, days: clean.length, since: clean[0] });
     }
   }
+
+  const uses = [
+    ...input.ipUses,
+    ...all.flatMap((s) => (s.ip ? [{ ip: s.ip, userKey: input.userKey, at: s.at }] : [])),
+  ];
+  const usersByIp = new Map<string, Set<string>>();
+  for (const use of uses) {
+    const ip = comparableIp(use.ip);
+    if (ip) usersByIp.set(ip, (usersByIp.get(ip) ?? new Set()).add(use.userKey));
+  }
+  const users = (ip: string) => usersByIp.get(ip)?.size ?? 0;
+  const firstUse = new Map<string, number>();
+  for (const s of all) {
+    const ip = comparableIp(s.ip);
+    if (ip && !firstUse.has(ip)) firstUse.set(ip, s.at.getTime());
+  }
+
+  const pending = new Set(input.pendingAddresses.map((ip) => comparableIp(ip)!));
+  const attack = new Set(input.attackAddresses.map((ip) => comparableIp(ip)!));
+  const proposed = new Set<string>();
+  const shared = sharedAddresses(uses);
+  for (const signIn of usable) {
+    const ip = comparableIp(signIn.ip);
+    if (ip && shared(ip, signIn.at) && !isOffice(ip) && !attack.has(ip)) proposed.add(ip);
+  }
+
+  // In a fixed order, so that the same one is first about its address.
+  violations.sort((a, b) => byTime(a.to, b.to) || (a.pairKey < b.pairKey ? -1 : 1));
+  const raised = new Set<string>();
+  const context = { firstUse, users, isOffice, pending, attack };
+  for (const { fresh: _fresh, ...violation } of violations) {
+    const aboutIp = addressOf({ ...violation, fresh: _fresh }, context);
+    const serious =
+      input.userAttacked || [violation.from, violation.to].some((s) => attack.has(comparableIp(s.ip)!));
+    const underReview = !serious && aboutIp !== null && (pending.has(aboutIp) || raised.has(aboutIp));
+    if (aboutIp !== null && !attack.has(aboutIp) && !isOffice(aboutIp)) {
+      proposed.add(aboutIp);
+      raised.add(aboutIp);
+    }
+    result.alerts.push({
+      key: `${input.userKey}|${violation.pairKey}|${violation.day}`,
+      userKey: input.userKey,
+      ...violation,
+      aboutIp,
+      underReview,
+    });
+  }
+  result.addressProposals = [...proposed].sort().map((ip) => ({ ip, users: users(ip) }));
 
   return result;
 }

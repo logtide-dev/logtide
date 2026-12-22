@@ -29,10 +29,10 @@ export interface IpUse {
 export interface TravelSettings {
   maxSpeedKmh: number;
   minDistanceKm: number;
-  /** Addresses and CIDR ranges listed by the organization. */
-  listedRanges: string[];
-  /** Addresses and CIDR ranges of proxies. */
-  proxyRanges: string[];
+  /** Addresses marked "Office": a real place, compared like any other. */
+  officeRanges: string[];
+  /** Addresses listed or marked "VPN or proxy": their place means nothing. */
+  vpnRanges: string[];
 }
 
 /** A pair of places an analyst marked "Known place" for one user. */
@@ -50,8 +50,12 @@ export interface TravelInput {
   fresh: string[];
   /** Uses of the addresses of these sign-ins by anyone, 7 days around each. */
   ipUses: IpUse[];
-  /** Addresses whose first sign-ins by a user were part of an impossible pair. */
-  suspectUses: { ip: string; userKey: string }[];
+  /** Addresses with a proposal waiting for an analyst. */
+  pendingAddresses: string[];
+  /** Addresses that were part of an incident marked true. */
+  attackAddresses: string[];
+  /** An analyst has confirmed that this user was attacked. */
+  userAttacked: boolean;
   confirmedPairs: ConfirmedPair[];
   /** Pairs that ever raised an alert for this user. */
   alertedPairs: string[];
@@ -65,9 +69,7 @@ export type SkipReason =
   | 'no_city'
   | 'wide_radius'
   | 'private_ip'
-  | 'proxy_ip'
-  | 'listed_ip'
-  | 'company_exit'
+  | 'vpn_ip'
   | 'excluded_user';
 
 export interface TravelAlert {
@@ -84,15 +86,23 @@ export interface TravelAlert {
   effectiveKm: number;
   /** Null when the two sign-ins have the same time. */
   speedKmh: number | null;
+  /** The address the alert most likely hangs on, null when neither side has one to mark. */
+  aboutIp: string | null;
+  /**
+   * A proposal for `aboutIp` is waiting: file the detection with the others of
+   * that address, which gave their notice once.
+   */
+  underReview: boolean;
 }
 
 export interface TravelResult {
   alerts: TravelAlert[];
   /** Pairs to offer as "Known place": seen on three days or more, never impossible. */
   proposals: { pairKey: string; days: number; since: string }[];
-  /** Addresses to store as suspect for this user. */
-  suspectIps: string[];
-  /** Addresses three users share that are not treated as a company exit: to offer for listing. */
-  exitProposals: { ip: string; users: number }[];
+  /**
+   * Addresses that should have a proposal waiting: those alerts hang on, and
+   * those three users share within seven days.
+   */
+  addressProposals: { ip: string; users: number }[];
   skipped: { id: string; reason: SkipReason }[];
 }

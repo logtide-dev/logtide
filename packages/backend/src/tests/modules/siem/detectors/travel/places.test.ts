@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { distanceKm } from '../../../../../modules/siem/detectors/travel/distance.js';
 import {
-  companyExits,
+  sharedAddresses,
   comparableIp,
   ipMatcher,
   isNotPublic,
@@ -68,11 +68,11 @@ describe('addresses', () => {
   });
 });
 
-describe('companyExits', () => {
+describe('sharedAddresses', () => {
   it('needs three different users within seven days of each other', () => {
-    expect(companyExits([use('a', 0), use('b', 1), use('a', 2)])('81.2.69.1', day(2))).toBe(false);
-    expect(companyExits([use('a', 0), use('b', 4), use('c', 8)])('81.2.69.1', day(4))).toBe(false);
-    const exit = companyExits([use('a', 0), use('b', 3), use('c', 7)]);
+    expect(sharedAddresses([use('a', 0), use('b', 1), use('a', 2)])('81.2.69.1', day(2))).toBe(false);
+    expect(sharedAddresses([use('a', 0), use('b', 4), use('c', 8)])('81.2.69.1', day(4))).toBe(false);
+    const exit = sharedAddresses([use('a', 0), use('b', 3), use('c', 7)]);
     expect([0, 3, 7].every((n) => exit('81.2.69.1', day(n)))).toBe(true);
     expect(exit('81.2.69.1', day(20))).toBe(false);
     expect(exit('81.2.69.2', day(3))).toBe(false);
@@ -80,12 +80,12 @@ describe('companyExits', () => {
 
   it('does not depend on the order of the uses', () => {
     const uses = [use('c', 7), use('a', 0), use('b', 3)];
-    expect(companyExits(uses)('81.2.69.1', day(0))).toBe(true);
+    expect(sharedAddresses(uses)('81.2.69.1', day(0))).toBe(true);
   });
 
   it('never counts a redacted address', () => {
     const uses = ['a', 'b', 'c'].map((u) => use(u, 0, '[REDACTED]'));
-    expect(companyExits(uses)('[REDACTED]', day(0))).toBe(false);
+    expect(sharedAddresses(uses)('[REDACTED]', day(0))).toBe(false);
   });
 });
 

@@ -61,10 +61,10 @@ describe('what does not count', () => {
   const far = (extra: Partial<SignIn>, world = new World()) =>
     run([signIn('milan', 0, '09:00'), signIn('singapore', 0, '09:10', extra)], world);
 
-  it('private, listed and proxy addresses', () => {
+  it('private addresses and those marked VPN or proxy', () => {
     expect(far({ ip: '10.0.0.5' })).toEqual([]);
-    expect(far({ ip: IP.singapore }, new World({ listedRanges: [IP.singapore] }))).toEqual([]);
-    expect(far({ ip: IP.singapore }, new World({ proxyRanges: ['81.2.69.9/32'] }))).toEqual([]);
+    expect(far({ ip: IP.singapore }, new World({ vpnRanges: [IP.singapore] }))).toEqual([]);
+    expect(far({ ip: IP.singapore }, new World({ vpnRanges: ['81.2.69.9/32'] }))).toEqual([]);
   });
 
   it('places without a city, with a huge radius or with broken coordinates', () => {
@@ -162,89 +162,72 @@ describe('order, repeats and days', () => {
   });
 });
 
-describe('company exits', () => {
-  // A day at the office, then through the new exit a minute later.
-  const switching = (day: number) => [signIn('milan', day, '09:00'), signIn('amsterdam', day, '09:01')];
-  // Through the exit first thing in the morning: nothing to compare it with.
-  const only = (day: number) => [signIn('amsterdam', day, '09:00')];
-
+describe('shared and marked addresses', () => {
   const USERS = ['anna', 'bruno', 'carla', 'dario'];
-  // Each from an address of their own, so that nothing else is shared.
-  const own = (user: string, day: number, clock: string) =>
-    signIn('milan', day, clock, { ip: `81.2.70.${USERS.indexOf(user) + 1}` });
-  /** Days before anything happens: without them every address is new. */
-  const settled = () => {
-    const world = new World();
-    for (const user of USERS) world.replay(user, [own(user, -3, '09:00')]);
+  // A day at the office, then somewhere else a few minutes later.
+  const jump = (city: 'amsterdam' | 'lagos', day: number) => [signIn('milan', day, '09:00'), signIn(city, day, '09:05')];
+  /** The office is in use before anything happens. */
+  const settled = (world = new World()) => {
+    for (const user of USERS) world.replay(user, [signIn('milan', -3, '09:00')]);
     return world;
   };
 
-  it('excuses an address three users share without having alerted on it', () => {
-    const world = new World();
-    for (const user of ['anna', 'bruno', 'carla']) world.replay(user, only(0));
-    world.replay('anna', [signIn('milan', 2, '09:00')]);
-    expect(world.replay('anna', [signIn('amsterdam', 2, '09:01')])).toEqual([]);
-    expect(world.last.skipped.map((s) => s.reason)).toContain('company_exit');
-    expect(world.last.exitProposals).toEqual([]);
-  });
-
-  it('alerts on three accounts taken over from one address, and proposes it', () => {
+  it('excuses no address by itself, and proposes the shared ones', () => {
     const world = settled();
-    const attack = (user: string) => world.replay(user, [own(user, 0, '09:00'), signIn('lagos', 0, '09:05')]);
-    expect(USERS.map((u) => attack(u).length)).toEqual([1, 1, 1, 1]);
-    expect(world.last.exitProposals).toEqual([{ ip: IP.lagos, users: 4 }]);
+    expect(world.last.addressProposals).toEqual([{ ip: IP.milan, users: 4 }]);
+    expect(world.replay('anna', jump('lagos', 0))).toHaveLength(1);
   });
 
-  it('alerts on them when their own sign-ins arrive after the attacker ones', () => {
-    const world = new World();
-    const users = ['anna', 'bruno', 'carla'];
-    for (const user of users) world.replay(user, [signIn('lagos', 0, '09:05')]);
-    const own = users.map((user) =>
-      world.arrive(user, signIn('milan', 0, '09:00', { recordedAt: time(0, '12:00') })).length,
-    );
-    expect(own).toEqual([1, 1, 1]);
-  });
-
-  it('does not let a first sign-in at night clear the address for a taken over account', () => {
-    const world = new World();
-    const attack = (user: string) =>
-      world.replay(user, [
-        signIn('milan', 0, '17:00'),
-        signIn('lagos', 0, '23:30'),
-        signIn('milan', 1, '09:00'),
-        signIn('lagos', 1, '09:05'),
-      ]);
-    expect(['anna', 'bruno', 'carla'].map((u) => attack(u).length)).toEqual([1, 1, 1]);
-  });
-
-  it('proposes a new VPN that alerts, until an analyst lists it', () => {
+  it('gives one notice for a new VPN and keeps every alert', () => {
     const world = settled();
-    const counts = USERS.map((u) =>
-      world.replay(u, [own(u, 0, '09:00'), signIn('amsterdam', 0, '09:01')]).length,
-    );
-    expect(counts).toEqual([1, 1, 1, 1]);
-    expect(world.last.exitProposals).toEqual([{ ip: IP.amsterdam, users: 4 }]);
-    expect(run(switching(1), new World({ listedRanges: [IP.amsterdam] }))).toEqual([]);
+    for (const day of [0, 1, 2]) for (const user of USERS) world.replay(user, jump('amsterdam', day));
+    expect([world.alerts.size, world.notices]).toEqual([12, 1]);
+    expect(world.incidents.get(IP.amsterdam)).toHaveLength(12);
+    expect([...world.alerts.values()].every((a) => a.aboutIp === IP.amsterdam)).toBe(true);
+    expect([...world.alerts.values()].filter((a) => !a.underReview)).toHaveLength(1);
   });
 
-  it('does not see a takeover of someone only ever seen at the shared office address', () => {
-    const world = new World();
-    for (const user of USERS) world.replay(user, [signIn('milan', -3, '09:00')]);
-    expect(world.replay('anna', [signIn('milan', 0, '09:00'), signIn('lagos', 0, '09:05')])).toEqual([]);
+  it('alerts on three accounts taken over from one address', () => {
+    const world = settled();
+    for (const user of ['anna', 'bruno', 'carla']) expect(world.replay(user, jump('lagos', 0))).toHaveLength(1);
+    expect(world.incidents.get(IP.lagos)).toHaveLength(3);
   });
 
-  it('proposes both sides when the detector has no history yet', () => {
-    const world = new World();
-    for (const user of USERS) world.replay(user, switching(0));
-    expect(world.last.exitProposals.map((p) => p.ip)).toEqual([IP.milan, IP.amsterdam]);
+  it('is loud again for an attacked user and for an address of a true incident', () => {
+    const world = settled();
+    world.replay('anna', jump('lagos', 0));
+    world.attackAddresses.push(IP.lagos);
+    expect(world.replay('bruno', jump('lagos', 1))[0]).toMatchObject({ aboutIp: IP.lagos, underReview: false });
+    expect(world.last.addressProposals.map((p) => p.ip)).not.toContain(IP.lagos);
+
+    world.replay('carla', jump('amsterdam', 0));
+    world.attacked.add('dario');
+    expect(world.replay('dario', jump('amsterdam', 1))[0].underReview).toBe(false);
+    expect(world.notices).toBe(4);
   });
 
-  it('keeps an established exit for the others when a newcomer alerts on it', () => {
+  it('hangs the alert on the newer address when the attacker signs in first', () => {
+    const world = settled();
+    const [alert] = world.replay('anna', [signIn('lagos', 0, '08:55'), signIn('milan', 0, '09:00')]);
+    expect(alert.aboutIp).toBe(IP.lagos);
+  });
+
+  it('compares an office address and never hangs an alert on it', () => {
+    const world = settled(new World({ officeRanges: [IP.milan] }));
+    expect(world.last.addressProposals).toEqual([]);
+    const [alert] = world.replay('anna', jump('lagos', 0));
+    expect(alert.aboutIp).toBe(IP.lagos);
+  });
+
+  it('ignores an address marked VPN or proxy', () => {
+    const world = settled(new World({ vpnRanges: [IP.amsterdam] }));
+    expect(world.replay('anna', jump('amsterdam', 0))).toEqual([]);
+  });
+
+  it('has no address to hang a masked alert on, and stays loud', () => {
     const world = new World();
-    for (const user of ['anna', 'bruno', 'carla']) world.replay(user, only(0));
-    expect(world.replay('newcomer', switching(1))).toHaveLength(1);
-    world.replay('anna', [signIn('milan', 2, '09:00')]);
-    expect(world.replay('anna', [signIn('amsterdam', 2, '09:01')])).toEqual([]);
+    const masked = jump('lagos', 0).map((s) => ({ ...s, ip: null }));
+    expect(world.replay('anna', masked)[0]).toMatchObject({ aboutIp: null, underReview: false });
   });
 });
 

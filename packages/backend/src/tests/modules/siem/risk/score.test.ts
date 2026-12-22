@@ -80,6 +80,18 @@ describe('design scenarios', () => {
     const d = many(300, (i) => det(i * 0.001, 'medium', 'apt', { tactics: ['persistence', 'execution'] }));
     expect(peak(d)).toBe(94);
   });
+
+  it('a noisy rule does not climb with one informational signal', () => {
+    const d = many(300, (i) => det(i * 0.001, 'medium', 'apt', { tactics: ['persistence', 'execution'] }));
+    for (const tactic of ['execution', 'discovery']) {
+      expect(peak([...d, det(0.4, 'informational', 'other', { tactics: [tactic] })])).toBe(95);
+    }
+  });
+
+  it('20 low signals from 4 rules earn at most 3 extra tactics', () => {
+    const d = many(20, (i) => det(i * 0.1, 'low', `r${i % 4}`, { tactics: [TACTICS[i % 5]] }));
+    expect(peak(d)).toBe(93);
+  });
 });
 
 describe('limits of the table', () => {
@@ -89,14 +101,9 @@ describe('limits of the table', () => {
     expect(scoreAt(d.slice(1), at(0.5), []).score).toBe(99);
   });
 
-  it('a noisy rule with two tactics opens once a second rule carries one of them', () => {
-    const d = many(300, (i) => det(i * 0.001, 'medium', 'apt', { tactics: ['persistence', 'execution'] }));
-    expect(peak([...d, det(0.4, 'informational', 'other', { tactics: ['execution'] })])).toBe(119);
-  });
-
-  it('20 low signals from 4 rules open when they carry 5 tactics', () => {
-    const d = many(20, (i) => det(i * 0.1, 'low', `r${i % 4}`, { tactics: [TACTICS[i % 5]] }));
-    expect(peak(d)).toBe(107);
+  it('a noisy rule and one low signal of another tactic open', () => {
+    const d = many(300, (i) => det(i * 0.001, 'medium', 'apt'));
+    expect(peak([...d, det(0.4, 'low', 'other', { tactics: ['discovery'] })])).toBe(125);
   });
 });
 
@@ -145,24 +152,27 @@ describe('formula', () => {
     expect(scoreAt(d, at(168.01), []).contributions).toHaveLength(0);
   });
 
+  // One rule of 6 points per entry, each with the tactics of its entry.
+  const rules = (...tactics: string[][]) =>
+    scoreAt(tactics.map((t, i) => det(0, 'low', `r${i}`, { tactics: t })), at(0), []);
+
   it('adds 25% per further tactic up to double', () => {
-    // Two rules of 6 points each: 12 before the bonus.
-    const withTactics = (tactics: string[]) =>
-      scoreAt([det(0, 'low', 'r', { tactics }), det(0, 'low', 's', { tactics })], at(0), []);
-    expect(withTactics([]).score).toBe(12);
-    expect(withTactics(['execution', 'Execution']).score).toBe(12);
-    expect(withTactics(['initial-access', 'initial_access']).score).toBe(12);
-    expect(withTactics(['a', 'b']).score).toBe(15);
-    expect(withTactics(TACTICS).multiplier).toBe(2);
-    expect(withTactics([...TACTICS, 'x', 'y']).score).toBe(24);
+    expect(rules(['a'], ['b']).multiplier).toBe(1.25);
+    expect(rules(['a'], ['b'], ['c']).multiplier).toBe(1.5);
+    expect(rules(...TACTICS.map((t) => [t])).multiplier).toBe(2);
+    expect(rules(...'abcdefg'.split('').map((t) => [t])).multiplier).toBe(2);
+    expect(rules(['initial-access'], ['Initial_Access']).multiplier).toBe(1);
   });
 
-  it('needs the tactics to come from two rules', () => {
-    const one = det(0, 'high', 'a', { tactics: ['a', 'b'] });
-    expect(scoreAt([one], at(0), []).multiplier).toBe(1);
-    expect(scoreAt([one, det(0, 'high', 'a', { tactics: ['c'] })], at(0), []).multiplier).toBe(1);
-    expect(scoreAt([one, det(0, 'high', 'b', { tactics: [] })], at(0), []).multiplier).toBe(1);
-    expect(scoreAt([one, det(0, 'high', 'b', { tactics: ['a'] })], at(0), []).multiplier).toBe(1.25);
+  it('needs a rule of its own for every further tactic', () => {
+    expect(rules(['a', 'b', 'c']).multiplier).toBe(1);
+    expect(rules(['a', 'b', 'c'], []).multiplier).toBe(1);
+    expect(rules(['a', 'b', 'c'], ['a']).multiplier).toBe(1.25);
+    expect(rules(['a'], ['a'], ['a']).multiplier).toBe(1);
+    // The first rule has to give up `a` for the second to count.
+    expect(rules(['a', 'b'], ['a']).multiplier).toBe(1.25);
+    const one = det(0, 'high', 'a', { tactics: ['a'] });
+    expect(scoreAt([one, det(0, 'high', 'a', { tactics: ['b'] })], at(0), []).multiplier).toBe(1);
   });
 
   it('ignores false positives, including their tactics', () => {

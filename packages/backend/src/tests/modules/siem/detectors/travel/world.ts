@@ -64,7 +64,13 @@ export function signIn(city: CityName, day: number, clock: string, extra: Partia
 export class World {
   private signIns = new Map<string, SignIn[]>();
   private uses: IpUse[] = [];
-  private suspects: { ip: string; userKey: string }[] = [];
+  /** Proposals waiting, as the caller would keep them. */
+  readonly pending = new Set<string>();
+  /** One incident per address under review: its alerts. */
+  readonly incidents = new Map<string, TravelAlert[]>();
+  notices = 0;
+  readonly attackAddresses: string[] = [];
+  readonly attacked = new Set<string>();
   private alertedPairs = new Map<string, Set<string>>();
   readonly confirmed = new Map<string, ConfirmedPair[]>();
   readonly excluded: string[] = [];
@@ -89,18 +95,28 @@ export class World {
       signIns: stored,
       fresh: batch.map((s) => s.id),
       ipUses: this.uses,
-      suspectUses: this.suspects,
+      pendingAddresses: [...this.pending],
+      attackAddresses: this.attackAddresses,
+      userAttacked: this.attacked.has(key),
       confirmedPairs: this.confirmed.get(key) ?? [],
       alertedPairs: [...alerted],
       excludedUsers: this.excluded,
       settings: this.settings,
     });
 
-    for (const ip of this.last.suspectIps) this.suspects.push({ ip, userKey: key });
+    for (const { ip } of this.last.addressProposals) this.pending.add(ip);
     const added = this.last.alerts.filter((a) => !this.alerts.has(a.key));
     for (const a of added) {
       this.alerts.set(a.key, a);
       alerted.add(a.pairKey);
+      const incident = a.aboutIp ? this.incidents.get(a.aboutIp) : undefined;
+      if (a.underReview && incident) {
+        incident.push(a);
+        continue;
+      }
+      this.notices++;
+      if (a.aboutIp && !incident) this.incidents.set(a.aboutIp, [a]);
+      else incident?.push(a);
     }
     return added;
   }

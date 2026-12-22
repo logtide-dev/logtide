@@ -3,8 +3,8 @@ import { normalizeIp } from '../../../auth/origin-allowlist.js';
 import type { IpUse, SignIn, SkipReason } from './types.js';
 
 export const MAX_RADIUS_KM = 500;
-export const EXIT_USERS = 3;
-export const EXIT_WINDOW_MS = 7 * 86_400_000;
+export const SHARED_USERS = 3;
+export const SHARED_WINDOW_MS = 7 * 86_400_000;
 /** A sender time further ahead of the server than this is wrong. */
 export const CLOCK_TOLERANCE_MS = 5 * 60_000;
 
@@ -73,10 +73,10 @@ export function comparableIp(ip: string | null): string | null {
 }
 
 /**
- * Tells whether an address was a company exit at a given time: used by at least
- * three users within one span of seven days that includes that time.
+ * Tells whether an address was shared at a given time: used by at least three
+ * users within one span of seven days that includes that time.
  */
-export function companyExits(uses: IpUse[]): (ip: string, at: Date) => boolean {
+export function sharedAddresses(uses: IpUse[]): (ip: string, at: Date) => boolean {
   const byIp = new Map<string, { user: string; t: number }[]>();
   for (const use of uses) {
     const ip = comparableIp(use.ip);
@@ -93,11 +93,11 @@ export function companyExits(uses: IpUse[]): (ip: string, at: Date) => boolean {
     const spans: [number, number][] = [];
     let end = 0;
     for (const first of list) {
-      while (end < list.length && list[end].t <= first.t + EXIT_WINDOW_MS) {
+      while (end < list.length && list[end].t <= first.t + SHARED_WINDOW_MS) {
         inWindow.set(list[end].user, (inWindow.get(list[end].user) ?? 0) + 1);
         end++;
       }
-      if (inWindow.size >= EXIT_USERS) spans.push([first.t, first.t + EXIT_WINDOW_MS]);
+      if (inWindow.size >= SHARED_USERS) spans.push([first.t, first.t + SHARED_WINDOW_MS]);
       const left = inWindow.get(first.user)! - 1;
       if (left) inWindow.set(first.user, left);
       else inWindow.delete(first.user);
@@ -112,22 +112,12 @@ export function companyExits(uses: IpUse[]): (ip: string, at: Date) => boolean {
   };
 }
 
-export interface PlaceFilters {
-  isListed: (ip: string) => boolean;
-  isProxy: (ip: string) => boolean;
-  isExit: (ip: string, at: Date) => boolean;
-}
-
 /** Why a sign-in cannot be used to measure a speed, or null when it can. */
-export function skipReason(signIn: SignIn, filters: PlaceFilters): SkipReason | null {
+export function skipReason(signIn: SignIn, isVpn: (ip: string) => boolean): SkipReason | null {
   const { ip, at, place } = signIn;
   if (at.getTime() > signIn.recordedAt.getTime() + CLOCK_TOLERANCE_MS) return 'clock_ahead';
-  if (ip) {
-    if (isNotPublic(ip)) return 'private_ip';
-    if (filters.isProxy(ip)) return 'proxy_ip';
-    if (filters.isListed(ip)) return 'listed_ip';
-    if (filters.isExit(ip, at)) return 'company_exit';
-  }
+  if (ip && isNotPublic(ip)) return 'private_ip';
+  if (ip && isVpn(ip)) return 'vpn_ip';
   if (!place?.city?.trim() || !(Math.abs(place.lat) <= 90) || !(Math.abs(place.lon) <= 180)) return 'no_city';
   if ((place.accuracyKm ?? 0) > MAX_RADIUS_KM) return 'wide_radius';
   return null;

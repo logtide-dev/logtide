@@ -30,6 +30,29 @@ const oldestFirst = (a: Numbered, b: Numbered) =>
   byText(a.detection.id, b.detection.id);
 
 /**
+ * How many tactics can be given each to a rule of its own (a maximum matching
+ * of rules and tactics). One rule counts once, however many it names, and so
+ * do many rules naming the same one.
+ */
+function separateTactics(ruleTactics: Map<string, Set<string>>): number {
+  const owner = new Map<string, string>();
+  const place = (rule: string, tried: Set<string>): boolean => {
+    for (const tactic of ruleTactics.get(rule)!) {
+      if (tried.has(tactic)) continue;
+      tried.add(tactic);
+      const current = owner.get(tactic);
+      if (current === undefined || place(current, tried)) {
+        owner.set(tactic, rule);
+        return true;
+      }
+    }
+    return false;
+  };
+  for (const rule of ruleTactics.keys()) place(rule, new Set());
+  return owner.size;
+}
+
+/**
  * Score of one entity at a moment, from its stored detections of the last
  * HISTORY_HOURS.
  *
@@ -64,7 +87,8 @@ export function scoreAt(detections: ScoredDetection[], at: Date, resets: Date[])
   }
 
   const tactics = new Set<string>();
-  const tacticRules = new Set<string>();
+  /** What each rule brings to the tactic bonus. */
+  const ruleTactics = new Map<string, Set<string>>();
   const counted: { numbered: Numbered; value: number }[] = [];
   // Fixed order of rules and repeats, so that the float sum never varies.
   for (const ruleId of [...rules.keys()].sort(byText)) {
@@ -77,13 +101,17 @@ export function scoreAt(detections: ScoredDetection[], at: Date, resets: Date[])
       if (detection.falsePositive || now - time > MAX_AGE_HOURS * HOUR_MS) return;
       const decay = 0.5 ** (Math.floor((now - time) / HOUR_MS) / HALF_LIFE_HOURS);
       counted.push({ numbered, value: POINTS[detection.severity] * decay });
-      for (const tactic of detection.tactics) tactics.add(tactic.trim().toLowerCase().replaceAll('-', '_'));
-      if (detection.tactics.length) tacticRules.add(ruleId);
+      for (const raw of detection.tactics) {
+        const tactic = raw.trim().toLowerCase().replaceAll('-', '_');
+        tactics.add(tactic);
+        // An informational detection is context: it earns no bonus.
+        if (detection.severity === 'informational') continue;
+        ruleTactics.set(ruleId, (ruleTactics.get(ruleId) ?? new Set()).add(tactic));
+      }
     });
   }
 
-  // One rule that names several tactics is still one signal: no bonus for it.
-  const multiplier = tacticRules.size < 2 ? 1 : Math.min(2, 1 + 0.25 * Math.max(0, tactics.size - 1));
+  const multiplier = Math.min(2, 1 + 0.25 * Math.max(0, separateTactics(ruleTactics) - 1));
 
   const terms = counted.map(({ numbered, value }) => ({
     numbered,
