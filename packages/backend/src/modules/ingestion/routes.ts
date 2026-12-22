@@ -20,8 +20,6 @@ export const MAX_LOGS_PER_REQUEST = 100_000;
 const MAX_BATCH_LOGS = 1000;
 /** Rejected logs listed one by one in an answer; the others are only counted. */
 const MAX_LISTED_INVALID = 100;
-/** A request whose first this many logs are all invalid is not read further. */
-const INVALID_BEFORE_GIVING_UP = 10_000;
 const tooManyLogs = () =>
   Object.assign(
     new Error(
@@ -314,8 +312,8 @@ const MAX_DETAIL_ISSUES = 3;
  * others as the sender hears about them, and how many those are in all.
  * `error` is about the first of them.
  *
- * Invalid logs are cheap and leave nothing behind, and a long list is read in
- * turns with the other requests.
+ * A request is read to its end, so no good log is left behind, and a long list
+ * is read in turns with the other requests.
  */
 const readLogs = async (rawLogs: unknown[]) => {
   const logs: LogInput[] = [];
@@ -326,11 +324,6 @@ const readLogs = async (rawLogs: unknown[]) => {
   const turn = takingTurns();
   for (let index = 0; index < rawLogs.length; index++) {
     if (index % 64 === 63) await turn();
-    // Once anything was valid the request is read to its end: good logs are never left behind.
-    if (index === INVALID_BEFORE_GIVING_UP && logs.length === 0) {
-      invalidCount += rawLogs.length - index;
-      break;
-    }
     const raw = rawLogs[index] as any;
     const listed = invalid.length < MAX_LISTED_INVALID;
     // Without a message a log is invalid whatever else it holds: nothing to find out once no more are listed.

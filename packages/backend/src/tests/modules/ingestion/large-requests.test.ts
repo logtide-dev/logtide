@@ -84,10 +84,12 @@ describe('large ingestion requests', () => {
     expect(res.json().rejectedCount).toBe(20_000);
   });
 
-  it('does not read the rest of a request that starts with nothing valid', async () => {
-    const res = await post('/api/v1/ingest', [...many(10_000, {}), good]);
-    expect(res.statusCode).toBe(400);
-    expect(ingestLogs).not.toHaveBeenCalled();
+  it('keeps a good log that comes after ten thousand bad ones, giving way while it reads', async () => {
+    const { turns, result } = await turnsDuring(() => post('/api/v1/ingest', [...many(30_000, {}), good]));
+    expect(result.statusCode).toBe(200);
+    expect(result.json().received).toBe(1);
+    expect(result.json().rejectedCount).toBe(30_000);
+    expect(turns).toBeGreaterThan(5);
   });
 
   it('refuses an oversized {"logs": []} without reading its items', async () => {
