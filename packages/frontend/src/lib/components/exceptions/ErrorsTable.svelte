@@ -111,12 +111,13 @@
   const asCell = (snippet: unknown) => snippet as DataTableColumn<ErrorGroup>['cell'];
 
   const columns: DataTableColumn<ErrorGroup>[] = [
-    { key: 'error', header: 'Error', class: 'min-w-[16rem] max-w-[28rem]', cell: asCell(errorCell) },
-    { key: 'trend', header: 'Trend', class: 'w-28', cell: asCell(trendCell) },
-    { key: 'events', header: 'Events', sortable: true, class: 'text-right', cell: asCell(eventsCell) },
-    { key: 'last_seen', header: 'Last seen', sortable: true, class: 'whitespace-nowrap', cell: asCell(lastSeenCell) },
-    { key: 'first_seen', header: 'First seen', sortable: true, class: 'whitespace-nowrap', cell: asCell(firstSeenCell) },
-    { key: 'assignee', header: 'Assignee', class: 'whitespace-nowrap', cell: asCell(assigneeCell) },
+    { key: 'error', header: 'Error', main: true, cell: asCell(errorCell) },
+    { key: 'state', header: 'State', priority: 1, fold: 'plain', cell: asCell(stateCell) },
+    { key: 'trend', header: 'Trend', priority: 6, fold: false, class: 'w-28', cell: asCell(trendCell) },
+    { key: 'events', header: 'Events', sortable: true, priority: 3, class: 'text-right', cell: asCell(eventsCell) },
+    { key: 'last_seen', header: 'Last seen', sortable: true, priority: 2, cell: asCell(lastSeenCell) },
+    { key: 'first_seen', header: 'First seen', sortable: true, priority: 5, cell: asCell(firstSeenCell) },
+    { key: 'assignee', header: 'Assignee', priority: 4, fold: (g) => (g.assignedTo ? g.assignedToName || g.assignedToEmail : null), cell: asCell(assigneeCell) },
   ];
 </script>
 
@@ -126,21 +127,21 @@
     <div class="flex items-center gap-2">
       <a
         href={hrefOf(g)}
-        class="truncate rounded-sm font-mono text-sm font-semibold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        title={g.exceptionType}
+        class="truncate rounded-sm font-mono text-sm font-semibold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         {g.exceptionType}
       </a>
-      <span class="flex shrink-0 items-center gap-1">
-        <ErrorStatusBadges group={g} />
-        {#if g.issue}<IssueBadge issue={g.issue} />{/if}
-      </span>
+      {#if g.issue}<span class="flex shrink-0 items-center"><IssueBadge issue={g.issue} /></span>{/if}
     </div>
     {#if g.exceptionMessage}
       <p class="truncate text-sm">{g.exceptionMessage}</p>
     {/if}
-    {#if place}<p class="truncate text-xs text-muted-foreground" title={place} data-testid="error-place">{place}</p>{/if}
+    {#if place}<p class="truncate text-xs text-muted-foreground" data-testid="error-place">{place}</p>{/if}
   </div>
+{/snippet}
+
+{#snippet stateCell(g: ErrorGroup)}
+  <ErrorStatusBadges group={g} />
 {/snippet}
 
 {#snippet trendCell(g: ErrorGroup)}
