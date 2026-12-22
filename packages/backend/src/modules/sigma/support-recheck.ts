@@ -13,7 +13,7 @@ import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
 import { SUPPORT_VERSION } from './support-check.js';
 import { supportColumns, unsupportedNotes } from './support-state.js';
-import { planRuleUpgrade, UPGRADE_QUIET_MS } from './rule-upgrade.js';
+import { planRuleUpgrade, UPGRADE_QUIET_MS, type RuleUpgradePlan, type StoredRuleRow } from './rule-upgrade.js';
 import { DETECTION_PACKS } from '../detection-packs/pack-definitions.js';
 
 export const RECHECK_BATCH_SIZE = 100;
@@ -30,6 +30,25 @@ function loweredLevel(sigmaId: string | null): string | null {
   const pack = DETECTION_PACKS.find((p) => p.id === 'auth-security')!;
   const rule = pack.rules.find((r) => sigmaId === `pack-${pack.id}-${r.id}`);
   return rule && LOWERED_PACK_RULES.includes(rule.id) ? rule.level : null;
+}
+
+/** A row the check itself chokes on must not block the batch for ever. */
+function planOrRefuse(row: StoredRuleRow): RuleUpgradePlan {
+  try {
+    return planRuleUpgrade(row);
+  } catch (error) {
+    console.error('[SigmaSupport] Could not check rule %s:', row.id, error);
+    return {
+      detection: row.detection as Record<string, any>,
+      rawYaml: null,
+      support: {
+        supported: false,
+        problems: [{ code: 'invalid_selection', message: 'The rule could not be read', path: 'detection' }],
+      },
+      changes: [],
+      quiet: false,
+    };
+  }
 }
 
 /** Rows that still need the check, of organizations that are not deleted. */
@@ -55,7 +74,7 @@ export async function recheckRuleBatch(limit: number = RECHECK_BATCH_SIZE, now: 
       .execute();
 
     for (const row of rows) {
-      const plan = planRuleUpgrade(row);
+      const plan = planOrRefuse(row);
       const disable = row.enabled && !plan.support.supported;
       const quiet = row.enabled && plan.support.supported && plan.quiet;
 
