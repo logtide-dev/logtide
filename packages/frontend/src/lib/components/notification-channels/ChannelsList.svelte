@@ -29,12 +29,14 @@
 	import Timestamp from '$lib/components/app/Timestamp.svelte';
 	import { explainDeliveryError } from '$lib/utils/delivery-error';
 	import { NOTIFICATION_EVENT_LABELS } from '@logtide/shared';
+	import { goto } from '$app/navigation';
 	import { untrack, type Snippet } from 'svelte';
 	import Plus from '@lucide/svelte/icons/plus';
 	import MoreHorizontal from '@lucide/svelte/icons/more-horizontal';
 	import Pencil from '@lucide/svelte/icons/pencil';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import TestTube from '@lucide/svelte/icons/test-tube';
+	import History from '@lucide/svelte/icons/history';
 
 	interface Props {
 		/** Admins and owners can change destinations; everyone else sees a read-only list. */
@@ -183,21 +185,26 @@
 		}
 	}
 
+	const deliveriesHref = (channel: NotificationChannel) =>
+		`/dashboard/settings/notifications/delivery-log?destination=${channel.id}`;
+
 	// Top-level snippets are typed as plain functions; DataTable wants branded Snippets.
 	const asCell = (cell: unknown) => cell as Snippet<[NotificationChannel]>;
 
+	// Width: with the settings menu beside it the table has about 850px at 1440, so the
+	// target sits under the type, and "Used by" and "Last delivery" wait for wider screens.
 	const baseColumns: DataTableColumn<NotificationChannel>[] = [
-		{ key: 'name', header: 'Name', class: 'min-w-[9rem]', cell: asCell(nameCell) },
-		{ key: 'type', header: 'Type', cell: asCell(typeCell) },
-		{ key: 'target', header: 'Target', class: 'hidden md:table-cell', cell: asCell(targetCell) },
-		{ key: 'usage', header: 'Used by', class: 'min-w-[8rem]', cell: asCell(usageCell) },
-		{ key: 'delivery', header: 'Last delivery', class: 'min-w-[11rem]', cell: asCell(deliveryCell) },
-		{ key: 'enabled', header: 'Enabled', class: 'w-[90px]', cell: asCell(enabledCell) },
+		{ key: 'name', header: 'Name', class: 'min-w-[9rem] px-3', cell: asCell(nameCell) },
+		{ key: 'type', header: 'Type and target', class: 'px-3', cell: asCell(typeCell) },
+		{ key: 'usage', header: 'Used by', class: 'hidden px-3 xl:table-cell', cell: asCell(usageCell) },
+		{ key: 'delivery', header: 'Last delivery', class: 'hidden min-w-[9rem] px-3 min-[1400px]:table-cell', cell: asCell(deliveryCell) },
+		{ key: 'enabled', header: 'Enabled', class: 'w-[90px] px-3', cell: asCell(enabledCell) },
 	];
 	const actionColumn: DataTableColumn<NotificationChannel> = {
 		key: 'actions',
 		header: 'Actions',
-		class: 'w-[70px]',
+		// Stays in view when the table is wider than its box.
+		class: 'sticky right-0 w-[70px] bg-background px-3',
 		cell: asCell(actionsCell),
 	};
 	const columns = $derived(canManage ? [...baseColumns, actionColumn] : baseColumns);
@@ -216,18 +223,20 @@
 		{#if channel.description}
 			<div class="text-sm text-muted-foreground">{channel.description}</div>
 		{/if}
+		{#if usage?.[channel.id]?.lastError}
+			<div class="text-xs text-destructive-text max-md:hidden min-[1400px]:hidden">Last delivery failed</div>
+		{/if}
 	</div>
 {/snippet}
 
 {#snippet typeCell(channel: NotificationChannel)}
 	<div class="flex items-center gap-2">
 		<DestinationTypeIcon type={displayTypeOf(channel)} />
-		<span class="text-sm">{destinationLabel(channel)}</span>
+		<div class="min-w-0">
+			<span class="block text-sm">{destinationLabel(channel)}</span>
+			<span class="block max-w-[14rem] break-words text-sm text-muted-foreground">{getTargetSummary(channel)}</span>
+		</div>
 	</div>
-{/snippet}
-
-{#snippet targetCell(channel: NotificationChannel)}
-	<span class="text-sm text-muted-foreground">{getTargetSummary(channel)}</span>
 {/snippet}
 
 {#snippet usageCell(channel: NotificationChannel)}
@@ -275,14 +284,35 @@
 				</div>
 			{/if}
 			<a
-				class="text-xs text-primary hover:underline"
-				href={`/dashboard/settings/notifications/delivery-log?destination=${channel.id}`}
+				class="text-xs text-primary-text hover:underline"
+				href={deliveriesHref(channel)}
 				aria-label={`Deliveries of ${channel.name}`}
 			>
 				View deliveries
 			</a>
 		</div>
 	{/if}
+{/snippet}
+
+{#snippet mobileRow(channel: NotificationChannel)}
+	<div class="space-y-2">
+		<div class="flex items-start justify-between gap-2">
+			<div class="min-w-0 break-words">{@render nameCell(channel)}</div>
+			<div class="flex shrink-0 items-center gap-1">
+				{@render enabledCell(channel)}
+				{#if canManage}{@render actionsCell(channel)}{/if}
+			</div>
+		</div>
+		{@render typeCell(channel)}
+		<div class="flex items-start gap-1.5 text-sm">
+			<span class="shrink-0 text-muted-foreground">Used by:</span>
+			<div class="min-w-0">{@render usageCell(channel)}</div>
+		</div>
+		<div class="flex items-start gap-1.5 text-sm">
+			<span class="shrink-0 text-muted-foreground">Last delivery:</span>
+			<div class="min-w-0">{@render deliveryCell(channel)}</div>
+		</div>
+	</div>
 {/snippet}
 
 {#snippet enabledCell(channel: NotificationChannel)}
@@ -314,6 +344,12 @@
 				<Pencil class="mr-2 h-4 w-4" aria-hidden="true" />
 				Edit
 			</DropdownMenuItem>
+			{#if channel.type !== 'email'}
+				<DropdownMenuItem onclick={() => goto(deliveriesHref(channel))}>
+					<History class="mr-2 h-4 w-4" aria-hidden="true" />
+					View deliveries
+				</DropdownMenuItem>
+			{/if}
 			<DropdownMenuItem onclick={() => handleTest(channel)} disabled={testingId === channel.id}>
 				{#if testingId === channel.id}
 					<Spinner size="sm" className="mr-2" />
@@ -346,13 +382,16 @@
 	{/if}
 
 	{#if loadError && !loading && channels.length === 0}
-		<EmptyState variant="error" title="Could not load destinations" description={loadError}>
-			{#snippet actions()}
-				<Button variant="outline" onclick={() => currentOrg && notificationChannelsStore.load(currentOrg.id)}>
-					Retry
-				</Button>
-			{/snippet}
-		</EmptyState>
+		<!-- The height of the skeletons it replaces, so what is under it does not jump. -->
+		<div class="min-h-[70vh]">
+			<EmptyState variant="error" title="Could not load destinations" description={loadError}>
+				{#snippet actions()}
+					<Button variant="outline" onclick={() => currentOrg && notificationChannelsStore.load(currentOrg.id)}>
+						Retry
+					</Button>
+				{/snippet}
+			</EmptyState>
+		</div>
 	{:else if !loading && channels.length === 0}
 		<EmptyState
 			variant="no-data"
@@ -369,6 +408,17 @@
 			{/snippet}
 		</EmptyState>
 	{:else}
+		<div class="md:rounded-md md:border">
+			<DataTable
+				{columns}
+				rows={channels}
+				rowKey={(c: NotificationChannel) => c.id}
+				{loading}
+				mobileRow={asCell(mobileRow)}
+				mobileSkeletonClass="h-48"
+			/>
+		</div>
+		<!-- Below the list: they appear with the data and would push it down. -->
 		{#if channels.some((c) => c.secretState === 'reconnect')}
 			<p class="text-sm text-muted-foreground">
 				Destinations marked Reconnect cannot send: the encryption key changed. Edit them and enter their secrets again.
@@ -381,9 +431,6 @@
 				encrypted when the server has an encryption key, from the next time they are saved.
 			</p>
 		{/if}
-		<div class="rounded-md border">
-			<DataTable {columns} rows={channels} rowKey={(c: NotificationChannel) => c.id} {loading} />
-		</div>
 	{/if}
 </div>
 

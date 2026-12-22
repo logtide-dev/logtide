@@ -27,6 +27,6 @@ describe('mobile table columns', () => {
     expect(monitors).toMatch(/key: 'name'[^\n]*min-w-\[9rem\]/);
     expect(monitors).toMatch(/key: 'type'[^\n]*hidden sm:table-cell/);
     expect(channels).toMatch(/key: 'name'[^\n]*min-w-\[9rem\]/);
-    expect(channels).toMatch(/key: 'target'[^\n]*hidden md:table-cell/);
+    expect(channels).toMatch(/key: 'usage'[^\n]*hidden[^\n]*xl:table-cell/);
   });
 });

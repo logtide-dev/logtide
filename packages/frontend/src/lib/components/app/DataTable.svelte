@@ -23,6 +23,8 @@
     empty?: Snippet;
     /** Phone layout: one card per row instead of the table. */
     mobileRow?: Snippet<[T]>;
+    /** Height of a loading card in the phone layout: about that of a real one, so nothing jumps. */
+    mobileSkeletonClass?: string;
     /** Accessible name of a row's checkbox in the phone layout. */
     rowLabel?: (row: T) => string;
     /** Makes the whole row open this URL (links and controls inside keep their own click). */
@@ -49,6 +51,7 @@
     sort = $bindable(undefined),
     empty,
     mobileRow,
+    mobileSkeletonClass = 'h-20',
     rowLabel,
     rowHref,
     onRowOpen,
@@ -175,7 +178,7 @@
     {#if loading}
       <div class="space-y-2" aria-busy="true">
         {#each Array(SKELETON_ROWS) as _, i (i)}
-          <div data-testid="skeleton-row" class="h-20 animate-pulse rounded-lg border bg-muted/40"></div>
+          <div data-testid="skeleton-row" class="animate-pulse rounded-lg border bg-muted/40 {mobileSkeletonClass}"></div>
         {/each}
       </div>
     {:else if rows.length === 0}
