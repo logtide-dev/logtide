@@ -356,7 +356,8 @@ describe('risk score beside rule grouping', () => {
     try {
       const rules = [];
       for (let i = 0; i < 20; i++) rules.push(await s.rule('low'));
-      const ids = await record(s, times(100, (i) => ({ rule: rules[i % 20], metadata: { host: `h${i % 5}` } })));
+      // 20 rules on each of 5 hosts: 120 points each.
+      const ids = await record(s, times(100, (i) => ({ rule: rules[Math.floor(i / 5)], metadata: { host: `h${i % 5}` } })));
       await db.updateTable('detection_events').set({ grouping_state: 'apart' }).where('organization_id', '=', s.orgId).execute();
       const job = await evaluateRisk(s.orgId, ids);
       expect(job.deferred).toBe(5);
