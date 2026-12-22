@@ -14,6 +14,8 @@
     organizationId: string;
     projects: Array<{ id: string; name: string }>;
     initial?: TravelConfig;
+    /** The initial settings are already at work, so they need no new trial. */
+    trusted?: boolean;
     projectId?: string;
     /** The configuration to save, null while something is missing. */
     config: TravelConfig | null;
@@ -25,6 +27,7 @@
     organizationId,
     projects,
     initial,
+    trusted = false,
     projectId = $bindable(''),
     config = $bindable(null),
     tried = $bindable(false),
@@ -97,6 +100,7 @@
 
   $effect(() => {
     config = built;
+    if (trusted && built && untrack(() => !triedKey)) triedKey = untrack(() => key);
     tried = built !== null && triedKey === key;
   });
 

@@ -27,12 +27,14 @@
   interface Props {
     organizationId: string;
     initial?: VolumeConfig;
+    /** The initial services are already watched, so they need no new trial. */
+    trusted?: boolean;
     config: VolumeConfig | null;
     /** Whether every chosen service has been tried with these settings. */
     tried: boolean;
   }
 
-  let { organizationId, initial, config = $bindable(null), tried = $bindable(false) }: Props = $props();
+  let { organizationId, initial, trusted = false, config = $bindable(null), tried = $bindable(false) }: Props = $props();
 
   const uid = $props.id();
   const PAGE_SIZE = 50;
@@ -72,7 +74,7 @@
   const current = $derived(results[settingsKey] ?? {});
   const chosen = $derived(Object.values(selected));
   const unchanged = $derived(
-    !!start && start.sensitivity === sensitivity && start.timezone === timezone.trim(),
+    trusted && !!start && start.sensitivity === sensitivity && start.timezone === timezone.trim(),
   );
   const alreadyWatched = new Set((start?.services ?? []).map(keyOf));
   const untried = $derived(
