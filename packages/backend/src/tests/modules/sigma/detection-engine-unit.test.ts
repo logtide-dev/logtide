@@ -29,7 +29,9 @@ vi.mock('../../../database/connection.js', () => {
         },
         execute: async () => dbState.rows,
     };
-    return { db: { selectFrom: () => builder } };
+    // Tables other than the rules (mappings, overrides) are empty.
+    const empty: any = { select: () => empty, selectAll: () => empty, where: () => empty, execute: async () => [] };
+    return { db: { selectFrom: (table: string) => (table === 'sigma_rules' ? builder : empty) } };
 });
 
 import { SigmaDetectionEngine } from '../../../modules/sigma/detection-engine.js';

@@ -62,6 +62,8 @@ export function matchesException(
 export interface PartitionableMatch {
   logIndex: number;
   sigmaRuleId: string;
+  /** Fields found under another name, so that exceptions can use the rule's. */
+  aliased?: Record<string, unknown>;
 }
 
 /**
@@ -104,7 +106,7 @@ export function partitionMatches<M extends PartitionableMatch>(
       flat = SigmaDetectionEngine.flatten(logs[match.logIndex]);
       flatCache.set(match.logIndex, flat);
     }
-    const flatLog = flat;
+    const flatLog = match.aliased ? { ...match.aliased, ...flat } : flat;
 
     const hit = candidates.find((e) => matchesException(flatLog, e));
     if (hit) {

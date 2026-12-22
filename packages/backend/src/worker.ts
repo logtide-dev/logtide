@@ -29,6 +29,7 @@ import { retentionService } from './modules/retention/index.js';
 import { auditLogService } from './modules/audit-log/index.js';
 import { sigmaSyncService } from './modules/sigma/sync-service.js';
 import { runSupportRecheck } from './modules/sigma/support-recheck.js';
+import { runDueReadiness } from './modules/sigma/logsource/readiness.js';
 import { digestScheduler } from './modules/digests/scheduler.js';
 import { processDigestDispatch } from './queue/jobs/digest-dispatch.js';
 import { initializeWorkerLogging, shutdownInternalLogging, isInternalLoggingEnabled } from './utils/internal-logger.js';
@@ -786,6 +787,20 @@ const runSigmaSupportRecheck = singleFlight('Sigma support check', () =>
 
 setTimeout(() => void runSigmaSupportRecheck(), 15_000);
 setInterval(() => void runSigmaSupportRecheck(), 60 * 60_000);
+
+// "Can it match": projects never computed, a day old, or whose rules or
+// mappings changed, one at a time.
+const runSigmaReadiness = singleFlight('Sigma readiness', () =>
+  context.runAsSystem('cron:sigma-readiness', async () => {
+    try {
+      await runDueReadiness();
+    } catch (error) {
+      console.error('[Worker] Sigma readiness failed, it goes on at the next run:', error);
+    }
+  })
+);
+setTimeout(() => void runSigmaReadiness(), 60_000);
+setInterval(() => void runSigmaReadiness(), 30_000);
 
 // ============================================================================
 // Soft-Delete Purge Worker (Daily at 3 AM - 30 min after SigmaHQ sync)

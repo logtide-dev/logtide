@@ -20,6 +20,7 @@ export const TENANT_TABLES = new Set<string>([
   'hardware_hosts', 'metric_catalog', 'metric_sources', 'access_tokens',
   'incident_grouping_keys', 'sigma_logsource_mappings', 'sigma_field_aliases',
   'sigma_rule_overrides', 'sigma_sync_runs', 'sigma_sync_entries', 'sigma_rule_readiness',
+  'sigma_readiness_state',
 ]);
 
 /**

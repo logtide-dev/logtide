@@ -10,6 +10,7 @@ import { db } from '../../database/index.js';
 import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
 import { storedRuleSupport } from './support-state.js';
 import { classifySource, packIdFor, packSigmaIdPatterns, reconstructYaml } from './yaml.js';
+import { readinessByRule, type RuleReadinessSummary } from './logsource/readiness.js';
 
 export interface SigmaRuleListResult {
   rules: SigmaRuleListItem[];
@@ -29,6 +30,8 @@ export type SigmaRuleListOptions = SigmaRuleListQuery & {
 export type BulkAction = 'enable' | 'disable' | 'delete';
 
 const DEFAULT_PAGE_SIZE = 25;
+/** Best first. */
+const READINESS_STATES = ['can_match', 'missing_fields', 'no_logs', 'not_supported'];
 const MAX_PAGE_SIZE = 100;
 const MAX_SEARCH_LENGTH = 100;
 
@@ -45,7 +48,8 @@ function toIso(value: Date | string | null | undefined): string | null {
 function toListItem(
   row: any,
   hits: Map<string, number>,
-  exceptions: Map<string, number>
+  exceptions: Map<string, number>,
+  readiness: Map<string, RuleReadinessSummary>
 ): SigmaRuleListItem {
   return {
     id: row.id,
@@ -83,6 +87,7 @@ function toListItem(
     supported: !row.support_problems?.length,
     supportProblems: row.support_problems ?? [],
     quietUntil: toIso(row.quiet_until),
+    readiness: readiness.get(row.id) ?? null,
   };
 }
 
@@ -119,6 +124,17 @@ export class RuleManagementService {
     if (q.enabled !== undefined) query = query.where('sigma_rules.enabled', '=', q.enabled);
     if (q.supported !== undefined) {
       query = query.where('sigma_rules.support_problems', q.supported ? 'is' : 'is not', null);
+    }
+    if (q.readiness?.length) {
+      // The best state of the rule, over the project asked for or all of them.
+      const ranks = q.readiness.map((s) => READINESS_STATES.indexOf(s));
+      const project = q.projectId ? sql`AND project_id = ${q.projectId}` : sql``;
+      query = query.where(sql<boolean>`sigma_rules.id IN (
+        SELECT sigma_rule_id FROM sigma_rule_readiness
+        WHERE organization_id = ${q.organizationId} ${project}
+        GROUP BY sigma_rule_id
+        HAVING min(array_position(${READINESS_STATES}::text[], state)) - 1 = ANY(${ranks}::int[])
+      )`);
     }
     if (q.projectId && q.excludeOrgWide) {
       query = query.where('sigma_rules.project_id', '=', q.projectId);
@@ -196,13 +212,14 @@ export class RuleManagementService {
 
     const rows: any[] = await query.execute();
     const ids = rows.map((r) => r.id as string);
-    const [hits, exceptions] = await Promise.all([
+    const [hits, exceptions, readiness] = await Promise.all([
       this.hitsFor(q.organizationId, ids),
       this.exceptionCountsFor(q.organizationId, ids),
+      readinessByRule(q.organizationId, { projectId: q.projectId, ruleIds: ids }),
     ]);
 
     return {
-      rules: rows.map((r) => toListItem(r, hits, exceptions)),
+      rules: rows.map((r) => toListItem(r, hits, exceptions, readiness)),
       total,
       page,
       pageSize: paged ? pageSize : total,
@@ -256,11 +273,12 @@ export class RuleManagementService {
       .executeTakeFirst();
     if (!row) return null;
 
-    const [hits, exceptions] = await Promise.all([
+    const [hits, exceptions, readiness] = await Promise.all([
       this.hitsFor(organizationId, [id]),
       this.exceptionCountsFor(organizationId, [id]),
+      readinessByRule(organizationId, { ruleIds: [id] }),
     ]);
-    const item = toListItem(row, hits, exceptions);
+    const item = toListItem(row, hits, exceptions, readiness);
     return {
       ...item,
       yaml: row.raw_yaml ?? reconstructYaml(row),

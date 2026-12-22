@@ -16,7 +16,8 @@
 --   * sigma_rules: quiet period, result of the support check, evaluation
 --     errors.
 --   * logsource mappings, field aliases, overrides of synced rules, results of
---     synchronizations, "can it match" state per rule and project.
+--     synchronizations, "can it match" state per rule and project and when it
+--     was computed.
 -- ============================================================================
 
 -- Fail fast behind a long query instead of queueing every read and write of
@@ -105,6 +106,8 @@ CREATE TABLE IF NOT EXISTS sigma_logsource_mappings (
   product TEXT NULL,
   category TEXT NULL,
   service TEXT NULL,
+  -- Until then what only this mapping finds opens nothing and notifies nobody.
+  quiet_until TIMESTAMPTZ NULL,
   created_by UUID NULL REFERENCES users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -128,6 +131,9 @@ CREATE TABLE IF NOT EXISTS sigma_field_aliases (
   field TEXT NOT NULL,
   -- An empty list switches off the built-in aliases of the field.
   aliases TEXT[] NOT NULL DEFAULT '{}',
+  -- Names added recently, quiet until quiet_until like a new mapping.
+  quiet_aliases TEXT[] NOT NULL DEFAULT '{}',
+  quiet_until TIMESTAMPTZ NULL,
   created_by UUID NULL REFERENCES users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -208,12 +214,25 @@ CREATE TABLE IF NOT EXISTS sigma_rule_readiness (
 CREATE INDEX IF NOT EXISTS idx_sigma_rule_readiness_org
   ON sigma_rule_readiness (organization_id, project_id);
 
+-- When "can it match" was last computed for a project, and asked again.
+CREATE TABLE IF NOT EXISTS sigma_readiness_state (
+  project_id UUID PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+  organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  checked_at TIMESTAMPTZ NULL,
+  requested_at TIMESTAMPTZ NULL,
+  -- Set while a worker computes it, so that no other one does.
+  claimed_at TIMESTAMPTZ NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sigma_readiness_state_org
+  ON sigma_readiness_state (organization_id);
+
 -- A deleted organization accepts no new rows (migration 100).
 DO $$
 DECLARE
   t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['sigma_logsource_mappings', 'sigma_field_aliases', 'sigma_rule_overrides'] LOOP
+  FOREACH t IN ARRAY ARRAY['sigma_logsource_mappings', 'sigma_field_aliases', 'sigma_rule_overrides', 'sigma_readiness_state'] LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS refuse_deleted_organization ON %I', t);
     EXECUTE format(
       'CREATE TRIGGER refuse_deleted_organization BEFORE INSERT OR UPDATE OF organization_id ON %I '

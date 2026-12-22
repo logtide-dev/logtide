@@ -404,6 +404,7 @@ export interface SigmaLogsourceMappingsTable {
   product: Generated<string | null>;
   category: Generated<string | null>;
   service: Generated<string | null>;
+  quiet_until: Generated<Timestamp | null>;
   created_by: Generated<string | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
@@ -416,6 +417,8 @@ export interface SigmaFieldAliasesTable {
   service_pattern: Generated<string | null>;
   field: string;
   aliases: Generated<string[]>;
+  quiet_aliases: Generated<string[]>;
+  quiet_until: Generated<Timestamp | null>;
   created_by: Generated<string | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
@@ -467,6 +470,14 @@ export interface SigmaRuleReadinessTable {
   state: 'can_match' | 'missing_fields' | 'no_logs' | 'not_supported';
   missing: Generated<string[]>;
   checked_at: Generated<Timestamp>;
+}
+
+export interface SigmaReadinessStateTable {
+  project_id: string;
+  organization_id: string;
+  checked_at: Generated<Timestamp | null>;
+  requested_at: Generated<Timestamp | null>;
+  claimed_at: Generated<Timestamp | null>;
 }
 
 // SpanKind and SpanStatusCode are imported from @logtide/shared
@@ -1585,6 +1596,7 @@ export interface Database {
   sigma_sync_runs: SigmaSyncRunsTable;
   sigma_sync_entries: SigmaSyncEntriesTable;
   sigma_rule_readiness: SigmaRuleReadinessTable;
+  sigma_readiness_state: SigmaReadinessStateTable;
   // Continuous aggregates (TimescaleDB materialized views)
   logs_hourly_stats: LogsHourlyStatsTable;
   logs_daily_stats: LogsDailyStatsTable;

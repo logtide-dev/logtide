@@ -18,6 +18,20 @@ export interface SigmaSupportProblem {
   path: string;
 }
 
+/** Whether a rule can match the logs of the last 7 days. An indication, not a promise. */
+export type SigmaReadinessState = 'can_match' | 'missing_fields' | 'no_logs' | 'not_supported';
+
+export interface SigmaRuleReadinessSummary {
+  /** The best state over the projects looked at. */
+  state: SigmaReadinessState;
+  /** Fields the logs lack, for missing_fields. */
+  missing: string[];
+  /** Projects in that state, out of totalProjects computed. */
+  projects: number;
+  totalProjects: number;
+  checkedAt: string;
+}
+
 export interface SigmaRuleListItem {
   id: string;
   organizationId: string;
@@ -57,6 +71,8 @@ export interface SigmaRuleListItem {
   supportProblems: SigmaSupportProblem[];
   /** Until then detections are recorded but open nothing and notify nobody. */
   quietUntil: string | null;
+  /** Null until computed. With a project filter, that project's. */
+  readiness: SigmaRuleReadinessSummary | null;
 }
 
 export interface SigmaRuleDetail extends SigmaRuleListItem {
@@ -76,6 +92,7 @@ export interface SigmaRuleListQuery {
   category?: PackCategory[];
   enabled?: boolean;
   supported?: boolean;
+  readiness?: SigmaReadinessState[];
   projectId?: string;
   sortBy?: SigmaRuleSortKey;
   sortOrder?: 'asc' | 'desc';

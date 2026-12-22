@@ -44,6 +44,7 @@ export interface SigmaDetectionMatch {
   mitreTechniques?: string[];
   matchedFields?: Record<string, any>;
   quiet?: boolean;
+  aliased?: Record<string, any>;
 }
 
 /** A rule that fails is counted on the rule, where its owner can see it. */
@@ -113,6 +114,7 @@ export async function processSigmaDetection(job: any) {
             mitreTechniques,
             matchedFields: matchedRule.matchedFields,
             quiet: matchedRule.quiet,
+            aliased: matchedRule.aliased,
           });
         });
       }
@@ -231,8 +233,10 @@ export async function processSigmaDetection(job: any) {
     });
 
     // Save detection history and trigger notifications
-    for (const [sigmaRuleId, matches] of matchesByRule.entries()) {
-      const firstMatch = matches[0];
+    for (const [sigmaRuleId, ruleMatches] of matchesByRule.entries()) {
+      // Quiet matches (a new mapping or rule change) are recorded, not told.
+      const matches = ruleMatches.filter((m) => !m.quiet);
+      const firstMatch = matches[0] ?? ruleMatches[0];
 
       try {
         // Find the Sigma rule in database
@@ -253,7 +257,7 @@ export async function processSigmaDetection(job: any) {
           `[SigmaDetection] Sigma rule matched: ${firstMatch.ruleTitle} (${matches.length} matches, level: ${firstMatch.ruleLevel})`
         );
 
-        if (firstMatch.quiet) {
+        if (matches.length === 0) {
           console.log(`[SigmaDetection] Rule "${firstMatch.ruleTitle}" is in its quiet period, no notification`);
           continue;
         }

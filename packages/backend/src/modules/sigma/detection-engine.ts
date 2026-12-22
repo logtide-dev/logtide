@@ -3,6 +3,8 @@ import { SigmaConditionEvaluator } from './condition-evaluator.js';
 import { SigmaFieldMatcher } from './field-matcher.js';
 import { parseFieldKey } from './modifiers.js';
 import { isStale, planRuleUpgrade } from './rule-upgrade.js';
+import { matchesLogsource, viewOf, mappedLog, type LogsourceContext, type MappedLog } from './logsource/resolver.js';
+import { loadLogsourceResolver } from './logsource/mapping-service.js';
 import type { StoredLogRecord } from '@logtide/reservoir';
 import type { ParsedSigmaRule } from './types.js';
 
@@ -10,7 +12,7 @@ import type { ParsedSigmaRule } from './types.js';
 const MATCHED_VALUE_MAX = 2000;
 
 /** A rule as the engine runs it. */
-export type EngineRule = ParsedSigmaRule & { quiet?: boolean };
+export type EngineRule = ParsedSigmaRule & { quiet?: boolean; projectId?: string | null };
 
 /** Told about a rule that could not be evaluated, or only in part. */
 export type OnRuleError = (ruleId: string, message: string) => void;
@@ -44,6 +46,8 @@ export interface MatchedRule {
   matchedFields?: Record<string, any>; // Fields that triggered the match
   /** The rule is in its quiet period: record, but open nothing and notify nobody. */
   quiet?: boolean;
+  /** Matched fields the log carries under another name, by the rule's name. */
+  aliased?: Record<string, any>;
 }
 
 export interface LogEntry {
@@ -64,7 +68,10 @@ export class SigmaDetectionEngine {
     projectId?: string
   ): Promise<DetectionResult> {
     // Step 1: Load active Sigma rules for this organization/project
-    const rules = await this.loadActiveRules(organizationId, projectId);
+    const [rules, resolver] = await Promise.all([
+      this.loadActiveRules(organizationId, projectId),
+      loadLogsourceResolver(organizationId, projectId),
+    ]);
 
     if (rules.length === 0) {
       return { matched: false, matchedRules: [] };
@@ -75,9 +82,10 @@ export class SigmaDetectionEngine {
 
     // Step 3: Evaluate each rule
     const matchedRules: MatchedRule[] = [];
+    const mapped = resolver ? mappedLog(resolver, logEntry) : undefined;
 
     for (const rule of rules) {
-      const matched = this.matchRule(rule, logEntry, flattenedLog);
+      const matched = this.matchRule(rule, logEntry, flattenedLog, undefined, mapped);
       if (matched) matchedRules.push(matched);
     }
 
@@ -98,25 +106,52 @@ export class SigmaDetectionEngine {
    * Evaluate one rule against one log. Pure, no DB. Returns null when the
    * logsource does not match, the detection does not match, or evaluation
    * throws. Errors go to onError, so that they are counted and shown.
+   *
+   * `mapped` is given for a log of a mapped service. The rule is first run as
+   * without any mapping, so that a mapping can only add matches.
    */
   static matchRule(
     rule: ParsedSigmaRule,
     log: LogEntry,
     flattened?: Record<string, any>,
-    onError?: OnRuleError
+    onError?: OnRuleError,
+    mapped?: MappedLog
   ): MatchedRule | null {
+    const issues: string[] = [];
     try {
-      if (!this.matchLogsource(rule.logsource, log)) {
-        return null;
-      }
+      let flat = flattened;
+      const run = (context?: LogsourceContext): Record<string, any> | null => {
+        if (!matchesLogsource(rule.logsource, log, context?.mappings)) return null;
+        flat ??= this.flattenLogEntry(log);
+        let view = flat;
+        if (context) {
+          view = mapped!.views.get(context) ?? viewOf(context, flat);
+          mapped!.views.set(context, view);
+        }
+        return SigmaConditionEvaluator.evaluateDetection(rule.detection, view, false, issues) ? view : null;
+      };
 
-      const flat = flattened ?? this.flattenLogEntry(log);
-      const issues: string[] = [];
-      const matched = SigmaConditionEvaluator.evaluateDetection(rule.detection, flat, false, issues);
-      if (issues.length > 0) onError?.(rule.id, issues[0]);
-      if (!matched) {
-        return null;
+      let quiet = !!(rule as EngineRule).quiet;
+      let view = run();
+      let viaMapping = false;
+      if (!view && mapped) {
+        const { full, mature } = mapped.context;
+        view = mature && run(mature);
+        if (!view && full !== mature) {
+          view = run(full);
+          if (view) quiet = true;
+        }
+        viaMapping = !!view;
       }
+      if (issues.length > 0) onError?.(rule.id, issues[0]);
+      if (!view) return null;
+
+      const matchedFields = this.extractMatchedFields(rule.detection, view);
+      const aliased = viaMapping
+        ? Object.fromEntries(
+            Object.entries(matchedFields).filter(([field]) => SigmaFieldMatcher.getNestedField(flat!, field) === undefined)
+          )
+        : {};
 
       return {
         sigmaRuleId: rule.id,
@@ -124,8 +159,9 @@ export class SigmaDetectionEngine {
         ruleLevel: rule.level || 'medium',
         ruleTags: rule.tags,
         matchedAt: new Date(),
-        matchedFields: this.extractMatchedFields(rule.detection, flat),
-        ...((rule as EngineRule).quiet ? { quiet: true } : {}),
+        matchedFields,
+        ...(Object.keys(aliased).length > 0 ? { aliased } : {}),
+        ...(quiet ? { quiet: true } : {}),
       };
     } catch (error) {
       // Count or log the error, and let callers continue with other rules
@@ -161,7 +197,7 @@ export class SigmaDetectionEngine {
   /**
    * Load active Sigma rules from database
    */
-  private static async loadActiveRules(
+  static async loadActiveRules(
     organizationId: string,
     projectId?: string
   ): Promise<EngineRule[]> {
@@ -202,6 +238,7 @@ export class SigmaDetectionEngine {
         : !!rule.quiet_until && new Date(rule.quiet_until).getTime() > now;
       return {
         id: rule.id,
+        projectId: rule.project_id,
         title: rule.title,
         description: rule.description || undefined,
         level: (rule.level || 'medium') as 'informational' | 'low' | 'medium' | 'high' | 'critical',
@@ -212,87 +249,6 @@ export class SigmaDetectionEngine {
         ...(quiet ? { quiet: true } : {}),
       };
     });
-  }
-
-  /**
-   * Match logsource against log entry
-   */
-  private static matchLogsource(
-    logsource: Record<string, any>,
-    logEntry: LogEntry
-  ): boolean {
-    // If no logsource specified, match all logs
-    if (!logsource || Object.keys(logsource).length === 0) {
-      return true;
-    }
-
-    // Match service field
-    if (logsource.service) {
-      const servicePattern = String(logsource.service).toLowerCase();
-      const logService = String(logEntry.service || '').toLowerCase();
-
-      // If log service is "unknown", skip validation (check all rules)
-      if (logService !== 'unknown') {
-        // Exact match or wildcard match
-        if (servicePattern.includes('*')) {
-          const escaped = servicePattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-          const regex = new RegExp(`^${escaped.replace(/\*/g, '.*')}$`);
-          if (!regex.test(logService)) {
-            return false;
-          }
-        } else if (logService !== servicePattern) {
-          return false;
-        }
-      }
-    }
-
-    // Match product field (if present in log metadata)
-    if (logsource.product) {
-      const productPattern = String(logsource.product).toLowerCase();
-
-      // Skip validation if product is "any" (matches all logs)
-      if (productPattern !== 'any') {
-        const logProduct = String(
-          logEntry.metadata?.product || logEntry.product || ''
-        ).toLowerCase();
-
-        // If log product is "unknown", skip validation (check all rules)
-        if (logProduct !== 'unknown') {
-          if (productPattern.includes('*')) {
-            const escaped = productPattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-            const regex = new RegExp(`^${escaped.replace(/\*/g, '.*')}$`);
-            if (!regex.test(logProduct)) {
-              return false;
-            }
-          } else if (logProduct !== productPattern) {
-            return false;
-          }
-        }
-      }
-    }
-
-    // Match category field (if present in log metadata)
-    if (logsource.category) {
-      const categoryPattern = String(logsource.category).toLowerCase();
-      const logCategory = String(
-        logEntry.metadata?.category || logEntry.category || logEntry.service || ''
-      ).toLowerCase();
-
-      // If log category is "unknown", skip validation (check all rules)
-      if (logCategory !== 'unknown') {
-        if (categoryPattern.includes('*')) {
-          const escaped = categoryPattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-          const regex = new RegExp(`^${escaped.replace(/\*/g, '.*')}$`);
-          if (!regex.test(logCategory)) {
-            return false;
-          }
-        } else if (logCategory !== categoryPattern) {
-          return false;
-        }
-      }
-    }
-
-    return true;
   }
 
   /**
@@ -355,8 +311,11 @@ export class SigmaDetectionEngine {
   ): Promise<Map<number, DetectionResult>> {
     const results = new Map<number, DetectionResult>();
 
-    // Load rules once for the entire batch
-    const rules = await this.loadActiveRules(organizationId, projectId);
+    // Load rules, mappings and aliases once for the entire batch
+    const [rules, resolver] = await Promise.all([
+      this.loadActiveRules(organizationId, projectId),
+      loadLogsourceResolver(organizationId, projectId),
+    ]);
 
     if (rules.length === 0) {
       // No active rules, return empty results
@@ -379,9 +338,10 @@ export class SigmaDetectionEngine {
       const logEntry = logs[i];
       const flattenedLog = this.flattenLogEntry(logEntry);
       const matchedRules: MatchedRule[] = [];
+      const mapped = resolver ? mappedLog(resolver, logEntry) : undefined;
 
       for (const rule of rules) {
-        const matched = this.matchRule(rule, logEntry, flattenedLog, onError);
+        const matched = this.matchRule(rule, logEntry, flattenedLog, onError, mapped);
         if (matched) matchedRules.push(matched);
       }
 
