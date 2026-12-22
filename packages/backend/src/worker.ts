@@ -9,6 +9,7 @@ import { processAlertNotification, type AlertNotificationJobData } from './queue
 import { logAlertCheckFailure, queueAlertResults, singleFlight } from './queue/jobs/alert-pass.js';
 import { createSignInWorker } from './queue/jobs/signin-detection.js';
 import { cleanTravelData } from './modules/siem/detectors/travel/retention.js';
+import { cleanRiskData } from './modules/siem/risk/retention.js';
 import { runVolumePass } from './modules/siem/detectors/volume/job.js';
 import { processSigmaDetection, type SigmaDetectionData } from './queue/jobs/sigma-detection.js';
 import { processIncidentAutoGrouping } from './queue/jobs/incident-autogrouping.js';
@@ -640,6 +641,12 @@ async function runRetentionCleanup() {
         await cleanTravelData();
       } catch (error) {
         console.error('[Worker] Retention of sign-in data failed:', error);
+      }
+
+      try {
+        await cleanRiskData();
+      } catch (error) {
+        console.error('[Worker] Retention of risk resets failed:', error);
       }
 
       // Log any failures

@@ -1,4 +1,4 @@
-/** The scores as the pages read them: computed from the stored detections each time. */
+/** The scores as the pages read them, computed from the stored detections. */
 import { db } from '../../../database/connection.js';
 import type { Severity, DetectionSourceKind, IncidentStatus } from '@logtide/shared';
 import { sourceId } from '../detection-source.js';
@@ -26,8 +26,12 @@ import type { EntityType } from './types.js';
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
-/** The list reads every detection of the window. */
-const LIST_LIMIT = 500_000;
+/** The list reads the newest detections of the window, in pages, up to this many. */
+const LIST_LIMIT = 100_000;
+const LIST_PAGE = 10_000;
+/** A computed list is shown for this long. */
+const LIST_TTL_MS = 60_000;
+const YIELD_EVERY = 200;
 const TREND_STEP_MS = 6 * HOUR_MS;
 const TREND_MS = 7 * DAY_MS;
 
@@ -68,33 +72,73 @@ function openIncidentOf(
   return [...points].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0]?.[0] ?? null;
 }
 
-export async function listEntities(opts: {
-  organizationId: string;
-  projectIds?: string[];
-  types: EntityType[];
-  search?: string;
-  includeExcluded: boolean;
-  limit: number;
-  offset: number;
-}): Promise<{ entities: EntitySummary[]; total: number }> {
-  const settings = await loadRiskSettings(db, opts.organizationId);
-  const types = new Set(opts.types.filter((type) => scoredSince(settings, type)));
-  if (types.size === 0) return { entities: [], total: 0 };
+interface Computed {
+  entities: EntitySummary[];
+  /** True when older detections were left out. */
+  truncated: boolean;
+}
 
+const computed = new Map<string, { key: string; at: number; result: Promise<Computed> }>();
+let queue: Promise<unknown> = Promise.resolve();
+
+const breathe = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** Call when a reset, a group or a switch changes what the list of an organization says. */
+export function forgetEntities(organizationId: string): void {
+  computed.delete(organizationId);
+}
+
+/**
+ * Every entity of an organization. Kept for a minute, and only one computation
+ * runs at a time in this process, whoever asks and however often.
+ */
+function allEntities(organizationId: string, settings: RiskSettings): Promise<Computed> {
+  const key = `${settings.entitiesSince?.getTime()}|${settings.usersSince?.getTime()}`;
+  const known = computed.get(organizationId);
+  if (known && known.key === key && Date.now() - known.at < LIST_TTL_MS) return known.result;
+
+  const result = queue.then(() => computeEntities(organizationId, settings));
+  queue = result.catch(() => undefined);
+  const entry = { key, at: Date.now(), result };
+  computed.set(organizationId, entry);
+  result.then(
+    () => {
+      entry.at = Date.now();
+      setTimeout(() => {
+        if (computed.get(organizationId) === entry) computed.delete(organizationId);
+      }, LIST_TTL_MS).unref();
+    },
+    () => {
+      if (computed.get(organizationId) === entry) computed.delete(organizationId);
+    }
+  );
+  return result;
+}
+
+async function computeEntities(organizationId: string, settings: RiskSettings): Promise<Computed> {
   const at = await databaseNow(db);
-  const rows = await loadHistory(db, {
-    organizationId: opts.organizationId,
-    projectIds: opts.projectIds,
-    at,
-    windowMs: HISTORY_HOURS * HOUR_MS + DAY_MS,
-    limit: LIST_LIMIT,
-  });
+  const rows: ProjectHistoryRow[] = [];
+  let truncated = false;
+  for (let offset = 0; ; offset += LIST_PAGE) {
+    const page = await loadHistory(db, {
+      organizationId,
+      at,
+      windowMs: HISTORY_HOURS * HOUR_MS + DAY_MS,
+      limit: LIST_PAGE,
+      offset,
+    });
+    rows.push(...page);
+    if (page.length < LIST_PAGE) break;
+    if (rows.length >= LIST_LIMIT) {
+      truncated = true;
+      break;
+    }
+  }
   const now = atLeast(at, rows);
-  const search = opts.search?.toLowerCase();
   const byEntity = new Map<string, { projectId: string | null; entity: EntityRef; rows: ProjectHistoryRow[] }>();
   for (const row of rows) {
     for (const entity of scoredEntities(row.entities)) {
-      if (!types.has(entity.type) || (search && !entity.value.toLowerCase().includes(search))) continue;
+      if (!scoredSince(settings, entity.type)) continue;
       const id = factsId(row.projectId, entityId(entity));
       const known = byEntity.get(id) ?? { projectId: row.projectId, entity, rows: [] };
       known.rows.push(row);
@@ -103,17 +147,18 @@ export async function listEntities(opts: {
   }
 
   const [keys, resets, groups] = await Promise.all([
-    loadKeyFacts(db, opts.organizationId),
-    loadResets(db, opts.organizationId),
-    listGroups(opts.organizationId),
+    loadKeyFacts(db, organizationId),
+    loadResets(db, organizationId),
+    listGroups(organizationId),
   ]);
   const standingOf = standings(groups);
   const before = new Date(now.getTime() - DAY_MS);
 
   const summaries: EntitySummary[] = [];
+  let done = 0;
   for (const { projectId, entity, rows: own } of byEntity.values()) {
+    if (++done % YIELD_EVERY === 0) await breathe();
     const standing = standingOf(entity.type, entity.value);
-    if (standing.excluded && !opts.includeExcluded) continue;
     const history = entityHistory(projectId, entity, own, keys, resets, scoredSince(settings, entity.type)!);
     const current = scoreAt(history.detections, now, history.resets);
     const previous = scoreAt(
@@ -146,7 +191,37 @@ export async function listEntities(opts: {
       (a.value < b.value ? -1 : a.value > b.value ? 1 : 0) ||
       ((a.projectId ?? '') < (b.projectId ?? '') ? -1 : 1)
   );
-  return { entities: summaries.slice(opts.offset, opts.offset + opts.limit), total: summaries.length };
+  return { entities: summaries, truncated };
+}
+
+export async function listEntities(opts: {
+  organizationId: string;
+  projectIds?: string[];
+  types: EntityType[];
+  search?: string;
+  includeExcluded: boolean;
+  limit: number;
+  offset: number;
+}): Promise<{ entities: EntitySummary[]; total: number; truncated: boolean }> {
+  const settings = await loadRiskSettings(db, opts.organizationId);
+  const types = new Set(opts.types.filter((type) => scoredSince(settings, type)));
+  if (types.size === 0) return { entities: [], total: 0, truncated: false };
+
+  const all = await allEntities(opts.organizationId, settings);
+  const projects = opts.projectIds && new Set(opts.projectIds);
+  const search = opts.search?.toLowerCase();
+  const found = all.entities.filter(
+    (e) =>
+      types.has(e.type) &&
+      (!projects || (e.projectId !== null && projects.has(e.projectId))) &&
+      (!search || e.value.toLowerCase().includes(search)) &&
+      (opts.includeExcluded || !e.excluded)
+  );
+  return {
+    entities: found.slice(opts.offset, opts.offset + opts.limit),
+    total: found.length,
+    truncated: all.truncated,
+  };
 }
 
 export interface EntityDetail {

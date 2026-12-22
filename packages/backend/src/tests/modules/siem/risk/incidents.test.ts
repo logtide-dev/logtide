@@ -214,8 +214,8 @@ describe('risk score incidents', () => {
     const id = await createFromDetections({ organizationId: s.orgId, detectionIds: ids }, { userId: s.user.id });
     await db.updateTable('incidents').set({ tlp: 'RED' }).where('id', '=', id).execute();
     await resolve(s, id);
-    // The same host, reached from elsewhere: what made its score is partly in the RED one.
-    await batch(s, rs.slice(10).map((rule) => ({ rule, ip: '81.2.69.161', ...host() })));
+    // The same host again: closing reset it, so it has to reach the threshold anew.
+    await batch(s, rs.map((rule) => ({ rule, ...host() })));
     expect(await riskIncidents(s.orgId)).toMatchObject([{ title: 'High risk host: web-1', tlp: 'RED' }]);
   });
 
