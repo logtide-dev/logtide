@@ -205,6 +205,19 @@ describe('ATT&CK coverage page', () => {
     });
   });
 
+  it('says which imported rules were left switched off by the plan limit', async () => {
+    api.syncFromSigmaHQ.mockResolvedValue({
+      success: true, imported: 12, failed: 0, skipped: 0, unsupported: 0, errors: [], commitHash: 'r2026-12-01',
+      warnings: ['A', 'B', 'C'].map((t) => `${t}: Added switched off: the plan's limit of active rules was reached during this import.`),
+    });
+    const section = await openTechnique();
+    await fireEvent.click(await within(section).findByRole('checkbox', { name: 'Select Shell probe' }));
+    await fireEvent.click(within(section).getByRole('button', { name: 'Import 1 into Test' }));
+    expect(
+      await within(section).findByText("12 rules imported, 3 of them switched off: the plan's limit of active rules was reached."),
+    ).toBeTruthy();
+  });
+
   it('offers no import to a member, and shows a failure as such', async () => {
     organizationStore.setCurrentOrganization({ ...org, role: 'member' as never });
     const section = await openTechnique();
