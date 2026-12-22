@@ -174,6 +174,35 @@ describe('SigmaHQ as a source', () => {
     expect((await sigmahqView(orgId)).newerThanRelease).toBe(0);
   });
 
+  it('keeps a rule that runs with its count ignored running when its text changes', async () => {
+    const counting = (word: string) => text(word, 'A').replace('condition: selection', 'condition: selection | count() > 5');
+    const rule = await createTestSigmaRule({ organizationId: orgId, sigmaId: 'A', title: 'Counts' });
+    await db.updateTable('sigma_rules').set({
+      sigmahq_path: 'rules/linux/a.yml', sigmahq_commit: 'a'.repeat(40), last_synced_at: new Date('2026-06-01'), state: 'production', conversion_status: 'success', support_version: null,
+    }).where('id', '=', rule.id).where('organization_id', '=', orgId).execute();
+    github({ ...JULY, files: { 'rules/linux/a.yml': counting('alpha') } });
+    await addMissingSigmaHQRows();
+    await night();
+    const [now] = await rules();
+    expect(now).toMatchObject({ title: 'Finds alpha', state: 'production', support_notice: 'ignores_count' });
+    github({ ...OCTOBER, files: { 'rules/linux/a.yml': counting('alpha two') } });
+    await night();
+    expect((await rules())[0]).toMatchObject({ title: 'Finds alpha two', state: 'production' });
+  });
+
+  it('can be paused, and asks GitHub nothing then', async () => {
+    github(JULY);
+    await take('a');
+    await updateSigmaHQ(orgId, { enabled: false });
+    const asked = github(OCTOBER, JULY);
+    await night();
+    expect(asked).toEqual([]);
+    expect(await sigmahqView(orgId)).toMatchObject({ enabled: false, nextCheckAt: null });
+    await updateSigmaHQ(orgId, { enabled: true });
+    await runDueSources('sigmahq');
+    expect((await rules())[0].title).toBe('Finds alpha two');
+  });
+
   it('does not import while the nightly update writes', async () => {
     github(JULY);
     const claim = await claimSigmaHQ(orgId);
