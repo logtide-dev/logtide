@@ -1,0 +1,8 @@
+# Import as a log pipeline: turns the JSON line of an osquery result into
+# metadata fields (name, action, hostIdentifier, columns.*).
+name: osquery results
+description: Fields of osquery scheduled query results
+enabled: true
+steps:
+  - type: parser
+    parser: json

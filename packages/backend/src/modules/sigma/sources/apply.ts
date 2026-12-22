@@ -21,12 +21,11 @@ import { UPGRADE_QUIET_MS } from '../rule-upgrade.js';
 import { recordVersion, yamlOf } from '../rule-versions.js';
 import { startingState } from '../service.js';
 import { checkRuleSupport, type SupportResult } from '../support-check.js';
-import { canRun, supportColumns, unsupportedNotes } from '../support-state.js';
+import { canRun, planSourceUpdate, supportColumns, unsupportedNotes } from '../support-state.js';
 import type { SyncEntry } from '../sync-results.js';
 import { isRunning, type ParsedSigmaRule } from '../types.js';
 import type { SourceChange } from './diff.js';
 import { textHash } from './rule-files.js';
-import { planSourceUpdate } from './source-update.js';
 
 export interface ApplyTarget {
   organizationId: string;
@@ -182,14 +181,16 @@ function parse(change: SourceChange): { rule: ParsedSigmaRule; yaml: string; sup
   return { rule, yaml, support: checkRuleSupport(rule) };
 }
 
-function noteUnsupported(change: SourceChange, ruleId: string, support: SupportResult, entries: SyncEntry[]): void {
+function noteUnsupported(
+  change: SourceChange, ruleId: string, support: SupportResult, entries: SyncEntry[], switchedOff = false
+): void {
   if (support.supported) return;
   entries.push({
     status: 'unsupported',
     rule: change.path,
     title: change.title,
     sigmaRuleId: ruleId,
-    message: support.problems.map((p) => p.message).join('; '),
+    message: (switchedOff ? 'Switched off by this sync. ' : '') + support.problems.map((p) => p.message).join('; '),
   });
 }
 
@@ -300,15 +301,13 @@ async function updateRule(target: ApplyTarget, change: SourceChange, entries: Sy
     }
 
     const { rule, yaml } = parsed;
-    const { support, switchedOff, quiet, startsIgnoring } = planSourceUpdate(
-      existing, rule, target.repositoryId ? null : change.path
-    );
+    const { support, switchOff, quiet, startsIgnoring } = planSourceUpdate(existing, rule);
     await write({
       ...definitionColumns(rule, change.sigmaId, yaml, support),
       eval_error_count: 0,
       eval_error_message: null,
       eval_error_at: null,
-      ...(switchedOff ? { support_notice: 'disabled' } : {}),
+      ...(switchOff ? { support_notice: 'disabled' } : {}),
       ...(quiet ? { quiet_until: new Date(Date.now() + UPGRADE_QUIET_MS), support_notice: 'quiet' } : {}),
       ...(startsIgnoring ? { support_notice: 'ignores_count' } : {}),
       updated_at: new Date(),
@@ -317,14 +316,14 @@ async function updateRule(target: ApplyTarget, change: SourceChange, entries: Sy
       organizationId, ruleId, yaml, origin: 'synced', sourceCommit: target.commit, userId: target.userId,
       previous: { yaml: yamlOf(existing), updatedAt: existing.updated_at },
     });
-    return { switchOff: switchedOff, support };
+    return { switchOff, support };
   });
   if (!outcome) return null;
   if (!outcome.support) return ruleId;
 
   // The engine already leaves it out: it only loads rules it can run.
   if (outcome.switchOff) await setRuleState([ruleId], 'off', { organizationId, userId: null });
-  noteUnsupported(change, ruleId, outcome.support, entries);
+  noteUnsupported(change, ruleId, outcome.support, entries, outcome.switchOff);
   if (change.message) {
     entries.push({ status: 'warning', rule: change.path, title: change.title, sigmaRuleId: ruleId, message: change.message });
   }

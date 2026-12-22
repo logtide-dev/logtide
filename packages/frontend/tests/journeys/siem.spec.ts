@@ -224,17 +224,20 @@ test.describe('SIEM Journey', () => {
     await expect(timeline.getByText('Status changed from Acknowledged to Resolved', { exact: true })).toHaveCount(0);
   });
 
-  test('9. Incident built from a detection lists the detection in its timeline', async ({ page }) => {
+  test('9. Incident built from a detection lists the detection', async ({ page }) => {
     await page.goto(`${TEST_FRONTEND_URL}/dashboard/incidents/${sigmaIncidentId}`);
     await expect(page.getByRole('heading', { name: sigmaIncidentTitle, level: 1 })).toBeVisible({ timeout: 30000 });
 
-    const timeline = page.getByRole('region', { name: 'Incident timeline' });
-    await expect(timeline.getByText(sigmaRuleTitle, { exact: true })).toBeVisible();
-    await expect(timeline.getByText('siem-service', { exact: true })).toBeVisible();
+    const detection = page
+      .getByRole('region', { name: 'Detections of the incident' })
+      .getByRole('listitem')
+      .filter({ hasText: sigmaLogMessage });
+    await expect(detection.getByText(sigmaRuleTitle, { exact: true })).toBeVisible();
+    await expect(detection.getByRole('link', { name: 'siem-service', exact: true })).toBeVisible();
 
-    await timeline.getByRole('button', { name: 'Show details' }).click();
-    await expect(timeline.getByText(sigmaLogMessage, { exact: true })).toBeVisible();
-    await expect(timeline.getByRole('link', { name: 'Open log' })).toBeVisible();
+    await detection.getByRole('button', { name: 'Show details' }).click();
+    await expect(detection.getByText(sigmaLogMessage, { exact: true })).toBeVisible();
+    await expect(detection.getByRole('link', { name: 'Open log' })).toBeVisible();
 
     const detail = await apiClient.getSiemIncident(sigmaIncidentId, organizationId);
     expect(detail.detections.map((d: { ruleTitle: string }) => d.ruleTitle)).toEqual([sigmaRuleTitle]);

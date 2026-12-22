@@ -3,6 +3,7 @@ import { db } from '../../../database/connection.js';
 import { groupDetections } from './group.js';
 import { afterGrouping } from './after.js';
 import { flushNotices } from './notify.js';
+import { sweepRisk } from '../risk/open.js';
 
 /** Younger ones still belong to the job that stored them. */
 const LEFT_BEHIND_AFTER_MS = 60_000;
@@ -29,6 +30,8 @@ export async function recoverPending(now = new Date()): Promise<number> {
       console.error(`[SiemGrouping] Detections of organization ${organizationId} left for the next run:`, error);
     }
   }
+
+  for (const { organizationId, outcome } of await sweepRisk(before)) await afterGrouping(organizationId, outcome);
 
   const waiting = await sql<{ organization_id: string }>`
     SELECT DISTINCT organization_id FROM incidents WHERE pending_notice IS NOT NULL

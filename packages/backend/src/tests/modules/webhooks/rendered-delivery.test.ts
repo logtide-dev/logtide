@@ -127,6 +127,8 @@ describe('rendered deliveries', () => {
       render: { kind: 'ntfy', message },
       channelId: CHANNEL,
       ruleId: null,
+      // About no incident; a row without this is older than the TLP label.
+      incidentRefs: {},
     });
     expect(row.url).toBe('https://ntfy.invalid');
     expect(everythingStored()).not.toContain(TOKEN);

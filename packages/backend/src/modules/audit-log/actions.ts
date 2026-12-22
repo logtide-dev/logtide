@@ -64,7 +64,16 @@ export const AUDIT_ACTIONS = {
   'rule.enabled': 'config_change',
   'rule.disabled': 'config_change',
   'rule.imported': 'config_change',
+  // detectors (impossible travel, log volume) and what analysts decide about them
+  'detector.created': 'config_change',
+  'detector.updated': 'config_change',
+  'detector.deleted': 'config_change',
+  'detector.known_place_changed': 'config_change',
+  'detector.address_changed': 'config_change',
+  'detector.user_erased': 'data_modification',
   // how services map to Sigma logsources (target.type logsource_mapping | field_alias)
+  'compliance.tags_changed': 'config_change',
+  'coverage.scope_changed': 'config_change',
   'mapping.created': 'config_change',
   'mapping.updated': 'config_change',
   'mapping.deleted': 'config_change',
@@ -139,6 +148,15 @@ export const AUDIT_ACTIONS = {
   'auth.provider_updated': 'config_change',
   'auth.provider_deleted': 'config_change',
   'auth.providers_reordered': 'config_change',
+  // risk score of entities
+  'risk.enabled': 'config_change',
+  'risk.disabled': 'config_change',
+  'risk.users_enabled': 'config_change',
+  'risk.users_disabled': 'config_change',
+  'risk.reset': 'config_change',
+  'risk.group_created': 'config_change',
+  'risk.group_updated': 'config_change',
+  'risk.group_deleted': 'config_change',
   // incidents
   'incident.created': 'config_change',
   'incident.updated': 'config_change',

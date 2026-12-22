@@ -37,6 +37,22 @@ describe('MeteringRecorder', () => {
     await expect(rec.flush()).resolves.toBeUndefined();
   });
 
+  it('flush waits for a batch that is already being written', async () => {
+    const rec = new MeteringRecorder({ maxBuffer: 1000 });
+    rec.record({ type: 'logs.ingested.events', quantity: 5, organizationId: orgId, projectId });
+    let written = false;
+    const first = rec.flush().then(() => {
+      written = true;
+    });
+
+    await rec.stop();
+    await tick();
+    expect(written).toBe(true);
+    await first;
+    const rows = await db.selectFrom('metering_events').selectAll().where('organization_id', '=', orgId).execute();
+    expect(rows).toHaveLength(1);
+  });
+
   it('auto-flushes when buffer reaches maxBuffer', async () => {
     const rec = new MeteringRecorder({ maxBuffer: 2 });
     rec.record({ type: 'logs.ingested.events', quantity: 1, organizationId: orgId, projectId });

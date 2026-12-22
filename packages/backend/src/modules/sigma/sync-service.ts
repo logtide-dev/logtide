@@ -8,24 +8,25 @@ import { sigmahqClient, type SigmaRuleFile } from './github-client.js';
 import { SigmaParser, isReservedPackSigmaId, RESERVED_PACK_SIGMA_ID_PREFIX } from './parser.js';
 import { SigmaConverter } from './converter.js';
 import { MITREMapper } from './mitre-mapper.js';
+import { techniqueAliases } from '@logtide/shared';
+import { tacticSpellings } from '../siem/attack/read.js';
 import { db } from '../../database/connection.js';
 import { sql } from 'kysely';
 import { CapabilityError } from '../../capabilities/errors.js';
 import type { SigmaRuleState } from '@logtide/shared';
 import { startingState } from './service.js';
-import { assertRoomForRules } from './rule-state.js';
+import { assertRoomForRules, setRuleState } from './rule-state.js';
 import { trySamples } from './rule-samples.js';
 import { recordVersion, yamlOf } from './rule-versions.js';
 import { isRunning } from './types.js';
 import { checkRuleSupport } from './support-check.js';
-import { supportColumns, unsupportedNotes } from './support-state.js';
+import { planSourceUpdate, supportColumns, unsupportedNotes } from './support-state.js';
 import { UPGRADE_QUIET_MS } from './rule-upgrade.js';
 import { saveSyncRun, type SyncEntry } from './sync-results.js';
 import type { SourceChange } from './sources/diff.js';
 import { textHash } from './sources/rule-files.js';
 import { storedReleases } from './sources/sigmahq-releases.js';
 import { claimSigmaHQ, sigmahqRow } from './sources/sigmahq-source.js';
-import { planSourceUpdate } from './sources/source-update.js';
 import { isFromLaterCommit } from './sources/stored-rules.js';
 
 export interface SyncOptions {
@@ -316,8 +317,10 @@ export class SigmaSyncService {
           // all Sigma features, so no need to distinguish simple vs complex.
           let alertRuleId: string | undefined;
           let conversionNotes = '';
-          const update = existing ? planSourceUpdate(existing, sigmaRule, ruleFile.path) : null;
-          const support = update?.support ?? checkRuleSupport(sigmaRule);
+          const plan = existing
+            ? planSourceUpdate({ ...existing, sigmahq_path: ruleFile.path }, sigmaRule)
+            : null;
+          const support = plan?.support ?? checkRuleSupport(sigmaRule);
 
           // A rule that already has an alert rule keeps it untouched (recipients,
           // webhook, threshold): a resync must not add a second one or reset it.
@@ -368,7 +371,6 @@ export class SigmaSyncService {
             }
           }
 
-          const { switchedOff = false, quiet = false, startsIgnoring = false } = update ?? {};
           const alertPaused = !!alertRuleId && state !== 'production';
           let sigmaRuleId: string;
 
@@ -402,13 +404,11 @@ export class SigmaSyncService {
                   ...(hasAlertRule ? {} : { conversion_notes: conversionNotes || null }),
                   ...(hasAlertRule && existing.support_problems ? { conversion_notes: null } : {}),
                   ...(support.supported ? {} : { conversion_notes: unsupportedNotes(support) }),
-                  ...(switchedOff
-                    ? { state: 'off' as const, state_changed_at: new Date(), support_notice: 'disabled' as const }
-                    : {}),
-                  ...(quiet
+                  ...(plan?.switchOff ? { support_notice: 'disabled' as const } : {}),
+                  ...(plan?.quiet
                     ? { quiet_until: new Date(Date.now() + UPGRADE_QUIET_MS), support_notice: 'quiet' as const }
                     : {}),
-                  ...(startsIgnoring ? { support_notice: 'ignores_count' as const } : {}),
+                  ...(plan?.startsIgnoring ? { support_notice: 'ignores_count' as const } : {}),
                   // Only set alert_rule_id when we just created one; otherwise
                   // leave the existing value alone (don't clobber with the
                   // sigma_rule's own id — that column is a FK to alert_rules).
@@ -428,6 +428,8 @@ export class SigmaSyncService {
                 previous: { yaml: yamlOf(existing), updatedAt: existing.updated_at },
               });
             });
+            // Its linked alert rule is paused with it.
+            if (plan?.switchOff) await setRuleState([existing.id], 'off', { organizationId, userId: null });
             const { failing, total } = await trySamples(existing.id, organizationId);
             if (failing > 0) {
               entries.push({
@@ -498,7 +500,8 @@ export class SigmaSyncService {
               rule: ruleFile.name,
               title: sigmaRule.title,
               sigmaRuleId,
-              message: support.problems.map((p) => p.message).join('; '),
+              message:
+                (plan?.switchOff ? 'Switched off by this sync. ' : '') + support.problems.map((p) => p.message).join('; '),
             });
           }
 
@@ -598,7 +601,7 @@ export class SigmaSyncService {
       .selectFrom('sigma_rules')
       .selectAll()
       .where('organization_id', '=', organizationId)
-      .where(sql<boolean>`${sql.ref('mitre_techniques')} @> ARRAY[${techniqueId}]::text[]`)
+      .where(sql<boolean>`${sql.ref('mitre_techniques')} && ${techniqueAliases(techniqueId)}::text[]`)
       .execute();
 
     return rules;
@@ -615,7 +618,7 @@ export class SigmaSyncService {
       .selectFrom('sigma_rules')
       .selectAll()
       .where('organization_id', '=', organizationId)
-      .where(sql<boolean>`${sql.ref('mitre_tactics')} @> ARRAY[${tacticName}]::text[]`)
+      .where(sql<boolean>`${sql.ref('mitre_tactics')} && ${tacticSpellings(tacticName)}::text[]`)
       .execute();
 
     return rules;

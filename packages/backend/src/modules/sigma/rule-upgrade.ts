@@ -133,7 +133,7 @@ export function planRuleUpgrade(row: StoredRuleRow): RuleUpgradePlan {
   // Never checked: the rule comes from before the upgrade. A later check of the
   // same rule must not translate it again.
   const fresh = row.support_version === null || row.support_version === undefined;
-  const custom = !row.sigmahq_path && (!isReservedPackSigmaId(row.sigma_id) || !!row.raw_yaml);
+  const custom = !row.sigmahq_path && !row.repository_id && (!isReservedPackSigmaId(row.sigma_id) || !!row.raw_yaml);
   const original = row.detection as Record<string, any>;
   const translate = fresh && custom && isObject(original) && !isTooLarge(original);
   const detection = translate ? keepOldBehaviour(original) : original;

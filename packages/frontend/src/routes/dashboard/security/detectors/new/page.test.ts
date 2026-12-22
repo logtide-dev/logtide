@@ -1,0 +1,123 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
+
+const h = vi.hoisted(() => ({
+  definitions: vi.fn(),
+  preview: vi.fn(),
+  create: vi.fn(),
+  services: vi.fn(),
+  getProjects: vi.fn(),
+}));
+vi.mock('$lib/api/detectors', () => ({ detectorsAPI: h }));
+vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: h.getProjects } }));
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$lib/components/notification-channels/ChannelSelector.svelte', async () => ({
+  default: (await import('../../../../../test-stubs/ChannelSelectorStub.svelte')).default,
+}));
+
+import Page from './+page.svelte';
+import { organizationStore } from '$lib/stores/organization';
+import { page } from '$app/state';
+
+const as = (role: string) => {
+  organizationStore.clear();
+  organizationStore.setCurrentOrganization({ id: 'org-1', name: 'Acme', slug: 'acme', role } as never);
+};
+const at = (query: string) => {
+  (page as { url: URL }).url = new URL(`http://localhost/dashboard/security/detectors/new${query}`);
+};
+
+beforeEach(() => {
+  localStorage.clear();
+  Object.values(h).forEach((m) => m.mockReset());
+  h.getProjects.mockResolvedValue({ projects: [] });
+  h.definitions.mockResolvedValue({
+    limits: 'It does not see someone who signs in only at night.',
+    definitions: [
+      {
+        id: 'sshd',
+        name: 'SSH sign-ins (sshd)',
+        description: '',
+        source: { name: 'sshd', query: 'q', userFields: ['u'], ipFields: ['i'], geoField: 'g' },
+        pipeline: [],
+      },
+    ],
+  });
+  h.preview.mockResolvedValue({
+    logs: 3,
+    signIns: 3,
+    users: 1,
+    alerts: [],
+    truncated: false,
+    unreadable: { noUser: 0, noPlace: 0 },
+  });
+  h.create.mockResolvedValue({ id: 'new' });
+  as('admin');
+});
+
+describe('new detector', () => {
+  it('shows the limits and lets Test start only after a trial of these settings', async () => {
+    at('?type=impossible_travel');
+    render(Page);
+    await waitFor(() => expect(screen.getByText(/signs in only at night/)).toBeInTheDocument());
+    const startButton = screen.getByRole('button', { name: 'Start in Test' });
+    expect(startButton).toBeDisabled();
+
+    await fireEvent.click(await screen.findByRole('button', { name: /Add SSH sign-ins/ }));
+    expect(startButton).toBeDisabled();
+    await fireEvent.click(screen.getByRole('button', { name: 'Try on the last 30 days' }));
+    await waitFor(() => expect(startButton).not.toBeDisabled());
+
+    await fireEvent.click(startButton);
+    await waitFor(() => expect(h.create).toHaveBeenCalled());
+    const [org, type, input, state] = h.create.mock.calls[0];
+    expect([org, type, state]).toEqual(['org-1', 'impossible_travel', 'test']);
+    expect(input).toMatchObject({ opensIncident: true, severity: 'high', projectId: null });
+  });
+
+  it('creates nothing before a kind is chosen', () => {
+    at('');
+    render(Page);
+    expect(screen.queryByRole('button', { name: 'Start in Test' })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('radio')).toHaveLength(2);
+  });
+
+  it('chooses a service only after trying it, and recommends the steady ones', async () => {
+    at('?type=log_volume');
+    h.services.mockResolvedValue({
+      previewBatch: 25,
+      services: [
+        { projectId: 'p1', projectName: 'Shop', service: 'api' },
+        { projectId: 'p1', projectName: 'Shop', service: 'cron' },
+      ],
+    });
+    const result = (service: string, reason: string, alerts: number) => ({
+      projectId: 'p1',
+      service,
+      historyDays: 30,
+      enough: true,
+      alerts,
+      episodes: [],
+      recommended: reason === 'steady',
+      reason,
+      silence: 'told',
+    });
+    h.preview.mockResolvedValue({ services: [result('api', 'steady', 0), result('cron', 'too_irregular', 9)], remaining: 0 });
+    render(Page);
+    const api = await screen.findByRole('checkbox', { name: 'Watch api of Shop' });
+    expect(api).toBeDisabled();
+    await fireEvent.click(screen.getByRole('button', { name: /Try the next 2/ }));
+    await waitFor(() => expect(screen.getByText(/would have given 9 alerts in 30 days/)).toBeInTheDocument());
+    await fireEvent.click(screen.getByRole('button', { name: 'Choose the 1 recommended' }));
+    expect(api).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('checkbox', { name: 'Watch cron of Shop' })).toHaveAttribute('aria-checked', 'false');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start in Test' })).not.toBeDisabled());
+  });
+
+  it('refuses members', () => {
+    as('member');
+    at('?type=log_volume');
+    render(Page);
+    expect(screen.getByRole('alert')).toHaveTextContent('Only owners and admins');
+  });
+});

@@ -8,9 +8,12 @@ import type {
   SigmaRuleDetail,
   SigmaRuleListItem,
 } from '@logtide/shared';
+import { isRestrictedTlp, outgoingView, suggestedPriority } from '@logtide/shared';
 import type { McpAccessContext } from '../access-context.js';
 import { truncateLog } from '../output.js';
 
+const MCP_RED_HANDLING =
+  'TLP:RED. Only for the people already involved: do not copy any of it into messages, tickets or other tools.';
 export const MAX_MATCHED_FIELD_CHARS = 500;
 const MAX_MATCHED_FIELDS = 30;
 const MAX_TEXT_CHARS = 2000;
@@ -72,9 +75,15 @@ export function viewIncidentSummary(i: IncidentListItem, crossProject = false) {
         mitreTactics: i.mitreTactics,
         mitreTechniques: i.mitreTechniques,
       };
+  // The credential was checked for access, so everything is shown, label first.
+  const view = outgoingView(i, 'mcp');
   return {
     id: i.id,
-    title: i.title,
+    tlp: view.tlp,
+    ...(isRestrictedTlp(view.tlp) && { handling: MCP_RED_HANDLING }),
+    title: view.title,
+    priority: view.priority ?? suggestedPriority(i.severity),
+    caseReference: view.caseReference,
     severity: i.severity,
     status: i.status,
     source: i.source,
@@ -165,6 +174,8 @@ export function viewDetection(d: DetectionEvent) {
     time: iso(d.time),
     projectId: d.projectId,
     sigmaRuleId: d.sigmaRuleId,
+    sourceKind: d.sourceKind,
+    ruleId: d.ruleId,
     logId: d.logId,
     severity: d.severity,
     category: d.category,
@@ -235,6 +246,7 @@ export function viewSecurityOverview(s: DashboardStats) {
     severityDistribution: s.severityDistribution,
     topThreats: s.topThreats.slice(0, 10).map((t) => ({
       ruleId: t.ruleId,
+      sourceKind: t.sourceKind,
       ruleTitle: t.ruleTitle,
       count: t.count,
       severity: t.severity,

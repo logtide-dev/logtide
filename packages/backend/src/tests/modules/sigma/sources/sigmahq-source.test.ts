@@ -174,20 +174,21 @@ describe('SigmaHQ as a source', () => {
     expect((await sigmahqView(orgId)).newerThanRelease).toBe(0);
   });
 
-  it('keeps a rule that runs with its count ignored running when its text changes', async () => {
+  it('keeps a running rule that ignores its count when its text changes', async () => {
     const counting = (word: string) => text(word, 'A').replace('condition: selection', 'condition: selection | count() > 5');
-    const rule = await createTestSigmaRule({ organizationId: orgId, sigmaId: 'A', title: 'Counts' });
-    await db.updateTable('sigma_rules').set({
-      sigmahq_path: 'rules/linux/a.yml', sigmahq_commit: 'a'.repeat(40), last_synced_at: new Date('2026-06-01'), state: 'production', conversion_status: 'success', support_version: null,
-    }).where('id', '=', rule.id).where('organization_id', '=', orgId).execute();
     github({ ...JULY, files: { 'rules/linux/a.yml': counting('alpha') } });
-    await addMissingSigmaHQRows();
+    await take('a');
+    // As the upgrade leaves a rule that ran before counts were checked.
+    await db.updateTable('sigma_rules').set({ state: 'production', support_version: null, support_problems: null, conversion_status: 'partial' }).where('organization_id', '=', orgId).execute();
+    github({ ...OCTOBER, files: { 'rules/linux/a.yml': counting('alpha two') } }, JULY);
     await night();
-    const [now] = await rules();
-    expect(now).toMatchObject({ title: 'Finds alpha', state: 'production', support_notice: 'ignores_count' });
-    github({ ...OCTOBER, files: { 'rules/linux/a.yml': counting('alpha two') } });
+    const [rule] = await rules();
+    expect(rule).toMatchObject({ title: 'Finds alpha two', state: 'production', enabled: true, support_notice: 'ignores_count' });
+    expect(rule.support_problems?.map((p) => p.code)).toEqual(['ignores_count']);
+
+    github({ tag: 'r2026-11-01', at: '2026-11-09T00:00:00Z', files: { 'rules/linux/a.yml': counting('alpha three') } }, OCTOBER, JULY);
     await night();
-    expect((await rules())[0]).toMatchObject({ title: 'Finds alpha two', state: 'production' });
+    expect((await rules())[0]).toMatchObject({ title: 'Finds alpha three', state: 'production' });
   });
 
   it('can be paused, and asks GitHub nothing then', async () => {

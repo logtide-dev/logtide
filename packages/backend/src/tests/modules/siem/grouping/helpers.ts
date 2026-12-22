@@ -79,6 +79,10 @@ export const times = <T>(n: number, make: (i: number) => T): T[] => Array.from({
 export const incidentsOf = (orgId: string) =>
   db.selectFrom('incidents').selectAll().where('organization_id', '=', orgId).orderBy('created_at').orderBy('id').execute();
 
+/** What rules and detectors in test found. */
+export const testDetectionsOf = (orgId: string) =>
+  db.selectFrom('test_detections').selectAll().where('organization_id', '=', orgId).execute();
+
 export const detectionsOf = (orgId: string) =>
   db.selectFrom('detection_events').selectAll().where('organization_id', '=', orgId).orderBy('time').execute();
 

@@ -5,6 +5,8 @@ import {
   getIncidentStatusLabel,
   formatMitreTactic,
   formatMitreTechnique,
+  outgoingView,
+  suggestedPriority,
 } from '@logtide/shared';
 import { formatTimestamp } from './datetime';
 import { escapeHtml } from './html';
@@ -68,6 +70,19 @@ interface PdfExportData {
   history: IncidentHistoryEntry[];
 }
 
+/** The report of a TLP:RED incident: that it exists, and where to read it. */
+function restrictedReport(id: string, url: string): string {
+  return `<!DOCTYPE html>
+<html>
+<head><title>TLP:RED incident ${escapeHtml(id)}</title></head>
+<body style="font-family: sans-serif; padding: 40px;">
+  <h1>TLP:RED incident</h1>
+  <p>This incident is labelled TLP:RED, so its content is not exported. Open it in LogTide to read it.</p>
+  <p>${escapeHtml(url)}</p>
+</body>
+</html>`;
+}
+
 export async function exportIncidentToPdf(data: PdfExportData): Promise<void> {
   const { incident, detections, comments, history } = data;
 
@@ -76,11 +91,22 @@ export async function exportIncidentToPdf(data: PdfExportData): Promise<void> {
     throw new Error('Could not open print window. Please allow popups.');
   }
 
+  // The title of the document is also the file name offered when saving it.
+  const view = outgoingView(incident, 'external');
+  if (view.restricted) {
+    printWindow.document.write(restrictedReport(incident.id, `${window.location.origin}${view.link}`));
+    printWindow.document.close();
+    printWindow.onload = () => {
+      printWindow.print();
+    };
+    return;
+  }
+
   const html = `
 <!DOCTYPE html>
 <html>
 <head>
-  <title>Incident Report - ${escapeHtml(incident.title)}</title>
+  <title>${incident.tlp ? `TLP:${incident.tlp} ` : ''}Incident Report - ${escapeHtml(incident.title)}</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 12px; line-height: 1.5; color: #1a1a1a; padding: 40px; }
@@ -121,6 +147,8 @@ export async function exportIncidentToPdf(data: PdfExportData): Promise<void> {
     <div class="title">${escapeHtml(incident.title)}</div>
     <div class="subtitle">Incident Report - Generated ${formatDate(new Date().toISOString())}</div>
     <div class="badges">
+      ${incident.tlp ? `<span class="badge badge-status">TLP:${incident.tlp}</span>` : ''}
+      <span class="badge badge-status">${incident.priority ?? suggestedPriority(incident.severity)}</span>
       <span class="badge badge-${incident.severity}">${getSeverityLabel(incident.severity)}</span>
       <span class="badge badge-status">${getStatusLabel(incident.status)}</span>
     </div>
@@ -130,6 +158,7 @@ export async function exportIncidentToPdf(data: PdfExportData): Promise<void> {
     <h2 class="section-title">Incident Details</h2>
     <div class="info-grid">
       <div class="info-item"><label>Incident ID</label><span>${incident.id}</span></div>
+      ${incident.caseReference ? `<div class="info-item"><label>Case reference</label><span>${escapeHtml(incident.caseReference)}</span></div>` : ''}
       <div class="info-item"><label>Created</label><span>${formatDate(incident.createdAt as string)}</span></div>
       <div class="info-item"><label>Detection Events</label><span>${incident.detectionCount}</span></div>
       <div class="info-item"><label>Status</label><span>${getStatusLabel(incident.status)}</span></div>
@@ -149,7 +178,7 @@ export async function exportIncidentToPdf(data: PdfExportData): Promise<void> {
 
   ${detections.length > 0 ? `
   <div class="section">
-    <h2 class="section-title">Detection Events (${detections.length})</h2>
+    <h2 class="section-title">Detection Events (${Math.max(incident.detectionCount ?? 0, detections.length)})</h2>
     <table>
       <thead><tr><th>Time</th><th>Severity</th><th>Rule</th><th>Service</th><th>Message</th></tr></thead>
       <tbody>
@@ -157,14 +186,14 @@ export async function exportIncidentToPdf(data: PdfExportData): Promise<void> {
         <tr>
           <td>${formatShortDate(d.time as string)}</td>
           <td><span class="badge badge-${d.severity}" style="font-size: 9px;">${getSeverityLabel(d.severity)}</span></td>
-          <td>${escapeHtml(d.ruleTitle)}</td>
+          <td>${escapeHtml(d.ruleTitle)}${d.ruleAuthor ? `<div style="color: #6b7280; font-size: 9px; overflow-wrap: anywhere;">Rule by ${escapeHtml(d.ruleAuthor)}</div>` : ''}</td>
           <td>${escapeHtml(d.service)}</td>
           <td style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(d.logMessage.substring(0, 100))}</td>
         </tr>
         `).join('')}
       </tbody>
     </table>
-    ${detections.length > 50 ? `<p style="margin-top: 8px; color: #6b7280; font-size: 10px;">Showing 50 of ${detections.length} detection events</p>` : ''}
+    ${Math.max(incident.detectionCount ?? 0, detections.length) > Math.min(detections.length, 50) ? `<p style="margin-top: 8px; color: #6b7280; font-size: 10px;">Showing the newest ${Math.min(detections.length, 50)} of ${Math.max(incident.detectionCount ?? 0, detections.length)} detection events</p>` : ''}
   </div>
   ` : ''}
 

@@ -4,7 +4,9 @@
   import { MITRE_TACTICS, SIGMA_LEVELS } from '@logtide/shared';
   import { Input } from '$lib/components/ui/input';
   import { Button } from '$lib/components/ui/button';
-  import type { RuleFilterValue } from './rule-filters';
+  import { EMPTY_RULE_FILTERS, type RuleFilterValue } from './rule-filters';
+  import { READINESS_STATES } from './readiness';
+  import { RULE_STATE_OPTIONS } from './rule-states';
   import { isMobile } from '$lib/stores/media-query';
   import X from '@lucide/svelte/icons/x';
   import ListFilter from '@lucide/svelte/icons/list-filter';
@@ -12,9 +14,11 @@
   interface Props {
     value: RuleFilterValue;
     onChange: (value: RuleFilterValue) => void;
+    /** With more than one, a project can be chosen. */
+    projects?: Array<{ id: string; name: string }>;
   }
 
-  let { value, onChange }: Props = $props();
+  let { value, onChange, projects = [] }: Props = $props();
 
   const DEBOUNCE_MS = 300;
 
@@ -31,11 +35,6 @@
     { value: 'pack', label: 'Packs' },
     { value: 'repository', label: 'Repositories' },
   ];
-  const ENABLED = [
-    { value: 'all', label: 'All' },
-    { value: 'true', label: 'Enabled' },
-    { value: 'false', label: 'Disabled' },
-  ] as const;
   const TACTICS = Object.entries(MITRE_TACTICS).map(([key, t]) => ({ key, name: t.name }));
 
   // The text box keeps its own copy so typing is not fought by URL round trips.
@@ -77,13 +76,24 @@
       value.severity.length > 0 ||
       value.tactic.length > 0 ||
       value.source.length > 0 ||
-      value.enabled !== 'all',
+      value.readiness.length > 0 ||
+      value.project !== '' ||
+      value.quiet ||
+      value.neverFired ||
+      value.state.length > 0,
   );
 
   // Phones keep the search visible and fold the rest behind a Filters button.
   let filtersOpen = $state(false);
   const filterCount = $derived(
-    value.severity.length + value.tactic.length + value.source.length + (value.enabled !== 'all' ? 1 : 0)
+    value.severity.length +
+      value.tactic.length +
+      value.source.length +
+      value.readiness.length +
+      (value.project ? 1 : 0) +
+      (value.quiet ? 1 : 0) +
+      (value.neverFired ? 1 : 0) +
+      value.state.length
   );
 
   const chip =
@@ -130,6 +140,15 @@
       onValueChange={(v) => emit({ tactic: v ? [v] : [] })}
       options={[{ value: '', label: 'All tactics' }, ...TACTICS.map((t) => ({ value: t.key, label: t.name }))]}
     />
+    {#if projects.length > 1}
+      <SelectField
+        aria-label="Project"
+        class="h-10 w-auto max-md:h-11 max-md:w-full"
+        value={value.project}
+        onValueChange={(v) => emit({ project: v })}
+        options={[{ value: '', label: 'All projects' }, ...projects.map((p) => ({ value: p.id, label: p.name }))]}
+      />
+    {/if}
     {/if}
     {#if active}
       <Button
@@ -140,7 +159,7 @@
           clearTimeout(timer);
           text = '';
           lastEmitted = '';
-          onChange({ q: '', severity: [], tactic: [], source: [], enabled: 'all' });
+          onChange(EMPTY_RULE_FILTERS);
         }}
       >
         <X aria-hidden="true" />
@@ -177,18 +196,51 @@
         </button>
       {/each}
     </div>
-    <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Status">
-      {#if $isMobile}<span class="w-full text-xs font-medium text-muted-foreground">Status</span>{/if}
-      {#each ENABLED as e (e.value)}
+    <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="State">
+      {#if $isMobile}<span class="w-full text-xs font-medium text-muted-foreground">State</span>{/if}
+      {#each RULE_STATE_OPTIONS as s (s.value)}
         <button
           type="button"
-          class="{chip} {value.enabled === e.value ? chipOn : chipOff}"
-          aria-pressed={value.enabled === e.value}
-          onclick={() => emit({ enabled: e.value })}
+          class="{chip} {value.state.includes(s.value) ? chipOn : chipOff}"
+          aria-pressed={value.state.includes(s.value)}
+          title={s.hint}
+          onclick={() => emit({ state: toggle(value.state, s.value) })}
         >
-          {e.label}
+          {s.label}
         </button>
       {/each}
+    </div>
+    <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Can it match">
+      <span class="text-xs font-medium text-muted-foreground max-md:w-full">Can it match</span>
+      {#each READINESS_STATES as s (s.value)}
+        <button
+          type="button"
+          class="{chip} {value.readiness.includes(s.value) ? chipOn : chipOff}"
+          aria-pressed={value.readiness.includes(s.value)}
+          onclick={() => emit({ readiness: toggle(value.readiness, s.value) })}
+        >
+          {s.label}
+        </button>
+      {/each}
+    </div>
+    <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Activity">
+      {#if $isMobile}<span class="w-full text-xs font-medium text-muted-foreground">Activity</span>{/if}
+      <button
+        type="button"
+        class="{chip} {value.quiet ? chipOn : chipOff}"
+        aria-pressed={value.quiet}
+        onclick={() => emit({ quiet: !value.quiet })}
+      >
+        Quiet
+      </button>
+      <button
+        type="button"
+        class="{chip} {value.neverFired ? chipOn : chipOff}"
+        aria-pressed={value.neverFired}
+        onclick={() => emit({ neverFired: !value.neverFired })}
+      >
+        Never fired
+      </button>
     </div>
   </div>
   {/if}

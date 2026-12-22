@@ -10,6 +10,7 @@ import {
   buildPublishToStatusPageUrl,
   toInboxFilters,
   describeSourceEvent,
+  describeHistoryEntry,
 } from './incident-model';
 
 const u = (qs: string) => new URL(`http://x/dashboard/incidents${qs}`);
@@ -205,6 +206,16 @@ describe('detail view helpers', () => {
     expect(describeHistoryEntry({ ...row, action: 'assignment_change', newValue: null })).toBe('Assignee removed');
   });
 
+  it('describeHistoryEntry says where an inherited label comes from', async () => {
+    const { describeHistoryEntry } = await import('./incident-model');
+    const row = { action: 'tlp_change', fieldName: 'tlp', oldValue: null, newValue: 'RED' };
+    const inherited = (from: string) => describeHistoryEntry({ ...row, metadata: { reason: 'inherited', from } });
+    expect(inherited('previous')).toBe('TLP:RED inherited from the previous incident');
+    expect(inherited('split')).toBe('TLP:RED inherited from the incident its detections were in');
+    expect(inherited('linked')).toBe('TLP:RED inherited from an incident about the same entity');
+    expect(describeHistoryEntry({ ...row, metadata: null })).toBe('TLP changed from not set to TLP:RED');
+  });
+
   it('describeHistoryEntry names why a source resolved an incident', async () => {
     const { describeHistoryEntry } = await import('./incident-model');
     const row = { action: 'status_change', fieldName: null, oldValue: 'open', newValue: 'resolved' };
@@ -263,5 +274,18 @@ describe('describeSourceEvent', () => {
     expect(
       describeSourceEvent({ ...base, kind: 'monitor_check', summary: 'Monitor check failed', detail: { error: 'HTTP 503' } })
     ).toBe('HTTP 503');
+  });
+});
+
+describe('history of analyst actions', () => {
+  const entry = (action: string, metadata: Record<string, unknown> | null) =>
+    describeHistoryEntry({ action, fieldName: null, oldValue: null, newValue: null, metadata });
+
+  it('says how many detections moved and which incident took part', () => {
+    expect(entry('detections_added', { count: 1 })).toBe('1 detection added');
+    expect(entry('detections_moved', { count: 1200 })).toBe('1,200 detections moved to another incident');
+    expect(entry('merged', { title: 'Scan', count: 2 })).toBe('Merged "Scan" into this incident (2 detections)');
+    expect(entry('merged_into', { title: 'Scan' })).toBe('Merged into "Scan"');
+    expect(entry('title_change', null)).toBe('Title changed');
   });
 });

@@ -26,6 +26,9 @@
 -- Fail fast behind a long query instead of queueing every read and write of
 -- these tables behind the lock; the migration runs again at the next start.
 SET LOCAL lock_timeout = '10s';
+-- The statement limit of the pool (30 s) is for requests: indexes on a large
+-- detection_events take longer.
+SET LOCAL statement_timeout = 0;
 
 -- ----------------------------------------------------------------------------
 -- Detections
@@ -69,6 +72,8 @@ ALTER TABLE incidents
   ADD COLUMN IF NOT EXISTS manual_severity TEXT NULL
     CHECK (manual_severity IN ('critical', 'high', 'medium', 'low', 'informational')),
   ADD COLUMN IF NOT EXISTS notified_at TIMESTAMPTZ NULL,
+  -- Detections it had when people were last told.
+  ADD COLUMN IF NOT EXISTS notified_count INTEGER NULL,
   -- Written with the change it tells about, cleared once queued.
   ADD COLUMN IF NOT EXISTS pending_notice JSONB NULL;
 
@@ -273,3 +278,4 @@ END
 $$;
 
 SET LOCAL lock_timeout TO DEFAULT;
+SET LOCAL statement_timeout TO DEFAULT;

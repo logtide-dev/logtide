@@ -209,8 +209,12 @@ function lessSection(rules: NoticeRule[], recent: (r: NoticeRule) => boolean): s
   ];
 }
 
-const isCustom = (r: { sigmahq_path: string | null; sigma_id: string | null; raw_yaml: string | null }) =>
-  !r.sigmahq_path && (!isReservedPackSigmaId(r.sigma_id) || !!r.raw_yaml);
+const isCustom = (r: {
+  sigmahq_path: string | null;
+  repository_id: string | null;
+  sigma_id: string | null;
+  raw_yaml: string | null;
+}) => !r.sigmahq_path && !r.repository_id && (!isReservedPackSigmaId(r.sigma_id) || !!r.raw_yaml);
 
 /** Queue one email per admin. The job retries; a queue failure leaves the in-app notice. */
 async function emailNotice(
@@ -264,7 +268,7 @@ export async function sendSupportNotices(): Promise<number> {
     const notice = await db.transaction().execute(async (trx) => {
       const rules = await trx
         .selectFrom('sigma_rules')
-        .select(['id', 'title', 'support_notice', 'last_fired_at', 'detection', 'sigmahq_path', 'sigma_id', 'raw_yaml'])
+        .select(['id', 'title', 'support_notice', 'last_fired_at', 'detection', 'sigmahq_path', 'repository_id', 'sigma_id', 'raw_yaml'])
         .where('organization_id', '=', organizationId)
         .where('support_notice', 'is not', null)
         .orderBy('title')

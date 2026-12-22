@@ -5,10 +5,13 @@
  */
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
-import type { DetectionGroupRef, IncidentHistoryAction, Severity } from '@logtide/shared';
+import { stricterTlp, type DetectionGroupRef, type IncidentHistoryAction, type Severity, type Tlp } from '@logtide/shared';
 import { db } from '../../database/connection.js';
 import { withIncidentActor } from '../incidents/actor.js';
 import { IncidentError } from '../incidents/types.js';
+import { inheritedLabel, noteInheritedLabel } from '../incidents/inherited-label.js';
+import { restrictDeliveriesOfDeleted } from '../incidents/outgoing.js';
+import { fromSources, sourceIdOf } from './detection-source.js';
 import { describeRules, summarize, titleFor, withDetections } from './grouping/aggregate.js';
 import { keyLocksOf } from './grouping/analyst-keys.js';
 import { groupingKey, isPublicAddressKey } from './grouping/key.js';
@@ -17,6 +20,7 @@ import {
   DETECTION_COLUMNS,
   giveKey,
   isActive,
+  liveKeys,
   lockIncidents,
   lockName,
   lockNames,
@@ -69,8 +73,10 @@ async function select(trx: Trx, selection: DetectionSelection): Promise<Detectio
     if (rows.size !== wanted.length) throw new IncidentError('detections_not_found', 'Some detections were not found');
   }
   for (const group of selection.groups ?? []) {
+    const ruleId = group.ruleId ?? group.sigmaRuleId;
+    if (!ruleId) continue;
     const found = await base()
-      .where('sigma_rule_id', '=', group.sigmaRuleId)
+      .where(fromSources([ruleId]))
       .where('service', '=', group.service)
       .where('severity', '=', group.severity)
       .where('project_id', group.projectId === null ? 'is' : '=', group.projectId)
@@ -101,7 +107,7 @@ function keyOf(row: DetectionRow): string | null {
   if (!row.primary_entity_type || !row.primary_entity_value) return null;
   const { primary_entity_type: type, primary_entity_value: value } = row;
   const isPublicIp = (row.entities ?? []).some((e) => e.type === type && e.value === value && e.isPublicIp);
-  return groupingKey({ type, value, isPublicIp }, row.sigma_rule_id);
+  return groupingKey({ type, value, isPublicIp }, sourceIdOf(row));
 }
 
 interface ScopedKey {
@@ -222,9 +228,14 @@ export async function createFromDetections(input: CreateFromDetectionsInput, act
     const facts = summarize(locked.rows);
     const projects = new Set(locked.rows.map((r) => r.project_id));
     const first = locked.rows.find((r) => r.severity === facts.severity)!;
-    const rules = new Set(locked.rows.map((r) => r.sigma_rule_id));
+    const rules = new Set(locked.rows.map(sourceIdOf));
     const people = new Set(locked.rows.map((r) => `${r.primary_entity_type}:${r.primary_entity_value}`));
     const id = randomUUID();
+    // Taken out of an incident, or of an attacker whose last incident had a label.
+    const label = await inheritedLabel(trx, input.organizationId, [
+      { from: 'split', ids: [...locked.incidents.keys()] },
+      { from: 'previous', ids: await lastIncidentsOf(trx, locked.keys) },
+    ]);
     await trx
       .insertInto('incidents')
       .values({
@@ -243,15 +254,36 @@ export async function createFromDetections(input: CreateFromDetectionsInput, act
         assignee_id: input.assigneeId ?? null,
         detection_count: locked.rows.length,
         ...facts,
+        tlp: label?.tlp ?? null,
         severity: input.severity ?? facts.severity,
         manual_severity: input.severity ?? null,
         pending_notice: JSON.stringify({ id: randomUUID(), kind: 'opened' }),
       })
       .execute();
     await writeHistory(trx, id, actor, 'created', { detections: locked.rows.length });
+    await noteInheritedLabel(trx, id, label, actor.userId);
     await moveInto(trx, input.organizationId, id, true, locked, actor);
     return id;
   });
+}
+
+/** The incidents these keys feed or fed last. */
+async function lastIncidentsOf(trx: Trx, keys: ScopedKey[]): Promise<(string | null)[]> {
+  const byProject = new Map<string | null, { scope: Scope; keys: string[] }>();
+  for (const { scope, key } of keys) {
+    const known = byProject.get(scope.projectId) ?? { scope, keys: [] };
+    known.keys.push(key);
+    byProject.set(scope.projectId, known);
+  }
+  const found: (string | null)[] = [];
+  for (const { scope, keys: own } of byProject.values()) {
+    for (const live of (await liveKeys(trx, scope, own)).values()) found.push(live.incident_id);
+  }
+  return found;
+}
+
+function strictestTlp(incidents: IncidentDbRow[]): Tlp | null {
+  return incidents.reduce<Tlp | null>((strictest, i) => stricterTlp(strictest, i.tlp), null);
 }
 
 function assertSecurity(incident: IncidentDbRow): void {
@@ -280,7 +312,11 @@ export async function addDetections(
     await moveInto(trx, input.organizationId, incidentId, isActive(incident.status), locked, actor);
     await trx
       .updateTable('incidents')
-      .set({ ...withDetections(incident, locked.rows), source: 'sigma' })
+      .set({
+        ...withDetections(incident, locked.rows),
+        source: 'sigma',
+        tlp: strictestTlp([...locked.incidents.values()]),
+      })
       .where('id', '=', incidentId)
       .where('organization_id', '=', input.organizationId)
       .execute();
@@ -321,6 +357,12 @@ export async function mergeIncidents(
     const count = Number(moved.numUpdatedRows);
     await trx.updateTable('incident_comments').set({ incident_id: target.id }).where('incident_id', '=', absorbed.id).execute();
     await trx.updateTable('incident_alerts').set({ incident_id: target.id }).where('incident_id', '=', absorbed.id).execute();
+    await trx
+      .updateTable('detector_addresses')
+      .set({ incident_id: target.id })
+      .where('organization_id', '=', organizationId)
+      .where('incident_id', '=', absorbed.id)
+      .execute();
     await sql`
       INSERT INTO incident_channels (incident_id, channel_id)
       SELECT ${target.id}, channel_id FROM incident_channels WHERE incident_id = ${absorbed.id}
@@ -373,6 +415,10 @@ export async function mergeIncidents(
             severity: highestSeverity([target.severity, absorbed.severity]),
           }),
         assignee_id: target.assignee_id ?? absorbed.assignee_id,
+        // Never less strict than either side: it now holds both.
+        tlp: stricterTlp(target.tlp, absorbed.tlp),
+        priority: target.priority ?? absorbed.priority,
+        case_reference: target.case_reference ?? absorbed.case_reference,
         ...(status !== target && {
           status: status.status,
           acknowledged_at: status.acknowledged_at,
@@ -412,7 +458,10 @@ export async function mergeIncidents(
 /** Deletes an incident; its detections stay, and no longer count towards a new one. */
 export async function deleteIncident(organizationId: string, incidentId: string, actor: Actor): Promise<boolean> {
   return analystTransaction(actor, async (trx) => {
-    if ((await lockIncidents(trx, organizationId, [incidentId])).size === 0) return false;
+    const locked = (await lockIncidents(trx, organizationId, [incidentId])).get(incidentId);
+    if (!locked) return false;
+    // Once it is gone its label cannot be looked up any more.
+    if (locked.tlp === 'RED') await restrictDeliveriesOfDeleted(trx, organizationId, incidentId);
     await trx
       .updateTable('detection_events')
       .set({

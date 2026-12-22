@@ -1,0 +1,1032 @@
+{
+  "502": {
+    "timestamp": "2026-12-22T01:22:03.604+0000",
+    "rule": {
+      "level": 3,
+      "description": "Wazuh server started.",
+      "id": "502",
+      "firedtimes": 1,
+      "mail": false,
+      "groups": [
+        "ossec"
+      ],
+      "pci_dss": [
+        "10.6.1"
+      ],
+      "gpg13": [
+        "10.1"
+      ],
+      "gdpr": [
+        "IV_35.7.d"
+      ],
+      "hipaa": [
+        "164.312.b"
+      ],
+      "nist_800_53": [
+        "AU.6"
+      ],
+      "tsc": [
+        "CC7.2",
+        "CC7.3"
+      ]
+    },
+    "agent": {
+      "id": "000",
+      "name": "wazuh-server"
+    },
+    "manager": {
+      "name": "wazuh-server"
+    },
+    "id": "1797902523.701717",
+    "full_log": "ossec: Manager started.",
+    "decoder": {
+      "name": "ossec"
+    },
+    "location": "wazuh-monitord"
+  },
+  "503": {
+    "timestamp": "2026-12-22T01:28:23.477+0000",
+    "rule": {
+      "level": 3,
+      "description": "Wazuh agent started.",
+      "id": "503",
+      "firedtimes": 1,
+      "mail": false,
+      "groups": [
+        "ossec"
+      ],
+      "pci_dss": [
+        "10.6.1",
+        "10.2.6"
+      ],
+      "gpg13": [
+        "10.1"
+      ],
+      "gdpr": [
+        "IV_35.7.d"
+      ],
+      "hipaa": [
+        "164.312.b"
+      ],
+      "nist_800_53": [
+        "AU.6",
+        "AU.14",
+        "AU.5"
+      ],
+      "tsc": [
+        "CC7.2",
+        "CC7.3",
+        "CC6.8"
+      ]
+    },
+    "agent": {
+      "id": "001",
+      "name": "web-01"
+    },
+    "manager": {
+      "name": "wazuh-server"
+    },
+    "id": "1797902903.1396154",
+    "full_log": "ossec: Agent started: 'web-01->any'.",
+    "decoder": {
+      "parent": "ossec",
+      "name": "ossec"
+    },
+    "data": {
+      "extra_data": "web-01->any"
+    },
+    "location": "wazuh-agent"
+  },
+  "5710": {
+    "timestamp": "2026-12-22T01:29:23.181+0000",
+    "rule": {
+      "level": 5,
+      "description": "sshd: Attempt to login using a non-existent user",
+      "id": "5710",
+      "mitre": {
+        "id": [
+          "T1110.001",
+          "T1021.004"
+        ],
+        "tactic": [
+          "Credential Access",
+          "Lateral Movement"
+        ],
+        "technique": [
+          "Password Guessing",
+          "SSH"
+        ]
+      },
+      "firedtimes": 1,
+      "mail": false,
+      "groups": [
+        "syslog",
+        "sshd",
+        "authentication_failed",
+        "invalid_login"
+      ],
+      "gdpr": [
+        "IV_35.7.d",
+        "IV_32.2"
+      ],
+      "gpg13": [
+        "7.1"
+      ],
+      "hipaa": [
+        "164.312.b"
+      ],
+      "nist_800_53": [
+        "AU.14",
+        "AC.7",
+        "AU.6"
+      ],
+      "pci_dss": [
+        "10.2.4",
+        "10.2.5",
+        "10.6.1"
+      ],
+      "tsc": [
+        "CC6.1",
+        "CC6.8",
+        "CC7.2",
+        "CC7.3"
+      ]
+    },
+    "agent": {
+      "id": "001",
+      "name": "web-01",
+      "ip": "203.0.113.10"
+    },
+    "manager": {
+      "name": "wazuh-server"
+    },
+    "id": "1797902963.1396477",
+    "full_log": "2026-12-22T01:29:22.629622+00:00 web-01 sshd-session[1449]: Invalid user mallory from 203.0.113.11 port 58286",
+    "predecoder": {
+      "program_name": "sshd-session",
+      "timestamp": "2026-12-22T01:29:22.629622+00:00"
+    },
+    "decoder": {
+      "parent": "sshd",
+      "name": "sshd"
+    },
+    "data": {
+      "srcip": "203.0.113.11",
+      "srcport": "58286",
+      "srcuser": "mallory"
+    },
+    "location": "/var/log/wz/secure"
+  },
+  "5760": {
+    "timestamp": "2026-12-22T01:29:29.185+0000",
+    "rule": {
+      "level": 5,
+      "description": "sshd: authentication failed.",
+      "id": "5760",
+      "mitre": {
+        "id": [
+          "T1110.001",
+          "T1021.004"
+        ],
+        "tactic": [
+          "Credential Access",
+          "Lateral Movement"
+        ],
+        "technique": [
+          "Password Guessing",
+          "SSH"
+        ]
+      },
+      "firedtimes": 1,
+      "mail": false,
+      "groups": [
+        "syslog",
+        "sshd",
+        "authentication_failed"
+      ],
+      "gdpr": [
+        "IV_35.7.d",
+        "IV_32.2"
+      ],
+      "gpg13": [
+        "7.1"
+      ],
+      "hipaa": [
+        "164.312.b"
+      ],
+      "nist_800_53": [
+        "AU.14",
+        "AC.7"
+      ],
+      "pci_dss": [
+        "10.2.4",
+        "10.2.5"
+      ],
+      "tsc": [
+        "CC6.1",
+        "CC6.8",
+        "CC7.2",
+        "CC7.3"
+      ]
+    },
+    "agent": {
+      "id": "001",
+      "name": "web-01",
+      "ip": "203.0.113.10"
+    },
+    "manager": {
+      "name": "wazuh-server"
+    },
+    "id": "1797902969.1399103",
+    "full_log": "2026-12-22T01:29:28.728989+00:00 web-01 sshd-session[1451]: Failed password for deploy from 203.0.113.11 port 58290 ssh2",
+    "predecoder": {
+      "program_name": "sshd-session",
+      "timestamp": "2026-12-22T01:29:28.728989+00:00"
+    },
+    "decoder": {
+      "parent": "sshd",
+      "name": "sshd"
+    },
+    "data": {
+      "srcip": "203.0.113.11",
+      "srcport": "58290",
+      "dstuser": "deploy"
+    },
+    "location": "/var/log/wz/secure"
+  },
+  "5763": {
+    "timestamp": "2026-12-22T01:30:01.192+0000",
+    "rule": {
+      "level": 10,
+      "description": "sshd: brute force trying to get access to the system. Authentication failed.",
+      "id": "5763",
+      "mitre": {
+        "id": [
+          "T1110"
+        ],
+        "tactic": [
+          "Credential Access"
+        ],
+        "technique": [
+          "Brute Force"
+        ]
+      },
+      "frequency": 8,
+      "firedtimes": 1,
+      "mail": false,
+      "groups": [
+        "syslog",
+        "sshd",
+        "authentication_failures"
+      ],
+      "gdpr": [
+        "IV_35.7.d",
+        "IV_32.2"
+      ],
+      "hipaa": [
+        "164.312.b"
+      ],
+      "nist_800_53": [
+        "SI.4",
+        "AU.14",
+        "AC.7"
+      ],
+      "pci_dss": [
+        "11.4",
+        "10.2.4",
+        "10.2.5"
+      ],
+      "tsc": [
+        "CC6.1",
+        "CC6.8",
+        "CC7.2",
+        "CC7.3"
+      ]
+    },
+    "agent": {
+      "id": "001",
+      "name": "web-01",
+      "ip": "203.0.113.10"
+    },
+    "manager": {
+      "name": "wazuh-server"
+    },
+    "id": "1797903001.1410852",
+    "previous_output": "2026-12-22T01:29:56.182032+00:00 web-01 sshd-session[1469]: Failed password for deploy from 203.0.113.11 port 57444 ssh2\n2026-12-22T01:29:52.206983+00:00 web-01 sshd-session[1466]: Failed password for deploy from 203.0.113.11 port 57436 ssh2\n2026-12-22T01:29:49.279987+00:00 web-01 sshd-session[1463]: Failed password for deploy from 203.0.113.11 port 45336 ssh2\n2026-12-22T01:29:44.533728+00:00 web-01 sshd-session[1460]: Failed password for deploy from 203.0.113.11 port 45324 ssh2\n2026-12-22T01:29:39.148976+00:00 web-01 sshd-session[1457]: Failed password for deploy from 203.0.113.11 port 33398 ssh2\n2026-12-22T01:29:33.830971+00:00 web-01 sshd-session[1454]: Failed password for deploy from 203.0.113.11 port 33388 ssh2\n2026-12-22T01:29:28.728989+00:00 web-01 sshd-session[1451]: Failed password for deploy from 203.0.113.11 port 58290 ssh2",
+    "full_log": "2026-12-22T01:30:00.834093+00:00 web-01 sshd-session[1472]: Failed password for deploy from 203.0.113.11 port 45198 ssh2",
+    "predecoder": {
+      "program_name": "sshd-session",
+      "timestamp": "2026-12-22T01:30:00.834093+00:00"
+    },
+    "decoder": {
+      "parent": "sshd",
+      "name": "sshd"
+    },
+    "data": {
+      "srcip": "203.0.113.11",
+      "srcport": "45198",
+      "dstuser": "deploy"
+    },
+    "location": "/var/log/wz/secure"
+  },
+  "40112": {
+    "timestamp": "2026-12-22T01:30:19.201+0000",
+    "rule": {
+      "level": 12,
+      "description": "Multiple authentication failures followed by a success.",
+      "id": "40112",
+      "mitre": {
+        "id": [
+          "T1078",
+          "T1110"
+        ],
+        "tactic": [
+          "Defense Evasion",
+          "Persistence",
+          "Privilege Escalation",
+          "Initial Access",
+          "Credential Access"
+        ],
+        "technique": [
+          "Valid Accounts",
+          "Brute Force"
+        ]
+      },
+      "frequency": 2,
+      "firedtimes": 1,
+      "mail": true,
+      "groups": [
+        "syslog",
+        "attacks"
+      ],
+      "pci_dss": [
+        "10.2.4",
+        "10.2.5",
+        "11.4"
+      ],
+      "gpg13": [
+        "7.1",
+        "7.8"
+      ],
+      "gdpr": [
+        "IV_35.7.d",
+        "IV_32.2"
+      ],
+      "hipaa": [
+        "164.312.b"
+      ],
+      "nist_800_53": [
+        "AU.14",
+        "AC.7",
+        "SI.4"
+      ],
+      "tsc": [
+        "CC6.1",
+        "CC6.8",
+        "CC7.2",
+        "CC7.3"
+      ]
+    },
+    "agent": {
+      "id": "001",
+      "name": "web-01",
+      "ip": "203.0.113.10"
+    },
+    "manager": {
+      "name": "wazuh-server"
+    },
+    "id": "1797903019.1416755",
+    "full_log": "2026-12-22T01:30:18.078724+00:00 web-01 sshd-session[1484]: Accepted password for deploy from 203.0.113.11 port 44432 ssh2",
+    "predecoder": {
+      "program_name": "sshd-session",
+      "timestamp": "2026-12-22T01:30:18.078724+00:00"
+    },
+    "decoder": {
+      "parent": "sshd",
+      "name": "sshd"
+    },
+    "data": {
+      "srcip": "203.0.113.11",
+      "srcport": "44432",
+      "dstuser": "deploy"
+    },
+    "location": "/var/log/wz/secure"
+  },
+  "31103": {
+    "timestamp": "2026-12-22T01:30:21.202+0000",
+    "rule": {
+      "level": 7,
+      "description": "SQL injection attempt.",
+      "id": "31103",
+      "mitre": {
+        "id": [
+          "T1190"
+        ],
+        "tactic": [
+          "Initial Access"
+        ],
+        "technique": [
+          "Exploit Public-Facing Application"
+        ]
+      },
+      "firedtimes": 1,
+      "mail": false,
+      "groups": [
+        "web",
+        "accesslog",
+        "attack",
+        "sql_injection"
+      ],
+      "pci_dss": [
+        "6.5",
+        "11.4",
+        "6.5.1"
+      ],
+      "gdpr": [
+        "IV_35.7.d"
+      ],
+      "nist_800_53": [
+        "SA.11",
+        "SI.4"
+      ],
+      "tsc": [
+        "CC6.6",
+        "CC7.1",
+        "CC8.1",
+        "CC6.1",
+        "CC6.8",
+        "CC7.2",
+        "CC7.3"
+      ]
+    },
+    "agent": {
+      "id": "001",
+      "name": "web-01",
+      "ip": "203.0.113.10"
+    },
+    "manager": {
+      "name": "wazuh-server"
+    },
+    "id": "1797903021.1418301",
+    "full_log": "203.0.113.11 - - [22/Dec/2026:01:30:20 +0000] \"GET /index.php?id=1%20UNION%20SELECT%20username,password%20FROM%20users-- HTTP/1.1\" 404 3464 \"-\" \"curl/8.21.0\" \"-\"",
+    "decoder": {
+      "name": "web-accesslog"
+    },
+    "data": {
+      "protocol": "GET",
+      "srcip": "203.0.113.11",
+      "id": "404",
+      "url": "/index.php?id=1%20UNION%20SELECT%20username,password%20FROM%20users--"
+    },
+    "location": "/var/log/nginx/access.log"
+  },
+  "31105": {
+    "timestamp": "2026-12-22T01:30:23.201+0000",
+    "rule": {
+      "level": 6,
+      "description": "XSS (Cross Site Scripting) attempt.",
+      "id": "31105",
+      "mitre": {
+        "id": [
+          "T1059.007"
+        ],
+        "tactic": [
+          "Execution"
+        ],
+        "technique": [
+          "JavaScript"
+        ]
+      },
+      "firedtimes": 1,
+      "mail": false,
+      "groups": [
+        "web",
+        "accesslog",
+        "attack"
+      ],
+      "pci_dss": [
+        "6.5",
+        "11.4",
+        "6.5.7"
+      ],
+      "gdpr": [
+        "IV_35.7.d"
+      ],
+      "nist_800_53": [
+        "SA.11",
+        "SI.4"
+      ],
+      "tsc": [
+        "CC6.6",
+        "CC7.1",
+        "CC8.1",
+        "CC6.1",
+        "CC6.8",
+        "CC7.2",
+        "CC7.3"
+      ]
+    },
+    "agent": {
+      "id": "001",
+      "name": "web-01",
+      "ip": "203.0.113.10"
+    },
+    "manager": {
+      "name": "wazuh-server"
+    },
+    "id": "1797903023.1420526",
+    "full_log": "203.0.113.11 - - [22/Dec/2026:01:30:21 +0000] \"GET /search?q=<script>alert(1)</script> HTTP/1.1\" 404 3464 \"-\" \"curl/8.21.0\" \"-\"",
+    "decoder": {
+      "name": "web-accesslog"
+    },
+    "data": {
+      "protocol": "GET",
+      "srcip": "203.0.113.11",
+      "id": "404",
+      "url": "/search?q=<script>alert(1)</script>"
+    },
+    "location": "/var/log/nginx/access.log"
+  },
+  "550": {
+    "timestamp": "2026-12-22T01:30:22.407+0000",
+    "rule": {
+      "level": 7,
+      "description": "Integrity checksum changed.",
+      "id": "550",
+      "mitre": {
+        "id": [
+          "T1565.001"
+        ],
+        "tactic": [
+          "Impact"
+        ],
+        "technique": [
+          "Stored Data Manipulation"
+        ]
+      },
+      "firedtimes": 1,
+      "mail": false,
+      "groups": [
+        "ossec",
+        "syscheck",
+        "syscheck_entry_modified",
+        "syscheck_file"
+      ],
+      "pci_dss": [
+        "11.5"
+      ],
+      "gpg13": [
+        "4.11"
+      ],
+      "gdpr": [
+        "II_5.1.f"
+      ],
+      "hipaa": [
+        "164.312.c.1",
+        "164.312.c.2"
+      ],
+      "nist_800_53": [
+        "SI.7"
+      ],
+      "tsc": [
+        "PI1.4",
+        "PI1.5",
+        "CC6.1",
+        "CC6.8",
+        "CC7.2",
+        "CC7.3"
+      ]
+    },
+    "agent": {
+      "id": "001",
+      "name": "web-01",
+      "ip": "203.0.113.10"
+    },
+    "manager": {
+      "name": "wazuh-server"
+    },
+    "id": "1797903022.1418818",
+    "full_log": "File '/srv/www/settings.php' modified\nMode: realtime\nChanged attributes: size,mtime,md5,sha1,sha256\nSize changed from '24' to '37'\nOld modification time was: '1797902896', now it is '1797903022'\nOld md5sum was: 'e41ab1a124489275760a0a9a71139226'\nNew md5sum is : '7fbf2fb15c2cf152141071eeecfc5697'\nOld sha1sum was: '9e9511ee1f0b8a36f3cb04013136619962c64a08'\nNew sha1sum is : '9c13ad55bfe5ce8345f9f0f6818832404ce795d9'\nOld sha256sum was: '0e111faf9caca9cbafde2d5597ce066a46d91770049a7a4d985c4607762c1f9d'\nNew sha256sum is : '0666c19b0623b896c27ed7655ab82d9feb4157db3d097f046b80e635a2647d09'\n",
+    "syscheck": {
+      "path": "/srv/www/settings.php",
+      "mode": "realtime",
+      "size_before": "24",
+      "size_after": "37",
+      "perm_after": "rw-r--r--",
+      "uid_after": "0",
+      "gid_after": "0",
+      "md5_before": "e41ab1a124489275760a0a9a71139226",
+      "md5_after": "7fbf2fb15c2cf152141071eeecfc5697",
+      "sha1_before": "9e9511ee1f0b8a36f3cb04013136619962c64a08",
+      "sha1_after": "9c13ad55bfe5ce8345f9f0f6818832404ce795d9",
+      "sha256_before": "0e111faf9caca9cbafde2d5597ce066a46d91770049a7a4d985c4607762c1f9d",
+      "sha256_after": "0666c19b0623b896c27ed7655ab82d9feb4157db3d097f046b80e635a2647d09",
+      "uname_after": "root",
+      "gname_after": "root",
+      "mtime_before": "2026-12-22T01:28:16",
+      "mtime_after": "2026-12-22T01:30:22",
+      "inode_after": 1000001,
+      "diff": "1a2\n> debug = true\n",
+      "changed_attributes": [
+        "size",
+        "mtime",
+        "md5",
+        "sha1",
+        "sha256"
+      ],
+      "event": "modified"
+    },
+    "decoder": {
+      "name": "syscheck_integrity_changed"
+    },
+    "location": "syscheck"
+  },
+  "553": {
+    "timestamp": "2026-12-22T01:30:28.348+0000",
+    "rule": {
+      "level": 7,
+      "description": "File deleted.",
+      "id": "553",
+      "mitre": {
+        "id": [
+          "T1070.004",
+          "T1485"
+        ],
+        "tactic": [
+          "Defense Evasion",
+          "Impact"
+        ],
+        "technique": [
+          "File Deletion",
+          "Data Destruction"
+        ]
+      },
+      "firedtimes": 1,
+      "mail": false,
+      "groups": [
+        "ossec",
+        "syscheck",
+        "syscheck_entry_deleted",
+        "syscheck_file"
+      ],
+      "pci_dss": [
+        "11.5"
+      ],
+      "gpg13": [
+        "4.11"
+      ],
+      "gdpr": [
+        "II_5.1.f"
+      ],
+      "hipaa": [
+        "164.312.c.1",
+        "164.312.c.2"
+      ],
+      "nist_800_53": [
+        "SI.7"
+      ],
+      "tsc": [
+        "PI1.4",
+        "PI1.5",
+        "CC6.1",
+        "CC6.8",
+        "CC7.2",
+        "CC7.3"
+      ]
+    },
+    "agent": {
+      "id": "001",
+      "name": "web-01",
+      "ip": "203.0.113.10"
+    },
+    "manager": {
+      "name": "wazuh-server"
+    },
+    "id": "1797903028.1421691",
+    "full_log": "File '/srv/www/shell.php' deleted\nMode: realtime\n",
+    "syscheck": {
+      "path": "/srv/www/shell.php",
+      "mode": "realtime",
+      "size_after": "4",
+      "perm_after": "rw-r--r--",
+      "uid_after": "0",
+      "gid_after": "0",
+      "md5_after": "9cd599a3523898e6a12e13ec787da50a",
+      "sha1_after": "389cc6b7ae5a659383eab5dfc253764eccf84732",
+      "sha256_after": "7aa7a5359173d05b63cfd682e3c38487f3cb4f7f1d60659fe59fab1505977d4c",
+      "uname_after": "root",
+      "gname_after": "root",
+      "mtime_after": "2026-12-22T01:30:25",
+      "inode_after": 1000001,
+      "event": "deleted"
+    },
+    "decoder": {
+      "name": "syscheck_deleted"
+    },
+    "location": "syscheck"
+  },
+  "554": {
+    "timestamp": "2026-12-22T01:30:25.348+0000",
+    "rule": {
+      "level": 5,
+      "description": "File added to the system.",
+      "id": "554",
+      "firedtimes": 1,
+      "mail": false,
+      "groups": [
+        "ossec",
+        "syscheck",
+        "syscheck_entry_added",
+        "syscheck_file"
+      ],
+      "pci_dss": [
+        "11.5"
+      ],
+      "gpg13": [
+        "4.11"
+      ],
+      "gdpr": [
+        "II_5.1.f"
+      ],
+      "hipaa": [
+        "164.312.c.1",
+        "164.312.c.2"
+      ],
+      "nist_800_53": [
+        "SI.7"
+      ],
+      "tsc": [
+        "PI1.4",
+        "PI1.5",
+        "CC6.1",
+        "CC6.8",
+        "CC7.2",
+        "CC7.3"
+      ]
+    },
+    "agent": {
+      "id": "001",
+      "name": "web-01",
+      "ip": "203.0.113.10"
+    },
+    "manager": {
+      "name": "wazuh-server"
+    },
+    "id": "1797903025.1421008",
+    "full_log": "File '/srv/www/shell.php' added\nMode: realtime\n",
+    "syscheck": {
+      "path": "/srv/www/shell.php",
+      "mode": "realtime",
+      "size_after": "4",
+      "perm_after": "rw-r--r--",
+      "uid_after": "0",
+      "gid_after": "0",
+      "md5_after": "9cd599a3523898e6a12e13ec787da50a",
+      "sha1_after": "389cc6b7ae5a659383eab5dfc253764eccf84732",
+      "sha256_after": "7aa7a5359173d05b63cfd682e3c38487f3cb4f7f1d60659fe59fab1505977d4c",
+      "uname_after": "root",
+      "gname_after": "root",
+      "mtime_after": "2026-12-22T01:30:25",
+      "inode_after": 1000001,
+      "event": "added"
+    },
+    "decoder": {
+      "name": "syscheck_new_entry"
+    },
+    "location": "syscheck"
+  },
+  "5902": {
+    "timestamp": "2026-12-22T01:30:29.205+0000",
+    "rule": {
+      "level": 8,
+      "description": "New user added to the system.",
+      "id": "5902",
+      "mitre": {
+        "id": [
+          "T1136"
+        ],
+        "tactic": [
+          "Persistence"
+        ],
+        "technique": [
+          "Create Account"
+        ]
+      },
+      "firedtimes": 1,
+      "mail": false,
+      "groups": [
+        "syslog",
+        "adduser"
+      ],
+      "pci_dss": [
+        "10.2.7",
+        "10.2.5",
+        "8.1.2"
+      ],
+      "gpg13": [
+        "4.13"
+      ],
+      "gdpr": [
+        "IV_35.7.d",
+        "IV_32.2"
+      ],
+      "hipaa": [
+        "164.312.b",
+        "164.312.a.2.I",
+        "164.312.a.2.II"
+      ],
+      "nist_800_53": [
+        "AU.14",
+        "AC.7",
+        "AC.2",
+        "IA.4"
+      ],
+      "tsc": [
+        "CC6.8",
+        "CC7.2",
+        "CC7.3"
+      ]
+    },
+    "agent": {
+      "id": "001",
+      "name": "web-01",
+      "ip": "203.0.113.10"
+    },
+    "manager": {
+      "name": "wazuh-server"
+    },
+    "id": "1797903029.1423181",
+    "full_log": "2026-12-22T01:30:28.532351+00:00 web-01 useradd[1508]: new user: name=intruder, UID=1001, GID=1001, home=/home/intruder, shell=/bin/bash, from=none",
+    "predecoder": {
+      "program_name": "useradd",
+      "timestamp": "2026-12-22T01:30:28.532351+00:00"
+    },
+    "decoder": {
+      "parent": "useradd",
+      "name": "useradd"
+    },
+    "data": {
+      "dstuser": "intruder",
+      "uid": "1001",
+      "gid": "1001",
+      "home": "/home/intruder",
+      "shell": "/bin/bash,"
+    },
+    "location": "/var/log/wz/secure"
+  },
+  "40501": {
+    "timestamp": "2026-12-22T01:30:29.205+0000",
+    "rule": {
+      "level": 15,
+      "description": "Attacks followed by the addition of an user.",
+      "id": "40501",
+      "mitre": {
+        "id": [
+          "T1068",
+          "T1136",
+          "T1203"
+        ],
+        "tactic": [
+          "Privilege Escalation",
+          "Persistence",
+          "Execution"
+        ],
+        "technique": [
+          "Exploitation for Privilege Escalation",
+          "Create Account",
+          "Exploitation for Client Execution"
+        ]
+      },
+      "frequency": 4,
+      "firedtimes": 1,
+      "mail": true,
+      "groups": [
+        "syslog",
+        "elevation_of_privilege"
+      ],
+      "pci_dss": [
+        "10.2.7",
+        "10.6.1",
+        "11.4"
+      ],
+      "gdpr": [
+        "IV_35.7.d"
+      ],
+      "hipaa": [
+        "164.312.b"
+      ],
+      "nist_800_53": [
+        "AU.14",
+        "AU.6",
+        "SI.4"
+      ],
+      "tsc": [
+        "CC6.8",
+        "CC7.2",
+        "CC7.3",
+        "CC6.1"
+      ]
+    },
+    "agent": {
+      "id": "001",
+      "name": "web-01",
+      "ip": "203.0.113.10"
+    },
+    "manager": {
+      "name": "wazuh-server"
+    },
+    "id": "1797903029.1422366",
+    "previous_output": "2026-12-22T01:30:18.078724+00:00 web-01 sshd-session[1484]: Accepted password for deploy from 203.0.113.11 port 44432 ssh2\n2026-12-22T01:30:18.078724+00:00 web-01 sshd-session[1484]: Accepted password for deploy from 203.0.113.11 port 44432 ssh2\n2026-12-22T01:30:18.078724+00:00 web-01 sshd-session[1484]: Accepted password for deploy from 203.0.113.11 port 44432 ssh2",
+    "full_log": "2026-12-22T01:30:28.532192+00:00 web-01 useradd[1508]: new group: name=intruder, GID=1001",
+    "predecoder": {
+      "program_name": "useradd",
+      "timestamp": "2026-12-22T01:30:28.532192+00:00"
+    },
+    "decoder": {
+      "name": "useradd"
+    },
+    "location": "/var/log/wz/secure"
+  },
+  "19007": {
+    "timestamp": "2026-12-22T01:28:10.625+0000",
+    "rule": {
+      "level": 7,
+      "description": "CIS Benchmark for Amazon Linux 2023 Benchmark v1.0.0.: Ensure /tmp is a separate partition.",
+      "id": "19007",
+      "firedtimes": 1,
+      "mail": false,
+      "groups": [
+        "sca"
+      ],
+      "gdpr": [
+        "IV_35.7.d"
+      ],
+      "pci_dss": [
+        "2.2"
+      ],
+      "nist_800_53": [
+        "CM.1"
+      ],
+      "tsc": [
+        "CC7.1",
+        "CC7.2"
+      ],
+      "cis": [
+        "1.1.2.1"
+      ],
+      "cis_csc_v8": [
+        "4.8"
+      ],
+      "cis_csc_v7": [
+        "9.2"
+      ],
+      "iso_27001-2013": [
+        "A.13.1.3"
+      ],
+      "nist_sp_800-53": [
+        "CM-7"
+      ],
+      "soc_2": [
+        "CC6.3",
+        "CC6.6"
+      ],
+      "mitre_techniques": [
+        "T1499",
+        "T1499.001"
+      ],
+      "mitre_tactics": [
+        "TA0005"
+      ],
+      "mitre_mitigations": [
+        "M1022"
+      ]
+    },
+    "agent": {
+      "id": "001",
+      "name": "web-01"
+    },
+    "manager": {
+      "name": "wazuh-server"
+    },
+    "id": "1797902890.717516",
+    "decoder": {
+      "name": "sca"
+    },
+    "data": {
+      "sca": {
+        "type": "check",
+        "scan_id": "1656110088",
+        "policy": "CIS Benchmark for Amazon Linux 2023 Benchmark v1.0.0.",
+        "check": {
+          "id": "31002",
+          "title": "Ensure /tmp is a separate partition.",
+          "description": "(text of the benchmark, removed from the sample)",
+          "rationale": "(text of the benchmark, removed from the sample)",
+          "remediation": "(text of the benchmark, removed from the sample)",
+          "result": "failed"
+        }
+      }
+    },
+    "location": "sca"
+  }
+}

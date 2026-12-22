@@ -4,6 +4,7 @@
  */
 import { sql } from 'kysely';
 import { IncidentError } from '../../incidents/types.js';
+import { sourceIdSql } from '../detection-source.js';
 import { giveKey, isActive, liveKeys, lockName, type Scope, type Trx } from './store.js';
 import { MUTE_MS } from './thresholds.js';
 
@@ -65,7 +66,7 @@ export async function muteKeys(trx: Trx, organizationId: string, incidentId: str
     .set({
       muted_until: until,
       muted_rule_ids: sql`ARRAY(
-        SELECT DISTINCT sigma_rule_id FROM detection_events
+        SELECT DISTINCT ${sourceIdSql()} FROM detection_events
         WHERE organization_id = ${organizationId} AND incident_id = ${incidentId}
       )` as never,
     })

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { formatDateShort } from '$lib/utils/datetime';
     import { sigmaAPI, type SyncResult } from "$lib/api/sigma";
     import type { SigmaHQSource } from "@logtide/shared";
     import { toastStore } from "$lib/stores/toast";
@@ -38,9 +39,7 @@
     const noPackage = $derived(source !== null && source.releases.length === 0);
     const publishedOn = $derived.by(() => {
         const at = source?.releases[0]?.publishedAt;
-        return at
-            ? new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })
-            : null;
+        return at ? formatDateShort(at) : null;
     });
 
     $effect(() => {
@@ -234,6 +233,11 @@
             </Dialog.Footer>
         {:else}
             <div class="space-y-4 py-4">
+                <p class="text-sm">
+                    <a href="/dashboard/security/rules/sync-results" class="underline underline-offset-2">
+                        See the full result
+                    </a>: every error and warning, and the rules that cannot run.
+                </p>
                 <div class="flex items-center gap-3">
                     {#if syncResult.success}
                         <CheckCircle class="w-8 h-8 text-success-text" aria-hidden="true" />

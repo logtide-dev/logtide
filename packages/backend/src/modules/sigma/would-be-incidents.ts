@@ -14,6 +14,8 @@ export interface TestDetectionRow {
   severity: Severity;
   projectId: string | null;
   groupingKey: string;
+  /** Of a detector: it opens at once, whatever its severity. */
+  immediate?: boolean;
 }
 
 /**
@@ -43,7 +45,7 @@ export function countWouldBeIncidents(rows: TestDetectionRow[]): number {
   ];
 
   for (const row of rows) {
-    if (!(OPENING_SEVERITIES as readonly string[]).includes(row.severity)) continue;
+    if (!row.immediate && !(OPENING_SEVERITIES as readonly string[]).includes(row.severity)) continue;
     const at = row.time.getTime();
     const key = `${row.projectId}:${row.groupingKey}`;
     if (joins(key, at)) continue;
@@ -62,7 +64,7 @@ export function countWouldBeIncidents(rows: TestDetectionRow[]): number {
     }
 
     const pending = lastHour(waiting.get(key), row);
-    if (opensIncident(pending.map((r) => ({ time: r.time, severity: r.severity, ruleId: '', placed: false })))) {
+    if (opensIncident(pending.map((r) => ({ time: r.time, severity: r.severity, ruleId: '', placed: false, immediate: r.immediate })))) {
       start(key, at);
       waiting.delete(key);
     } else {

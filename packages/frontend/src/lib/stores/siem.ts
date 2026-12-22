@@ -1,5 +1,5 @@
 import { writable, derived, get } from 'svelte/store';
-import { getDashboardStats, type DashboardStats, type Severity } from '$lib/api/siem';
+import { getDashboardStats, type DashboardStats, type SecurityWindow, type Severity } from '$lib/api/siem';
 import { incidentsAPI, type InboxFilters } from '$lib/api/incidents';
 import type { IncidentListItem } from '@logtide/shared';
 import { getApiUrl } from '$lib/config';
@@ -15,7 +15,7 @@ export interface SiemState {
 	dashboardStats: DashboardStats | null;
 	dashboardLoading: boolean;
 	dashboardError: string | null;
-	dashboardTimeRange: '24h' | '7d' | '30d';
+	dashboardWindow: SecurityWindow;
 	dashboardSeverityFilter: Severity[];
 
 	// Incidents
@@ -47,7 +47,7 @@ const initialState: SiemState = {
 	dashboardStats: null,
 	dashboardLoading: false,
 	dashboardError: null,
-	dashboardTimeRange: '24h',
+	dashboardWindow: { timeRange: '24h' },
 	dashboardSeverityFilter: [],
 
 	// Incidents
@@ -113,7 +113,7 @@ function createSiemStore() {
 				const stats = await getDashboardStats({
 					organizationId,
 					projectId,
-					timeRange: get({ subscribe }).dashboardTimeRange,
+					window: get({ subscribe }).dashboardWindow,
 					severity:
 						get({ subscribe }).dashboardSeverityFilter.length > 0
 							? get({ subscribe }).dashboardSeverityFilter
@@ -134,10 +134,10 @@ function createSiemStore() {
 			}
 		},
 
-		setTimeRange(range: '24h' | '7d' | '30d'): void {
+		setWindow(window: SecurityWindow): void {
 			update((state) => ({
 				...state,
-				dashboardTimeRange: range,
+				dashboardWindow: window,
 			}));
 		},
 
@@ -418,7 +418,7 @@ export const siemStore = createSiemStore();
 export const dashboardStats = derived(siemStore, ($store) => $store.dashboardStats);
 export const dashboardLoading = derived(siemStore, ($store) => $store.dashboardLoading);
 export const dashboardError = derived(siemStore, ($store) => $store.dashboardError);
-export const dashboardTimeRange = derived(siemStore, ($store) => $store.dashboardTimeRange);
+export const dashboardWindow = derived(siemStore, ($store) => $store.dashboardWindow);
 
 export const incidents = derived(siemStore, ($store) => $store.incidents);
 export const incidentsLoading = derived(siemStore, ($store) => $store.incidentsLoading);

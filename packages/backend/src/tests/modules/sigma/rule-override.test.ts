@@ -203,6 +203,13 @@ describe('tuning synced rules', () => {
     });
     expect(copy.yaml).toContain('Boom (custom)');
     expect(copy.yaml).toContain('critical');
+    // The copy keeps where it comes from and under which licence.
+    const original = `https://github.com/SigmaHQ/sigma/blob/old/${PATH}`;
+    expect(copy.attribution).toMatchObject({
+      sourceUrl: original,
+      license: { name: 'Detection Rule License 1.1' },
+    });
+    expect(copy.yaml).toContain(`source: ${original}`);
   });
 
   it('is for owners and admins, on SigmaHQ and pack rules, inside their organization', async () => {

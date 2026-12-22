@@ -2,8 +2,8 @@
 import { randomUUID } from 'crypto';
 import { currentOrNull } from '@logtide/shared/context';
 import { StorageEngine } from '../../core/storage-engine.js';
-import { findRefused, notStored, storedExcept } from '../../core/ingest-outcome.js';
-import { cleanJson, inspectJson } from '../../core/storable.js';
+import { findRefused, notStored, RefusedRows, storedExcept } from '../../core/ingest-outcome.js';
+import { cleanJson, inspectJson, mayBeUuid } from '../../core/storable.js';
 
 const CH_SAFE_RE = /[^a-zA-Z0-9_:-]/g;
 function chSafe(v: string | null | undefined): string {
@@ -406,7 +406,8 @@ async function insertInPieces(count: number, write: (start: number, end: number)
       const ok = await write(start, end);
       if (ok) for (let i = start; i < end; i++) stored.add(i);
       return ok;
-    }, MAX_PIECES);
+      // What is stored cannot be taken back when time runs out: only the number of pieces is limited.
+    }, { maxChecks: MAX_PIECES, budgetMs: Infinity });
   } catch (err) {
     if (stored.size === 0) throw err;
     return Array.from({ length: count }, (_, index) => index).filter((i) => !stored.has(i)).map((index) => ({ index, refused: false }));
@@ -420,6 +421,7 @@ const uint32 = (value: number): number => Math.max(0, Math.min(UINT32_MAX, Math.
 export class ClickHouseEngine extends StorageEngine {
   private client: ClickHouseClient | null = null;
   private analyticsClient: ClickHouseClient | null = null;
+  private readonly refusedRows = new RefusedRows();
   private ownsClient: boolean;
   private translator: ClickHouseQueryTranslator;
   private options: ClickHouseEngineOptions;
@@ -1604,8 +1606,25 @@ export class ClickHouseEngine extends StorageEngine {
       return [];
     } catch (err) {
       if (!isUnreadableRow(err)) throw err;
-      // Half an emoji is the usual reason, and is no reason to lose the row.
-      const values = rows.some((row) => inspectJson(row) === 'unsafe') ? rows.map(cleanJson) : rows;
+      // What is known to be unreadable, first: half an emoji, which is replaced,
+      // and an id that is no UUID, the only text column with a form of its own.
+      const unstored: UnstoredRow[] = [];
+      const positions: number[] = [];
+      const values: Record<string, unknown>[] = [];
+      let changed = false;
+      rows.forEach((row, index) => {
+        if ((typeof row.id === 'string' && !mayBeUuid(row.id)) || this.refusedRows.has(row)) {
+          unstored.push({ index, refused: true });
+          return;
+        }
+        const unsafe = inspectJson(row) === 'unsafe';
+        if (unsafe) changed = true;
+        positions.push(index);
+        values.push(unsafe ? cleanJson(row) : row);
+      });
+      changed ||= unstored.length > 0;
+      const withPositions = (found: UnstoredRow[]) => [...unstored, ...found.map((row) => ({ ...row, index: positions[row.index] }))];
+
       let parses: (part: Record<string, unknown>[]) => Promise<boolean>;
       try {
         const into = await this.nullTableLike(table);
@@ -1614,18 +1633,23 @@ export class ClickHouseEngine extends StorageEngine {
         // The rows are fine: whatever the error was about may be stored or not.
         if (await parses(rows)) throw err;
       } catch (checkErr) {
-        if (isDenied(checkErr)) return insertInPieces(values.length, (start, end) => reads(() => insert(values.slice(start, end), { async_insert: 0, wait_for_async_insert: 1 })));
-        throw err;
+        if (!isDenied(checkErr)) throw err;
+        if (values.length === 0) return unstored;
+        const now = { async_insert: 0, wait_for_async_insert: 1 } as const;
+        return withPositions(await insertInPieces(values.length, (start, end) => reads(() => insert(values.slice(start, end), now))));
       }
-      if (values !== rows && (await parses(values))) {
+      if (values.length === 0) return unstored;
+      if (changed && (await parses(values))) {
         await insert(values);
-        return [];
+        return unstored;
       }
-      const unstored = await findRefused(values.length, (start, end) => parses(values.slice(start, end)));
-      const out = new Set(unstored.map((row) => row.index));
+      const found = await findRefused(values.length, (start, end) => parses(values.slice(start, end)), {
+        onRefused: (i) => this.refusedRows.add(rows[positions[i]]),
+      });
+      const out = new Set(found.map((row) => row.index));
       const rest = values.filter((_, i) => !out.has(i));
       if (rest.length > 0) await insert(rest);
-      return unstored;
+      return withPositions(found);
     }
   }
 

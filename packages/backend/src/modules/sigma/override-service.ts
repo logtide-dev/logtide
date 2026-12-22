@@ -12,6 +12,7 @@ import { db } from '../../database/connection.js';
 import { notificationChannelsService } from '../notification-channels/service.js';
 import { requestReadiness } from './logsource/readiness-queue.js';
 import { SigmaParser } from './parser.js';
+import { keepAttribution } from './attribution.js';
 import { classifySource, reconstructYaml } from './yaml.js';
 import { recordVersion } from './rule-versions.js';
 import { storedRuleSupport, supportColumns, unsupportedNotes } from './support-state.js';
@@ -216,7 +217,7 @@ export async function duplicateAsCustom(
   };
   const scope = override?.project_ids;
 
-  const text = copyYaml(copy);
+  const text = keepAttribution(copyYaml(copy), rule);
   return db.transaction().execute(async (trx) => {
     const inserted = await trx
       .insertInto('sigma_rules')
