@@ -341,13 +341,16 @@ function noticeOfBoth(target: IncidentDbRow, absorbed: IncidentDbRow, title: str
   const rules = [
     ...new Set([...(own?.rules ?? []), ...(other.rules ?? []), ...(other.kind === 'opened' ? [title] : [])]),
   ].slice(0, 20);
-  if (!severityFrom && rules.length === 0) return own;
+  // Counted from what people were told about the incident that stays.
+  const grownFrom = own?.grownFrom ?? (other.grownFrom !== undefined ? (target.notified_count ?? other.grownFrom) : undefined);
+  if (!severityFrom && rules.length === 0 && grownFrom === undefined) return own;
   return {
     ...own,
     id: randomUUID(),
     kind: 'updated',
     ...(severityFrom && { severityFrom }),
     rules,
+    ...(grownFrom !== undefined && { grownFrom }),
     ...((own?.held || other.held) && { held: true }),
   };
 }
@@ -416,6 +419,7 @@ export async function mergeIncidents(
     // The notice can leave LogTide, where the score of a user names nobody.
     const ofUser = await userRiskIncidents(organizationId, [absorbed.id], trx);
     const absorbedTitle = ofUser.has(absorbed.id) ? USER_RISK_TITLE : absorbed.title;
+    const notice = absorbed.pending_notice && noticeOfBoth(target, absorbed, absorbedTitle);
 
     const union = (a: string[] | null, b: string[] | null) => {
       const all = [...new Set([...(a ?? []), ...(b ?? [])])];
@@ -458,7 +462,7 @@ export async function mergeIncidents(
         ...(target.source !== absorbed.source && { source: 'sigma' }),
         ...(target.previous_incident_id === absorbed.id && { previous_incident_id: null }),
         ...(!target.notified_at && { notified_at: absorbed.notified_at }),
-        ...(absorbed.pending_notice && { pending_notice: JSON.stringify(noticeOfBoth(target, absorbed, absorbedTitle)) }),
+        ...(notice && { pending_notice: JSON.stringify(notice) }),
       })
       .where('id', '=', target.id)
       .where('organization_id', '=', organizationId)

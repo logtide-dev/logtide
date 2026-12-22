@@ -151,14 +151,25 @@ function addressOf(values: unknown[], proxies: AddressMatcher): { value: string;
 // the start, sshd at the end. Anything else in them is what the client sent.
 const ACCESS_LINE = /^\s*(\S+) \S+ \S+ ["[]/;
 const SSHD_LINE = /\bfrom (\S+) port \d{1,5}(?: ssh2)?(?: \[preauth\])?\s*$/;
+// The usual nginx format ends with X-Forwarded-For, after referer and agent. A quote a client sends is escaped.
+const FORWARDED_AT_END = /\] "[^"]*" \d{3} (?:\d+|-) "[^"]*" "[^"]*" "([^"]*)"\s*$/;
 
-/** The public address a message is about: the only one in it, or the one its writer saw. */
-function addressOfMessage(message: string, proxies: AddressMatcher): string | null {
+/**
+ * The address a message is about. In a line with a place for the address its
+ * writer saw only that one counts, also when it is private or a proxy: any
+ * other was sent by the client. In other texts, the only public one.
+ */
+function addressOfMessage(message: string, proxies: AddressMatcher): { value: string; isPublic: boolean } | null {
+  for (const line of [ACCESS_LINE, SSHD_LINE]) {
+    const seen = line.exec(message)?.[1];
+    if (!seen || !parseAddress(seen)) continue;
+    const own = addressOf([seen], proxies);
+    if (own?.isPublic || line !== ACCESS_LINE) return own;
+    const forwarded = FORWARDED_AT_END.exec(message)?.[1];
+    return (forwarded ? addressOf([forwarded], proxies) : null) ?? own;
+  }
   const written = addressesInText(message).filter((a) => addressKind(a) === 'public' && !proxies.has(a));
-  if (written.length <= 1) return written[0] ?? null;
-  const seen = (ACCESS_LINE.exec(message) ?? SSHD_LINE.exec(message))?.[1];
-  const address = seen ? parseAddress(seen) : null;
-  return address !== null && written.includes(address) ? address : null;
+  return written.length === 1 ? { value: written[0], isPublic: true } : null;
 }
 
 function cleanName(raw: unknown): string | null {
@@ -202,7 +213,7 @@ export function entitiesOf(
   );
   if (!named) {
     const address = addressOfMessage(log.message ?? '', proxies);
-    if (address) add({ type: 'ip', value: address, isPublicIp: true });
+    if (address) add({ type: 'ip', value: address.value, isPublicIp: address.isPublic });
   }
   for (const [type, names] of [['user', USER_FIELDS], ['host', HOST_FIELDS]] as const) {
     for (const field of inOrder(names)) {

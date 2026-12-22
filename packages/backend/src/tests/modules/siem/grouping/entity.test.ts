@@ -139,6 +139,19 @@ describe('entitiesOf', () => {
     expect(of('81.2.69.160 - - "GET /?x=from 9.9.9.9 port 22')).toEqual(ip('81.2.69.160'));
     expect(of('Failed password for invalid user 9.9.9.9 from 81.2.69.160 port 22 ssh2')).toEqual(ip('81.2.69.160'));
     expect(of('Failed password for invalid user x from 9.9.9.9 port 1 from 81.2.69.160 port 22 ssh2')).toEqual(ip('81.2.69.160'));
+    // Only the place of the writer counts, also when it holds a private address or a proxy.
+    const time = '[22/Dec/2026:10:00:00 +0000]';
+    expect(of(`10.0.0.1 - - ${time} "GET /?q=9.9.9.9 HTTP/1.1" 200 5`)).toEqual(ip('10.0.0.1', false));
+    expect(of(`10.0.0.1 - - ${time} "GET /?q=9.9.9.9 HTTP/1.1" 200 5 "-" "9.9.9.9"`)).toEqual(ip('10.0.0.1', false));
+    expect(of('Failed password for invalid user 9.9.9.9 from 10.0.0.5 port 22 ssh2')).toEqual(ip('10.0.0.5', false));
+    expect(of('5.5.5.5 - - "GET /?x=9.9.9.9 HTTP/1.1" 200', { ...none, proxies: ['5.5.5.5'] })).toMatchObject({ type: 'host' });
+    expect(of('127.0.0.1 - - "GET /?x=9.9.9.9 HTTP/1.1" 200')).toMatchObject({ type: 'host' });
+    // The usual nginx format behind a proxy: X-Forwarded-For is the last field, read from the right.
+    const behind = (forwarded: string, agent = 'curl') => `10.0.0.1 - - ${time} "GET /?q=9.9.9.9 HTTP/1.1" 200 5 "-" "${agent}" "${forwarded}"`;
+    expect(of(behind('81.2.69.160'))).toEqual(ip('81.2.69.160'));
+    expect(of(behind('9.9.9.9, 81.2.69.160'))).toEqual(ip('81.2.69.160'));
+    expect(of(behind('-'))).toEqual(ip('10.0.0.1', false));
+    expect(of(behind('-', 'x\\" \\"9.9.9.9'))).toEqual(ip('10.0.0.1', false));
     // Written by a proxy, or in no known place: nobody is blamed.
     expect(of('5.5.5.5 - - "GET /?x=9.9.9.9&y=8.8.8.8 HTTP/1.1" 200', { ...none, proxies: ['5.5.5.5'] })).toMatchObject({ type: 'host' });
     expect(of('9.9.9.9 unreachable from 81.2.69.160')).toMatchObject({ type: 'host' });
