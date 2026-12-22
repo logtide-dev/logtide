@@ -230,7 +230,7 @@
 		const ev = $lastSseEvent;
 		if (!ev || ev === lastEvent) return;
 		lastEvent = ev;
-		if (ev.type !== 'detection_created' && ev.type !== 'incident_updated') return;
+		if (ev.type !== 'detection_created' && ev.type !== 'incident_updated' && ev.type !== 'skipped') return;
 		if (realtimeReloadTimer) clearTimeout(realtimeReloadTimer);
 		realtimeReloadTimer = setTimeout(() => {
 			realtimeReloadTimer = null;

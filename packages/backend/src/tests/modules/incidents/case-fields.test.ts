@@ -180,6 +180,30 @@ describe('CSV export', () => {
     expect(csvCell(-1)).toBe('-1');
   });
 
+  it('keeps the names of a RED incident, and of a risk score, out of the titles', async () => {
+    const red = await seed('restricted one');
+    await set(red.id, { tlp: 'RED' });
+    await db
+      .insertInto('incident_grouping_keys')
+      .values({ organization_id: mine.orgId, project_id: mine.project.id, grouping_key: 'host:payroll-db', incident_id: red.id })
+      .execute();
+    await seed('Disk full on payroll-db');
+    const scored = await seed('High risk user: maria.rossi');
+    await db
+      .insertInto('incident_history')
+      .values({ incident_id: scored.id, action: 'created', metadata: { reason: 'risk_score', entityType: 'user' } })
+      .execute();
+    await seed('Disk full on web-01');
+
+    const res = await call('GET', `/api/v1/incidents/export?organizationId=${mine.orgId}`);
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.body).not.toContain('payroll-db');
+    expect(res.body).not.toContain('maria.rossi');
+    expect(res.body).toContain('Disk full on [name withheld]');
+    expect(res.body).toContain('High risk user,');
+    expect(res.body).toContain('Disk full on web-01');
+  });
+
   it('exports the filtered list of the organization', async () => {
     const incident = await seed('=cmd|calc', { severity: 'high' });
     await insertIncident({ organizationId: other.orgId, title: 'of somebody else' });

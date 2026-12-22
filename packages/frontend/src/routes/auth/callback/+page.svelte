@@ -12,11 +12,13 @@
   import { Alert, AlertDescription } from '$lib/components/ui/alert';
   import Button from '$lib/components/ui/button/button.svelte';
   import { smallLogoPath } from '$lib/utils/theme';
-  import { takePostAuthRedirect } from '$lib/utils/redirect';
+  import { takePostAuthRedirect, takeSignInStart } from '$lib/utils/redirect';
 
   let loading = $state(true);
   let error = $state<string | null>(null);
   let status = $state('Processing authentication...');
+  /** Set when the sign-in was not started in this tab: it waits for a yes. */
+  let confirm = $state<{ email: string; proceed: () => void } | null>(null);
 
   onMount(async () => {
     try {
@@ -24,6 +26,7 @@
       const token = page.url.searchParams.get('token');
       const expires = page.url.searchParams.get('expires');
       const isNewUser = page.url.searchParams.get('new_user') === 'true';
+      const startedHere = takeSignInStart(page.url.searchParams.get('state'));
 
       // Scrub the token (and other sensitive params) from the URL/history
       // immediately so it never leaks into browser history, the referrer, or
@@ -42,6 +45,15 @@
 
       // Validate the token and get user info
       const { user } = await authAPI.getMe(token);
+
+      // Signed in at once only for what this tab asked for; otherwise the
+      // account is shown and accepted first.
+      if (!startedHere) {
+        loading = false;
+        await new Promise<void>((proceed) => (confirm = { email: user.email, proceed }));
+        confirm = null;
+        loading = true;
+      }
 
       // Store auth state
       authStore.setAuth(user, token);
@@ -93,6 +105,8 @@
             Signing in...
           {:else if error}
             Authentication failed
+          {:else if confirm}
+            Confirm sign-in
           {:else}
             Welcome!
           {/if}
@@ -108,7 +122,14 @@
     </CardHeader>
 
     <CardContent class="flex flex-col items-center gap-4">
-      {#if loading}
+      {#if confirm}
+        <p class="text-sm text-center">
+          This sign-in was not started in this tab. Continue only if this is your account:
+          <strong class="block break-all">{confirm.email}</strong>
+        </p>
+        <Button class="w-full" onclick={confirm.proceed}>Continue</Button>
+        <Button href="/login" variant="outline" class="w-full">Cancel</Button>
+      {:else if loading}
         <Spinner size="lg" />
         <p class="text-sm text-muted-foreground">{status}</p>
       {:else if error}

@@ -158,3 +158,13 @@ export async function makeChannelOfAddress(
   });
   return { channel: { id: channel.id, name: channel.name }, created, ruleIds };
 }
+
+/** The address as shown to who may not change the rule: its host, without what can hold a secret. */
+export function hostOnly(address: string | null): string | null {
+  if (!address) return address;
+  try {
+    return `${new URL(address).origin}/…`;
+  } catch {
+    return '…';
+  }
+}

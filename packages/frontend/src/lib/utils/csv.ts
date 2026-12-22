@@ -1,6 +1,6 @@
-// Spreadsheet formula injection: cells starting with = + - @ tab or CR get a leading apostrophe.
+// Spreadsheet formula injection: cells starting like a formula, also after blanks, get a leading apostrophe.
 function neutralizeFormula(field: string): string {
-  return /^[=+\-@\t\r]/.test(field) ? `'${field}` : field;
+  return /^\s*[=+\-@\t\r\n＝＋－＠]/.test(field) ? `'${field}` : field;
 }
 
 /** RFC 4180: fields holding a comma, a quote or a line break are quoted, quotes doubled. */

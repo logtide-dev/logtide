@@ -4,7 +4,9 @@
 // blocked site data) never break the explorer: an in-memory copy stays
 // authoritative for the session.
 
+import { get } from 'svelte/store';
 import { browser } from '$app/environment';
+import { authStore } from '$lib/stores/auth';
 import { isTimeRangePreset } from '@logtide/shared';
 import type { SavedSearchState } from '$lib/api/saved-searches';
 
@@ -22,6 +24,18 @@ const DEFAULT_RECORD_DELAY_MS = 3000;
 const LABEL_MAX = 40;
 
 let memory: RecentSearch[] = [];
+let memoryKey = RECENT_SEARCHES_KEY;
+
+/** Each account has its own list in this browser; `memory` is of one of them only. */
+function currentKey(): string {
+  const id = get(authStore).user?.id;
+  const key = id ? `${RECENT_SEARCHES_KEY}:${id}` : RECENT_SEARCHES_KEY;
+  if (key !== memoryKey) {
+    memory = [];
+    memoryKey = key;
+  }
+  return key;
+}
 
 const isStringArray = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((item) => typeof item === 'string');
@@ -61,7 +75,7 @@ function write(list: RecentSearch[]): void {
   memory = list;
   if (!browser) return;
   try {
-    localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(list));
+    localStorage.setItem(currentKey(), JSON.stringify(list));
   } catch {
     // blocked or full storage: the in-memory list stays authoritative
   }
@@ -87,11 +101,20 @@ function migrateLegacy(raw: string | null): RecentSearch[] | null {
 }
 
 export function loadRecentSearches(): RecentSearch[] {
+  const key = currentKey();
   if (!browser) return [...memory];
   let current: string | null;
   let legacy: string | null;
   try {
-    current = localStorage.getItem(RECENT_SEARCHES_KEY);
+    current = localStorage.getItem(key);
+    // Saved before lists were per account: it goes to whoever is signed in.
+    if (current === null && key !== RECENT_SEARCHES_KEY) {
+      current = localStorage.getItem(RECENT_SEARCHES_KEY);
+      if (current !== null) {
+        write(normalizeEntries(parse(current)));
+        localStorage.removeItem(RECENT_SEARCHES_KEY);
+      }
+    }
     legacy = localStorage.getItem(LEGACY_RECENT_SEARCHES_KEY);
   } catch {
     return [...memory];
@@ -139,10 +162,11 @@ export function recordRecentSearch(state: SavedSearchState, now: Date = new Date
 }
 
 export function clearRecentSearches(): void {
+  const key = currentKey();
   memory = [];
   if (!browser) return;
   try {
-    localStorage.removeItem(RECENT_SEARCHES_KEY);
+    localStorage.removeItem(key);
   } catch {
     // the in-memory list is already empty
   }
@@ -185,4 +209,17 @@ export function createRecentRecorder(
 export function recentLabel(r: RecentSearch): string {
   const q = r.q.trim();
   return q.length <= LABEL_MAX ? q : `${q.slice(0, LABEL_MAX - 1)}…`;
+}
+
+/** At sign-out: the lists of every account kept in this browser. */
+export function forgetRecentSearches(): void {
+  memory = [];
+  if (!browser) return;
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(RECENT_SEARCHES_KEY) || key === LEGACY_RECENT_SEARCHES_KEY) localStorage.removeItem(key);
+    }
+  } catch {
+    // blocked storage holds nothing to forget
+  }
 }

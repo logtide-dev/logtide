@@ -2,6 +2,7 @@ import { hub } from '@logtide/core';
 import { initLogtide, logtideHandleError } from '@logtide/sveltekit';
 import { env } from '$env/dynamic/public';
 import { isStoppedNavigation } from '$lib/utils/navigation-noise';
+import { scrubClient } from '$lib/utils/telemetry-scrub';
 
 // Initialize client-side logging with full browser SDK features
 // A navigation stopped by a guard, or replaced by a newer one, rejects the goto() that started it.
@@ -33,8 +34,11 @@ if (dsn) {
     },
   });
 
-  // Capture initial page load
+  // Nothing has been sent yet: from here on addresses leave as origin and path.
   const client = hub.getClient();
+  scrubClient(client);
+
+  // Capture initial page load
   if (client) {
     client.captureLog('info', `pageview ${window.location.pathname}`, {
       'page.url': window.location.href,

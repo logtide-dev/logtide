@@ -139,9 +139,10 @@ export function viewIncidentComment(c: IncidentComment) {
   };
 }
 
-export function viewIncidentHistory(h: IncidentHistoryEntry) {
-  // Assignment values are user ids or emails, so only the fact of the change is shown.
-  const hideValues = h.action === 'assignment_change';
+export function viewIncidentHistory(h: IncidentHistoryEntry, crossProject = false) {
+  // Assignment values are user ids or emails, so only the fact of the change is shown. The
+  // same for the description where the description itself is not shown.
+  const hideValues = h.action === 'assignment_change' || (crossProject && h.action === 'description_change');
   const reason = h.metadata && typeof h.metadata.reason === 'string' ? h.metadata.reason : null;
   return {
     id: h.id,

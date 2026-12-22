@@ -15,6 +15,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Size limits on what a request may carry**: a JSON body is at most 1 MB (10 MB for a single log and for receivers, 4 MB to save or import a dashboard; batch ingestion and OTLP keep their own limits; routes of extensions under `/api/v1/ext/` also start at 1 MB and declare a larger `bodyLimit` if they need one). A dashboard holds at most 100 panels, a panel 200 alert rules or monitors, and an imported dashboard is at most 1 MB of YAML (2 MB with its aliases written out); pipeline and Sigma YAML are limited the same way. A SigmaHQ synchronization takes 200 categories and 5,000 rules. A destination or rule has at most 50 email recipients and 100 channels, a webhook 50 headers. The correlation API returns at most 1,000 events over at most 7 days. Dashboards already over a limit still open and can be saved as they are or smaller; other items over a new limit can be read, and must be brought under it to be saved.
 - **Dashboard panels load a few at a time**: at most 5 per request and 8 per organization.
 - **The webhook delivery list** (`GET /api/v1/webhooks/deliveries`) no longer returns headers and payloads; a single delivery still does.
+### Security
+- **LogTide's own frontend monitoring sends origin and path only**: logs, spans, breadcrumbs, error reports and the referrer carry no query string or fragment, and invitation tokens in paths are masked.
+- **Live streams hold a bounded amount for each client**: WebSocket and SSE streams keep a bounded amount for a reader that is behind, count what they leave out and say so, and close a connection that takes nothing for a minute. The interface reconnects by itself. One person keeps at most 20 live streams open at once.
+- **The top-level hostname of a log follows the masking rules**, like its metadata.
+- **A live tail ends when its reader loses access**: every live stream checks again every minute, and at once when a member is removed, that the account, the membership or the API key still allow it.
+- **CSV exports write text that starts like a formula as text**, the audit log export included.
+- **Sigma rules and alert rules show members only the host of a webhook address**; owners and admins see the whole of it.
+- **The request log holds no tokens**: stream and session tokens, sign-in codes and the tokens of invitations and receivers are replaced.
+- **The incident CSV and the MCP history hide what the other exits hide**: names a TLP:RED incident is about, the person of a risk score, and edits of a description that is not shown.
+- **Pattern searches leave a place for every organization that waits.**
+- **The type of a metric is read within the selected projects.**
+- **An external sign-in completes by itself only in the tab that started it**; otherwise the account is shown and has to be confirmed.
+- **Recent searches are kept per account** and removed at sign-out.
 
 
 ## [1.9.3] - 2026-12-21

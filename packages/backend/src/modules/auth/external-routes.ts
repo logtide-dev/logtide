@@ -156,7 +156,7 @@ export async function publicAuthRoutes(fastify: FastifyInstance) {
 
       // Redirect to frontend with session token
       // The frontend will store the token and redirect to dashboard
-      const redirectUrl = `${frontendUrl}/auth/callback?token=${result.session.token}&expires=${result.session.expiresAt.toISOString()}&new_user=${result.isNewUser}`;
+      const redirectUrl = `${frontendUrl}/auth/callback?token=${result.session.token}&expires=${result.session.expiresAt.toISOString()}&new_user=${result.isNewUser}&state=${encodeURIComponent(state)}`;
       return reply.redirect(redirectUrl);
     } catch (error) {
       // Extension login guard denial: send the user where the guard said.

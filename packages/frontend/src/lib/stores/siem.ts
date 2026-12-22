@@ -309,6 +309,17 @@ function createSiemStore() {
 			const timestamp = Date.now();
 
 			switch (event.type) {
+				case 'stopped':
+					// Access was removed: reconnecting would only be refused.
+					this.stopRealtimeUpdates();
+					update((state) => ({ ...state, sseStatus: 'disconnected' }));
+					break;
+
+				case 'skipped':
+					// Events were left out for a slow connection: the pages read again.
+					update((state) => ({ ...state, lastSseEvent: { type: 'skipped', timestamp } }));
+					break;
+
 				case 'incident_created': {
 					const incoming = event.data as IncidentListItem;
 					update((state) => {

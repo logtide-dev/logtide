@@ -9,6 +9,7 @@ import type { SigmaSyncChange, SigmaSyncChangeDetail, SigmaSyncRun, SigmaSyncRun
 import { db } from '../../database/index.js';
 import { escapeLike } from './rule-management-service.js';
 import type { SourceChange, SourceChangeKind } from './sources/diff.js';
+import { asText } from '../../utils/csv.js';
 
 /** Runs kept per source; older ones are removed with what they hold, unless they wait for a decision or hold one that still counts. */
 export const KEPT_SYNC_RUNS = 30;
@@ -320,8 +321,7 @@ export async function listSyncEntries(filter: SyncEntryFilter & { limit: number;
 
 /** A CSV cell; text a spreadsheet would run as a formula is quoted out of it. */
 export function csvCell(value: string | null | undefined): string {
-  const text = value ?? '';
-  const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+  const safe = asText(value ?? '');
   return `"${safe.replace(/"/g, '""')}"`;
 }
 

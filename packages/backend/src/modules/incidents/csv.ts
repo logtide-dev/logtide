@@ -5,6 +5,9 @@
 import { suggestedPriority, type IncidentListItem } from '@logtide/shared';
 import { getFrontendUrl } from '../../lib/email-templates.js';
 import { outgoingView } from './outgoing.js';
+import { csvCell } from '../../utils/csv.js';
+
+export { csvCell };
 
 export const CSV_MAX_ROWS = 10_000;
 
@@ -26,17 +29,6 @@ const HEADERS = [
   'last event',
   'resolved',
 ];
-
-/**
- * A spreadsheet runs a cell that starts like a formula, whatever quotes are
- * around it: such a text gets an apostrophe in front.
- */
-export function csvCell(value: unknown): string {
-  if (value === null || value === undefined) return '';
-  let text = String(value);
-  if (typeof value === 'string' && /^\s*[=+\-@\t\r\n＝＋－＠]/.test(text)) text = `'${text}`;
-  return /[",;\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-}
 
 const iso = (value: Date | string | null): string | null => (value ? new Date(value).toISOString() : null);
 

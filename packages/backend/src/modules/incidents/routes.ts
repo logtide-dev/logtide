@@ -22,6 +22,7 @@ import {
   withoutNames,
 } from '@logtide/shared';
 import { hiddenNames } from './hidden-names.js';
+import { USER_RISK_TITLE, userRiskIncidents } from '../siem/risk/outgoing.js';
 import { auditTargetOf, findSources } from '../siem/detection-source-lookup.js';
 import { db } from '../../database/index.js';
 import { authenticate } from '../auth/middleware.js';
@@ -51,6 +52,22 @@ export interface IncidentRouteOptions {
 }
 
 const ASSIGNEE_KEYWORDS = ['me', 'unassigned', 'anyone'] as const;
+
+/**
+ * The titles as they may leave: as in the notices, without the names a RED
+ * incident is about and without the person a risk score opened it for.
+ */
+async function withOutsideTitles<T extends { id: string; title: string; tlp?: string | null }>(
+  organizationId: string,
+  incidents: T[]
+): Promise<T[]> {
+  const open = incidents.filter((i) => i.tlp !== 'RED');
+  const names = await hiddenNames(organizationId, open.map((i) => i.title));
+  const scored = await userRiskIncidents(organizationId, open.map((i) => i.id));
+  return incidents.map((i) =>
+    i.tlp === 'RED' ? i : { ...i, title: scored.has(i.id) ? USER_RISK_TITLE : withoutNames(i.title, names) }
+  );
+}
 
 const listQuerySchema = z.object({
   organizationId: z.string().guid(),
@@ -304,7 +321,7 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
         .header('content-type', 'text/csv; charset=utf-8')
         .header('content-disposition', `attachment; filename="incidents-${new Date().toISOString().slice(0, 10)}.csv"`)
         .header('x-total-count', String(total))
-        .send(incidentsCsv(incidents));
+        .send(incidentsCsv(await withOutsideTitles(organizationId, incidents)));
     } catch (error) {
       return handleError(error, request, reply, 'Failed to export incidents');
     }

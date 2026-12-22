@@ -8,7 +8,7 @@
 	import { currentOrganization } from '$lib/stores/organization';
 	import { authStore } from '$lib/stores/auth';
 	import { scopeStore, readScopeFromUrl } from '$lib/stores/scope';
-	import { siemStore, incidents, incidentsLoading, incidentsError, incidentsErrorCode, incidentsTotal, sseStatus } from '$lib/stores/siem';
+	import { siemStore, incidents, incidentsLoading, incidentsError, incidentsErrorCode, incidentsTotal, sseStatus, lastSseEvent } from '$lib/stores/siem';
 	import { layoutStore } from '$lib/stores/layout';
 	import { toastStore } from '$lib/stores/toast';
 	import { projectsAPI } from '$lib/api/projects';
@@ -161,6 +161,10 @@
 		key: 'incidents',
 		onRefresh: () => reload(true),
 		disabled: () => !orgId || !filters,
+	});
+
+	$effect(() => {
+		if ($lastSseEvent?.type === 'skipped') untrack(() => void reload(true));
 	});
 
 	let exporting = $state(false);

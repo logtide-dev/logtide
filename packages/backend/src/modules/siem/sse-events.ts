@@ -15,6 +15,9 @@ import { db } from '../../database/index.js';
 import { settingsService } from '../settings/service.js';
 import { bootstrapService } from '../bootstrap/service.js';
 import { streamTicketService } from '../streaming/stream-ticket-service.js';
+import { createSseStream } from '../streaming/bounded-stream.js';
+import { takeStreamSlot, TOO_MANY_STREAMS } from '../streaming/stream-slots.js';
+import { ACCESS_REMOVED, isActiveUser, watchAccess } from '../streaming/access-watch.js';
 
 const siemService = new SiemService(db);
 const organizationsService = new OrganizationsService();
@@ -216,6 +219,11 @@ export async function registerSiemSseRoutes(fastify: FastifyInstance) {
           });
         }
 
+        const release = await takeStreamSlot(user.id);
+        if (!release) return reply.status(429).send({ error: TOO_MANY_STREAMS });
+        reply.raw.once('close', release);
+        if (reply.raw.destroyed) release();
+
         // Set CORS headers (required when using reply.raw)
         const origin = request.headers.origin || 'http://localhost:3000';
         reply.raw.setHeader('Access-Control-Allow-Origin', origin);
@@ -238,16 +246,19 @@ export async function registerSiemSseRoutes(fastify: FastifyInstance) {
         // Watched incident (incidentId): emit when its updatedAt moves.
         let lastIncidentUpdate = new Date();
 
+        const stream = createSseStream(reply.raw);
         const send = (event: IncidentStreamEvent) => {
-          reply.raw.write(`data: ${JSON.stringify(event)}\n\n`);
+          stream.send(`data: ${JSON.stringify(event)}\n\n`, 1);
         };
 
         // Send initial connection message
         const connectedMsg = JSON.stringify({ type: 'connected', timestamp: new Date() });
-        reply.raw.write(`data: ${connectedMsg}\n\n`);
+        stream.send(`data: ${connectedMsg}\n\n`);
 
         // Poll for new events every 2 seconds
         const intervalId = setInterval(async () => {
+          // A client that is behind is not read for: the cursors wait for it.
+          if (stream.full()) return;
           try {
             if (streamDetections) {
               const newDetections = await siemService.getDetectionEvents({
@@ -302,16 +313,28 @@ export async function registerSiemSseRoutes(fastify: FastifyInstance) {
             }
 
             // Send heartbeat to keep connection alive
-            reply.raw.write(`: heartbeat\n\n`);
+            stream.send(`: heartbeat\n\n`);
           } catch (error) {
             console.error('Error in SIEM SSE stream:', error);
             // Don't close connection on query errors, just log
           }
         }, 2000); // Poll every 2 seconds
 
+        const readerId = user.id;
+        const unwatch = watchAccess({
+          userId: readerId,
+          stillAllowed: async () =>
+            (await isActiveUser(readerId)) && (await checkOrganizationMembership(readerId, query.organizationId)),
+          revoke: () => {
+            clearInterval(intervalId);
+            stream.end(`data: ${JSON.stringify({ type: 'stopped', reason: ACCESS_REMOVED })}\n\n`);
+          },
+        });
+
         // Clean up on client disconnect
         request.raw.on('close', () => {
           clearInterval(intervalId);
+          unwatch();
           console.log('SIEM SSE client disconnected');
         });
 
