@@ -57,7 +57,7 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext, base:
           .optional()
           .describe('LogTide query language expression, for example: error AND service:api. Groups and OR across fields: (level:error) OR (service:db timeout). Regex on the message or a field: ~("user [0-9]+ failed"), path:~i("^/api/"). Numeric comparisons on metadata fields: http.status_code:>=500 (two clauses give a range, plain numbers only, no units). Omit to match every log.'),
         service: z.string().optional().describe('Only logs of this service name.'),
-        level: z.array(z.enum(LEVELS)).optional().describe('Only these levels, for example ["error","critical"].'),
+        level: z.array(z.enum(LEVELS)).max(LEVELS.length).optional().describe('Only these levels, for example ["error","critical"].'),
         traceId: z.string().max(128).optional().describe('Only logs carrying this trace id.'),
         from: fromArg,
         to: toArg,
@@ -213,7 +213,7 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext, base:
         projectId: projectIdArg,
         query: z.string().optional().describe('LogTide query language expression limiting the logs, like in search_logs.'),
         service: z.string().optional().describe('Only logs of this service name.'),
-        level: z.array(z.enum(LEVELS)).optional().describe('Only these levels.'),
+        level: z.array(z.enum(LEVELS)).max(LEVELS.length).optional().describe('Only these levels.'),
         from: fromArg,
         to: toArg,
         compare: z
@@ -300,7 +300,7 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext, base:
       inputSchema: {
         projectId: projectIdArg,
         service: z.string().optional().describe('Only logs of this service name.'),
-        level: z.array(z.enum(LEVELS)).optional().describe('Only these levels, for example ["error","critical"].'),
+        level: z.array(z.enum(LEVELS)).max(LEVELS.length).optional().describe('Only these levels, for example ["error","critical"].'),
         q: z.string().optional().describe('LogTide query language expression, for example: timeout AND service:api. Groups and OR across fields: (level:error) OR (service:db). Regex: ~("user [0-9]+ failed"). Numeric comparisons on metadata fields: http.status_code:>=500 (plain numbers only, no units).'),
         timeoutSeconds: z.number().int().min(1).max(30).default(10).describe('How long to wait, 1 to 30 seconds. Default 10.'),
         limit: z.number().int().min(1).max(50).default(20).describe('Maximum logs returned, 1 to 50. Default 20.'),

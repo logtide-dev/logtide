@@ -21,6 +21,7 @@ import { CapabilityError } from '../../capabilities/errors.js';
 import { auditLogService } from '../audit-log/service.js';
 import { serializeChannel, serializeChannels } from './serialize.js';
 import { encryptionAvailable } from '../../utils/secret-box.js';
+import { boundedRecord, channelIdsSchema, emailRecipientsSchema } from '../../utils/input-limits.js';
 
 const organizationsService = new OrganizationsService();
 
@@ -29,29 +30,30 @@ const organizationsService = new OrganizationsService();
 // ============================================================================
 
 const emailConfigSchema = z.object({
-  recipients: z.array(z.string().email()).min(1, 'At least one email recipient is required'),
+  recipients: emailRecipientsSchema.min(1, 'At least one email recipient is required'),
 });
 
 const webhookConfigSchema = z.object({
-  url: z.string().url('Must be a valid URL'),
+  url: z.string().url('Must be a valid URL').max(2048),
   method: z.enum(['POST', 'PUT', 'PATCH']).optional(),
-  headers: z.record(z.string(), z.string()).optional(),
+  // Copied into every delivery.
+  headers: boundedRecord(z.string().max(4096), 50, 'At most 50 headers').optional(),
   auth: z
     .object({
       type: z.enum(['bearer', 'basic']),
-      token: z.string().optional(),
-      username: z.string().optional(),
-      password: z.string().optional(),
+      token: z.string().max(4096).optional(),
+      username: z.string().max(256).optional(),
+      password: z.string().max(1024).optional(),
     })
     .optional(),
 });
 
 const pagerDutyConfigSchema = z.object({
-  routingKey: z.string().min(1, 'Routing key is required'),
+  routingKey: z.string().min(1, 'Routing key is required').max(256),
 });
 
 // On update a blank or masked routing key means "keep the stored one".
-const pagerDutyUpdateConfigSchema = z.object({ routingKey: z.string().optional() }).strict();
+const pagerDutyUpdateConfigSchema = z.object({ routingKey: z.string().max(256).optional() }).strict();
 
 // Format checks live in the providers; here only the shape.
 const secret = z.string().max(500);
@@ -136,7 +138,7 @@ const orgQuerySchema = z.object({
 });
 
 const setChannelsSchema = z.object({
-  channelIds: z.array(z.string().guid()),
+  channelIds: channelIdsSchema,
 });
 
 const eventTypeSchema = z.enum(

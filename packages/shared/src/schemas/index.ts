@@ -55,7 +55,7 @@ export const alertRuleSchema = z.object({
   level: z.array(logLevelSchema),
   threshold: z.number().int().positive(),
   time_window: z.number().int().positive(),
-  email_recipients: z.array(z.string().email()),
+  email_recipients: z.array(z.string().email()).max(50),
   webhook_url: z.string().url().optional(),
   metadata_filters: metadataFiltersSchema,
 });

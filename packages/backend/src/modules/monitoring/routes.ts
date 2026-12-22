@@ -27,6 +27,7 @@ import { capabilities, assertWithinLimit, assertNotBelowFloor, withLimitLockWhen
 import { context } from '@logtide/shared/context';
 import { resolveOrgProjectFilter } from '../auth/org-project-scope.js';
 import { MonitorHeaderSecretError, mergeHeaderSecrets, serializeMonitor, serializeMonitors } from './serialize.js';
+import { channelIdsSchema } from '../../utils/input-limits.js';
 
 export const monitorService = new MonitorService(db);
 const organizationsService = new OrganizationsService();
@@ -607,7 +608,7 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
       return reply.status(403).send({ error: MONITOR_ADMIN_ERROR });
     }
 
-    const parse = z.object({ channelIds: z.array(z.string().guid()) }).safeParse(request.body);
+    const parse = z.object({ channelIds: channelIdsSchema }).safeParse(request.body);
     if (!parse.success) return reply.status(400).send({ error: parse.error.issues[0].message });
 
     const monitor = await monitorService.getMonitor(id, organizationId);
