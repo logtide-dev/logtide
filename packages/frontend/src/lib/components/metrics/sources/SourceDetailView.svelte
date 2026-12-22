@@ -31,6 +31,7 @@
   import { ProjectsAPI } from '$lib/api/projects';
   import { metricsV2API } from '$lib/api/metrics-v2';
   import { getAuthToken } from '$lib/utils/auth';
+  import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import ScopeBar from '$lib/components/app/ScopeBar.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
@@ -354,10 +355,13 @@
 <div class="container mx-auto flex flex-col gap-4 {containerPadding} {maxWidthClass}">
   <PageHeader
     {title}
-    description={infoLine}
+    description={infoLine || '\u00a0'}
     breadcrumbs={breadcrumbs}
   >
     {#snippet meta()}
+      {#if !detail && loading}
+        <span class="h-6 w-40 animate-pulse rounded-md bg-muted" aria-hidden="true"></span>
+      {/if}
       {#if detail}
         <SourceStatusDot status={detail.status} reason={detail.statusReason} showLabel />
         {#if detail.statusReason && detail.status !== 'ok'}
@@ -381,7 +385,7 @@
 
 
   {#if !projectsLoaded || (loading && !detail)}
-    <div class="py-16 text-center text-sm text-muted-foreground" role="status">Loading {kind}</div>
+    <PageSkeleton label="Loading {kind}" rows={5} rowClass="h-44" />
   {:else if error && !detail}
     <EmptyState variant="error" title="Could not load this {kind}" description={error}>
       {#snippet actions()}

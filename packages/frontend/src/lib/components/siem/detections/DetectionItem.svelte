@@ -52,7 +52,8 @@
 		{#if !open}
 			<p class="mt-1 line-clamp-2 break-all font-mono text-xs text-muted-foreground">{d.logMessage}</p>
 		{/if}
-		<div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+		<!-- leading-6: every link and button here is 24px tall, the least a finger or a pointer needs. -->
+		<div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-6">
 			<a class="max-w-full truncate font-mono text-primary-text hover:underline" href={detectionsHref({ service: d.service, test: !!d.isTest })}>
 				{d.service}
 			</a>

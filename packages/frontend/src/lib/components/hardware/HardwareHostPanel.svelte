@@ -175,7 +175,8 @@
 </script>
 
 <div class="flex flex-col gap-2">
-  <div class="flex flex-wrap items-center justify-end gap-2">
+  <!-- Its height is kept while it is empty: the buttons arrive after the data. -->
+  <div class="flex min-h-9 flex-wrap items-center justify-end gap-2">
     {#if host && canManage}
       <Button variant="outline" size="sm" onclick={toggleMute} disabled={muting}>
         {#if host.muted}
@@ -354,7 +355,7 @@
         {/if}
         <div class="border-t px-4 py-3 text-xs text-muted-foreground">
           Get notified about kernel and BMC hardware events:
-          <a class="text-primary-text hover:underline" href={HARDWARE_PACK_URL} data-testid="pack-link">
+          <a class="text-primary-text underline underline-offset-2" href={HARDWARE_PACK_URL} data-testid="pack-link">
             enable the Hardware Health detection pack
           </a>
           in Alerts.

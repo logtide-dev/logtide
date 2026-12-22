@@ -236,6 +236,8 @@
       {/snippet}
     </EmptyState>
   {:else}
+    <!-- As tall as what it replaces, so the footer does not come up into view. -->
+    <div class="min-h-[70vh]">
     <EmptyState
       variant="setup"
       title={projectsLoaded && projects.length === 0 ? 'Create a project first' : 'No projects in view'}
@@ -249,6 +251,7 @@
         {/if}
       {/snippet}
     </EmptyState>
+    </div>
   {/if}
 {/snippet}
 

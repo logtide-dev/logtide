@@ -731,7 +731,7 @@
       {#if loading}
         <PageSkeleton label="Loading rules..." rows={6} rowClass="h-24" />
       {:else if loadFailed}
-        {@render loadError()}
+        <div class="min-h-[40rem]">{@render loadError()}</div>
       {:else}
         <div class="space-y-3">
           {#each contentRules as rule}
@@ -757,7 +757,7 @@
       {#if loading}
         <PageSkeleton label="Loading field name rules" rows={2} rowClass="h-32" />
       {:else if loadFailed}
-        {@render loadError()}
+        <div class="min-h-[17rem]">{@render loadError()}</div>
       {:else if fieldRules.length === 0}
         <p class="text-sm text-muted-foreground py-4">No field name rules configured.</p>
       {:else}

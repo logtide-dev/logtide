@@ -37,7 +37,7 @@
     <span class="size-3 shrink-0 rounded-full {tone.dot}" aria-hidden="true"></span>
     <div>
       <p class="font-semibold">System {info.label.toLowerCase()}</p>
-      <p class="text-sm opacity-90">{SUMMARY[overall] ?? ''}</p>
+      <p class="text-sm">{SUMMARY[overall] ?? ''}</p>
     </div>
   </div>
 {/if}

@@ -59,7 +59,7 @@
 		<style.icon class="mt-px h-3.5 w-3.5 shrink-0 {style.mark}" aria-hidden="true" />
 		<span class="min-w-0 flex-1">
 			<span class="block break-words font-medium">{t.name}</span>
-			<span class="block text-muted-foreground">
+			<span class="block text-foreground/80">
 				{t.id}{#if t.ruleCount}, {t.ruleCount} {t.ruleCount === 1 ? 'rule' : 'rules'}{/if}{#if t.detections}, {t.detections.toLocaleString('en-US')} det.{/if}
 			</span>
 			<ExternalMark count={t.externalDetections} />

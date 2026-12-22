@@ -41,7 +41,10 @@ const STEPS: Step[] = [
   { time: 9, project: 6.5, service: 6.5, host: 6.5, level: 5.5, message: 18, source: 7, shortTime: true },
 ];
 
-function apply(step: Step, visible: BuiltinColumn[], customCount: number): FittedColumns {
+/** A host column with no host in it needs no more than its heading. */
+const EMPTY_HOST_REM = 4;
+
+function apply(step: Step, visible: BuiltinColumn[], customCount: number, emptyHost: boolean): FittedColumns {
   const meta = visible.filter((c) => META.includes(c));
   const merged = step.source > 0 && meta.length > 1 ? meta : [];
   const columns: FittedColumn[] = [];
@@ -53,7 +56,7 @@ function apply(step: Step, visible: BuiltinColumn[], customCount: number): Fitte
     time: step.time,
     project: step.project,
     service: step.service,
-    host: step.host,
+    host: emptyHost ? EMPTY_HOST_REM : step.host,
     level: step.level,
     source: step.source,
   };
@@ -63,21 +66,28 @@ function apply(step: Step, visible: BuiltinColumn[], customCount: number): Fitte
 }
 
 /** `availableRem` 0 means not measured yet: the roomy layout. */
-export function fitColumns(visible: BuiltinColumn[], customCount: number, availableRem: number): FittedColumns {
-  let fitted = apply(STEPS[0], visible, customCount);
+export function fitColumns(
+  visible: BuiltinColumn[],
+  customCount: number,
+  availableRem: number,
+  emptyHost = false,
+): FittedColumns {
+  let fitted = apply(STEPS[0], visible, customCount, emptyHost);
   if (availableRem <= 0) return fitted;
   for (const step of STEPS.slice(1)) {
     if (fitted.minRem <= availableRem) break;
-    fitted = apply(step, visible, customCount);
+    fitted = apply(step, visible, customCount, emptyHost);
   }
-  return widen(fitted, availableRem);
+  return widen(fitted, availableRem, emptyHost);
 }
 
 /** Room beyond what every column needs goes to project, service and host before the message. */
-const WIDEST_META_REM = 15;
+const WIDEST_META_REM = 11;
 
-function widen(fitted: FittedColumns, availableRem: number): FittedColumns {
-  const shown = fitted.columns.filter((c) => c === 'source' || META.includes(c as BuiltinColumn)) as Array<
+function widen(fitted: FittedColumns, availableRem: number, emptyHost: boolean): FittedColumns {
+  const shown = fitted.columns.filter(
+    (c) => c === 'source' || (META.includes(c as BuiltinColumn) && !(emptyHost && c === 'host')),
+  ) as Array<
     'project' | 'service' | 'host' | 'source'
   >;
   const spare = availableRem - fitted.minRem;

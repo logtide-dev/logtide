@@ -131,7 +131,7 @@
 							</div>
 							<button
 								type="button"
-								class="mt-2 inline-flex items-center gap-1 text-xs text-primary-text hover:underline"
+								class="mt-2 inline-flex min-h-6 items-center gap-1 text-xs text-primary-text hover:underline"
 								aria-expanded={!!expanded[entry.id]}
 								onclick={() => toggle(entry.id)}
 							>

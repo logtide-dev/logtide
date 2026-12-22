@@ -135,7 +135,7 @@
   });
 </script>
 
-<section aria-label="Patterns" aria-busy={loading} class="space-y-3">
+<section aria-label="Patterns" aria-busy={loading} class="min-h-[70vh] space-y-3">
   <div class="flex flex-wrap items-center justify-between gap-2">
     <p class="text-sm text-muted-foreground">{result ? summaryText(result) : 'Patterns'}</p>
     <div class="flex flex-wrap items-center gap-2">
@@ -165,7 +165,7 @@
       {/snippet}
     </EmptyState>
   {:else if !result}
-    <div role="status" class="min-h-[70vh] space-y-2">
+    <div role="status" class="space-y-2">
       <span class="text-sm text-muted-foreground">Grouping a sample of the logs...</span>
       {#each [1, 2, 3, 4, 5] as row (row)}
         <Skeleton class="h-9 w-full" />
