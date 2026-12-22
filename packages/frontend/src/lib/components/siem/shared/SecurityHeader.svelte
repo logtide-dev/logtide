@@ -28,6 +28,8 @@
   let { section, title, description, breadcrumbs, meta, scope, primary, more = [] }: Props = $props();
 
   const entry = $derived(flatNavItems().find((i) => i.id === `security-${section}`)!);
+  // svelte-check sees two copies of the Snippet type, as in the tables.
+  const asSnippet = (s: unknown) => s as Snippet;
   const inside = $derived(!!breadcrumbs);
 </script>
 
@@ -57,6 +59,6 @@
   {breadcrumbs}
   {meta}
   compact={!inside && !!entry.pages}
-  actions={scope || primary || more.length > 0 ? actions : undefined}
+  actions={scope || primary || more.length > 0 ? asSnippet(actions) : undefined}
 />
 {#if !inside}{@render tabs('mb-6 mt-4')}{/if}

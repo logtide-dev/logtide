@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { browser } from '$app/environment';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
@@ -194,6 +194,9 @@
 
   const selectedCount = $derived(allMatching ? allMatching.rules.length : selected.length);
   const pageSelected = $derived(rules.length > 0 && rules.every((r) => selected.includes(r.id)));
+
+  // svelte-check sees two copies of the Snippet type, as in the tables.
+  const asSnippet = (s: unknown) => s as Snippet;
 
   const selecting = $derived(canManage && selected.length > 0);
   const selectionTitle = $derived(`${selectedCount.toLocaleString('en-US')} selected`);
@@ -539,7 +542,7 @@
           ? undefined
           : 'Only owners and admins can change rules'}
       {loading}
-      notices={waitingSources.length > 0 ? waiting : undefined}
+      notices={waitingSources.length > 0 ? asSnippet(waiting) : undefined}
     >
       {#snippet controls()}
         {#if selecting}

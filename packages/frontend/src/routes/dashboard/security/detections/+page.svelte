@@ -511,7 +511,7 @@
 					: undefined}
 				note={stale ? 'New detections have arrived' : undefined}
 				loading={loading && rows.length === 0}
-				notices={filters.test ? testNotice : undefined}
+				notices={filters.test ? asEmpty(testNotice) : undefined}
 			>
 				{#snippet controls()}
 					{#if stale}
