@@ -11,6 +11,7 @@ import { deliverOnce } from '../../modules/webhooks/dispatcher.js';
 import { WEBHOOK_DELIVERY_QUEUE, WEBHOOK_RENDERED_QUEUE } from '../../modules/webhooks/queues.js';
 import { webhookDeliveryService } from '../../modules/webhooks/service.js';
 import { OrgConcurrencyLimiter } from '../../modules/webhooks/concurrency.js';
+import { deliverySecrets, redactText } from '../../modules/webhooks/redact.js';
 import type {
   ChannelMessage,
   DeliverOnceResult,
@@ -64,6 +65,11 @@ export async function processWebhookDelivery(job: IJob<WebhookDeliveryJobData>):
           ruleId: (meta.ruleId as string) ?? undefined,
         })
   );
+
+  // The answer of a destination can quote what it was sent: nothing secret is kept.
+  const secrets = deliverySecrets(delivery);
+  result.error = redactText(result.error, secrets);
+  result.responseExcerpt = redactText(result.responseExcerpt, secrets);
 
   // Nothing was attempted and no retry can help: close it.
   if (result.notSent) {

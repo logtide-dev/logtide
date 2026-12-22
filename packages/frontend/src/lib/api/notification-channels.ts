@@ -76,6 +76,19 @@ export interface UpdateNotificationChannelInput {
   description?: string | null;
 }
 
+export interface ChannelUsage {
+  rules: {
+    kind: RoutingOverride['kind'] | 'project_health';
+    id: string;
+    name: string;
+    /** Enabled destinations the rule keeps without this one. */
+    otherDestinations: number;
+  }[];
+  defaults: { eventType: NotificationEventType; otherDestinations: number }[];
+  lastDeliveredAt: string | null;
+  lastError: { message: string; at: string } | null;
+}
+
 export interface TestChannelResult {
   success: boolean;
   error?: string;
@@ -98,6 +111,17 @@ async function fetchWithAuth(url: string, options: RequestInit = {}): Promise<Re
 }
 
 export const notificationChannelsAPI = {
+  /** Per destination id: where it is used, last delivery and last error. */
+  async getUsage(organizationId: string): Promise<Record<string, ChannelUsage>> {
+    const params = new URLSearchParams({ organizationId });
+    const response = await fetchWithAuth(`${getApiUrl()}/api/v1/notification-channels/usage?${params}`);
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({ error: 'Failed to fetch destination usage' }));
+      throw new Error(error.error || 'Failed to fetch destination usage');
+    }
+    return (await response.json()).usage;
+  },
+
   /**
    * List all notification channels for an organization
    */

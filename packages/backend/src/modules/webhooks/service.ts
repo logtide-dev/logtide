@@ -6,6 +6,7 @@ import { db } from '../../database/connection.js';
 import { sql, type Selectable } from 'kysely';
 import type { WebhookDeliveriesTable, WebhookDeliveryAttemptsTable } from '../../database/types.js';
 import { reduceUrlToHost } from '../notification-channels/serialize.js';
+import { deliverySecrets, redactText } from './redact.js';
 
 export type DeliveryRow = Selectable<WebhookDeliveriesTable>;
 export type DeliveryAttemptRow = Selectable<WebhookDeliveryAttemptsTable>;
@@ -29,6 +30,7 @@ interface RecordAttemptInput {
 
 interface ListOptions {
   status?: string;
+  channelId?: string;
   limit: number;
   offset: number;
 }
@@ -70,6 +72,8 @@ export const webhookDeliveryService = {
       .where('event_type', '=', input.eventType)
       .where('event_id', '=', input.eventId)
       .where('status', 'in', ['pending', 'failed'])
+      // A resend of an old message must not swallow the same event happening again.
+      .where(sql<boolean>`metadata->>'resentFrom' IS NULL`)
       .where('created_at', '>=', input.since)
       .orderBy('created_at', 'desc')
       .limit(1)
@@ -180,13 +184,98 @@ export const webhookDeliveryService = {
     return rows.length;
   },
 
-  async resetForReplay(id: string): Promise<DeliveryRow | undefined> {
+  /**
+   * Whether this destination was since told something else about the same
+   * on-call alert. Resends do not count: only the latest message is ever copied.
+   */
+  async hasNewerForAlert(source: DeliveryRow, dedupKey: string): Promise<boolean> {
+    const meta = source.metadata as { channelId: string };
+    const newer = await db
+      .selectFrom('webhook_deliveries')
+      .select('id')
+      .where('organization_id', '=', source.organization_id)
+      .where(sql<boolean>`metadata->>'channelId' = ${meta.channelId}`)
+      // Compared in the database: a Date would lose the microseconds.
+      .where('created_at', '>', (eb) =>
+        eb.selectFrom('webhook_deliveries').select('created_at').where('id', '=', source.id)
+      )
+      .where(sql<boolean>`metadata->>'resentFrom' IS NULL`)
+      .where(
+        sql<boolean>`coalesce(metadata->'payload'->>'dedup_key', metadata->'render'->'message'->>'dedupKey') = ${dedupKey}`
+      )
+      .limit(1)
+      .executeTakeFirst();
+    return !!newer;
+  },
+
+  /** Scrub what the earlier attempts kept, while the secrets they may quote are still known. */
+  async scrubAttempts(delivery: DeliveryRow): Promise<void> {
+    for (const attempt of redactAttemptsForApi(delivery, await this.listAttempts(delivery.id))) {
+      await db
+        .updateTable('webhook_delivery_attempts')
+        .set({ error: attempt.error, response_excerpt: attempt.response_excerpt })
+        .where('id', '=', attempt.id)
+        .execute();
+    }
+  },
+
+  /** Put a dead letter back in line. Undefined when it is not dead (any more). */
+  async resetForReplay(id: string, metadata?: Record<string, unknown>): Promise<DeliveryRow | undefined> {
     return db
       .updateTable('webhook_deliveries')
-      .set({ status: 'pending', attempt_count: 0, next_attempt_at: null, last_error: null, updated_at: new Date() })
+      .set({
+        status: 'pending',
+        attempt_count: 0,
+        next_attempt_at: null,
+        last_error: null,
+        updated_at: new Date(),
+        ...(metadata ? { metadata } : {}),
+      })
       .where('id', '=', id)
+      .where('status', '=', 'dead')
       .returningAll()
       .executeTakeFirst();
+  },
+
+  /**
+   * A new delivery with the content of a delivered one, which stays as it is.
+   * Undefined while an earlier resend of it is still on its way.
+   */
+  async createResend(id: string, fresh?: Record<string, unknown>): Promise<DeliveryRow | undefined> {
+    return db.transaction().execute(async (trx) => {
+      // The lock makes two requests for the same delivery take turns.
+      const source = await trx
+        .selectFrom('webhook_deliveries')
+        .selectAll()
+        .where('id', '=', id)
+        .forUpdate()
+        .executeTakeFirstOrThrow();
+      const inFlight = await trx
+        .selectFrom('webhook_deliveries')
+        .select('id')
+        .where('organization_id', '=', source.organization_id)
+        .where('event_type', '=', source.event_type)
+        .where('event_id', '=', source.event_id)
+        .where('status', 'in', ['pending', 'failed'])
+        .where(sql<boolean>`metadata->>'resentFrom' = ${id}`)
+        .executeTakeFirst();
+      if (inFlight) return undefined;
+
+      return trx
+        .insertInto('webhook_deliveries')
+        .values({
+          organization_id: source.organization_id,
+          event_type: source.event_type,
+          event_id: source.event_id,
+          url: source.url,
+          status: 'pending',
+          attempt_count: 0,
+          max_attempts: source.max_attempts,
+          metadata: { ...(source.metadata as Record<string, unknown> | null), ...fresh, resentFrom: id },
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    });
   },
 
   async listDeliveries(organizationId: string, opts: ListOptions): Promise<DeliveryRow[]> {
@@ -195,6 +284,7 @@ export const webhookDeliveryService = {
       .selectAll()
       .where('organization_id', '=', organizationId);
     if (opts.status) q = q.where('status', '=', opts.status);
+    if (opts.channelId) q = q.where(sql<boolean>`metadata->>'channelId' = ${opts.channelId}`);
     return q.orderBy('created_at', 'desc').limit(opts.limit).offset(opts.offset).execute();
   },
 
@@ -209,15 +299,17 @@ export const webhookDeliveryService = {
 };
 
 /**
- * Strip delivery-internal secrets from a row's metadata before it crosses the
- * API boundary. The worker reads `signingSecret`/`headers` from metadata to send
- * the request, but those must never be returned to API clients.
+ * A delivery as the API returns it, to every role: the address is cut to its
+ * host (webhook URLs carry the credential), the request secrets the worker
+ * needs are dropped and the stored texts are scrubbed.
  */
-export function redactDeliveryForApi<T extends DeliveryRow | undefined>(row: T, isAdmin = false): T {
+export function redactDeliveryForApi<T extends DeliveryRow | undefined>(row: T): T {
   if (!row) return row;
-  // Webhook URLs carry the credential (Slack/Discord path token, Teams sig=),
-  // so members only ever see the host, like the channel API.
-  const base = isAdmin ? row : { ...row, url: reduceUrlToHost(row.url) };
+  const base = {
+    ...row,
+    url: reduceUrlToHost(row.url),
+    last_error: redactText(row.last_error, deliverySecrets(row)),
+  };
   const metadata = row.metadata as Record<string, unknown> | null;
   if (!metadata) return base as T;
   const { signingSecret: _s, headers: _h, ...safe } = metadata;
@@ -228,4 +320,14 @@ export function redactDeliveryForApi<T extends DeliveryRow | undefined>(row: T, 
     safe.payload = payloadSafe;
   }
   return { ...base, metadata: safe } as T;
+}
+
+/** The attempts of a delivery with their texts scrubbed. */
+export function redactAttemptsForApi(delivery: DeliveryRow, attempts: DeliveryAttemptRow[]): DeliveryAttemptRow[] {
+  const secrets = deliverySecrets(delivery);
+  return attempts.map((a) => ({
+    ...a,
+    error: redactText(a.error, secrets),
+    response_excerpt: redactText(a.response_excerpt, secrets),
+  }));
 }

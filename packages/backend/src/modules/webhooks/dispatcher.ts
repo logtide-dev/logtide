@@ -12,6 +12,7 @@ import { safeFetch, SsrfBlockedError, RequestRefusedError, TooManyRedirectsError
 import { hooks, HookRejectionError } from '../../hooks/index.js';
 import { buildSignatureHeaders } from './signing.js';
 import { formatOutbound } from './formatters/index.js';
+import { deliverySecrets, redactText, scrub } from './redact.js';
 import { createQueue } from '../../queue/connection.js';
 import { webhookDeliveryService } from './service.js';
 import { WEBHOOK_DELIVERY_QUEUE, WEBHOOK_RENDERED_QUEUE } from './queues.js';
@@ -117,7 +118,12 @@ export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnc
       fireAfterDispatch(result);
       return result;
     }
-    const excerpt = (await response.text().catch(() => '')).slice(0, RESPONSE_EXCERPT_MAX);
+    // Redacted first and cut after: a cut through a secret would hide it from the redaction.
+    const secrets = deliverySecrets({
+      url: params.url,
+      metadata: { headers, signingSecret: params.signingSecret, payload: params.body },
+    });
+    const excerpt = redactText(await response.text().catch(() => ''), secrets).slice(0, RESPONSE_EXCERPT_MAX);
     const result: DeliverOnceResult = {
       success: false,
       statusCode: response.status,
@@ -164,12 +170,6 @@ export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnc
     fireAfterDispatch(result);
     return result;
   }
-}
-
-function scrub(text: string, secrets: string[]): string {
-  return secrets
-    .filter(Boolean)
-    .reduce((out, s) => out.split(s).join('***').split(encodeURIComponent(s)).join('***'), text);
 }
 
 /**
