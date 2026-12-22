@@ -2,6 +2,7 @@ import { getApiUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
 import type {
     DetectionEvent,
+    PreviewRange,
     CreateExceptionInput,
     SigmaException,
     SigmaHQSource,
@@ -31,6 +32,8 @@ export interface ImportSigmaRuleParams {
     projectId?: string;
     emailRecipients?: string[];
     channelIds?: string[];
+    /** Production when left out. */
+    state?: SigmaRuleState;
 }
 
 export interface SigmaRule {
@@ -294,18 +297,20 @@ export class SigmaAPI {
     async getMatches(
         id: string,
         organizationId: string,
-        opts: { limit?: number; offset?: number; days?: number } = {}
+        /** `test`: the matches made while in test, never mixed with the others. */
+        opts: { limit?: number; offset?: number; days?: number; test?: boolean } = {}
     ): Promise<{ matches: DetectionEvent[]; total: number }> {
         const params = new URLSearchParams({ organizationId });
         if (opts.limit !== undefined) params.set('limit', String(opts.limit));
         if (opts.offset !== undefined) params.set('offset', String(opts.offset));
         if (opts.days !== undefined) params.set('days', String(opts.days));
+        if (opts.test) params.set('test', 'true');
         return this.request(`/api/v1/sigma/rules/${id}/matches?${params.toString()}`);
     }
 
     async previewRule(
         id: string,
-        body: { organizationId: string; range: '24h' | '7d'; yaml?: string }
+        body: { organizationId: string; range: PreviewRange; yaml?: string }
     ): Promise<SigmaRulePreviewResult> {
         return this.request(`/api/v1/sigma/rules/${id}/preview`, {
             method: 'POST',

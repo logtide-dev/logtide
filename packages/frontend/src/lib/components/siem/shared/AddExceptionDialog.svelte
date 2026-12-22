@@ -192,6 +192,12 @@
         {/if}
       </div>
 
+      {#if conditions.every((c) => ['service', 'entity.host', 'hostname', 'level'].includes(c.field) && c.values.length > 0)}
+        <p role="status" class="text-sm text-destructive-text">
+          This silences the rule for everybody on that service or host. Add an address or a user to narrow it.
+        </p>
+      {/if}
+
       <div class="space-y-1">
         <Label for="{uid}-reason">Reason</Label>
         <Textarea id="{uid}-reason" rows={2} maxlength={500} bind:value={reason} placeholder="Why is this safe to ignore?" />
