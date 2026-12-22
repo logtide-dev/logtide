@@ -309,8 +309,7 @@ describe('detections of every source', () => {
     expect((await record(s, [await inState('draft'), await inState('off')])).ids).toEqual([null, null]);
     // Test stores and tells nobody.
     const test = await record(s, [await inState('test')]);
-    expect(test.silent).toEqual([true]);
-    await groupDetections(test.ids as string[], s.orgId);
+    expect(test).toMatchObject({ ids: [null], testIds: [expect.any(String)], silent: [true] });
     // One that only tells its channels opens nothing either.
     await recordAndGroup(s, [await inState('production', { opens_incident: false })]);
     expect(await incidentsOf(s.orgId)).toHaveLength(0);
