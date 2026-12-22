@@ -1604,7 +1604,8 @@
     {/if}
 
     <section aria-label="Results" class="min-w-0 bg-card text-card-foreground max-md:overflow-hidden rounded-lg border">
-      <div class="flex items-center justify-between gap-2 border-b px-3 py-2 md:flex-wrap">
+      <!-- A query container: on a narrow card some buttons of the bar keep their icon alone. -->
+      <div class="flex items-center justify-between gap-2 border-b px-3 py-2 [container-type:inline-size] md:flex-wrap">
         <div class="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           {#if resultsState === "results" || (live && rows.length > 0)}
             <span class="font-medium"><TotalText text={countText} accuracy={shownAccuracy} /></span>
@@ -1673,7 +1674,7 @@
               onclick={toggleDensity}
             >
               <Rows3 class="size-4" />
-              <span>Compact rows</span>
+              <span class="[@container(max-width:36rem)]:sr-only">Compact rows</span>
             </Button>
             <ColumnConfigMenu
               columns={customColumns}

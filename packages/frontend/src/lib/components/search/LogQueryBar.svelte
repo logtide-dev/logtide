@@ -223,7 +223,7 @@
         bind:this={overlayEl}
         data-testid="log-query-overlay"
         aria-hidden="true"
-        class="pointer-events-none absolute inset-0 flex items-center overflow-hidden whitespace-pre rounded-md border border-transparent px-3 font-mono text-sm max-md:right-[5.5rem] max-md:pr-0"
+        class="pointer-events-none absolute inset-0 flex items-center overflow-hidden whitespace-pre rounded-md border border-transparent px-3 font-mono text-sm max-md:right-[5.5rem] max-md:pr-0 md:right-8 md:pr-0"
       >
         <span
           >{#each segments as seg}<span
@@ -252,7 +252,7 @@
         placeholder={$isMobile ? "Search logs" : "Search logs, e.g. level:error service:api timeout"}
         {value}
         {disabled}
-        class="relative h-9 w-full rounded-md border border-input bg-transparent px-3 font-mono text-sm max-md:h-11 max-md:pr-[5.5rem] text-transparent caret-foreground selection:bg-primary/25 placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+        class="relative h-9 w-full rounded-md border border-input bg-transparent px-3 font-mono text-sm max-md:h-11 max-md:pr-[5.5rem] md:pr-8 text-ellipsis text-transparent caret-foreground selection:bg-primary/25 placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
         oninput={handleInput}
         onkeydown={handleKeydown}
         onkeyup={handleKeyup}

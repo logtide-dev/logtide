@@ -10,6 +10,7 @@
   import Spinner from "$lib/components/Spinner.svelte";
   import { messageHighlights } from "./query-highlight";
   import { logHostname, rowKey } from "./log-fields";
+  import { levelTone, levelLabel } from "$lib/utils/severity";
   import { BUILTIN_COLUMN_LABELS, type BuiltinColumn } from "./builtin-columns";
   import { fitColumns, CUSTOM_WIDTH_REM } from "./log-columns-fit";
   import {
@@ -214,6 +215,20 @@
     return logHostname(log) ?? "";
   }
 
+  /** The quiet line under the message, where there is no room for a "Source" column. */
+  function underText(log: LogEntry): string {
+    const parts = [fit.merged.includes("service") ? log.service : "", sourceSecond(log)];
+    return parts.filter(Boolean).join(" · ");
+  }
+
+  /** A click on that line filters by the first thing it names. */
+  function filterSource(log: LogEntry) {
+    const host = logHostname(log);
+    if (fit.merged.includes("service")) onFilter("service", log.service);
+    else if (fit.merged.includes("project")) onProjectFilter(log.projectId);
+    else if (host) onFilter("host", host);
+  }
+
   function handleRowKeydown(event: KeyboardEvent, log: LogEntry) {
     if (event.key !== "Enter" || event.target !== event.currentTarget) return;
     event.preventDefault();
@@ -252,6 +267,13 @@
     };
   });
 </script>
+
+{#snippet message(log: LogEntry)}
+  {#each messageHighlights(messageText(log.message), highlightQuery) as seg}
+    {#if seg.match}<mark class="rounded-sm bg-warning/30 text-inherit">{seg.text}</mark
+      >{:else}{seg.text}{/if}
+  {/each}
+{/snippet}
 
 <!-- What a truncated cell stands for, on hover and on keyboard focus. -->
 {#snippet fullName(text: string)}
@@ -339,7 +361,11 @@
         <tr class="h-9 border-b">
           {#each fit.columns as col (col)}
             <th scope="col" class="px-3 text-left align-middle text-xs font-medium text-muted-foreground truncate">
-              {col === "time" ? `Time (${zoneLabel})` : col === "source" ? "Source" : BUILTIN_COLUMN_LABELS[col]}
+              {#if col === "level" && fit.levelDot}
+                <span class="sr-only">{BUILTIN_COLUMN_LABELS[col]}</span>
+              {:else}
+                {col === "time" ? (fit.stackedTime ? zoneLabel : `Time (${zoneLabel})`) : col === "source" ? "Source" : BUILTIN_COLUMN_LABELS[col]}
+              {/if}
             </th>
           {/each}
           {#each customColumns as col (col)}
@@ -453,16 +479,30 @@
                     title="Filter by level {log.level}"
                     onclick={(e) => filterClick(e, () => onFilter("level", log.level))}
                   >
-                    <SeverityBadge kind="level" value={log.level} />
+                    {#if fit.levelDot}
+                      <span class="block size-2 rounded-full {levelTone(log.level).dot}" data-testid="level-dot" aria-hidden="true"></span>
+                      <span class="sr-only">{levelLabel(log.level)}</span>
+                    {:else}
+                      <SeverityBadge kind="level" value={log.level} />
+                    {/if}
+                  </button>
+                </td>
+              {:else if fit.under}
+                <td class="px-3 py-0 align-middle">
+                  <span class="block truncate leading-[14px]">{@render message(log)}</span>
+                  <button
+                    type="button"
+                    class="block max-w-full truncate text-left text-[11px] leading-[12px] text-muted-foreground hover:underline underline-offset-2"
+                    aria-label="Filter by {fit.merged.includes('service') ? `service ${log.service}` : underText(log)}. {sourceText(log)}"
+                    title={sourceText(log)}
+                    data-testid="source-under"
+                    onclick={(e) => filterClick(e, () => filterSource(log))}
+                  >
+                    {underText(log)}
                   </button>
                 </td>
               {:else}
-                <td class="px-3 py-0 align-middle truncate">
-                  {#each messageHighlights(messageText(log.message), highlightQuery) as seg}
-                    {#if seg.match}<mark class="rounded-sm bg-warning/30 text-inherit">{seg.text}</mark
-                      >{:else}{seg.text}{/if}
-                  {/each}
-                </td>
+                <td class="px-3 py-0 align-middle truncate">{@render message(log)}</td>
               {/if}
             {/each}
             {#each customColumns as col (col)}
