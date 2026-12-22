@@ -101,6 +101,8 @@ SpanConversationTurnsResult,
   LogFacetsParams,
   LogFacetsResult,
   DiscoverMetadataKeysParams,
+  ServiceActivityParams,
+  ServiceActivityResult,
   MetadataKeyOccurrence,
   OperationStatsParams,
   OperationStat,
@@ -111,7 +113,7 @@ SpanConversationTurnsResult,
   HasSessionsParams,
 } from '../../core/types.js';
 import { GLOBAL_SCOPE, metricAttrLabel, type LogFilterParams } from '../../core/types.js';
-import { isVolumeOnlyFilter, splitByStaleMinutes } from '../../core/log-volume.js';
+import { assembleServiceActivity, isVolumeOnlyFilter, minuteRanges, splitByStaleMinutes } from '../../core/log-volume.js';
 import { compareByteOrder, zeroFillHistogram } from '../../core/aggregation-helpers.js';
 import { MongoLogVolume, type WriteToken } from './log-volume.js';
 import { collapseTraceSummaries, mergeTraceSummaries } from '../../core/trace-merge.js';
@@ -135,6 +137,7 @@ import { toNumber } from './bson-number.js';
 import {
   assertTimeRange,
   normalizeDiscoverParams,
+  normalizeServiceActivity,
   normalizeFacetsParams,
   normalizeHistogramParams,
   normalizeListSessionsParams,
@@ -155,6 +158,7 @@ import {
 import { attachSpanSeries, buildServiceDependencies, decodeSessionCursor, isPercentileOrder, parentRange } from '../../core/aggregation-helpers.js';
 import {
   ANALYTICS_TIMEOUT_MS,
+  SERVICE_ACTIVITY_RAW_MS,
   DEFAULT_OPERATION_KINDS,
   DISCOVER_DEFAULT_SAMPLE_SIZE,
   FACETS_DEFAULT_LIMIT,
@@ -171,7 +175,9 @@ import {
   assembleHistogram,
   assembleMetadataKeys,
   assembleSessions,
+  countLogKeys,
   discoverKeysPipeline,
+  minuteKeysPipeline,
   facetsPipeline,
   histogramPipeline,
   listSessionsPipeline,
@@ -949,10 +955,70 @@ export class MongoDBEngine extends StorageEngine {
   async discoverMetadataKeys(params: DiscoverMetadataKeysParams): Promise<MetadataKeyOccurrence[]> {
     const normalized = normalizeDiscoverParams(params);
     const sampleSize = normalized.sampleSize ?? DISCOVER_DEFAULT_SAMPLE_SIZE;
+    if (normalized.minutes) return this.keysOfMinutes(normalized, normalized.minutes, sampleSize);
     const rows = await this.logsCol()
       .aggregate(discoverKeysPipeline({ ...normalized, sampleSize }, this.logsCol().collectionName), { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true })
       .toArray();
     return assembleMetadataKeys(rows as { _id: unknown; occurrences: unknown }[]);
+  }
+
+  /** Newest minutes first, until the sample is full. */
+  private async keysOfMinutes(params: DiscoverMetadataKeysParams, minutes: Date[], sampleSize: number): Promise<MetadataKeyOccurrence[]> {
+    const projects = [...new Set([params.projectId].flat())];
+    const sample: { time: Date; keys: string[] }[] = [];
+    for (const range of minuteRanges(minutes)) {
+      const missing = sampleSize - sample.length;
+      if (missing <= 0) break;
+      const found: { time: Date; keys: string[] }[] = [];
+      for (let i = 0; i < projects.length; i += 4) {
+        const reads = projects.slice(i, i + 4).map((projectId) =>
+          this.logsCol()
+            .aggregate<{ time: Date; keys: string[] }>(minuteKeysPipeline(params, projectId, range, missing), { ...ctxOpts(), ...this.analyticsOpts() })
+            .toArray());
+        found.push(...(await Promise.all(reads)).flat());
+      }
+      sample.push(...found.sort((a, b) => b.time.getTime() - a.time.getTime()).slice(0, missing));
+    }
+    return countLogKeys(sample);
+  }
+
+  /**
+   * From the minute counts the worker keeps; the minutes they do not answer
+   * for come from the logs, the newest first and SERVICE_ACTIVITY_RAW_MS of
+   * them at most: until the counts exist that would be the whole range.
+   */
+  async getServiceActivity(params: ServiceActivityParams): Promise<ServiceActivityResult> {
+    const normalized = normalizeServiceActivity(params);
+    const { projects, from, to, minutes } = normalized;
+    const stale = await this.logVolume().staleSpans(projects, from, to).catch(() => null);
+    const split = splitByStaleMinutes({ from, to, toExclusive: true }, stale ?? [[-Infinity, Infinity]]);
+
+    const raw: Document[] = [];
+    let budget = SERVICE_ACTIVITY_RAW_MS;
+    for (const range of [...split.raw].sort((a, b) => b.to.getTime() - a.to.getTime())) {
+      const length = Math.min(budget, range.to.getTime() - range.from.getTime());
+      budget -= range.to.getTime() - range.from.getTime();
+      if (length <= 0 && budget < 0) break;
+      const cut = length < range.to.getTime() - range.from.getTime();
+      raw.push({
+        [cut || !range.fromExclusive ? '$gte' : '$gt']: cut ? new Date(range.to.getTime() - length) : range.from,
+        [range.toExclusive ? '$lt' : '$lte']: range.to,
+      });
+      if (budget < 0) break;
+    }
+    const minute = { $dateTrunc: { date: '$time', unit: 'minute' } };
+    const [counted, ...read] = await Promise.all([
+      split.aggregate.length > 0 ? this.logVolume().serviceMinutes(projects, split.aggregate, minutes) : [],
+      ...raw.map((time) =>
+        this.logsCol()
+          .aggregate([
+            { $match: { project_id: { $in: projects }, time } },
+            { $group: { _id: { s: '$service', m: minute } } },
+          ], { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true })
+          .toArray()),
+    ]);
+    const fromLogs = read.flat().map((r) => ({ service: String(r._id.s ?? ''), minute: (r._id.m as Date).getTime() }));
+    return { services: assembleServiceActivity([...counted, ...fromLogs], normalized), complete: budget >= 0 };
   }
 
   async listSessions(params: ListSessionsParams): Promise<ListSessionsResult> {

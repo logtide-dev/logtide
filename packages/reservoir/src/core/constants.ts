@@ -22,6 +22,15 @@ export const DISCOVER_MAX_SAMPLE_SIZE = 5000;
 /** Levels of nesting a key can have: `a.b` is the default, `depth` asks for more. */
 export const DISCOVER_DEFAULT_DEPTH = 2;
 export const DISCOVER_MAX_DEPTH = 6;
+/** Most minutes one discoverMetadataKeys call can be narrowed to. */
+export const DISCOVER_MAX_MINUTES = 60;
+export const SERVICE_ACTIVITY_DEFAULT_MINUTES = 10;
+export const SERVICE_ACTIVITY_DEFAULT_LIMIT = 1000;
+/**
+ * Logs MongoDB reads at most, in time, for the minutes its counts do not
+ * answer for. Past it the answer says it is not complete.
+ */
+export const SERVICE_ACTIVITY_RAW_MS = 3 * 60 * 60 * 1000;
 /** Most keys one discoverMetadataKeys call returns (busiest first, then key byte order). */
 export const DISCOVER_MAX_KEYS = 500;
 

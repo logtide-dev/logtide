@@ -96,6 +96,8 @@ SpanConversationTurnsResult,
   LogFacetsParams,
   LogFacetsResult,
   DiscoverMetadataKeysParams,
+  ServiceActivityParams,
+  ServiceActivityResult,
   MetadataKeyOccurrence,
   OperationStatsParams,
   OperationStat,
@@ -112,11 +114,13 @@ SpanConversationTurnsResult,
   MetricSource,
 } from '../../core/types.js';
 import { metricAttrLabel } from '../../core/types.js';
+import { assembleServiceActivity } from '../../core/log-volume.js';
 import { ANALYTICS_TIMEOUT_MS, FACETS_DEFAULT_LIMIT, LATENCY_HISTOGRAM_BOUNDS_MS, OPERATION_STATS_DEFAULT_LIMIT, TRACE_FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
 import { asQueryTimeout } from '../../core/errors.js';
 import {
   assertTimeRange,
   normalizeDiscoverParams,
+  normalizeServiceActivity,
   normalizeFacetsParams,
   normalizeHistogramParams,
   normalizeListSessionsParams,
@@ -929,6 +933,16 @@ export class TimescaleEngine extends StorageEngine {
     const native = this.translator.translateDiscoverKeys(normalized);
     const result = await this.runQuery(native.query as string, native.parameters);
     return result.rows.map((row) => ({ key: row.key as string, occurrences: Number(row.occurrences) }));
+  }
+
+  async getServiceActivity(params: ServiceActivityParams): Promise<ServiceActivityResult> {
+    const normalized = normalizeServiceActivity(params);
+    const native = this.translator.translateServiceActivity(normalized);
+    const { rows } = await this.runQuery(native.query as string, native.parameters);
+    return {
+      services: assembleServiceActivity(rows.map((r) => ({ service: r.service as string, minute: new Date(r.minute as string).getTime() })), normalized),
+      complete: true,
+    };
   }
 
   async listSessions(params: ListSessionsParams): Promise<ListSessionsResult> {

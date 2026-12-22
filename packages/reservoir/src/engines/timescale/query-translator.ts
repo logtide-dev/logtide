@@ -17,6 +17,8 @@ import type {
 } from '../../core/types.js';
 import { compileTextQuery, resolveTextQuery } from './text-query.js';
 import { bindJsonKey, compileJsonFilters, scalarTextExpr } from './json-path.js';
+import { minuteRanges } from '../../core/log-volume.js';
+import type { NormalizedServiceActivity } from '../../core/normalize.js';
 import { DISCOVER_DEFAULT_DEPTH, DISCOVER_DEFAULT_SAMPLE_SIZE, DISCOVER_MAX_KEYS, FACETS_SAMPLE_SIZE, FACETS_SCAN_LIMIT } from '../../core/constants.js';
 
 
@@ -319,6 +321,29 @@ export class TimescaleQueryTranslator extends QueryTranslator {
    * the time-index walk over every tenant's logs that `project_id = ANY`
    * plus `ORDER BY time` gets (an array qual gives no index order).
    */
+  translateServiceActivity(params: NormalizedServiceActivity): NativeQuery {
+    this.validateArrayFilter('project_id', params.projects);
+    const logs = `FROM ${this.table} l WHERE l.project_id = `;
+    const range = `AND l.time >= $2 AND l.time < $3`;
+    // Two walks of the (project_id, service, time) index: from one service to
+    // the next, then from one minute of a service to the one before. Each step
+    // is one index probe, however many logs there are in between.
+    const query =
+      `WITH RECURSIVE svc(pid, service) AS (` +
+      `SELECT p.pid, x.service FROM unnest($1::${this.projectIdType}[]) AS p(pid) CROSS JOIN LATERAL (` +
+      `SELECT l.service ${logs}p.pid ${range} AND l.service > '' ORDER BY l.service LIMIT 1) x ` +
+      `UNION ALL SELECT s.pid, x.service FROM svc s CROSS JOIN LATERAL (` +
+      `SELECT l.service ${logs}s.pid ${range} AND l.service > s.service ORDER BY l.service LIMIT 1) x` +
+      `), act(pid, service, minute, n) AS (` +
+      `SELECT s.pid, s.service, x.minute, 1 FROM svc s CROSS JOIN LATERAL (` +
+      `SELECT date_trunc('minute', l.time) AS minute ${logs}s.pid AND l.service = s.service ${range} ORDER BY l.time DESC LIMIT 1) x ` +
+      `UNION ALL SELECT a.pid, a.service, x.minute, a.n + 1 FROM act a CROSS JOIN LATERAL (` +
+      `SELECT date_trunc('minute', l.time) AS minute ${logs}a.pid AND l.service = a.service AND l.time >= $2 AND l.time < a.minute ORDER BY l.time DESC LIMIT 1) x ` +
+      `WHERE a.n < $4::int` +
+      `) SELECT service, minute FROM act`;
+    return { query, parameters: [params.projects, params.from, params.to, params.minutes] };
+  }
+
   translateDiscoverKeys(params: DiscoverMetadataKeysParams): NativeQuery {
     const projects = [...new Set(Array.isArray(params.projectId) ? params.projectId : [params.projectId])];
     this.validateArrayFilter('project_id', projects);
@@ -327,6 +352,13 @@ export class TimescaleQueryTranslator extends QueryTranslator {
     if (params.service !== undefined) {
       parameters.push([params.service].flat());
       service = `AND l.service = ANY($${parameters.length}) `;
+    }
+    if (params.minutes !== undefined) {
+      const ranges = minuteRanges(params.minutes).map(({ from, to }) => {
+        parameters.push(from, to);
+        return `(l.time >= $${parameters.length - 1} AND l.time < $${parameters.length})`;
+      });
+      service += `AND (${ranges.join(' OR ') || 'false'}) `;
     }
     const recent =
       `recent AS (SELECT metadata, row_number() OVER () AS rid FROM (` +

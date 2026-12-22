@@ -59,6 +59,7 @@ export type ConformanceSubject = Pick<
   | 'histogram'
   | 'facets'
   | 'discoverMetadataKeys'
+  | 'getServiceActivity'
   | 'topValues'
   | 'distinct'
   | 'ingestMetrics'

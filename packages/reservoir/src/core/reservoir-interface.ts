@@ -78,6 +78,8 @@ import type {
   LogFacetsParams,
   LogFacetsResult,
   DiscoverMetadataKeysParams,
+  ServiceActivityParams,
+  ServiceActivityResult,
   MetadataKeyOccurrence,
   OperationStatsParams,
   OperationStat,
@@ -122,6 +124,8 @@ export interface IReservoir {
   facets(params: LogFacetsParams): Promise<LogFacetsResult>;
   /** Metadata keys of the most recent logs (top level and one nested level). */
   discoverMetadataKeys(params: DiscoverMetadataKeysParams): Promise<MetadataKeyOccurrence[]>;
+  /** When each service last wrote, from what the engine keeps for it, without reading the logs of the range. */
+  getServiceActivity(params: ServiceActivityParams): Promise<ServiceActivityResult>;
   /** Sessions grouped from logs, cursor paginated. */
   listSessions(params: ListSessionsParams): Promise<ListSessionsResult>;
   /** Whether any log in range carries a session id. */

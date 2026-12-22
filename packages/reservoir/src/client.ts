@@ -61,6 +61,8 @@ import type {
   LogFacetsParams,
   LogFacetsResult,
   DiscoverMetadataKeysParams,
+  ServiceActivityParams,
+  ServiceActivityResult,
   MetadataKeyOccurrence,
   OperationStatsParams,
   OperationStat,
@@ -294,7 +296,16 @@ export class Reservoir implements IReservoir {
 
   async discoverMetadataKeys(params: DiscoverMetadataKeysParams): Promise<MetadataKeyOccurrence[]> {
     this.ensureInitialized();
-    return this.engine.discoverMetadataKeys(normalizeDiscoverParams(params));
+    const normalized = normalizeDiscoverParams(params);
+    if (normalized.minutes?.length === 0) return [];
+    return this.engine.discoverMetadataKeys(normalized);
+  }
+
+  async getServiceActivity(params: ServiceActivityParams): Promise<ServiceActivityResult> {
+    this.ensureInitialized();
+    assertTimeRange(params.from, params.to);
+    if (Array.isArray(params.projectId) && params.projectId.length === 0) return { services: [], complete: true };
+    return this.engine.getServiceActivity(params);
   }
 
   async listSessions(params: ListSessionsParams): Promise<ListSessionsResult> {

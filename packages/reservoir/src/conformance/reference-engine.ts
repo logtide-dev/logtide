@@ -29,7 +29,8 @@ import {
   TRACE_FACETS_DEFAULT_LIMIT,
 } from '../core/constants.js';
 import { billedTokens, callTokens, conversationIdOf, isBilledCall, isModelCall, modelOf, providerOf } from '../core/conversation.js';
-import { traceFacetScopes } from '../core/normalize.js';
+import { assembleServiceActivity } from '../core/log-volume.js';
+import { normalizeServiceActivity, traceFacetScopes } from '../core/normalize.js';
 import {
   buildFacet,
   attachSpanSeries,
@@ -62,6 +63,8 @@ import {
   type CountParams,
   type CountResult,
   type DiscoverMetadataKeysParams,
+  type ServiceActivityParams,
+  type ServiceActivityResult,
   type AggregationInterval,
   type DistinctParams,
   type DistinctResult,
@@ -703,10 +706,19 @@ export class ReferenceEngine {
     const projects = asList(params.projectId)!;
     const sample = this.logs
       .filter((log) => projects.includes(log.projectId) && inRange(log.time.getTime(), params)
-        && (params.service === undefined || asList(params.service)!.includes(log.service)))
+        && (params.service === undefined || asList(params.service)!.includes(log.service))
+        && (params.minutes === undefined || params.minutes.some((m) => Math.floor(m.getTime() / 60_000) === Math.floor(log.time.getTime() / 60_000))))
       .sort((a, b) => compareLogs(b, a))
       .slice(0, params.sampleSize ?? DISCOVER_DEFAULT_SAMPLE_SIZE);
     return countMetadataKeys(sample.map((log) => log.metadata), params.depth);
+  }
+
+  async getServiceActivity(params: ServiceActivityParams): Promise<ServiceActivityResult> {
+    const { projects, from, to, minutes, limit } = normalizeServiceActivity(params);
+    const rows = this.logs
+      .filter((log) => projects.includes(log.projectId) && log.time >= from && log.time < to)
+      .map((log) => ({ service: log.service, minute: Math.floor(log.time.getTime() / 60_000) * 60_000 }));
+    return { services: assembleServiceActivity(rows, { minutes, limit }), complete: true };
   }
 
   /** Logs of the project in range with a non-empty session id (plan D6). */

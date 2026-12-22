@@ -229,6 +229,50 @@ function jsonPaths(input: string, level: number, depth: number): Document {
   };
 }
 
+const serviceMatch = (params: DiscoverMetadataKeysParams): Document =>
+  params.service === undefined ? {} : { service: { $in: [params.service].flat() } };
+
+/** The distinct keys of one log, to the depth asked for. */
+function keysOfLog(params: DiscoverMetadataKeysParams): Document {
+  const depth = params.depth ?? DISCOVER_DEFAULT_DEPTH;
+  return depth === DISCOVER_DEFAULT_DEPTH
+    ? jsonKeysExpr('metadata')
+    : { $setUnion: [{ $cond: [{ $eq: [{ $type: '$metadata' }, 'object'] }, jsonPaths('$metadata', 1, depth), []] }] };
+}
+
+/**
+ * The newest `limit` logs of one project in one range of minutes, as their time
+ * and keys. A read of its own per range, and not a `$unionWith` or an `$or` of
+ * them: inside a `$unionWith` a time-series collection is read whole.
+ */
+export function minuteKeysPipeline(
+  params: DiscoverMetadataKeysParams,
+  projectId: string,
+  range: { from: Date; to: Date },
+  limit: number,
+): Document[] {
+  const time = {
+    $gte: range.from > params.from ? range.from : params.from,
+    ...(range.to > params.to ? { $lte: params.to } : { $lt: range.to }),
+  };
+  return [
+    { $match: { project_id: projectId, time, ...serviceMatch(params) } },
+    { $sort: { time: -1 } },
+    { $limit: limit },
+    { $project: { _id: 0, time: 1, keys: keysOfLog(params) } },
+  ];
+}
+
+/** Occurrences over the logs, in contract order. */
+export function countLogKeys(logs: { keys: string[] }[]): MetadataKeyOccurrence[] {
+  const counts = new Map<string, number>();
+  for (const { keys } of logs) for (const key of new Set(keys)) counts.set(key, (counts.get(key) ?? 0) + 1);
+  return [...counts]
+    .map(([key, occurrences]) => ({ key, occurrences }))
+    .sort((a, b) => b.occurrences - a.occurrences || compareByteOrder(a.key, b.key))
+    .slice(0, DISCOVER_MAX_KEYS);
+}
+
 /**
  * Key occurrences over the most recent `sampleSize` logs of the projects in
  * range (newest first by time; see discoverKeysPipeline for why not id), busiest
@@ -243,11 +287,7 @@ export function discoverKeysPipeline(
   // collection sorts bucket by bucket (see facetsPipeline): with id in the
   // sort, or $in over several projects, it sorted the whole window (5 s on 5
   // million logs for a 1,000 log sample).
-  const service = params.service === undefined ? {} : { service: { $in: [params.service].flat() } };
-  const depth = params.depth ?? DISCOVER_DEFAULT_DEPTH;
-  const keys = depth === DISCOVER_DEFAULT_DEPTH
-    ? jsonKeysExpr('metadata')
-    : { $setUnion: [{ $cond: [{ $eq: [{ $type: '$metadata' }, 'object'] }, jsonPaths('$metadata', 1, depth), []] }] };
+  const service = serviceMatch(params);
   const branch = (projectId: string): Document[] => [
     { $match: { project_id: projectId, time: { $gte: params.from, $lte: params.to }, ...service } },
     { $sort: { time: -1 } },
@@ -263,7 +303,7 @@ export function discoverKeysPipeline(
       ];
   return [
     ...sample,
-    { $project: { _id: 0, keys } },
+    { $project: { _id: 0, keys: keysOfLog(params) } },
     { $unwind: '$keys' },
     { $group: { _id: '$keys', occurrences: { $sum: 1 } } },
     { $sort: { occurrences: -1, _id: 1 } },
