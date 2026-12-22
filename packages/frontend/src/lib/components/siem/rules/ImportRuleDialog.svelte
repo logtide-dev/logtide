@@ -204,7 +204,7 @@
 
       {#if cannotRun && !validating}
         <p class="text-sm text-muted-foreground">
-          There is nothing to try: LogTide cannot run this rule, on your history or on a log.
+          There is nothing to try on your history or on a log until the rule can run.
         </p>
       {:else if validation?.valid && !validating}
         <UnsavedRuleTry {organizationId} {yaml} />
