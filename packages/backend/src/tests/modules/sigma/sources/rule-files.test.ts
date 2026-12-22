@@ -67,9 +67,9 @@ describe('rule files', () => {
   });
 
   it('refuses a rule with more regular expressions than anyone writes', () => {
-    const withRegexes = (n: number) => rule('R').replace('    a: 1\n', `    a|re:\n${'      - x\n'.repeat(n)}`);
+    const withRegexes = (n: number) => rule('R').replace('    a: 1\n', `    a|re:\n${Array.from({ length: n }, (_, i) => `      - x${i}\n`).join('')}`);
     expect(read(file('ok.yml', withRegexes(500))).rules).toHaveLength(1);
-    expect(read(file('many.yml', withRegexes(501))).invalid[0].message).toMatch(/more than 500 regular expressions/);
+    expect(read(file('many.yml', withRegexes(501))).invalid[0].message).toMatch(/too many selections, values or regular expressions/);
   });
 
   it('refuses names an index cannot hold, and passes on the problems found before', () => {

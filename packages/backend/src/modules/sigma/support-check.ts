@@ -24,6 +24,36 @@ import type { ParsedSigmaRule } from './types.js';
 /** Raise when the check or the engine changes, so stored rules are checked again. */
 export const SUPPORT_VERSION = 1;
 
+/** What one rule may hold. The largest SigmaHQ rules are well below. */
+const MAX_VALUES = 20_000;
+const MAX_REGEXES = 500;
+const MAX_SELECTIONS = 500;
+const MAX_CONDITIONS = 50;
+
+/**
+ * Whether a detection is too big to check or run. Stops counting as soon as it
+ * is, so that shared (aliased) structures cost no more than the limit.
+ */
+export function isTooLarge(detection: unknown): boolean {
+  if (!detection || typeof detection !== 'object') return false;
+  const block = detection as Record<string, unknown>;
+  if (Object.keys(block).length > MAX_SELECTIONS) return true;
+  if (Array.isArray(block.condition) && block.condition.length > MAX_CONDITIONS) return true;
+
+  let values = 0;
+  const regexes = new Set<string>();
+  const walk = (node: unknown, key: string, depth: number): boolean => {
+    if (node === null || typeof node !== 'object') {
+      if (key.includes('|re') && typeof node === 'string') regexes.add(node);
+      return ++values > MAX_VALUES || regexes.size > MAX_REGEXES;
+    }
+    if (depth > 8) return true;
+    if (Array.isArray(node)) return node.some((item) => walk(item, key, depth + 1));
+    return Object.entries(node).some(([name, item]) => walk(item, name, depth + 1));
+  };
+  return Object.entries(block).some(([name, value]) => name !== 'condition' && walk(value, name, 0));
+}
+
 export interface SupportProblem {
   code: string;
   message: string;
@@ -47,6 +77,8 @@ export function checkRuleSupport(rule: ParsedSigmaRule): SupportResult {
     report('correlation', 'Sigma correlation rules are not supported yet', 'correlation');
   } else if (rule.filter !== undefined) {
     report('sigma_filter', 'Sigma filter rules are not supported yet', 'filter');
+  } else if (isTooLarge(rule.detection)) {
+    report('too_large', 'The rule has too many selections, values or regular expressions', 'detection');
   } else {
     checkDetection(rule.detection as unknown, report);
   }

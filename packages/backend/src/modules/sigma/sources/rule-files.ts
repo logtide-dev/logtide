@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 import yaml from 'js-yaml';
 import { isReservedPackSigmaId, SigmaParser } from '../parser.js';
+import { isTooLarge } from '../support-check.js';
 import type { SigmaRule } from '../types.js';
 
 export type RawFile = { path: string; content: Uint8Array } | { path: string; problem: string };
@@ -45,14 +46,8 @@ export interface SourceRules {
 /** The path is part of an index, which has a limit on what it stores. */
 const MAX_PATH_BYTES = 1000;
 const MAX_MESSAGE = 500;
-/**
- * Aliases can make a few lines stand for billions of values, and every value of
- * a rule is compared with every log. The largest SigmaHQ rule has 4,500 values
- * and 19 regular expressions.
- */
-const MAX_VALUES = 20_000;
-const MAX_REGEXES = 500;
-const MAX_TEXT = 4 * 2 ** 20;
+/** Aliases can make a few lines stand for gigabytes: this is what a rule may take once written out. */
+const MAX_WRITTEN_OUT = 4 * 2 ** 20;
 const MAX_DEPTH = 64;
 
 export function textHash(text: string): string {
@@ -174,6 +169,7 @@ function looksLikeRule(value: unknown): value is SigmaRule & Record<string, unkn
 function problemOf(raw: SigmaRule & Record<string, unknown>, sigmaId: string | null): string | null {
   const unsafe = unsafeValue(raw);
   if (unsafe) return unsafe;
+  if (isTooLarge(raw.detection)) return 'It has too many selections, values or regular expressions';
   if ('action' in raw) return 'Sigma rule collections (action: global) are not supported';
   const { errors } = SigmaParser.validate(raw);
   if (errors.length > 0) return errors.join('. ');
@@ -185,32 +181,29 @@ function problemOf(raw: SigmaRule & Record<string, unknown>, sigmaId: string | n
   return null;
 }
 
-/** What the database cannot store, or what would grow out of measure once written out. */
+/**
+ * What the database cannot store. How much a rule may hold to be checked and run
+ * is decided by the support check, for every rule alike.
+ */
 function unsafeValue(root: unknown): string | null {
-  let values = 0;
-  let regexes = 0;
-  let characters = 0;
+  let size = 0;
   let problem: string | null = null;
   const text = (value: string) => {
-    characters += value.length;
+    size += value.length;
     if (value.includes('\0') || /[\uD800-\uDFFF]/u.test(value)) problem = 'It holds characters that cannot be stored';
   };
-  const visit = (value: unknown, depth: number, regex = false): void => {
+  const visit = (value: unknown, depth: number): void => {
     if (problem) return;
-    if (regex && typeof value !== 'object' && ++regexes > MAX_REGEXES) {
-      problem = `It has more than ${MAX_REGEXES} regular expressions`;
-      return;
-    }
-    if (++values > MAX_VALUES || characters > MAX_TEXT || depth > MAX_DEPTH) {
+    if (++size > MAX_WRITTEN_OUT || depth > MAX_DEPTH) {
       problem = 'It is too large or too deeply nested';
       return;
     }
     if (typeof value === 'string') text(value);
-    else if (Array.isArray(value)) for (const item of value) visit(item, depth + 1, regex);
+    else if (Array.isArray(value)) for (const item of value) visit(item, depth + 1);
     else if (typeof value === 'object' && value !== null && !(value instanceof Date)) {
       for (const [key, item] of Object.entries(value)) {
         text(key);
-        visit(item, depth + 1, /\|re(\||$)/.test(key));
+        visit(item, depth + 1);
       }
     }
   };
