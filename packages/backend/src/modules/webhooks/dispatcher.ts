@@ -12,6 +12,7 @@ import { safeFetch, SsrfBlockedError } from '../../utils/ssrf-guard.js';
 import { hooks, HookRejectionError } from '../../hooks/index.js';
 import { buildSignatureHeaders } from './signing.js';
 import { formatOutbound } from './formatters/index.js';
+import { scrub } from './redact.js';
 import { createQueue } from '../../queue/connection.js';
 import { webhookDeliveryService } from './service.js';
 import { WEBHOOK_DELIVERY_QUEUE, WEBHOOK_RENDERED_QUEUE } from './queues.js';
@@ -150,12 +151,6 @@ export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnc
     fireAfterDispatch(result);
     return result;
   }
-}
-
-function scrub(text: string, secrets: string[]): string {
-  return secrets
-    .filter(Boolean)
-    .reduce((out, s) => out.split(s).join('***').split(encodeURIComponent(s)).join('***'), text);
 }
 
 /**

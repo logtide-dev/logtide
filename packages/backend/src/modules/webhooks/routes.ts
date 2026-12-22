@@ -6,7 +6,8 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
-import { webhookDeliveryService, redactDeliveryForApi } from './service.js';
+import { webhookDeliveryService, redactDeliveryForApi, redactAttemptsForApi } from './service.js';
+import { resendBlocker } from './resend.js';
 import { webhookDispatcher } from './dispatcher.js';
 import { auditLogService } from '../audit-log/service.js';
 
@@ -19,9 +20,18 @@ const organizationsService = new OrganizationsService();
 const listQuerySchema = z.object({
   organizationId: z.string().guid(),
   status: z.enum(['pending', 'delivered', 'failed', 'dead']).optional(),
+  channelId: z.string().guid().optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
   offset: z.coerce.number().int().min(0).default(0),
 });
+
+const idSchema = z.string().guid();
+
+/** The delivery of the request, undefined when the id is unknown or malformed. */
+async function findDelivery(params: unknown) {
+  const id = idSchema.safeParse((params as { id: string }).id);
+  return id.success ? webhookDeliveryService.getDelivery(id.data) : undefined;
+}
 
 // ============================================================================
 // HELPERS
@@ -52,16 +62,20 @@ export async function webhookDeliveriesRoutes(fastify: FastifyInstance) {
     if (!parsed.success) {
       return reply.status(400).send({ error: 'Invalid query', details: parsed.error.issues });
     }
-    const { organizationId, status, limit, offset } = parsed.data;
+    const { organizationId, status, channelId, limit, offset } = parsed.data;
 
     const isMember = await checkOrganizationMembership(request.user.id, organizationId);
     if (!isMember) {
       return reply.status(403).send({ error: 'Not a member of this organization' });
     }
 
-    const isAdmin = await checkAdminRole(request.user.id, organizationId);
-    const deliveries = await webhookDeliveryService.listDeliveries(organizationId, { status, limit, offset });
-    return reply.send({ deliveries: deliveries.map((d) => redactDeliveryForApi(d, isAdmin)) });
+    const deliveries = await webhookDeliveryService.listDeliveries(organizationId, {
+      status,
+      channelId,
+      limit,
+      offset,
+    });
+    return reply.send({ deliveries: deliveries.map((d) => redactDeliveryForApi(d)) });
   });
 
   /**
@@ -69,9 +83,7 @@ export async function webhookDeliveriesRoutes(fastify: FastifyInstance) {
    * Fetch a single delivery with its attempt log.
    */
   fastify.get('/deliveries/:id', async (request: any, reply) => {
-    const { id } = request.params as { id: string };
-
-    const delivery = await webhookDeliveryService.getDelivery(id);
+    const delivery = await findDelivery(request.params);
     if (!delivery) return reply.status(404).send({ error: 'Delivery not found' });
 
     const isMember = await checkOrganizationMembership(request.user.id, delivery.organization_id);
@@ -79,50 +91,64 @@ export async function webhookDeliveriesRoutes(fastify: FastifyInstance) {
       return reply.status(403).send({ error: 'Not a member of this organization' });
     }
 
-    const isAdmin = await checkAdminRole(request.user.id, delivery.organization_id);
-    const attempts = await webhookDeliveryService.listAttempts(id);
-    return reply.send({ delivery: redactDeliveryForApi(delivery, isAdmin), attempts });
+    const attempts = await webhookDeliveryService.listAttempts(delivery.id);
+    return reply.send({
+      delivery: redactDeliveryForApi(delivery),
+      attempts: redactAttemptsForApi(delivery, attempts),
+    });
   });
 
   /**
    * POST /api/v1/webhooks/deliveries/:id/replay
-   * Re-enqueue a dead-letter delivery. Admin only.
+   * Send again. Admin only. A dead letter goes back in line; a delivered one is
+   * copied to a new delivery. Both are sent by the same job as the first time,
+   * so rendering, hooks and the SSRF guard apply again.
    */
-  fastify.post('/deliveries/:id/replay', async (request: any, reply) => {
-    const { id } = request.params as { id: string };
+  fastify.post(
+    '/deliveries/:id/replay',
+    { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
+    async (request: any, reply) => {
+      const delivery = await findDelivery(request.params);
+      if (!delivery) return reply.status(404).send({ error: 'Delivery not found' });
 
-    const delivery = await webhookDeliveryService.getDelivery(id);
-    if (!delivery) return reply.status(404).send({ error: 'Delivery not found' });
+      const isAdmin = await checkAdminRole(request.user.id, delivery.organization_id);
+      if (!isAdmin) {
+        return reply.status(403).send({ error: 'Only admins can send a delivery again' });
+      }
 
-    const isAdmin = await checkAdminRole(request.user.id, delivery.organization_id);
-    if (!isAdmin) {
-      return reply.status(403).send({ error: 'Only admins can replay deliveries' });
+      // A 'pending' or 'failed' delivery still has a job queued: sending it now
+      // would deliver twice and race attempt_count.
+      if (delivery.status !== 'dead' && delivery.status !== 'delivered') {
+        return reply.status(409).send({ error: 'This delivery is still being sent' });
+      }
+
+      const blocked = await resendBlocker(delivery);
+      if (blocked) return reply.status(409).send({ error: blocked });
+
+      const queued =
+        delivery.status === 'dead'
+          ? await webhookDeliveryService.resetForReplay(delivery.id)
+          : await webhookDeliveryService.createResend(delivery.id);
+      if (!queued) {
+        return reply.status(409).send({ error: 'This delivery is already being sent again' });
+      }
+      await webhookDispatcher.enqueueExisting(queued.id);
+
+      // host only: webhook URLs can embed credentials (e.g. Slack tokens)
+      let urlHost: string | null = null;
+      try {
+        urlHost = new URL(delivery.url).host;
+      } catch {
+        urlHost = null;
+      }
+      await auditLogService.record({
+        action: 'webhook.delivery_replayed',
+        target: { type: 'webhook_delivery', id: delivery.id },
+        organizationId: delivery.organization_id,
+        metadata: { eventType: delivery.event_type, urlHost },
+      });
+
+      return reply.send({ delivery: redactDeliveryForApi(queued) });
     }
-
-    // Only terminal 'dead' (dead-letter) deliveries may be replayed. A 'failed'
-    // delivery still has a delayed retry job enqueued, so replaying it would
-    // double-deliver and race attempt_count with the in-flight retry.
-    if (delivery.status !== 'dead') {
-      return reply.status(409).send({ error: 'Only dead-letter deliveries can be replayed' });
-    }
-
-    const reset = await webhookDeliveryService.resetForReplay(id);
-    await webhookDispatcher.enqueueExisting(id);
-
-    // host only: webhook URLs can embed credentials (e.g. Slack tokens)
-    let urlHost: string | null = null;
-    try {
-      urlHost = new URL(delivery.url).host;
-    } catch {
-      urlHost = null;
-    }
-    await auditLogService.record({
-      action: 'webhook.delivery_replayed',
-      target: { type: 'webhook_delivery', id },
-      organizationId: delivery.organization_id,
-      metadata: { eventType: delivery.event_type, urlHost },
-    });
-
-    return reply.send({ delivery: redactDeliveryForApi(reset, true) });
-  });
+  );
 }

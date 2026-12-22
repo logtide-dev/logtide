@@ -6,6 +6,7 @@ import { db } from '../../database/connection.js';
 import { sql, type Selectable } from 'kysely';
 import type { WebhookDeliveriesTable, WebhookDeliveryAttemptsTable } from '../../database/types.js';
 import { reduceUrlToHost } from '../notification-channels/serialize.js';
+import { deliverySecrets, redactText } from './redact.js';
 
 export type DeliveryRow = Selectable<WebhookDeliveriesTable>;
 export type DeliveryAttemptRow = Selectable<WebhookDeliveryAttemptsTable>;
@@ -29,6 +30,7 @@ interface RecordAttemptInput {
 
 interface ListOptions {
   status?: string;
+  channelId?: string;
   limit: number;
   offset: number;
 }
@@ -180,13 +182,56 @@ export const webhookDeliveryService = {
     return rows.length;
   },
 
+  /** Put a dead letter back in line. Undefined when it is not dead (any more). */
   async resetForReplay(id: string): Promise<DeliveryRow | undefined> {
     return db
       .updateTable('webhook_deliveries')
       .set({ status: 'pending', attempt_count: 0, next_attempt_at: null, last_error: null, updated_at: new Date() })
       .where('id', '=', id)
+      .where('status', '=', 'dead')
       .returningAll()
       .executeTakeFirst();
+  },
+
+  /**
+   * A new delivery with the content of a delivered one, which stays as it is.
+   * Undefined while an earlier resend of it is still on its way.
+   */
+  async createResend(id: string): Promise<DeliveryRow | undefined> {
+    return db.transaction().execute(async (trx) => {
+      // The lock makes two requests for the same delivery take turns.
+      const source = await trx
+        .selectFrom('webhook_deliveries')
+        .selectAll()
+        .where('id', '=', id)
+        .forUpdate()
+        .executeTakeFirstOrThrow();
+      const inFlight = await trx
+        .selectFrom('webhook_deliveries')
+        .select('id')
+        .where('organization_id', '=', source.organization_id)
+        .where('event_type', '=', source.event_type)
+        .where('event_id', '=', source.event_id)
+        .where('status', 'in', ['pending', 'failed'])
+        .where(sql<boolean>`metadata->>'resentFrom' = ${id}`)
+        .executeTakeFirst();
+      if (inFlight) return undefined;
+
+      return trx
+        .insertInto('webhook_deliveries')
+        .values({
+          organization_id: source.organization_id,
+          event_type: source.event_type,
+          event_id: source.event_id,
+          url: source.url,
+          status: 'pending',
+          attempt_count: 0,
+          max_attempts: source.max_attempts,
+          metadata: { ...(source.metadata as Record<string, unknown> | null), resentFrom: id },
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    });
   },
 
   async listDeliveries(organizationId: string, opts: ListOptions): Promise<DeliveryRow[]> {
@@ -195,6 +240,7 @@ export const webhookDeliveryService = {
       .selectAll()
       .where('organization_id', '=', organizationId);
     if (opts.status) q = q.where('status', '=', opts.status);
+    if (opts.channelId) q = q.where(sql<boolean>`metadata->>'channelId' = ${opts.channelId}`);
     return q.orderBy('created_at', 'desc').limit(opts.limit).offset(opts.offset).execute();
   },
 
@@ -209,15 +255,17 @@ export const webhookDeliveryService = {
 };
 
 /**
- * Strip delivery-internal secrets from a row's metadata before it crosses the
- * API boundary. The worker reads `signingSecret`/`headers` from metadata to send
- * the request, but those must never be returned to API clients.
+ * A delivery as the API returns it, to every role: the address is cut to its
+ * host (webhook URLs carry the credential), the request secrets the worker
+ * needs are dropped and the stored texts are scrubbed.
  */
-export function redactDeliveryForApi<T extends DeliveryRow | undefined>(row: T, isAdmin = false): T {
+export function redactDeliveryForApi<T extends DeliveryRow | undefined>(row: T): T {
   if (!row) return row;
-  // Webhook URLs carry the credential (Slack/Discord path token, Teams sig=),
-  // so members only ever see the host, like the channel API.
-  const base = isAdmin ? row : { ...row, url: reduceUrlToHost(row.url) };
+  const base = {
+    ...row,
+    url: reduceUrlToHost(row.url),
+    last_error: redactText(row.last_error, deliverySecrets(row)),
+  };
   const metadata = row.metadata as Record<string, unknown> | null;
   if (!metadata) return base as T;
   const { signingSecret: _s, headers: _h, ...safe } = metadata;
@@ -228,4 +276,14 @@ export function redactDeliveryForApi<T extends DeliveryRow | undefined>(row: T, 
     safe.payload = payloadSafe;
   }
   return { ...base, metadata: safe } as T;
+}
+
+/** The attempts of a delivery with their texts scrubbed. */
+export function redactAttemptsForApi(delivery: DeliveryRow, attempts: DeliveryAttemptRow[]): DeliveryAttemptRow[] {
+  const secrets = deliverySecrets(delivery);
+  return attempts.map((a) => ({
+    ...a,
+    error: redactText(a.error, secrets),
+    response_excerpt: redactText(a.response_excerpt, secrets),
+  }));
 }
