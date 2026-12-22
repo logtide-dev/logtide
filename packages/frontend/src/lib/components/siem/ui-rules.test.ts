@@ -16,6 +16,7 @@ const OWNED_PREFIXES = [
   'src/routes/dashboard/security/exceptions/',
   'src/routes/dashboard/security/+page.svelte',
   'src/lib/components/siem/coverage/',
+  'src/lib/components/siem/compliance/',
   'src/routes/dashboard/security/coverage/',
   'src/routes/dashboard/security/compliance/',
   'src/routes/dashboard/security/rules/',
