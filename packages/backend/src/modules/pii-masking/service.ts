@@ -620,15 +620,17 @@ export class PiiMaskingService {
    * the content rules over the whole string.
    */
   private maskBodyText(value: string, ruleSet: CompiledRuleSet): string {
-    const fieldsMasked = ruleSet.fieldRules.length === 0 ? value : maskJsonTextFields(value, (keyLower, field) => {
+    const fieldsMasked = ruleSet.fieldRules.length === 0 ? value : maskJsonTextFields(value, (keyLower) => {
       const rule = ruleSet.fieldRules.find((r) => r.fieldNamesLower.has(keyLower));
       if (!rule) return null;
       // Same as maskObject: strings go through the action, other values
       // become the label, a null stays.
-      if (field.kind === 'string') {
-        return JSON.stringify(this.applyAction(field.text, rule.action, rule.redactLabel, () => rule.redactLabel, ruleSet.orgSalt));
-      }
-      return field.text === 'null' ? null : JSON.stringify(rule.redactLabel);
+      return (field) => {
+        if (field.kind === 'string') {
+          return JSON.stringify(this.applyAction(field.text, rule.action, rule.redactLabel, () => rule.redactLabel, ruleSet.orgSalt));
+        }
+        return field.text === 'null' ? null : JSON.stringify(rule.redactLabel);
+      };
     });
     const formMasked = ruleSet.fieldRules.length === 0 ? fieldsMasked : maskFormTextFields(fieldsMasked, (keyLower, raw) => {
       const rule = ruleSet.fieldRules.find((r) => r.fieldNamesLower.has(keyLower));
