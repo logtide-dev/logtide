@@ -3,6 +3,7 @@
   import { browser } from '$app/environment';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
+  import { SIGMA_READINESS_STATES, SIGMA_RULE_STATES } from '@logtide/shared';
   import type { SigmaLevel, SigmaReadinessState, SigmaRuleSortKey, SigmaRuleSource, SigmaRuleListItem, SigmaRuleListQuery, SigmaRuleMatching, SigmaRuleState } from '@logtide/shared';
   import { currentOrganization } from '$lib/stores/organization';
   import { sigmaAPI, type SigmaRule } from '$lib/api/sigma';
@@ -376,11 +377,13 @@
     if (!org) return 0;
     // Everything that matches is not on screen: the server counts it.
     const query = filterQuery(org.id);
-    const readiness = (['missing_fields', 'no_logs'] as const).filter((s) => !query.readiness || query.readiness.includes(s));
-    const state = (['draft', 'test', 'off'] as const).filter((s) => !query.state || query.state.includes(s));
+    const readiness = SIGMA_READINESS_STATES.filter(
+      (s) => (s === 'missing_fields' || s === 'no_logs') && (!query.readiness || query.readiness.includes(s)),
+    );
+    const state = SIGMA_RULE_STATES.filter((s) => moving(s) && (!query.state || query.state.includes(s)));
     if (readiness.length === 0 || state.length === 0) return 0;
     try {
-      const res = await sigmaAPI.listRules({ ...query, readiness: [...readiness], state: [...state], page: 1, pageSize: 1 });
+      const res = await sigmaAPI.listRules({ ...query, readiness, state, page: 1, pageSize: 1 });
       return res.total;
     } catch {
       toastStore.error('Could not check which of the rules cannot match your logs');

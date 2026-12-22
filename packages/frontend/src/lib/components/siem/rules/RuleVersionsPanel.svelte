@@ -10,6 +10,7 @@
   import Spinner from '$lib/components/Spinner.svelte';
   import { Button } from '$lib/components/ui/button';
   import YamlDiff from '$lib/components/siem/sources/YamlDiff.svelte';
+  import { cannotRun } from './readiness';
   import { trialError } from './trial-error';
 
   interface Props {
@@ -109,7 +110,11 @@
       throw e;
     }
     const { total, failing } = res.samples;
-    if (failing > 0) {
+    if (cannotRun(res.rule)) {
+      // The server turns off a rule whose text it cannot run, and says why.
+      const why = (res.rule.supportProblems ?? []).map((p) => p.message).join(' ');
+      toastStore.warning(`Version ${number} restored, but LogTide cannot run this text, so the rule is off. ${why}`.trim());
+    } else if (failing > 0) {
       toastStore.warning(
         `Version ${number} restored. ${failing} of ${total} sample logs no longer ${failing === 1 ? 'behaves' : 'behave'} as expected.`,
       );

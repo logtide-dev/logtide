@@ -68,6 +68,24 @@ describe('RuleVersionsPanel', () => {
     expect(h.warning).toHaveBeenCalledWith('Version 1 restored. 1 of 3 sample logs no longer behaves as expected.');
   });
 
+  it('says when the restored text cannot run and the rule was turned off', async () => {
+    h.restoreVersion.mockResolvedValue({
+      rule: {
+        id: 'r1', state: 'off', supported: false,
+        supportProblems: [{ code: 'x', message: 'count() is not supported', path: 'condition' }],
+      },
+      samples: { total: 0, failing: 0 },
+    });
+    render(RuleVersionsPanel, props);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Restore version 1' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Restore version' }));
+    await waitFor(() =>
+      expect(h.warning).toHaveBeenCalledWith(
+        'Version 1 restored, but LogTide cannot run this text, so the rule is off. count() is not supported',
+      ),
+    );
+  });
+
   it.each([
     ['sigmahq', /comes from SigmaHQ/],
     ['repository', /comes from a repository/],

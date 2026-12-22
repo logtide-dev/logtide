@@ -11,7 +11,9 @@ export function sampleOutcome(sample: SigmaRuleSample): SampleOutcomeText {
   // The server says so when the samples before this one used the time up.
   const outOfTime = sample.lastError?.startsWith('Not tried') ?? false;
   if (sample.passed === null || outOfTime) {
-    return { kind: 'not_tried', text: 'Not tried yet', detail: outOfTime ? sample.lastError : null };
+    // Not a failure: there was no time, and the server comes back to it.
+    const detail = outOfTime ? sample.lastError : 'There was no time for it. It is tried later by itself.';
+    return { kind: 'not_tried', text: 'Not tried yet', detail };
   }
   if (sample.passed) {
     return { kind: 'expected', text: `As expected: ${sample.lastMatched ? 'matched' : 'no match'}`, detail: null };
