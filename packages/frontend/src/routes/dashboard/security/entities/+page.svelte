@@ -143,6 +143,9 @@
 
   const count = (value: number) => `${n(value)} ${value === 1 ? 'detection' : 'detections'}`;
 
+  /** The bars are compared with each other: the highest of the page is a full one. */
+  const highest = $derived(Math.max(0, ...entities.map((e) => e.score)));
+
   // svelte-check sees two copies of the Snippet type.
   const asSnippet = (s: unknown) => s as Snippet;
   const snip = (s: unknown) => s as Snippet<[EntitySummary]>;
@@ -178,7 +181,7 @@
   <p class="whitespace-nowrap">
     <span class="font-semibold tabular-nums">{pointsText(e.score)}</span><span class="text-muted-foreground">, incident at {n(e.threshold)}</span>
   </p>
-  <ScoreBar score={e.score} threshold={e.threshold} class="mt-1" />
+  <ScoreBar score={e.score} threshold={e.threshold} max={highest} class="mt-1" />
 {/snippet}
 {#snippet changeCell(e: EntitySummary)}
   <span class="inline-flex items-center gap-1 text-muted-foreground">
@@ -193,7 +196,10 @@
   </span>
 {/snippet}
 {#snippet activityCell(e: EntitySummary)}
-  <p class="line-clamp-1">{e.tactics.length > 0 ? e.tactics.map(tacticName).join(', ') : 'No attack stage named'}</p>
+  {@const [first, ...others] = e.tactics.map(tacticName)}
+  <p class="whitespace-nowrap" title={others.length > 0 ? [first, ...others].join(', ') : undefined}>
+    {first ?? 'No attack stage named'}{#if others.length > 0}{' '}<span class="text-muted-foreground" aria-hidden="true">+{others.length}</span><span class="sr-only">, {others.join(', ')}</span>{/if}
+  </p>
   <p class="whitespace-nowrap text-xs text-muted-foreground">{count(e.detections)}, last <Timestamp value={e.lastDetectionAt} relative /></p>
 {/snippet}
 {#snippet incidentCell(e: EntitySummary)}

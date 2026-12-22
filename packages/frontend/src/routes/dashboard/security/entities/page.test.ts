@@ -55,7 +55,7 @@ describe('entities list', () => {
     render(Page);
     await waitFor(() => expect(screen.getByText('Up 90')).toBeInTheDocument());
     expect(screen.getByText('130 points').closest('p')).toHaveTextContent('130 points, incident at 100');
-    expect(screen.getByText('Credential access, Persistence')).toBeInTheDocument();
+    expect(screen.getByText('+1').closest('p')).toHaveAttribute('title', 'Credential access, Persistence');
     expect(screen.getByText(/12 detections, last/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Open incident' })).toHaveAttribute('href', '/dashboard/incidents/i1');
     expect(screen.getByText('4,200 entities')).toBeInTheDocument();
