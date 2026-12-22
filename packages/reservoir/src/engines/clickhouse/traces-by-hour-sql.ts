@@ -210,7 +210,7 @@ export function buildTotalsSql(spans: HourSpan[], projects: boolean, queryParams
     'SELECT project_id, hour, sum(n) AS t_n, sumIf(n, e = 1) AS t_e, sum(s) AS t_s, sum(ms) AS t_ms, max(ms_max) AS t_max, countIf(n > 0) AS groups,' +
     ` groupArrayIf(${MAX_DETAILS})((service, root_service, root_operation, e, n, s, ms, ms_max), n > 0) AS list FROM (` +
     `SELECT project_id, ${HOUR_SQL} AS hour, toString(service_name) AS service, ifNull(root_service_name, '') AS root_service,` +
-    " ifNull(root_operation_name, '') AS root_operation, error AS e, count() AS n, sum(span_count) AS s, sum(duration_ms) AS ms, max(duration_ms) AS ms_max" +
+    " ifNull(root_operation_name, '') AS root_operation, error AS e, count() AS n, sum(span_count) AS s, sum(duration_ms) AS ms, least(max(duration_ms), 4294967295) AS ms_max" +
     ` FROM ${source} GROUP BY project_id, hour, service, root_service, root_operation, e` +
     (projects ? " UNION ALL SELECT z.1, z.2, '', '', '', 0, 0, 0, 0, 0 FROM (SELECT arrayJoin(arrayZip({zp:Array(String)}, {zh:Array(Int32)})) AS z)" : '') +
     `) GROUP BY project_id, hour) AS counted LEFT JOIN (SELECT project_id, hour, sum(token) AS touch, max(last) AS touched FROM ${HOURLY_TOUCHED}` +
@@ -223,7 +223,7 @@ export function buildTotalsSql(spans: HourSpan[], projects: boolean, queryParams
 export const MAX_DETAILS = 5_000;
 
 const SUMMARY = ['project_id', 'trace_id', 'organization_id', 'service_name', 'root_service_name', 'root_operation_name', 'start_time', 'end_time', 'span_count', 'error'];
-const DURATION_SQL = "toUInt32(greatest(0, dateDiff('millisecond', t_start_time, t_end_time))) AS duration_ms";
+const DURATION_SQL = "toUInt64(greatest(0, dateDiff('millisecond', t_start_time, t_end_time))) AS duration_ms";
 
 /**
  * The rows of `traces FINAL` whose merged start is inside the range bound as

@@ -29,6 +29,7 @@ import type { NativeQuery } from '../../core/query-translator.js';
 import type { TraceFacetParams, TraceQueryParams, TraceVolumeParams } from '../../core/types.js';
 import { buildTraceConditions, traceConditionParts, traceFacetsOneReadSql, traceOrderSql } from './apm-queries.js';
 import { toDateTime64 } from './query-translator.js';
+import { TRACE_DURATION_MAX_STORED, TRACE_DURATION_MS_SQL } from './traces-table.js';
 import type { RepartitionRunner } from './repartition.js';
 import {
   ADD_END_INDEX, buildTotalsSql, HOUR_MS, HOUR_SQL, HOURLY, HOURLY_STATE, HOURLY_TOTALS, HOURLY_TOUCHED, inHoursSql, MAX_DETAILS, TABLES, TOUCH_HOURS_SQL, traceHour,
@@ -116,7 +117,7 @@ async function sumsByHour(params: TraceQueryParams, plan: TotalsPlan, run: Run):
     const where = buildTraceConditions(params, queryParams).join(' AND ');
     reads.push(run({
       query:
-        `SELECT ${HOUR_SQL} AS h, count() AS n, countIf(error = 1) AS e, sum(span_count) AS s, sum(duration_ms) AS ms, max(duration_ms) AS ms_max` +
+        `SELECT ${HOUR_SQL} AS h, count() AS n, countIf(error = 1) AS e, sum(span_count) AS s, sum(${TRACE_DURATION_MS_SQL}) AS ms, least(max(${TRACE_DURATION_MS_SQL}), ${TRACE_DURATION_MAX_STORED}) AS ms_max` +
         ` FROM ${tracesOfRangeSql(params, true, queryParams, plan.floor, plan.raw)} WHERE ${where} GROUP BY h`,
       parameters: [queryParams],
     }, 'trace-hours').then(add));
@@ -562,8 +563,8 @@ export class TraceTotals {
     const wrong = await this.long.rows<{ p: string; hours: number[] }>(
       `SELECT project_id AS p, groupArray(h) AS hours FROM (
          SELECT project_id, h FROM (
-           SELECT project_id, ${HOUR_SQL} AS h, 1 AS side, toInt64(1) AS n, toInt64(error = 1) AS e, toInt64(span_count) AS s, toInt64(duration_ms) AS ms
-             FROM (SELECT *, duration_ms FROM traces FINAL) WHERE start_time >= {from:DateTime64(3)} AND start_time <= {to:DateTime64(3)}
+           SELECT project_id, ${HOUR_SQL} AS h, 1 AS side, toInt64(1) AS n, toInt64(error = 1) AS e, toInt64(span_count) AS s, toInt64(${TRACE_DURATION_MS_SQL}) AS ms
+             FROM traces FINAL WHERE start_time >= {from:DateTime64(3)} AND start_time <= {to:DateTime64(3)}
            UNION ALL SELECT project_id, hour, -1, -toInt64(traces), -toInt64(errors), -toInt64(spans), -toInt64(duration_sum)
              FROM (SELECT * FROM ${HOURLY_TOTALS} FINAL WHERE ${hours}) AS c
              LEFT JOIN (SELECT project_id, hour, sum(token) AS touch FROM ${HOURLY_TOUCHED} WHERE ${hours} GROUP BY project_id, hour) AS t USING (project_id, hour)

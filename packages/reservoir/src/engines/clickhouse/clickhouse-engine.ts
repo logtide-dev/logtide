@@ -3349,6 +3349,12 @@ function mapClickHouseRowToSpanRecord(row: Record<string, unknown>): SpanRecord 
   };
 }
 
+/** The stored `duration_ms` wraps past its UInt32 (see TRACE_DURATION_MS_SQL): a longer window wins over it. */
+function traceDurationMs(row: Record<string, unknown>): number {
+  const window = parseClickHouseTime(row.end_time).getTime() - parseClickHouseTime(row.start_time).getTime();
+  return window > UINT32_MAX ? window : Number(row.duration_ms);
+}
+
 function mapClickHouseRowToTraceRecord(row: Record<string, unknown>): TraceRecord {
   return {
     traceId: String(row.trace_id),
@@ -3359,7 +3365,7 @@ function mapClickHouseRowToTraceRecord(row: Record<string, unknown>): TraceRecor
     rootOperationName: row.root_operation_name ? String(row.root_operation_name) : undefined,
     startTime: parseClickHouseTime(row.start_time),
     endTime: parseClickHouseTime(row.end_time),
-    durationMs: Number(row.duration_ms),
+    durationMs: traceDurationMs(row),
     spanCount: Number(row.span_count),
     error: !!Number(row.error),
   };

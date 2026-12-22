@@ -17,6 +17,15 @@ import { hostname } from 'node:os';
 
 export const TRACES_ENGINE = 'AggregatingMergeTree';
 
+/**
+ * The duration of a trace summary as the reads compute it. The `duration_ms`
+ * alias of the table is a UInt32 and wraps around past 49.7 days; changing it
+ * would take a migration, so the reads take it from the window instead.
+ */
+export const TRACE_DURATION_MS_SQL = "toUInt64(greatest(0, dateDiff('millisecond', start_time, end_time)))";
+/** What fits the UInt32 maximum of the hourly totals: longer ones count as 49.7 days there. */
+export const TRACE_DURATION_MAX_STORED = 4_294_967_295;
+
 export function tracesTableDdl(name: string, ifNotExists: boolean, extraSettings = ''): string {
   return `
     CREATE TABLE ${ifNotExists ? 'IF NOT EXISTS ' : ''}${name} (
