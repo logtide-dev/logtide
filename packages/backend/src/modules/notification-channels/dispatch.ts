@@ -142,7 +142,7 @@ export interface ChannelNotify {
   about?: IncidentRefs;
 }
 
-async function notifyMessaging(target: MessagingTarget, event: ChannelNotify): Promise<void> {
+export async function notifyMessaging(target: MessagingTarget, event: ChannelNotify): Promise<void> {
   // As for on-call above: a message still being retried must not arrive after
   // the one that reverses it ("down" after "recovered"). Best effort.
   const opposite = event.message.action === 'resolve' ? 'trigger' : 'resolve';

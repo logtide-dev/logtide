@@ -2256,6 +2256,9 @@ export interface OrganizationDetectionSettingsTable {
   trusted_ips: Generated<string[]>;
   /** NULL: the score of addresses and hosts opens no incident. */
   entity_risk_enabled_at: Generated<Timestamp | null>;
+  /** Last detection the recovery job of the risk score has looked at. */
+  risk_swept_until: Generated<Timestamp | null>;
+  risk_swept_id: Generated<string | null>;
   updated_at: Generated<Timestamp>;
 }
 

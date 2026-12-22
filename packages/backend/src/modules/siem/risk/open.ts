@@ -128,7 +128,7 @@ export async function evaluateRisk(
     if (!opts.sweep && (outcome.evaluated >= MAX_PER_JOB || Date.now() - started > JOB_BUDGET_MS)) {
       const left = ordered.slice(position);
       outcome.deferred = left.length;
-      comeBackTo(organizationId, Math.min(...left.map((w) => w.since)));
+      await comeBackTo(organizationId, Math.min(...left.map((w) => w.since)));
       break;
     }
     const standing = standingOf(entity.type, entity.value);
@@ -505,23 +505,51 @@ const SWEEP_BUDGET_MS = 30_000;
 const SWEEP_OVERLAP_MS = 60_000;
 const FIRST_ID = '00000000-0000-0000-0000-000000000000';
 
-/** The last detection the recovery job has looked at, by organization. */
+/**
+ * The last detection the recovery job has looked at, kept with the settings of
+ * the organization so that a restart loses nothing. Every write is one
+ * statement that checks what it replaces: several workers share the row.
+ */
 interface Cursor {
   /** As the database writes it: a JavaScript date would lose its microseconds. */
-  time: string;
-  id: string;
+  time: string | null;
+  id: string | null;
 }
-const cursors = new Map<string, Cursor>();
+
+async function loadCursor(organizationId: string): Promise<Cursor> {
+  const row = await db
+    .selectFrom('organization_detection_settings')
+    .select([sql<string | null>`risk_swept_until::text`.as('time'), 'risk_swept_id as id'])
+    .where('organization_id', '=', organizationId)
+    .executeTakeFirst();
+  return row ?? { time: null, id: null };
+}
+
+/** False when somebody else moved it since `from` was read. */
+async function moveCursor(organizationId: string, from: Cursor, to: Cursor): Promise<boolean> {
+  const moved = await db
+    .updateTable('organization_detection_settings')
+    .set({ risk_swept_until: sql<Date>`${to.time}::timestamptz`, risk_swept_id: to.id })
+    .where('organization_id', '=', organizationId)
+    .where(sql<boolean>`risk_swept_until IS NOT DISTINCT FROM ${from.time}::timestamptz`)
+    .where(sql<boolean>`risk_swept_id IS NOT DISTINCT FROM ${from.id}::uuid`)
+    .executeTakeFirst();
+  return Number(moved.numUpdatedRows) === 1;
+}
 
 const cursorAt = (time: number): Cursor => ({ time: new Date(time).toISOString(), id: FIRST_ID });
 
-/** Makes the recovery job read again from a detection a job had no time for. */
-function comeBackTo(organizationId: string, time: number): void {
-  const known = cursors.get(organizationId);
-  if (known && Date.parse(known.time) < time) return;
-  // Without a cursor the job starts SWEEP_MS ago: only something older needs one.
-  if (!known && Date.now() - time < SWEEP_MS / 2) return;
-  cursors.set(organizationId, cursorAt(time - 1));
+/** Makes the recovery job read again from a detection a job had no time for. Only ever moves back. */
+async function comeBackTo(organizationId: string, time: number): Promise<void> {
+  const to = cursorAt(time - 1);
+  // Without a place the job starts SWEEP_MS ago: only something older needs one.
+  const needsOne = Date.now() - time >= SWEEP_MS / 2;
+  await db
+    .updateTable('organization_detection_settings')
+    .set({ risk_swept_until: sql<Date>`${to.time}::timestamptz`, risk_swept_id: to.id })
+    .where('organization_id', '=', organizationId)
+    .where(sql<boolean>`(risk_swept_until > ${to.time}::timestamptz OR (risk_swept_until IS NULL AND ${needsOne}::boolean))`)
+    .execute();
 }
 
 /**
@@ -556,11 +584,10 @@ async function sweepOrganization(
   outcomes: { organizationId: string; outcome: RiskOutcome }[]
 ): Promise<void> {
   const started = Date.now();
-  let cursor = cursors.get(organizationId);
-  if (!cursor || Date.parse(cursor.time) < before.getTime() - SWEEP_REACH_MS) {
-    cursor = cursorAt(before.getTime() - (cursor ? SWEEP_REACH_MS : SWEEP_MS));
-    cursors.set(organizationId, cursor);
-  }
+  let stored = await loadCursor(organizationId);
+  let cursor = stored;
+  const reach = before.getTime() - SWEEP_REACH_MS;
+  if (!cursor.time || Date.parse(cursor.time) < reach) cursor = cursorAt(cursor.time ? reach : before.getTime() - SWEEP_MS);
   for (let page = 0; page < pages && Date.now() - started < SWEEP_BUDGET_MS; page++) {
     const recent: { id: string; at: string }[] = await db
       .selectFrom('detection_events')
@@ -576,12 +603,13 @@ async function sweepOrganization(
       .execute();
     const outcome = await evaluateRisk(organizationId, recent.map((r) => r.id), { sweep: true });
     outcomes.push({ organizationId, outcome });
-    // What failed is read again. So is everything a job asked to come back to meanwhile.
-    if (outcome.failed > 0 || cursors.get(organizationId) !== cursor) return;
+    // What failed is read again.
+    if (outcome.failed > 0) return;
     const last = recent[recent.length - 1];
     const caughtUp = recent.length < SWEEP_PAGE;
     cursor = caughtUp ? cursorAt(before.getTime() - SWEEP_OVERLAP_MS) : { time: last.at, id: last.id };
-    cursors.set(organizationId, cursor);
-    if (caughtUp) return;
+    // Not moved on when a job asked to come back meanwhile, or another worker was here.
+    if (!(await moveCursor(organizationId, stored, cursor)) || caughtUp) return;
+    stored = await loadCursor(organizationId);
   }
 }

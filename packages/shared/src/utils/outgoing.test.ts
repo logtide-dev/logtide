@@ -69,6 +69,15 @@ describe('withoutNames', () => {
     expect(cut('from 2001:DB8::1.', '2001:db8::1')).toBe(`from ${X}.`);
   });
 
+  it('takes a name out of a link too', () => {
+    const link = (value: string) => `see https://x.test/detail?${new URLSearchParams({ type: 'x', value, projectId: 'p' })}`;
+    for (const name of ['web-1', '10.0.0.1', '2001:db8::1', 'CORP\\\\mario', 'mario rossi', 'mario@example.com', "o'neil (it)"]) {
+      expect(cut(link(name), name), name).toBe(`see https://x.test/detail?type=x&value=${X}&projectId=p`);
+    }
+    expect(cut(link('admin@example.com'), 'admin')).toBe(`see https://x.test/detail?type=x&value=${X}&projectId=p`);
+    expect(cut(link('2001:db8::12'), '2001:db8::1')).toBe(link('2001:db8::12'));
+  });
+
   it('takes a name as it is written, and nothing for an empty one', () => {
     expect(cut('a (b) $1 c+', '(b)', 'c+')).toBe(`a ${X} $1 ${X}`);
     expect(cut('nothing here', '', 'x')).toBe('nothing here');

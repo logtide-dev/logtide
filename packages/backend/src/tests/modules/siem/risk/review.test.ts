@@ -12,6 +12,7 @@ import { entitiesOf } from '../../../../modules/siem/grouping/entity.js';
 import { groupDetections } from '../../../../modules/siem/grouping/group.js';
 import { recordDetections } from '../../../../modules/siem/grouping/record.js';
 import { MAX_HISTORY } from '../../../../modules/siem/risk/history.js';
+import { saveRiskSettings } from '../../../../modules/siem/risk/settings.js';
 import { MAX_PER_JOB, sweepRisk } from '../../../../modules/siem/risk/open.js';
 import { notificationChannelsService } from '../../../../modules/notification-channels/service.js';
 import { listEntities, forgetEntities, resetEntity } from '../../../../modules/siem/risk/entities.js';
@@ -211,12 +212,28 @@ describe('risk score beside rule grouping', () => {
     const ids = await record(s, strong.map((rule) => ({ rule, ...host })), { ago: 200_000 });
     await db.updateTable('detection_events').set({ grouping_state: 'apart' }).where('id', 'in', ids).execute();
     const pass = () => sweepRisk(new Date(Date.now() - 60_000), { pages: 2 });
+    // Where it got to is kept with the settings, not in the worker.
+    const place = async () =>
+      (
+        await db
+          .selectFrom('organization_detection_settings')
+          .select(sql<string | null>`risk_swept_until::text`.as('at'))
+          .where('organization_id', '=', s.orgId)
+          .executeTakeFirstOrThrow()
+      ).at;
     await pass();
+    const first = await place();
+    expect(first).not.toBeNull();
     await pass();
     await pass();
     expect(await riskIncidents(s.orgId)).toEqual([]);
     await pass();
     expect((await riskIncidents(s.orgId)).map((i) => i.title)).toEqual(['High risk host: web-1']);
+    expect((await place())! > first!).toBe(true);
+    // Off and on again, it has nothing to catch up with.
+    await saveRiskSettings(s.orgId, { entities: false }, s.user.id);
+    await saveRiskSettings(s.orgId, { entities: true }, s.user.id);
+    expect(await place()).toBeNull();
   }, 120_000);
 
   it('forgets a reset, and the name in it, after 21 days', async () => {

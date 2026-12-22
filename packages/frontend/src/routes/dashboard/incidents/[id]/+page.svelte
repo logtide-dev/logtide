@@ -64,8 +64,9 @@
 	let comments = $state<IncidentComment[]>([]);
 	let history = $state<IncidentHistoryEntry[]>([]);
 	/** Of an incident the risk score opened: the page of the entity it is about. */
+	const byScore = $derived(history.find((h) => h.action === 'created' && h.metadata?.reason === 'risk_score')?.metadata);
 	const scorePath = $derived.by(() => {
-		const path = history.find((h) => h.action === 'created' && h.metadata?.reason === 'risk_score')?.metadata?.entityPath;
+		const path = byScore?.entityPath;
 		return typeof path === 'string' && path.startsWith('/dashboard/security/entities/') ? path : null;
 	});
 	let sourceEvents = $state<IncidentSourceEvent[]>([]);
@@ -324,7 +325,7 @@
 	}
 
 	function publish() {
-		if (incident) void goto(buildPublishToStatusPageUrl(incident, withheldNames));
+		if (incident) void goto(buildPublishToStatusPageUrl(incident, withheldNames, byScore ? String(byScore.entityType) : null));
 	}
 
 	async function exportPdf() {

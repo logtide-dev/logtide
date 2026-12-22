@@ -99,7 +99,7 @@ export function campaignable(table?: string) {
  */
 export function fileIntegrityOnly(table: string) {
   const column = (name: string) => sql.ref(`${table}.${name}`);
-  return sql<SqlBool>`(${column('external_rule_id')} IS NOT NULL AND ${column('severity')} IN ('medium', 'low')
+  return sql<boolean>`(${column('external_rule_id')} IS NOT NULL AND ${column('severity')} IN ('medium', 'low', 'informational')
     AND coalesce(${column('matched_fields')} ->> 'wazuh_group' = 'syscheck', false))`;
 }
 

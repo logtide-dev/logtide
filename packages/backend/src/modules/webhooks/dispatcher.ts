@@ -341,12 +341,18 @@ export const webhookDispatcher = {
         ...(out.restricted ? { restricted: true } : {}),
       },
     });
-    await (params.render ? renderedQueue : webhookQueue).add('deliver', { deliveryId: delivery.id }, {
-      jobKey: `webhook-${delivery.id}`,
-      maxAttempts: 1,
-      removeOnComplete: true,
-      removeOnFail: true,
-    });
+    try {
+      await (params.render ? renderedQueue : webhookQueue).add('deliver', { deliveryId: delivery.id }, {
+        jobKey: `webhook-${delivery.id}`,
+        maxAttempts: 1,
+        removeOnComplete: true,
+        removeOnFail: true,
+      });
+    } catch (error) {
+      // Nobody will deliver it: left as pending it would make a second try look already on its way.
+      await webhookDeliveryService.deleteDelivery(delivery.id);
+      throw error;
+    }
     return { deliveryId: delivery.id };
   },
 

@@ -17,6 +17,7 @@ import { SigmaDetectionEngine } from '../../../../modules/sigma/detection-engine
 import { incidentsService } from '../../../../modules/incidents/service.js';
 import { flushNotices } from '../../../../modules/siem/grouping/notify.js';
 import { recoverPending } from '../../../../modules/siem/grouping/recover.js';
+import { mergeIncidents } from '../../../../modules/siem/incident-actions.js';
 import { processSigmaDetection } from '../../../../queue/jobs/sigma-detection.js';
 import { detectionsOf, HOUR, incidentsOf, invariants, MINUTE, quietConsole, setup, times, type Rule, type Setup } from './helpers.js';
 
@@ -212,6 +213,32 @@ describe('notices', () => {
     await wave(411, 1);
     expect(updates()).toHaveLength(2);
     expect(await invariants(s.orgId, 412)).toEqual([]);
+  });
+
+  it('a merge keeps the notice that was still waiting', async () => {
+    const waiting = { id: crypto.randomUUID(), kind: 'opened' as const };
+    const two = async (firstTold: boolean) => {
+      const s = await setup();
+      const [medium, critical] = [await s.rule('medium'), await s.rule('critical')];
+      await run(s, times(5, () => ({ rule: medium, ip: IP })));
+      await run(s, [{ rule: critical, ip: '93.184.216.34' }]);
+      const [older, newer] = await incidentsOf(s.orgId);
+      await db.updateTable('incidents').set({ pending_notice: JSON.stringify(waiting), notified_at: null }).where('id', '=', newer.id).execute();
+      if (!firstTold) await db.updateTable('incidents').set({ notified_at: null }).where('id', '=', older.id).execute();
+      add.mockClear();
+      await mergeIncidents(s.orgId, [older.id, newer.id], { userId: s.user.id });
+      await flushNotices(s.orgId);
+      return { older, newer };
+    };
+    const told = await two(true);
+    expect(incidentNotices()).toEqual([
+      expect.objectContaining({
+        job: 'updated-incident', incidentId: told.older.id, severity: 'critical',
+        description: `Severity rose from medium to critical. New in this incident: ${told.newer.title}.`,
+      }),
+    ]);
+    const untold = await two(false);
+    expect(incidentNotices()).toEqual([expect.objectContaining({ job: 'new-incident', incidentId: untold.older.id, severity: 'critical' })]);
   });
 
   it('a notice that cannot be queued is sent later, once', async () => {

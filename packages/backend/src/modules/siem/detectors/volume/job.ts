@@ -27,7 +27,7 @@ import { recordDetections } from '../../grouping/record.js';
 import { isKnown, loadAlive, type Alive } from './alive.js';
 import { serviceKey, volumeConfigSchema, type VolumeConfig, type WatchedService } from './config.js';
 import { HISTORY_DAYS, readableFrom } from './history.js';
-import { forgetNoticeClaims, queueVolumeNotice, type Notify, type VolumeNotice } from './notify.js';
+import { forgetNoticeClaims, queueVolumeNotice, resendPendingNotices, type Notify, type VolumeNotice } from './notify.js';
 import {
   emptyState,
   forgetServices,
@@ -61,6 +61,8 @@ const UNREADABLE_AFTER_MS = HOUR_MS;
 const SAMPLED_SPAN_MS = 6 * HOUR_MS;
 /** A silence with no log for this long is now taken as usual. */
 const SILENT_GIVES_UP_MS = DAY_MS;
+/** Counts are read this many services at a time, with a look at the time between reads. */
+const SERVICES_PER_READ = 25;
 /** Time one organization may take in a pass: the rest of its services wait for the next minute. */
 const ORGANIZATION_BUDGET_MS = 20_000;
 
@@ -114,8 +116,10 @@ interface Evaluated {
   services: Judged[];
   unreadable: boolean;
   windowsRead: number;
-  /** Services left for the next pass: the organization used up its time. */
+  /** Work left for the next pass: the organization used up its time. */
   partial: boolean;
+  /** Not every watched service is among `services`. */
+  incomplete: boolean;
   costMs: number;
 }
 
@@ -126,6 +130,9 @@ export async function runVolumePass(options: PassOptions = {}): Promise<PassResu
       SELECT pg_try_advisory_lock(hashtext('logtide:volume-detectors')) AS got`.execute(connection);
     if (!lock.rows[0]?.got) return { ran: false, detectors: 0, windowsRead: 0 };
     try {
+      await resendPendingNotices().catch((error) =>
+        console.error('[VolumeDetector] pending notices:', error instanceof Error ? error.message : error),
+      );
       return { ran: true, ...(await pass(options)) };
     } finally {
       await sql`SELECT pg_advisory_unlock(hashtext('logtide:volume-detectors'))`.execute(connection);
@@ -161,7 +168,8 @@ async function pass({
     .where('o.deleted_at', 'is', null)
     .orderBy('d.created_at');
   if (organizationIds) query = query.where('d.organization_id', 'in', organizationIds);
-  const due = ((await query.execute()) as DetectorRow[]).filter((d) => {
+  const active = (await query.execute()) as DetectorRow[];
+  const due = active.filter((d) => {
     const until = ((d.runtime ?? {}) as Runtime).judgedUntil;
     return !until || new Date(until) < target;
   });
@@ -195,7 +203,15 @@ async function pass({
     }
   }
 
-  const holds = await decideHolds(evaluated, now, backlog);
+  const previous = previousHolds(active);
+  // Organizations of which this pass did not see every watched service.
+  const seen = new Set(evaluated.map((e) => e.detector.id));
+  const incomplete = new Set(
+    [...active.filter((d) => !seen.has(d.id)), ...evaluated.filter((e) => e.incomplete).map((e) => e.detector)].map(
+      (d) => d.organization_id,
+    ),
+  );
+  const holds = await decideHolds(evaluated, now, backlog, previous, incomplete);
   for (const item of evaluated) {
     try {
       await tell(item, holds.get(item.detector.organization_id) ?? null, now, notify);
@@ -203,7 +219,7 @@ async function pass({
       console.error(`[VolumeDetector] detector ${item.detector.id} failed:`, error instanceof Error ? error.message : error);
     }
   }
-  await tellHolds(evaluated, holds, now, notify);
+  await tellHolds(evaluated, holds, previous, now, notify);
 
   const expired = new Date(now.getTime() - HISTORY_DAYS * DAY_MS);
   await pruneWindows(expired);
@@ -266,22 +282,16 @@ async function evaluate(
     unreadable: false,
     windowsRead: [...stored.values()].reduce((n, windows) => n + windows.length, 0),
     partial: false,
+    incomplete: false,
     costMs: 0,
   };
 
-  // One read for the services of a project judged before, one for the new ones.
-  const reads = new Map<string, StateRow[]>();
-  // The longest waiting first, one never looked at before any: nothing waits for good.
-  const waiting = (row: StateRow) => row.judgedUntil?.getTime() ?? 0;
-  for (const row of [...rows].sort((a, b) => waiting(a) - waiting(b))) {
-    const key = `${row.projectId} ${row.judgedUntil ? 'known' : 'new'}`;
-    reads.set(key, [...(reads.get(key) ?? []), row]);
-  }
   let judgedOne = false;
-  for (const group of reads.values()) {
+  for (const { group, waiting } of readGroups(rows, target)) {
     if (judgedOne && Date.now() >= deadline) {
-      result.partial = true;
-      break;
+      result.incomplete = true;
+      result.partial ||= waiting;
+      continue;
     }
     const from = group[0].judgedUntil
       ? new Date(
@@ -304,7 +314,8 @@ async function evaluate(
     }
     for (const row of group) {
       if (judgedOne && Date.now() >= deadline) {
-        result.partial = true;
+        result.incomplete = true;
+        result.partial ||= waiting;
         break;
       }
       judgedOne = true;
@@ -323,6 +334,29 @@ async function evaluate(
   }
   result.costMs = Date.now() - started;
   return result;
+}
+
+/**
+ * The reads of a detector, in the order they are worth doing: first the watched
+ * services with a window to judge (the longest waiting before), then those never
+ * looked at, then those already up to date.
+ */
+function readGroups(rows: StateRow[], target: Date): { group: StateRow[]; waiting: boolean }[] {
+  const behind = (row: StateRow) =>
+    row.judgedUntil !== null && row.judgedUntil.getTime() < target.getTime() - row.delayWindows * WINDOW_MS;
+  const pending = rows.filter(behind).sort((a, b) => a.judgedUntil!.getTime() - b.judgedUntil!.getTime());
+  const fresh = rows.filter((r) => r.judgedUntil === null);
+  const current = rows.filter((r) => r.judgedUntil !== null && !behind(r));
+  return [pending, fresh, current].flatMap((list, order) => {
+    const projects = new Map<string, StateRow[]>();
+    for (const row of list) projects.set(row.projectId, [...(projects.get(row.projectId) ?? []), row]);
+    return [...projects.values()].flatMap((services) =>
+      Array.from({ length: Math.ceil(services.length / SERVICES_PER_READ) }, (_, i) => ({
+        group: services.slice(i * SERVICES_PER_READ, (i + 1) * SERVICES_PER_READ),
+        waiting: order < 2,
+      })),
+    );
+  });
 }
 
 /**
@@ -556,6 +590,8 @@ async function decideHolds(
   evaluated: Evaluated[],
   now: Date,
   backlog: () => Promise<number>,
+  previous: Map<string, PreviousHold>,
+  incomplete: Set<string>,
 ): Promise<Map<string, Omit<Hold, 'told' | 'since'>>> {
   const byOrganization = new Map<string, Judged[]>();
   for (const item of evaluated) {
@@ -569,7 +605,19 @@ async function decideHolds(
   }));
   const silentOnes = counts.filter((c) => c.silent.length > 0);
   const holds = new Map<string, Omit<Hold, 'told' | 'since'>>();
-  if (silentOnes.length === 0) return holds;
+  /**
+   * A pass that did not see every service cannot say that they write again:
+   * the hold stays while the last window kept of one of them is empty.
+   */
+  const keepUnseen = async () => {
+    for (const id of byOrganization.keys()) {
+      const before = previous.get(id)?.hold;
+      if (!before || holds.has(id) || !incomplete.has(id)) continue;
+      if (await stillSilent(id, before.services)) holds.set(id, { reason: before.reason, services: before.services });
+    }
+    return holds;
+  };
+  if (silentOnes.length === 0) return keepUnseen();
 
   const silent = silentOnes.reduce((n, c) => n + c.silent.length, 0);
   const tellable = counts.reduce((n, c) => n + c.tellable, 0);
@@ -594,6 +642,31 @@ async function decideHolds(
   for (const { id, silent: services, tellable: of } of silentOnes) {
     if (behind || refused.has(id)) holds.set(id, { reason: 'ingestion', services });
     else if (services.length >= TOGETHER && services.length * 2 >= of) holds.set(id, { reason: 'together', services });
+  }
+  return keepUnseen();
+}
+
+async function stillSilent(organizationId: string, services: string[]): Promise<boolean> {
+  const { rows } = await sql<{ total: number }>`
+    SELECT DISTINCT ON (detector_id, project_id, service) total
+    FROM service_volume_windows
+    WHERE organization_id = ${organizationId}::uuid AND service = ANY(${services}::text[])
+    ORDER BY detector_id, project_id, service, window_start DESC`.execute(db);
+  return rows.some((r) => Number(r.total) === 0);
+}
+
+interface PreviousHold {
+  /** The detector that keeps it. */
+  detector: DetectorRow;
+  hold: Hold;
+}
+
+/** The holds the channels were told of, per organization. */
+function previousHolds(detectors: DetectorRow[]): Map<string, PreviousHold> {
+  const holds = new Map<string, PreviousHold>();
+  for (const detector of detectors) {
+    const hold = ((detector.runtime ?? {}) as Runtime).hold;
+    if (hold?.told) holds.set(detector.organization_id, { detector, hold });
   }
   return holds;
 }
@@ -759,6 +832,7 @@ async function tell(
 async function tellHolds(
   evaluated: Evaluated[],
   holds: Map<string, Omit<Hold, 'told' | 'since'>>,
+  previous: Map<string, PreviousHold>,
   now: Date,
   notify: Notify,
 ): Promise<void> {
@@ -767,19 +841,22 @@ async function tellHolds(
     const items = evaluated.filter((e) => e.detector.organization_id === organizationId);
     const primary = items.find((i) => i.detector.state === 'production');
     const hold = holds.get(organizationId);
-    const before = items.find((i) => i.runtime.hold?.told)?.runtime.hold;
+    const holder = previous.get(organizationId);
+    const before = holder?.hold;
+    // Who speaks: a detector of this pass, else the one that keeps the hold.
+    const speaker = primary?.detector ?? (holder?.detector.state === 'production' ? holder.detector : undefined);
     const since = before?.since ?? now.toISOString();
     let told = !!before;
 
     const send = async (action: 'trigger' | 'resolve', title: string, message: string) => {
-      if (!primary) return false;
+      if (!speaker) return false;
       try {
         await notify({
           organizationId,
-          detectorId: primary.detector.id,
+          detectorId: speaker.id,
           projectId: null,
-          severity: primary.detector.severity,
-          channelIds: primary.detector.channel_ids ?? [],
+          severity: speaker.severity,
+          channelIds: speaker.channel_ids ?? [],
           action,
           key: `hold:${organizationId}:${since}`,
           title,
@@ -805,6 +882,11 @@ async function tellHolds(
     } else if (!hold && before) {
       await send('resolve', 'Over: services silent together', 'Silences are reported per service again.');
       told = false;
+    }
+
+    // The hold moves to a detector of this pass: the one that kept it lets go.
+    if (holder && !items.some((i) => i.detector.id === holder.detector.id)) {
+      await saveRuntime(organizationId, holder.detector.id, { ...((holder.detector.runtime ?? {}) as Runtime), hold: null });
     }
 
     for (const item of items) {

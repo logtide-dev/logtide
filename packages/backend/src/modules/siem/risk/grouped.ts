@@ -17,6 +17,7 @@ import {
   type EntityRef,
   type Standing,
 } from './history.js';
+import { fileIntegrityOnly } from '../grouping/store.js';
 import { HISTORY_HOURS, MAX_AGE_HOURS, POINTS, scoreOfTerms, type GroupedTerm } from './score.js';
 
 /** Past this the database has not answered in time. */
@@ -126,8 +127,7 @@ export function termsQuery(asked: Asked, standing: Standing) {
         date_trunc('milliseconds', least(coalesce(d.log_time, d.time), d.time)) AS t,
         d.severity, ${points} AS points,
         coalesce(d.sigma_rule_id, d.detector_id, d.external_rule_id) AS source,
-        CASE WHEN d.external_rule_id IS NOT NULL AND d.severity IN ('medium', 'low', 'informational')
-               AND coalesce(d.matched_fields ->> 'wazuh_group' = 'syscheck', false)
+        CASE WHEN ${fileIntegrityOnly('d')}
              THEN ${FILE_CHANGE_RULE}::text
              ELSE coalesce(d.sigma_rule_id, d.detector_id, d.external_rule_id)::text END AS rule,
         i.id AS incident_id, i.status, coalesce(d.mitre_tactics, '{}') AS tactics

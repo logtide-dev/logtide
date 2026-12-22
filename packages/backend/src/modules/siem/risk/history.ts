@@ -14,6 +14,7 @@ import type { IncidentStatus, Severity } from '@logtide/shared';
 import type { Database, DetectionEntityRow } from '../../../database/types.js';
 import { sourceId, sourceIdOf, sourceOf, type DetectionSource } from '../detection-source.js';
 import { publicAddressKey, riskKey } from '../grouping/key.js';
+import { fileIntegrityOnly } from '../grouping/store.js';
 import { MUTE_MS } from '../grouping/thresholds.js';
 import { HISTORY_HOURS } from './score.js';
 import type { EntityType, ScoredDetection } from './types.js';
@@ -76,8 +77,6 @@ const BY_SCORE = sql<boolean>`EXISTS (
 
 /** One rule for the score, whatever Wazuh calls them: a package update changes hundreds of files. */
 export const FILE_CHANGE_RULE = 'wazuh-file-change';
-const FILE_CHANGE = sql<boolean>`d.external_rule_id IS NOT NULL AND d.severity IN ('medium', 'low', 'informational')
-  AND coalesce(d.matched_fields ->> 'wazuh_group' = 'syscheck', false)`;
 
 /**
  * Detections of the window, newest first. With `entities`, only the ones that
@@ -108,7 +107,7 @@ export async function loadHistory(
       'i.status as incident_status', 'i.source as incident_source', 'i.created_at as incident_created_at',
       'i.resolved_at as incident_resolved_at', 'i.merged_into_incident_id as incident_merged',
     ])
-    .select([DISMISSED_AT.as('incident_dismissed_at'), FILE_CHANGE.as('file_change')])
+    .select([DISMISSED_AT.as('incident_dismissed_at'), fileIntegrityOnly('d').as('file_change')])
     .where('d.organization_id', '=', opts.organizationId)
     .where('d.time', '>', new Date(opts.at.getTime() - (opts.windowMs ?? HISTORY_HOURS * HOUR_MS)))
     .where('d.category', '=', 'security')

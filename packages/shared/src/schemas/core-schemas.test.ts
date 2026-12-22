@@ -421,3 +421,26 @@ describe('alertRuleSchema', () => {
     expect(r.metadata_filters).toEqual([]);
   });
 });
+
+describe('optional fields of a log sent as null', () => {
+  const log = { time: '2026-12-22T15:00:00.000Z', service: 'api', level: 'info', message: 'hello' };
+
+  it('are the same as fields left out', () => {
+    const nulls = { metadata: null, trace_id: null, span_id: null, session_id: null, hostname: null };
+    expect(logSchema.parse({ ...log, ...nulls })).toEqual(logSchema.parse(log));
+  });
+
+  it('are still checked when they have a value', () => {
+    expect(logSchema.safeParse({ ...log, span_id: 'nope' }).success).toBe(false);
+    expect(logSchema.safeParse({ ...log, session_id: '' }).success).toBe(false);
+    expect(logSchema.parse({ ...log, span_id: '00f067aa0ba902b7', metadata: { a: null } })).toMatchObject({
+      span_id: '00f067aa0ba902b7',
+      metadata: { a: null },
+    });
+  });
+
+  it('do not make a required field optional', () => {
+    expect(logSchema.safeParse({ ...log, message: null }).success).toBe(false);
+    expect(logSchema.safeParse({ ...log, service: null }).success).toBe(false);
+  });
+});

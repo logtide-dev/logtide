@@ -190,6 +190,9 @@
     <p class="text-xs text-muted-foreground">
       From 0 to 16, 7 by default. Lower alerts and configuration assessment results are kept as logs.
     </p>
+    <p class="text-xs text-muted-foreground">
+      File integrity alerts below high open no incident alone, and without a public address are not added up with other alerts.
+    </p>
   </div>
 {/if}
 

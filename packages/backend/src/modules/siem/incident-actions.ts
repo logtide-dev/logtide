@@ -7,9 +7,11 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { stricterTlp, type DetectionGroupRef, type IncidentHistoryAction, type Severity, type Tlp } from '@logtide/shared';
 import { db } from '../../database/connection.js';
+import type { PendingNoticeRow } from '../../database/types.js';
 import { withIncidentActor } from '../incidents/actor.js';
 import { IncidentError } from '../incidents/types.js';
 import { inheritedLabel, noteInheritedLabel } from '../incidents/inherited-label.js';
+import { USER_RISK_TITLE, userRiskIncidents } from './risk/outgoing.js';
 import { restrictDeliveriesOfDeleted } from '../incidents/outgoing.js';
 import { fromSources, sourceIdOf } from './detection-source.js';
 import { crowdOf, describeRules, summarize, titleFor, withDetections } from './grouping/aggregate.js';
@@ -326,6 +328,31 @@ export async function addDetections(
 }
 
 /**
+ * The notice of the incident that stays, once it holds both. What waited for
+ * the other one was not told to anybody yet, and the merge must not hide it.
+ * `title` is how the notice calls the other one.
+ */
+function noticeOfBoth(target: IncidentDbRow, absorbed: IncidentDbRow, title: string): PendingNoticeRow | null {
+  const [own, other] = [target.pending_notice, absorbed.pending_notice];
+  if (!other || own?.kind === 'opened') return own;
+  if (!own && !target.notified_at) return other;
+  const rose = !target.manual_severity && isMoreSevere(absorbed.severity, target.severity);
+  const severityFrom = own?.severityFrom ?? (rose ? target.severity : undefined);
+  const rules = [
+    ...new Set([...(own?.rules ?? []), ...(other.rules ?? []), ...(other.kind === 'opened' ? [title] : [])]),
+  ].slice(0, 20);
+  if (!severityFrom && rules.length === 0) return own;
+  return {
+    ...own,
+    id: randomUUID(),
+    kind: 'updated',
+    ...(severityFrom && { severityFrom }),
+    rules,
+    ...((own?.held || other.held) && { held: true }),
+  };
+}
+
+/**
  * Merges two incidents into the older one, whatever the order given:
  * detections, comments, channels and keys move, the other one is resolved with
  * a reference. Active when one of the two was. Null when one does not exist.
@@ -386,6 +413,10 @@ export async function mergeIncidents(
         .execute();
     }
 
+    // The notice can leave LogTide, where the score of a user names nobody.
+    const ofUser = await userRiskIncidents(organizationId, [absorbed.id], trx);
+    const absorbedTitle = ofUser.has(absorbed.id) ? USER_RISK_TITLE : absorbed.title;
+
     const union = (a: string[] | null, b: string[] | null) => {
       const all = [...new Set([...(a ?? []), ...(b ?? [])])];
       return all.length > 0 ? all.slice(0, 200) : null;
@@ -427,6 +458,7 @@ export async function mergeIncidents(
         ...(target.source !== absorbed.source && { source: 'sigma' }),
         ...(target.previous_incident_id === absorbed.id && { previous_incident_id: null }),
         ...(!target.notified_at && { notified_at: absorbed.notified_at }),
+        ...(absorbed.pending_notice && { pending_notice: JSON.stringify(noticeOfBoth(target, absorbed, absorbedTitle)) }),
       })
       .where('id', '=', target.id)
       .where('organization_id', '=', organizationId)

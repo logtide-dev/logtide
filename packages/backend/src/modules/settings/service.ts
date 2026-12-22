@@ -115,6 +115,9 @@ export class SettingsService {
     const results = await db
       .selectFrom('system_settings')
       .selectAll()
+      // Marks of notices on their way are not settings.
+      .where('key', 'not like', 'volume_notice:%')
+      .where('key', 'not like', 'volume_outbox:%')
       .execute();
 
     const settings: Record<string, SettingRecord> = {};
@@ -138,6 +141,8 @@ export class SettingsService {
     const results = await db
       .selectFrom('system_settings')
       .select(['key', 'value'])
+      .where('key', 'not like', 'volume_notice:%')
+      .where('key', 'not like', 'volume_outbox:%')
       .execute();
 
     const settings: Record<string, unknown> = {};

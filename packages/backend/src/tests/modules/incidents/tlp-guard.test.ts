@@ -12,7 +12,7 @@ const FRONTEND = path.resolve(BACKEND, '../../frontend/src');
 
 /** Calls that send something out, or build a file or an issue that leaves. */
 const WAY_OUT =
-  /\bsendMail\(|webhookDispatcher\s*\.\s*(enqueue|deliverOnce)|\bdeliverOnce\(|\bnotifyOnCall(Targets)?\(|\bnotifyMessagingTargets\(|\bdispatchAlertEnvelope\(|\bsafeFetch\(|\.\s*sendToChannels\(|content-disposition|text\/csv|\.createIssue\(/;
+  /\bsendMail\(|webhookDispatcher\s*\.\s*(enqueue|deliverOnce)|\bdeliverOnce\(|\bnotifyOnCall(Targets)?\(|\bnotifyMessaging(Targets)?\(|\bdispatchAlertEnvelope\(|\bsafeFetch\(|\.\s*sendToChannels\(|content-disposition|text\/csv|\.createIssue\(/;
 
 /** Can carry an incident: must go through the TLP label. */
 const GUARDED: Record<string, RegExp> = {
@@ -150,7 +150,7 @@ describe('every way out knows about TLP', () => {
       const source = read(BACKEND, file);
       const calls = callsOf(
         source,
-        /(?:webhookDispatcher\s*\.\s*enqueue|notifyOnCallTargets|notifyMessagingTargets|dispatchAlertEnvelope)\(/g
+        /(?:webhookDispatcher\s*\.\s*enqueue|notifyOnCall(?:Targets)?|notifyMessaging(?:Targets)?|dispatchAlertEnvelope)\(/g
       );
       for (const call of calls) if (!/\babout\b/.test(call)) silent.push(`${file}: ${call.slice(0, 80)}`);
     }

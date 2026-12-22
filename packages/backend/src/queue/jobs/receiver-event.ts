@@ -40,6 +40,8 @@ const SWEEP_CONCURRENCY = 8;
 const GROUP_SIZE = 50;
 /** The storage is not there: the other receivers can wait for the next sweep. */
 const SWEEP_MAX_UNAVAILABLE = 3;
+/** How far around their own time the logs of an earlier attempt are looked for. */
+const STORED_WITHIN_MS = 60 * 60_000;
 
 export interface ReceiverEventJobData {
   eventId: string;
@@ -53,10 +55,18 @@ interface AttemptNote {
   attempt: number;
   at: number;
   running: boolean;
+  /** Waits for an earlier copy of the same message, not for the storage. */
+  copy?: boolean;
 }
 
-const formatNote = ({ attempt, at, running }: AttemptNote): string =>
-  `Attempt ${attempt} at ${new Date(at).toISOString()}: ${running ? 'in progress' : 'the storage is not available, it is tried again later'}`;
+const formatNote = ({ attempt, at, running, copy }: AttemptNote): string =>
+  `Attempt ${attempt} at ${new Date(at).toISOString()}: ${
+    running
+      ? 'in progress'
+      : copy
+        ? 'another copy of this alert is being stored, it is checked again later'
+        : 'the storage is not available, it is tried again later'
+  }`;
 
 function parseNote(text: string | null): AttemptNote | null {
   const match = /^Attempt (\d+) at (\S+): (in progress)?/.exec(text ?? '');
@@ -151,6 +161,8 @@ interface Attempt {
   invalid: number;
   /** Of a message its sender can post twice: the second one finds what the first stored. */
   identity?: string;
+  /** Left for later: an earlier copy of its message goes first. */
+  deferred?: boolean;
   /** Known before anything is written. */
   outcome?: Outcome;
   /** What the adapter made besides logs. */
@@ -197,14 +209,21 @@ async function processEvents(eventIds: string[]): Promise<{ done: number; waitin
     if (await receiversService.notePending(event.eventId, event.error, formatNote(note))) attempts.push(prepare(event, note));
   }
 
-  await write(attempts.filter((attempt) => !attempt.outcome));
-  for (const attempt of attempts) await deliver(attempt);
+  // Only the first of the copies of a message writes, so that two never write at once.
+  for (const attempt of attempts) {
+    if (!attempt.identity || attempt.outcome) continue;
+    attempt.deferred = await receiversService.hasEarlierCopy(attempt.event, eventIds);
+  }
+  const own = attempts.filter((attempt) => !attempt.deferred);
+  await write(own.filter((attempt) => !attempt.outcome));
+  for (const attempt of own) await deliver(attempt);
 
-  const done = attempts.filter((attempt) => attempt.outcome);
-  const waiting = attempts.filter((attempt) => !attempt.outcome);
-  for (const { event, note } of waiting) {
+  const done = own.filter((attempt) => attempt.outcome);
+  const waiting = own.filter((attempt) => !attempt.outcome);
+  for (const { event, note, deferred } of attempts.filter((attempt) => !attempt.outcome)) {
     // Without the database the note stays as it is, and its lease ends.
-    await receiversService.notePending(event.eventId, formatNote(note), formatNote({ ...note, at: Date.now(), running: false }));
+    const left = { ...note, at: Date.now(), running: false, copy: deferred };
+    await receiversService.notePending(event.eventId, formatNote(note), formatNote(left));
   }
   for (const { event, outcome } of done) await receiversService.completeEvent(event.eventId, outcome!);
   for (const receiverId of new Set(done.map(({ event }) => event.id))) await finalize(receiverId);
@@ -258,13 +277,12 @@ function prepare(event: EventWithReceiver, note: AttemptNote): Attempt {
 /** Stores the logs of the events and sets their outcomes. An event has none when the storage was not available for it. */
 async function write(attempts: Attempt[], mayBeThere = false): Promise<void> {
   if (attempts.length === 0) return;
-  const { projectId } = attempts[0].event;
   try {
     // Only logs that were tried before can be there: a write can go through and its answer be lost.
     const again = attempts
       .filter(({ note, identity }) => mayBeThere || note.attempt > 1 || identity)
       .flatMap(({ ids }) => ids);
-    const stored = again.length > 0 ? await findStored(again, projectId) : new Map<string, LogInput>();
+    const stored = again.length > 0 ? await findStored(again, attempts) : new Map<string, LogInput>();
     const missing = attempts.flatMap((attempt) =>
       attempt.logs
         // A copy: masking works in place, and another try has to start from the clear text.
@@ -280,7 +298,7 @@ async function write(attempts: Attempt[], mayBeThere = false): Promise<void> {
     // Fewer than were sent: a hook dropped some, and only the storage tells which.
     const there = received + rejected.length === unique.length
       ? null
-      : await findStored(attempts.flatMap(({ ids }) => ids), projectId);
+      : await findStored(attempts.flatMap(({ ids }) => ids), attempts);
 
     // The event shows its logs as they are stored, masked.
     const written = new Map(unique.map(({ id, log }) => [id, log]));
@@ -341,9 +359,13 @@ function ingest(event: EventWithReceiver, logs: LogInput[], ids: string[]): Prom
 }
 
 /** The logs an earlier attempt stored before it could say so, by id. */
-async function findStored(ids: string[], projectId: string): Promise<Map<string, LogInput>> {
+async function findStored(ids: string[], attempts: Attempt[]): Promise<Map<string, LogInput>> {
+  // Every attempt at a message makes its logs with the same times.
+  const times = attempts.flatMap(({ logs }) => logs.map((log) => new Date(log.time).getTime()));
+  const from = new Date(times.reduce((a, b) => Math.min(a, b)) - STORED_WITHIN_MS);
+  const to = new Date(times.reduce((a, b) => Math.max(a, b)) + STORED_WITHIN_MS);
   try {
-    const logs = await reservoir.getByIds({ ids, projectId });
+    const logs = await reservoir.getByIds({ ids, projectId: attempts[0].event.projectId, from, to });
     return new Map(
       logs.map(({ id, time, service, level, message, metadata }) => [id, { time: time.toISOString(), service, level, message, metadata }])
     );
