@@ -4,7 +4,7 @@
 // service.name (metrics) UNION services that have spans. Signals go through
 // the shared metric query service, RED comes from spans.
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   HOST_SIGNALS,
   SOURCE_SPARK_POINTS,
@@ -31,6 +31,7 @@ import { db } from '../../../database/index.js';
 import { reservoir } from '../../../database/reservoir.js';
 import { loadSourceSnapshot, type SnapshotSource, type SourceKey, type SourceSnapshot } from './snapshot.js';
 import { customDashboardsService } from '../../custom-dashboards/service.js';
+import { panelProjectIds } from '../../custom-dashboards/panel-projects.js';
 import { metricQueryService, type ResolvedMetricQuery } from '../query/service.js';
 import {
   buildDashboardPanels,
@@ -794,9 +795,9 @@ export function createDashboard(input: DashboardCreateInput, userId: string) {
 }
 
 /**
- * The dashboard already made from this source that the user can open, their own
- * first. Copies made before `source_ref` existed are known by the name and the
- * variable default the template gave them.
+ * The dashboard already made from this source and project selection that the
+ * user can open, their own first. Copies made before `source_ref` existed are
+ * known by the name, the variable default and the projects of their panels.
  */
 export async function findSourceDashboard(
   input: ReturnType<typeof buildCustomizeInput>,
@@ -804,7 +805,7 @@ export async function findSourceDashboard(
 ): Promise<string | null> {
   const rows = await db
     .selectFrom('custom_dashboards')
-    .select(['id', 'created_by', 'name', 'source_ref', 'variables'])
+    .select(['id', 'created_by', 'name', 'source_ref', 'variables', 'panels'])
     .where('organization_id', '=', input.organizationId)
     .where('project_id', 'is', null)
     .where((eb) => eb.or([eb('is_personal', '=', false), eb('created_by', '=', userId)]))
@@ -813,8 +814,10 @@ export async function findSourceDashboard(
     .execute();
 
   const [wanted] = input.variables;
+  const selection = panelSelection(input.panels);
   const legacy = (r: (typeof rows)[number]) =>
     r.source_ref === null &&
+    panelSelection((r.panels as unknown as PanelInstance[] | null) ?? []) === selection &&
     (r.variables as unknown as DashboardVariable[] | null)?.some(
       (v) => v.name === wanted.name && v.default === wanted.default,
     );
@@ -822,6 +825,19 @@ export async function findSourceDashboard(
   const found = marked.length > 0 ? marked : rows.filter(legacy);
   return (found.find((r) => r.created_by === userId) ?? found[0])?.id ?? null;
 }
+
+/**
+ * The source and the project selection a copy was made from. The selection is
+ * hashed to keep the value short enough to index.
+ */
+function sourceRef(kind: MetricSourceKind, name: string, projectIds: string[] | null): string {
+  const projects = projectIds ? createHash('sha256').update(sortedIds(projectIds)).digest('hex').slice(0, 32) : 'all';
+  return `${kind}:${projects}:${name}`;
+}
+
+const sortedIds = (ids: string[]) => [...new Set(ids)].sort().join(',');
+
+const panelSelection = (panels: PanelInstance[]) => sortedIds(panels.flatMap((p) => panelProjectIds(p.config)));
 
 /** Dashboard names are capped at 200 characters by the dashboards API. */
 const DASHBOARD_NAME_MAX = 200;
@@ -842,7 +858,7 @@ export function buildCustomizeInput(
     organizationId,
     projectId: null,
     name: dashboardName,
-    sourceRef: `${kind}:${name}`,
+    sourceRef: sourceRef(kind, name, projectIds),
     panels: buildDashboardPanels(template, metricNames, projectIds, () => `panel-${randomUUID()}`),
     variables: [{ ...template.variable, default: name }],
   };

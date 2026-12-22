@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { build } from '../../../server.js';
 import { db } from '../../../database/index.js';
-import { truncateAllTables, createTestContext, createOrgMemberWithSession } from '../../helpers/index.js';
+import { truncateAllTables, createTestContext, createTestProject, createOrgMemberWithSession } from '../../helpers/index.js';
 
 describe('Customize opens the copy that exists', () => {
   let app: FastifyInstance;
@@ -85,5 +85,25 @@ describe('Customize opens the copy that exists', () => {
     const theirs = await customize(stranger.headers, 'web-1', other.organization.id);
     expect(theirs.statusCode).toBe(201);
     expect(theirs.json().dashboardId).not.toBe(mine);
+  });
+
+  it('keeps one copy per project selection', async () => {
+    const { ctx, admin, dashboards } = await setup();
+    const second = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+    const customize = (projectIds: string[] | null) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/metrics/sources/host/web-1/customize',
+        headers: admin.headers,
+        payload: { organizationId: ctx.organization.id, projectIds },
+      });
+    const all = (await customize(null)).json().dashboardId;
+    const one = (await customize([ctx.project.id])).json().dashboardId;
+    const both = (await customize([ctx.project.id, second.id])).json().dashboardId;
+    expect(new Set([all, one, both]).size).toBe(3);
+    // The order of a selection does not matter.
+    expect((await customize([second.id, ctx.project.id])).json()).toEqual({ dashboardId: both, existing: true });
+    expect((await customize([ctx.project.id])).json().dashboardId).toBe(one);
+    expect(await dashboards()).toHaveLength(3);
   });
 });
