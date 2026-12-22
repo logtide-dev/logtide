@@ -1,3 +1,4 @@
+import type { LogRegex } from '@logtide/shared';
 import type {
   StorageConfig,
   LogRecord,
@@ -141,6 +142,11 @@ export abstract class StorageEngine {
 
   /** Get engine capabilities */
   abstract getCapabilities(): EngineCapabilities;
+
+  /** See IReservoir.regexProblem. An engine that knows all of it beforehand has nothing to ask. */
+  async regexProblem(_regexes: readonly LogRegex[]): Promise<string | null> {
+    return null;
+  }
 
   /** Get storage segments in a time range (for tiering) */
   abstract getSegments(startTime: Date, endTime: Date): Promise<StorageSegment[]>;

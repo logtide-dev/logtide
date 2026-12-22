@@ -17,6 +17,7 @@ import { QueryTimeoutError, RegexNotSupportedError } from '../../core/errors.js'
 import { compileLogSearch, mergeCompiledSearch } from '../../core/log-search.js';
 import { engineRegexProblem, toJs } from '../../core/regex-dialect.js';
 import { openConformanceReservoir } from '../targets.js';
+import type { IReservoir } from '../../core/reservoir-interface.js';
 import type { CountParams, LogRecord, QueryParams } from '../../core/types.js';
 
 const PROJECT = '00000000-0000-4000-8000-00000000fe01';
@@ -472,6 +473,21 @@ export function describeBooleanRegexConformance(ctx: ConformanceContext): void {
       await seed();
       expect(inMemory(q, EDGE_RECORDS), 'in memory').toEqual(expected);
       expect(await search(ctx, EDGE_PROJECT, q), ctx.engine).toEqual(expected);
+    });
+
+    // What passes the save-time check and ClickHouse refuses only when asked to run it.
+    it('says before a save what the server will not run', async () => {
+      await seed();
+      const subject = ctx.subject() as unknown as Pick<IReservoir, 'regexProblem'>;
+      const ask = (source: string) => subject.regexProblem([regexOf(source, false)]);
+      for (const source of ['x.{0,99}[^q]{199}y', 'x.{0,49}[^q]{49}y', 'a.{0,255}b.{0,255}c']) {
+        const problem = await ask(source);
+        if (ctx.engine === 'clickhouse') expect(problem, source).toMatch(/ClickHouse/);
+        else expect(problem, source).toBeNull();
+      }
+      for (const source of ['error.{0,50}timeout', 'a[ab]{255}c', 'a.{0,255}c', 'error.*timeout']) {
+        expect(await ask(source), source).toBeNull();
+      }
     });
 
     it('counted gaps read alike, on whichever engine ClickHouse gives them to', { timeout: 120_000 }, async () => {

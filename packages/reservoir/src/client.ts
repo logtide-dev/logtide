@@ -1,3 +1,4 @@
+import type { LogRegex } from '@logtide/shared';
 import type {
   EngineType,
   StorageConfig,
@@ -236,6 +237,11 @@ export class Reservoir implements IReservoir {
 
   getCapabilities(): EngineCapabilities {
     return this.engine.getCapabilities();
+  }
+
+  async regexProblem(regexes: readonly LogRegex[]): Promise<string | null> {
+    this.ensureInitialized();
+    return this.engine.regexProblem(regexes);
   }
 
   async getById(params: GetByIdParams): Promise<StoredLogRecord | null> {

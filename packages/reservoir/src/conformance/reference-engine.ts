@@ -614,6 +614,11 @@ export class ReferenceEngine {
     };
   }
 
+  /** Every regex runs in memory: nothing a server could refuse. */
+  async regexProblem(): Promise<string | null> {
+    return null;
+  }
+
   async healthCheck(): Promise<HealthStatus> {
     return { status: 'healthy', engine: 'reference' as unknown as EngineType, connected: true, responseTimeMs: 0 };
   }
