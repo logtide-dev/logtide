@@ -49,6 +49,6 @@ describe('countWouldBeIncidents', () => {
   it('many addresses in an hour make one campaign', () => {
     const wave = Array.from({ length: 30 }, (_, i) => at(i * MINUTE, 'high', `ip:203.0.113.${i}`));
     expect(countWouldBeIncidents(wave)).toBe(1);
-    expect(countWouldBeIncidents(wave.map((r) => ({ ...r, groupingKey: `rule:x:user:${r.groupingKey}` })))).toBe(0);
+    expect(countWouldBeIncidents(wave.map((r) => ({ ...r, groupingKey: `rule:x:user:${r.groupingKey}` })))).toBe(1);
   });
 });

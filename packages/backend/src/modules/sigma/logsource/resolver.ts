@@ -172,12 +172,12 @@ function firstValue(view: Record<string, any>, names: string[]): unknown {
     if (value === undefined) continue;
     const path = name.split('?')[0];
     if (path === name) return value;
-    for (const other of names) {
-      if (!other.startsWith(`${path}?`)) continue;
-      const whole = aliasValue(view, other);
-      if (whole !== value && whole !== undefined) return whole;
-    }
-    return value;
+    const bare = aliasValue(view, path);
+    const whole = names
+      .filter((other) => other.startsWith(`${path}?`))
+      .map((other) => aliasValue(view, other))
+      .find((joined) => joined !== undefined && joined !== bare);
+    return whole ?? value;
   }
   return undefined;
 }

@@ -181,6 +181,9 @@ describe('notices', () => {
     await sql`INSERT INTO incidents (organization_id, title, severity, status, source, created_at, pending_notice)
       SELECT ${s.orgId}::uuid, 'noise ' || i, 'medium', 'open', 'sigma', now() - interval '20 minutes',
         jsonb_build_object('id', gen_random_uuid(), 'kind', 'opened', 'held', true) FROM generate_series(1, 1500) i`.execute(db);
+    // Ten were already told in this hour: everything else goes in a summary.
+    await sql`INSERT INTO incidents (organization_id, title, severity, status, source, notified_at)
+      SELECT ${s.orgId}::uuid, 'told ' || i, 'medium', 'open', 'sigma', now() FROM generate_series(1, 10) i`.execute(db);
     await db.updateTable('organizations').set({ siem_summary_at: new Date(Date.now() - 15 * MINUTE) }).where('id', '=', s.orgId).execute();
     await run(s, [{ rule: await s.rule('critical'), ip: IP }]);
     const [summary] = incidentNotices();
