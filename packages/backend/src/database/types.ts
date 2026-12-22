@@ -1,5 +1,6 @@
 import type { ColumnType } from 'kysely';
 import type { PriceTier } from '../modules/ai-prices/catalog.js';
+import type { AlertNotice } from '../modules/alerts/pending-notices.js';
 import type {
   LogLevel,
   MetricAlertConfig,
