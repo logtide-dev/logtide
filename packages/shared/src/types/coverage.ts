@@ -34,3 +34,25 @@ export interface CoverageSummary {
   notCovered: number;
   total: number;
 }
+
+/** A rule that names at least one technique. */
+export interface CoverageRuleInfo {
+  id: string;
+  title: string;
+  level: string | null;
+  state: 'draft' | 'test' | 'production' | 'off';
+  supported: boolean;
+  readiness: 'can_match' | 'missing_fields' | 'no_logs' | 'not_supported' | null;
+  missing: string[];
+}
+
+export interface CoverageResponse {
+  techniques: TechniqueCoverage[];
+  summary: CoverageSummary;
+  /** Identifiers of rules or detections that ATT&CK no longer has. */
+  unknown: Array<{ id: string; ruleCount: number; detections: number }>;
+  /** A technique's `ruleIds` point here. */
+  rules: CoverageRuleInfo[];
+  from: string;
+  to: string;
+}

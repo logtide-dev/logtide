@@ -1,0 +1,202 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import crypto from 'crypto';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { db } from '../../../database/index.js';
+import { siemRoutes } from '../../../modules/siem/routes.js';
+import { createTestContext } from '../../helpers/factories.js';
+
+type Context = Awaited<ReturnType<typeof createTestContext>>;
+
+async function session(userId: string) {
+  const token = crypto.randomBytes(32).toString('hex');
+  await db
+    .insertInto('sessions')
+    .values({ user_id: userId, token, expires_at: new Date(Date.now() + 3_600_000) })
+    .execute();
+  return token;
+}
+
+async function rule(
+  ctx: Context,
+  techniques: string[],
+  over: { enabled?: boolean; category?: string; projectId?: string | null } = {}
+) {
+  return db
+    .insertInto('sigma_rules')
+    .values({
+      organization_id: ctx.organization.id,
+      project_id: over.projectId ?? null,
+      title: `Rule ${techniques.join(' ')}`,
+      logsource: { product: 'linux' },
+      detection: { selection: { message: 'x' }, condition: 'selection' },
+      level: 'high',
+      status: 'stable',
+      enabled: over.enabled ?? true,
+      category: (over.category ?? 'security') as 'security',
+      mitre_techniques: techniques,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+}
+
+async function canMatch(ctx: Context, ruleId: string, projectId = ctx.project.id) {
+  await db
+    .insertInto('sigma_rule_readiness')
+    .values({ sigma_rule_id: ruleId, project_id: projectId, organization_id: ctx.organization.id, state: 'can_match' })
+    .execute();
+}
+
+async function detection(ctx: Context, ruleId: string, techniques: string[], time = new Date()) {
+  await db
+    .insertInto('detection_events')
+    .values({
+      time,
+      organization_id: ctx.organization.id,
+      project_id: ctx.project.id,
+      sigma_rule_id: ruleId,
+      log_id: crypto.randomUUID(),
+      severity: 'high',
+      rule_title: 'Rule',
+      service: 'api',
+      log_level: 'error',
+      log_message: 'message',
+      mitre_techniques: techniques,
+      category: 'security',
+    })
+    .execute();
+}
+
+describe('ATT&CK coverage routes', () => {
+  let app: FastifyInstance;
+  let mine: Context;
+  let theirs: Context;
+  let token: string;
+
+  beforeAll(async () => {
+    app = Fastify();
+    await app.register(siemRoutes);
+    await app.ready();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  beforeEach(async () => {
+    mine = await createTestContext();
+    theirs = await createTestContext();
+    token = await session(mine.user.id);
+  });
+
+  const get = (url: string) => app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${token}` } });
+  const coverage = async (query = '') =>
+    (await get(`/api/v1/siem/coverage?organizationId=${mine.organization.id}${query}`)).json();
+  const technique = (body: any, id: string) =>
+    body.techniques.flatMap((t: any) => [t, ...t.subtechniques]).find((t: any) => t.id === id);
+
+  it('computes the state from rules, "can it match" and detections of this organization only', async () => {
+    const covered = await rule(mine, ['T1190']);
+    await canMatch(mine, covered.id);
+    await rule(mine, ['T1133'], { enabled: false });
+    await detection(mine, covered.id, ['T1190']);
+
+    const foreign = await rule(theirs, ['T1078', 'T1190']);
+    await canMatch(theirs, foreign.id);
+    await detection(theirs, foreign.id, ['T1078', 'T1190']);
+
+    const body = await coverage();
+    expect(technique(body, 'T1190')).toMatchObject({ state: 'covered', ruleCount: 1, detections: 1 });
+    expect(technique(body, 'T1133')).toMatchObject({ state: 'available' });
+    expect(technique(body, 'T1078')).toMatchObject({ state: 'not_covered', ruleCount: 0, detections: 0 });
+    expect(body.rules.map((r: any) => r.id)).not.toContain(foreign.id);
+    expect(body.summary.covered).toBe(1);
+  });
+
+  it('uses the readiness of the chosen project', async () => {
+    const second = await db
+      .insertInto('projects')
+      .values({
+        organization_id: mine.organization.id,
+        user_id: mine.user.id,
+        name: 'Second',
+        slug: `second-${Date.now()}`,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const orgWide = await rule(mine, ['T1190']);
+    await canMatch(mine, orgWide.id);
+    await rule(mine, ['T1133'], { projectId: mine.project.id });
+
+    expect(technique(await coverage(), 'T1190').state).toBe('covered');
+    const body = await coverage(`&projectId=${second.id}`);
+    expect(technique(body, 'T1190').state).toBe('limited');
+    expect(technique(body, 'T1133').state).toBe('not_covered');
+  });
+
+  it('ignores rules that are not security rules and keeps to the window', async () => {
+    const reliability = await rule(mine, ['T1499'], { category: 'reliability' });
+    await canMatch(mine, reliability.id);
+    const old = await rule(mine, ['T1190']);
+    await detection(mine, old.id, ['T1190'], new Date(Date.now() - 3 * 86_400_000));
+
+    const body = await coverage('&timeRange=24h');
+    expect(technique(body, 'T1499').state).toBe('not_covered');
+    expect(technique(body, 'T1190').detections).toBe(0);
+    expect(technique(await coverage('&timeRange=7d'), 'T1190').detections).toBe(1);
+  });
+
+  it('refuses another organization and a project of another organization', async () => {
+    const other = await get(`/api/v1/siem/coverage?organizationId=${theirs.organization.id}`);
+    expect(other.statusCode).toBe(403);
+    const otherLayer = await get(`/api/v1/siem/coverage/navigator?organizationId=${theirs.organization.id}`);
+    expect(otherLayer.statusCode).toBe(403);
+    const project = await get(
+      `/api/v1/siem/coverage?organizationId=${mine.organization.id}&projectId=${theirs.project.id}`
+    );
+    expect(project.statusCode).toBe(404);
+  });
+
+  it('rejects half a window and an unknown platform', async () => {
+    const base = `/api/v1/siem/coverage?organizationId=${mine.organization.id}`;
+    expect((await get(`${base}&from=2026-01-01T00:00:00Z`)).statusCode).toBe(400);
+    expect((await get(`${base}&platforms=Amiga`)).statusCode).toBe(400);
+  });
+
+  it('exports a Navigator layer', async () => {
+    await rule(mine, ['T1562.001'], { enabled: false });
+    const response = await get(`/api/v1/siem/coverage/navigator?organizationId=${mine.organization.id}`);
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['content-disposition']).toContain('attachment');
+    expect(response.json().techniques.map((t: any) => t.techniqueID)).toContain('T1685');
+  });
+
+  it('lists the detections of a technique, old identifiers and sub-techniques included', async () => {
+    const r = await rule(mine, ['T1110.001']);
+    await detection(mine, r.id, ['T1110.001']);
+    await detection(mine, r.id, ['T1562.001']);
+    const foreign = await rule(theirs, ['T1110.001']);
+    await detection(theirs, foreign.id, ['T1110.001']);
+
+    const list = async (id: string) =>
+      (await get(`/api/v1/siem/detections?organizationId=${mine.organization.id}&technique=${id}`)).json().detections;
+    expect(await list('T1110')).toHaveLength(1);
+    const translated = await list('T1685');
+    expect(translated).toHaveLength(1);
+    expect(translated[0].mitreTechniques).toEqual(['T1685']);
+  });
+
+  it('serves the dashboard over a window chosen by hand, with the rules in use', async () => {
+    const r = await rule(mine, ['T1190']);
+    await rule(theirs, ['T1190']);
+    await detection(mine, r.id, ['T1190'], new Date(Date.now() - 45 * 86_400_000));
+    const from = new Date(Date.now() - 60 * 86_400_000).toISOString();
+    const to = new Date(Date.now() - 40 * 86_400_000).toISOString();
+
+    const chosen = (
+      await get(`/api/v1/siem/dashboard?organizationId=${mine.organization.id}&from=${from}&to=${to}`)
+    ).json();
+    expect(chosen).toMatchObject({ totalDetections: 1, enabledRules: 1 });
+    const week = (await get(`/api/v1/siem/dashboard?organizationId=${mine.organization.id}&timeRange=7d`)).json();
+    expect(week.totalDetections).toBe(0);
+  });
+});

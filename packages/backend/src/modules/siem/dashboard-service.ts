@@ -16,7 +16,7 @@ export class SiemDashboardService {
   constructor(private db: Kysely<Database>) {}
 
   async getDashboardStats(filters: DashboardFilters): Promise<DashboardStats> {
-    const { startTime, endTime } = this.getTimeRange(filters.timeRange);
+    const { startTime, endTime } = this.getTimeRange(filters);
 
     const [
       topThreats,
@@ -25,6 +25,7 @@ export class SiemDashboardService {
       severityDistribution,
       mitreHeatmap,
       totalStats,
+      enabledRules,
     ] = await Promise.all([
       this.getTopThreats(filters, startTime, endTime),
       this.getTimeline(filters, startTime, endTime),
@@ -32,6 +33,7 @@ export class SiemDashboardService {
       this.getSeverityDistribution(filters, startTime, endTime),
       this.getMitreHeatmap(filters, startTime, endTime),
       this.getTotalStats(filters, startTime, endTime),
+      this.countEnabledRules(filters),
     ]);
 
     return {
@@ -44,6 +46,7 @@ export class SiemDashboardService {
       totalIncidents: totalStats.totalIncidents,
       openIncidents: totalStats.openIncidents,
       criticalIncidents: totalStats.criticalIncidents,
+      enabledRules,
     };
   }
 
@@ -104,7 +107,7 @@ export class SiemDashboardService {
     startTime: Date,
     endTime: Date
   ): Promise<TimelineBucket[]> {
-    const bucketInterval = this.getBucketInterval(filters.timeRange);
+    const bucketInterval = this.getBucketInterval(endTime.getTime() - startTime.getTime());
 
     let query = this.db
       .selectFrom('detection_events')
@@ -334,21 +337,39 @@ export class SiemDashboardService {
     };
   }
 
-  private getTimeRange(timeRange: string): {
+  private async countEnabledRules(filters: DashboardFilters): Promise<number> {
+    let query = this.db
+      .selectFrom('sigma_rules')
+      .select(sql<number>`count(*)::int`.as('count'))
+      .where('organization_id', '=', filters.organizationId)
+      .where('category', '=', 'security')
+      .where('enabled', '=', true);
+
+    const projectId = filters.projectId;
+    if (projectId) {
+      query = query.where((eb) =>
+        eb.or([eb('project_id', 'is', null), eb('project_id', '=', projectId)])
+      );
+    }
+
+    return (await query.executeTakeFirst())?.count ?? 0;
+  }
+
+  private getTimeRange(filters: DashboardFilters): {
     startTime: Date;
     endTime: Date;
   } {
+    if (filters.from && filters.to) return { startTime: filters.from, endTime: filters.to };
     const endTime = new Date();
-    const startTime = new Date(endTime.getTime() - panelTimeRangeToMs(timeRange));
+    const startTime = new Date(endTime.getTime() - panelTimeRangeToMs(filters.timeRange));
     return { startTime, endTime };
   }
 
   // Timeline bucket width by window size. The historical mapping is preserved
   // (24h -> 1 hour, 7d -> 6 hours, 30d -> 1 day); the added tiers serve the
   // wider panel presets (#305).
-  private getBucketInterval(timeRange: string): string {
+  private getBucketInterval(ms: number): string {
     const hour = 60 * 60 * 1000;
-    const ms = panelTimeRangeToMs(timeRange);
     if (ms <= hour) return '5 minutes';
     if (ms <= 6 * hour) return '15 minutes';
     if (ms <= 12 * hour) return '30 minutes';

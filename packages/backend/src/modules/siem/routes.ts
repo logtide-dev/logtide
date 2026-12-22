@@ -12,6 +12,9 @@ import { registerIncidentRoutes } from '../incidents/routes.js';
 import { incidentsService } from '../incidents/service.js';
 import { IncidentError } from '../incidents/types.js';
 import { projectsService } from '../projects/service.js';
+import { coverageRoutes } from './coverage-routes.js';
+import { windowFields, windowIsValid, WINDOW_ERROR } from './time-window.js';
+import { techniqueAliases } from '@logtide/shared';
 
 const siemService = new SiemService(db);
 const dashboardService = new SiemDashboardService(db);
@@ -35,6 +38,8 @@ export async function siemRoutes(fastify: FastifyInstance) {
   // All routes require authentication
   fastify.addHook('onRequest', authenticate);
 
+  await fastify.register(coverageRoutes);
+
   // Incident list, detail, update, bulk, comments and history are served by
   // the incidents module: this base is an alias of /api/v1/incidents that
   // keeps the legacy default order (created_at desc).
@@ -57,33 +62,21 @@ export async function siemRoutes(fastify: FastifyInstance) {
           timeWindow: '1 minute',
         },
       },
-      schema: {
-        querystring: {
-          type: 'object',
-          required: ['organizationId', 'timeRange'],
-          properties: {
-            organizationId: { type: 'string', format: 'uuid' },
-            projectId: { type: 'string', format: 'uuid' },
-            timeRange: { type: 'string', enum: ['24h', '7d', '30d'] },
-            severity: {
-              type: 'array',
-              items: {
-                type: 'string',
-                enum: [...SEVERITIES],
-              },
-            },
-          },
-        },
-      },
     },
     async (request: any, reply) => {
       try {
-        const schema = z.object({
-          organizationId: z.string().guid(),
-          projectId: z.string().guid().optional(),
-          timeRange: z.enum(['24h', '7d', '30d']),
-          severity: z.array(z.enum(SEVERITIES)).optional(),
-        });
+        const schema = z
+          .object({
+            organizationId: z.string().guid(),
+            projectId: z.string().guid().optional(),
+            ...windowFields,
+            severity: z.preprocess(
+              (v) => (typeof v === 'string' ? [v] : v),
+              z.array(z.enum(SEVERITIES)).optional()
+            ),
+          })
+          .refine(windowIsValid, WINDOW_ERROR)
+          .refine((q) => q.timeRange || q.from, 'Give "timeRange", or "from" and "to"');
 
         const query = schema.parse(request.query);
 
@@ -102,7 +95,9 @@ export async function siemRoutes(fastify: FastifyInstance) {
         const stats = await dashboardService.getDashboardStats({
           organizationId: query.organizationId,
           projectId: query.projectId ?? null,
-          timeRange: query.timeRange,
+          timeRange: query.timeRange ?? '24h',
+          from: query.from,
+          to: query.to,
           severity: query.severity,
         });
 
@@ -151,6 +146,9 @@ export async function siemRoutes(fastify: FastifyInstance) {
               type: 'array',
               items: { type: 'string', enum: [...SEVERITIES] },
             },
+            technique: { type: 'string', maxLength: 16 },
+            from: { type: 'string', format: 'date-time' },
+            to: { type: 'string', format: 'date-time' },
             limit: { type: 'integer', minimum: 1, maximum: 100 },
             offset: { type: 'integer', minimum: 0 },
           },
@@ -164,6 +162,12 @@ export async function siemRoutes(fastify: FastifyInstance) {
           projectId: z.string().guid().optional(),
           category: z.array(z.enum(PACK_CATEGORIES)).optional(),
           severity: z.array(z.enum(SEVERITIES)).optional(),
+          technique: z
+            .string()
+            .regex(/^T\d{4}(\.\d{3})?$/i)
+            .optional(),
+          from: z.coerce.date().optional(),
+          to: z.coerce.date().optional(),
           limit: z.coerce.number().min(1).max(100).optional().default(10),
           offset: z.coerce.number().min(0).optional().default(0),
         });
@@ -187,6 +191,9 @@ export async function siemRoutes(fastify: FastifyInstance) {
           projectId: query.projectId,
           category: query.category,
           severity: query.severity,
+          techniques: query.technique ? techniqueAliases(query.technique) : undefined,
+          startTime: query.from,
+          endTime: query.to,
           limit: query.limit,
           offset: query.offset,
         });
