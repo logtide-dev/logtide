@@ -21,6 +21,8 @@
 	let data = $state<SigmaHQTechniqueRules | null>(null);
 	let failed = $state('');
 	let importError = $state('');
+	/** What the last import could not switch on. */
+	let leftOff = $state('');
 	let selected = $state<string[]>([]);
 	let shown = $state(PAGE);
 	let importing = $state(false);
@@ -48,6 +50,7 @@
 			selected = [];
 			shown = PAGE;
 			importError = '';
+			leftOff = '';
 			void load();
 		});
 	});
@@ -59,6 +62,7 @@
 	async function importSelected() {
 		importing = true;
 		importError = '';
+		leftOff = '';
 		const request: SyncSigmaParams & { initialState: 'test' } = {
 			organizationId,
 			selection: { rules: selected },
@@ -67,8 +71,15 @@
 		};
 		try {
 			const result = await sigmaAPI.syncFromSigmaHQ(request);
-			const done = `${n(result.imported)} ${result.imported === 1 ? 'rule' : 'rules'} imported into Test`;
+			// The server warns once for each rule it had to add switched off.
+			const off = result.warnings.filter((w) => w.includes('Added switched off')).length;
+			const rules = `${n(result.imported)} ${result.imported === 1 ? 'rule' : 'rules'}`;
+			const done = off
+				? `${rules} imported, ${n(off)} of them switched off: the plan's limit of active rules was reached`
+				: `${rules} imported into Test`;
+			leftOff = off ? `${done}.` : '';
 			if (result.failed > 0 || !result.success) toastStore.error(`${done}, ${n(result.failed)} failed`);
+			else if (off) toastStore.warning(done);
 			else toastStore.success(done);
 			selected = [];
 			await load();
@@ -83,6 +94,9 @@
 
 <section aria-label="SigmaHQ rules">
 	<h3 class="text-sm font-semibold">SigmaHQ rules{data ? ` (${n(data.rules.length)})` : ''}</h3>
+	{#if leftOff}
+		<p role="status" class="text-sm text-warning-text">{leftOff}</p>
+	{/if}
 	{#if failed}
 		<div class="space-y-2">
 			<p role="alert" class="text-sm text-destructive-text">{failed}</p>
