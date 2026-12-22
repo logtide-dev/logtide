@@ -97,6 +97,21 @@ function grouped(items: LexItem[]): Set<number> {
 }
 
 /**
+ * Field clauses joined by OR to a regex on the same field: removing one would
+ * change what the rest of the chain means, so they stay as typed.
+ */
+function orRegexChains(items: LexItem[]): Set<number> {
+  const out = new Set<number>();
+  items.forEach((item, k) => {
+    if (item.type !== 'regex') return;
+    for (const step of [-1, 1]) {
+      for (let i = k; items[i + step]?.type === 'or'; i += 2 * step) out.add(i + 2 * step);
+    }
+  });
+  return out;
+}
+
+/**
  * Applies removals and replacements. A removed clause takes an adjacent
  * OR/AND with it (the one on its right when there is one) and one adjacent
  * whitespace run: the run before it, unless that would glue its neighbours
@@ -163,7 +178,7 @@ export function addFieldClause(input: string, key: string, value: string, negate
   let identical = false;
   let narrowedPositive = false;
   let positiveRemains = false;
-  const inside = grouped(items);
+  const inside = new Set([...grouped(items), ...orRegexChains(items)]);
 
   items.forEach((item, k) => {
     if (inside.has(k) || !isFieldOf(item, target)) return;
@@ -213,7 +228,7 @@ export function removeFieldClause(input: string, key: string, value?: string): s
   const items = lex.items;
   const eq = valueEquality(target);
   const edits: Edits = new Map();
-  const inside = grouped(items);
+  const inside = new Set([...grouped(items), ...orRegexChains(items)]);
 
   items.forEach((item, k) => {
     if (inside.has(k) || !isFieldOf(item, target)) return;

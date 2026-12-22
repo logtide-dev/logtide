@@ -212,7 +212,7 @@ import {
   toSpanConversationTurn,
 } from './conversation-queries.js';
 
-import { ensureAggregatingTracesTable } from './traces-table.js';
+import { ensureAggregatingTracesTable, ensureWideTraceDuration } from './traces-table.js';
 import { TracesByHour, type TracesByHourOptions } from './traces-by-hour.js';
 import { tracesOfWindowSql } from './traces-by-hour-sql.js';
 import { bucketsOfHours, facetsByTotals, needsDetails, pageByTotals, statsByTotals, totalsCanAnswer, volumeByTotals, type TotalsPlan } from './trace-totals.js';
@@ -741,6 +741,7 @@ export class ClickHouseEngine extends StorageEngine {
       const migrationClient = this.longRunningClient();
       try {
         await ensureAggregatingTracesTable(this.repartitionRunner(migrationClient));
+        await ensureWideTraceDuration(this.repartitionRunner(migrationClient));
       } finally {
         await migrationClient.close();
       }
@@ -3376,6 +3377,19 @@ function parseJsonArrayField(value: unknown): Array<Record<string, unknown>> | u
   return undefined;
 }
 
+/**
+ * duration_ms of spans is a stored UInt32: a longer span than 49.7 days was
+ * cut to its low 32 bits on insert. Its start and end still tell.
+ */
+function spanRowDurationMs(row: Record<string, unknown>): number {
+  const stored = Number(row.duration_ms);
+  const elapsed = parseClickHouseTime(row.end_time).getTime() - parseClickHouseTime(row.start_time).getTime();
+  const wraps = Math.round((elapsed - stored) / 2 ** 32);
+  // The sender's duration may differ from end minus start by its rounding.
+  if (wraps > 0 && Math.abs(elapsed - stored - wraps * 2 ** 32) <= 1) return wraps * 2 ** 32 + stored;
+  return readSpanDurationMs(row.duration_ms, row.duration_us);
+}
+
 function mapClickHouseRowToSpanRecord(row: Record<string, unknown>): SpanRecord {
   return {
     time: parseClickHouseTime(row.time),
@@ -3388,7 +3402,7 @@ function mapClickHouseRowToSpanRecord(row: Record<string, unknown>): SpanRecord 
     operationName: String(row.operation_name),
     startTime: parseClickHouseTime(row.start_time),
     endTime: parseClickHouseTime(row.end_time),
-    durationMs: readSpanDurationMs(row.duration_ms, row.duration_us),
+    durationMs: spanRowDurationMs(row),
     kind: row.kind ? String(row.kind) as SpanKind : undefined,
     statusCode: row.status_code ? String(row.status_code) as SpanStatusCode : undefined,
     statusMessage: row.status_message ? String(row.status_message) : undefined,

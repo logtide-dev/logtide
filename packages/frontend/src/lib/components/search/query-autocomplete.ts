@@ -10,14 +10,16 @@ export type CompletionContext =
   | { kind: 'value'; key: string; prefix: string; start: number; end: number; inList: boolean }
   | { kind: 'none' };
 
-/** `insert` replaces `[start, end)` of the input; a field insert ends with `:`. */
+/** `insert` replaces `[start, end)` of the input; a field insert ends with `:`, a regex one with `("")`. */
 export interface Suggestion {
-  kind: 'field' | 'value';
+  kind: 'field' | 'value' | 'regex';
   label: string;
   insert: string;
 }
 
 const DEFAULT_LIMIT = 8;
+// The start of `~("...")`.
+const REGEX_START = /^~i?$/;
 const NONE: CompletionContext = { kind: 'none' };
 // Field key syntax of the grammar (F3 lexer): ASCII only.
 const KEY_SYNTAX = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
@@ -29,12 +31,13 @@ interface Scan {
   quoteStart: number;
   /** Index after the last whitespace or parenthesis outside quotes. */
   boundary: number;
-  /** Index of the unclosed `(` outside quotes, or -1. */
+  /** Index of the unclosed `(` of a value list outside quotes, or -1 (group parentheses do not count). */
   openParen: number;
 }
 
 function scan(before: string): Scan {
   const out: Scan = { inQuote: false, quoteStart: -1, boundary: 0, openParen: -1 };
+  const parens: number[] = [];
   for (let i = 0; i < before.length; i++) {
     const ch = before[i];
     if (out.inQuote) {
@@ -49,12 +52,13 @@ function scan(before: string): Scan {
       out.boundary = i + 1;
     } else if (ch === '(') {
       out.boundary = i + 1;
-      out.openParen = i;
+      parens.push(KEY_BEFORE_COLON.test(before.slice(0, i)) ? i : -1);
     } else if (ch === ')') {
       out.boundary = i + 1;
-      out.openParen = -1;
+      parens.pop();
     }
   }
+  out.openParen = parens.at(-1) ?? -1;
   return out;
 }
 
@@ -123,6 +127,8 @@ export function getCompletionContext(input: string, caret: number): CompletionCo
   }
 
   if (token === '') return NONE;
+  // A `~` already followed by its parenthesis needs no completion.
+  if (/~i?$/.test(token) && input[at] === '(') return NONE;
   const offset = token.startsWith('-') ? 1 : 0;
   const body = token.slice(offset);
   const colon = body.indexOf(':');
@@ -142,7 +148,7 @@ export function getCompletionContext(input: string, caret: number): CompletionCo
     };
   }
 
-  if (!KEY_SYNTAX.test(body)) return NONE;
+  if (!KEY_SYNTAX.test(body) && !REGEX_START.test(body)) return NONE;
   return { kind: 'field', prefix: body, start: s.boundary + offset, end: tokenEnd(input, at, true) };
 }
 
@@ -164,6 +170,10 @@ export function suggest(
   if (ctx.kind === 'none') return [];
   const out: Suggestion[] = [];
   const seen = new Set<string>();
+
+  if (REGEX_START.test(ctx.prefix)) {
+    return [{ kind: 'regex', label: `${ctx.prefix}("regex")`, insert: `${ctx.prefix}("")` }];
+  }
 
   if (ctx.kind === 'field') {
     const discovered = sources.fields.filter((k) => {
@@ -212,6 +222,9 @@ export function applySuggestion(
   }
 
   const head = lead + s.insert;
+  // The caret lands between the quotes.
+  if (s.kind === 'regex') return { value: head + rest, caret: head.length - 2 };
+  if (rest.startsWith(')')) return { value: head + rest, caret: head.length };
   if (ctx.kind === 'value' && ctx.inList) return { value: head + rest, caret: head.length };
   if (/^\s/.test(rest)) return { value: head + rest, caret: head.length + 1 };
   return { value: `${head} ${rest}`, caret: head.length + 1 };

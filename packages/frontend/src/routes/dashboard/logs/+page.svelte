@@ -43,6 +43,9 @@
     type LogFieldInfo,
     type LogHistogramBucket,
   } from "$lib/api/logs";
+  import type { TotalAccuracy } from "$lib/api/logs";
+  import { totalPrefix } from "$lib/utils/total-prefix";
+  import TotalText from "$lib/components/app/TotalText.svelte";
   import { correlationAPI, type IdentifierMatch } from "$lib/api/correlation";
   import type { SavedSearch, SavedSearchState } from "$lib/api/saved-searches";
   import PageHeader from "$lib/components/app/PageHeader.svelte";
@@ -158,6 +161,8 @@
   let view = $state<ExplorerView>("table");
   let rows = $state.raw<LogEntry[]>([]);
   let total = $state<number | null>(null);
+  /** Null when `total` is exact. */
+  let totalAccuracy = $state<TotalAccuracy | null>(null);
   let nextCursor = $state<string | null>(null);
   let run = $state.raw<Run | null>(null);
   let hasRun = $state(false);
@@ -223,6 +228,8 @@
   let projectsSeq = 0;
   let runSeq = 0;
   let tail: LiveTail | null = null;
+  /** Projects the one-project notice of the live tail was already shown for. */
+  let liveNoticeFor = "";
   let liveTried = false;
   /** The results are scrolled to their newest row. */
   let listAtTop = true;
@@ -239,6 +246,10 @@
   const projectKey = $derived(keyFor(resolvedIds));
   const selectedIndex = $derived(
     selectedId === null ? -1 : rows.findIndex((log, i) => rowKey(log, i) === selectedId),
+  );
+  /** The project the live tail follows when the selection has several. */
+  const liveOnlyName = $derived(
+    live && resolvedIds.length > 1 ? (projects.find((p) => p.id === resolvedIds[0])?.name ?? resolvedIds[0]) : null,
   );
   const highlightQuery = $derived(run ? run.query : null);
   const everReceivedLogs = $derived.by(() => {
@@ -257,9 +268,12 @@
     }),
   );
   const shownTotal = $derived(histogramTotal ?? total);
+  /** The chart counts to the end or not at all: its total is exact. */
+  const shownAccuracy = $derived(!live && histogramTotal === null && total !== null ? totalAccuracy : null);
+  const inexactTotal = $derived(Math.max(total ?? 0, rows.length));
   const countText = $derived.by(() => {
-    const n = live ? rows.length : (shownTotal ?? rows.length);
-    return `${n.toLocaleString("en-US")} ${n === 1 ? "log" : "logs"}`;
+    const n = live ? rows.length : shownAccuracy ? inexactTotal : (shownTotal ?? rows.length);
+    return `${totalPrefix(shownAccuracy)}${n.toLocaleString("en-US")} ${n === 1 ? "log" : "logs"}`;
   });
   const pendingText = $derived.by(() => {
     const n = liveSnap?.pendingCount ?? 0;
@@ -464,6 +478,7 @@
     if (!logsGuard.isCurrent(token) || run !== before || loadingMore) return;
     const fresh = Array.isArray(res.logs) ? res.logs : [];
     total = typeof res.total === "number" ? res.total : null;
+    totalAccuracy = res.totalAccuracy ?? null;
     // After a failure the rows on screen, if any, are not this query's.
     const failed = error !== null || queryError !== null;
     if (!failed && !listAtTop) return;
@@ -516,6 +531,7 @@
       stopSideRequests();
       rows = [];
       total = 0;
+      totalAccuracy = null;
       loading = false;
       return true;
     }
@@ -535,6 +551,7 @@
       if (!logsGuard.isCurrent(token)) return false;
       rows = Array.isArray(res.logs) ? res.logs : [];
       total = typeof res.total === "number" ? res.total : null;
+      totalAccuracy = res.totalAccuracy ?? null;
       nextCursor = cursorOf(res);
       if (!opts.submitted) recorder.loaded(toSavedState(currentState(), customColumns));
       return true;
@@ -677,15 +694,16 @@
     }
   }
 
-  /** Live tail follows one project: several scoped projects narrow to the first one, with a notice. */
+  /**
+   * Live tail follows one project: the first of several scoped ones, with a notice. The
+   * selection itself is left alone, for this page and the others.
+   */
   function liveProjectId(): string | null {
     const ids = resolveIds(scope.projectIds, projects);
-    if (ids.length > 1) {
-      const first = ids[0];
-      setScope({ projectIds: [first], range: scope.range });
-      const name = projects.find((p) => p.id === first)?.name ?? first;
+    if (ids.length > 1 && liveNoticeFor !== ids.join()) {
+      liveNoticeFor = ids.join();
+      const name = projects.find((p) => p.id === ids[0])?.name ?? ids[0];
       toastStore.info(`Live tail works with one project at a time. Showing ${name}.`);
-      return first;
     }
     return ids[0] ?? null;
   }
@@ -739,6 +757,7 @@
     if (next === live) return;
     if (next) {
       live = true;
+      liveNoticeFor = "";
       if (!liveTried) {
         liveTried = true;
         void checklistStore.completeItem("try-live-tail");
@@ -1462,6 +1481,9 @@
     {#if live && liveSnap?.error && liveSnap.state === "disconnected"}
       <p role="alert" class="text-xs text-destructive-text">Live tail stopped: {liveSnap.error}</p>
     {/if}
+    {#if live && liveSnap?.warning}
+      <p role="status" aria-label="Live tail warning" class="text-xs text-warning-text">{liveSnap.warning}</p>
+    {/if}
 
     {#if recent.length > 0 && draftQ.trim() === ""}
       <div class="flex flex-wrap items-center gap-1.5 max-md:hidden">
@@ -1539,10 +1561,13 @@
       <div class="flex items-center justify-between gap-2 border-b px-3 py-2 md:flex-wrap">
         <div class="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           {#if resultsState === "results" || (live && rows.length > 0)}
-            <span class="font-medium">{countText}</span>
+            <span class="font-medium"><TotalText text={countText} accuracy={shownAccuracy} /></span>
           {/if}
           {#if live}
             <span class="text-muted-foreground">Newest first, up to {liveLimit.toLocaleString("en-US")} kept</span>
+            {#if liveOnlyName}
+              <span class="text-warning-text">Showing {liveOnlyName} only, live tail follows one project</span>
+            {/if}
           {:else if run && run.preset && hasRun}
             <span class="hidden text-muted-foreground md:inline" title={asOfTitle}>Results as of {asOfText}</span>
           {/if}
@@ -1655,6 +1680,9 @@
                 {selectedId}
                 onSelect={(log) => openDetails(log)}
                 onScrollTopChange={handleScrollTop}
+                {hasMore}
+                {loadingMore}
+                onLoadMore={() => void loadMore()}
               />
             {:else}
               <KeyLegend items={[{ keys: ["J", "K"], text: "move" }, { keys: ["Enter"], text: "details" }]} />
@@ -1742,7 +1770,8 @@
 
 <ExportLogsDialog
   bind:open={exportOpen}
-  totalLogs={shownTotal ?? rows.length}
+  totalLogs={shownAccuracy ? inexactTotal : (shownTotal ?? rows.length)}
+  totalAccuracy={shownAccuracy}
   scope={exportScope}
   projects={scopeProjects}
   {customColumns}

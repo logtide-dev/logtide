@@ -75,8 +75,16 @@
   // Test dialog state
   let testPattern = $state('');
   let testText = $state('');
-  let testResults = $state<string[]>([]);
+  /** Matches of the last run; null until the pattern and text on screen are tested. */
+  let testResults = $state<string[] | null>(null);
   let testing = $state(false);
+
+  // A result belongs to the input it was run on.
+  $effect(() => {
+    testPattern;
+    testText;
+    testResults = null;
+  });
 
   const unsubAuthStore = authStore.subscribe((state) => {
     token = state.token;
@@ -163,7 +171,7 @@
   function openTestDialog(pattern?: string) {
     testPattern = pattern || '';
     testText = '';
-    testResults = [];
+    testResults = null;
     testDialogOpen = true;
   }
 
@@ -264,7 +272,7 @@
     } catch (e) {
       const errorMsg = e instanceof Error ? e.message : 'Invalid regex pattern';
       toastStore.error(errorMsg);
-      testResults = [];
+      testResults = null;
     } finally {
       testing = false;
     }
@@ -272,11 +280,11 @@
 </script>
 
 <svelte:head>
-  <title>Identifier extraction - LogTide</title>
+  <title>Identifiers - LogTide</title>
 </svelte:head>
 
 <PageHeader
-  title="Identifier extraction"
+  title="Identifiers"
   appliesTo="organization"
   description="Define patterns that turn request ids, order numbers and similar values in log messages into clickable identifiers."
 />
@@ -650,7 +658,7 @@
         {testing ? 'Testing...' : 'Run test'}
       </Button>
 
-      {#if testResults.length > 0}
+      {#if testResults && testResults.length > 0}
         <div class="space-y-2">
           <Label>Matches ({testResults.length})</Label>
           <div class="bg-muted rounded-md p-3 space-y-2 max-h-[200px] overflow-y-auto">
@@ -662,8 +670,8 @@
             {/each}
           </div>
         </div>
-      {:else if testText && !testing}
-        <div class="flex items-center gap-2 text-muted-foreground">
+      {:else if testResults && !testing}
+        <div role="status" class="flex items-center gap-2 text-muted-foreground">
           <X class="w-4 h-4" />
           <span class="text-sm">No matches found</span>
         </div>

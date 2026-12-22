@@ -5,6 +5,7 @@ const h = vi.hoisted(() => ({
   goto: vi.fn(),
   listPatterns: vi.fn(),
   updatePattern: vi.fn(),
+  testPattern: vi.fn(),
 }));
 
 vi.mock('$app/navigation', () => ({ goto: h.goto }));
@@ -14,7 +15,7 @@ vi.mock('$lib/api/patterns', () => ({
     createPattern: vi.fn(),
     updatePattern: h.updatePattern,
     deletePattern: vi.fn(),
-    testPattern: vi.fn(),
+    testPattern: h.testPattern,
   },
 }));
 
@@ -32,7 +33,7 @@ const org = (role: 'owner' | 'admin' | 'member') => ({
   updatedAt: new Date('2026-01-01T00:00:00.000Z'),
 });
 
-describe('identifier extraction page', () => {
+describe('identifiers page', () => {
   beforeEach(() => {
     localStorage.clear();
     h.listPatterns.mockReset();
@@ -57,10 +58,10 @@ describe('identifier extraction page', () => {
     organizationStore.setCurrentOrganization(org('owner') as never);
   });
 
-  it('shows Identifier extraction header and no Identifier Patterns text', async () => {
+  it('shows the Identifiers header', async () => {
     const { container } = render(Page);
     await screen.findByText('Customer ID');
-    expect(screen.getByRole('heading', { level: 1, name: 'Identifier extraction' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Identifiers' })).toBeInTheDocument();
     expect(screen.getByText('Applies to: Organization')).toBeInTheDocument();
     expect(container.textContent).not.toMatch(/Identifier Patterns/);
   });
@@ -98,5 +99,19 @@ describe('identifier extraction page', () => {
 
     organizationStore.setCurrentOrganization({ ...org('owner'), id: 'org-2' } as never);
     await waitFor(() => expect(h.listPatterns).toHaveBeenLastCalledWith('org-2'));
+  });
+
+  it('says No matches only after the test ran', async () => {
+    h.testPattern.mockResolvedValue({ matches: [], count: 0 });
+    render(Page);
+    await screen.findByText('Customer ID');
+    await fireEvent.click(screen.getByRole('button', { name: 'Test Customer ID' }));
+    const text = await screen.findByLabelText('Sample text');
+    await fireEvent.input(text, { target: { value: 'nothing here' } });
+    expect(screen.queryByText('No matches found')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Run test' }));
+    expect(await screen.findByText('No matches found')).toBeInTheDocument();
+    await fireEvent.input(text, { target: { value: 'other' } });
+    await waitFor(() => expect(screen.queryByText('No matches found')).toBeNull());
   });
 });
