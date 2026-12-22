@@ -31,7 +31,7 @@ import { buildTraceConditions, traceConditionParts, traceFacetsOneReadSql, trace
 import { toDateTime64 } from './query-translator.js';
 import type { RepartitionRunner } from './repartition.js';
 import {
-  ADD_END_INDEX, buildTotalsSql, HOUR_MS, HOUR_SQL, HOURLY, HOURLY_STATE, HOURLY_TOTALS, HOURLY_TOUCHED, inHoursSql, MAX_DETAILS, TABLES, TOUCH_HOURS_SQL, traceHour,
+  ADD_END_INDEX, buildTotalsSql, HOUR_MS, HOUR_SQL, HOURLY, HOURLY_STATE, HOURLY_TOTALS, HOURLY_TOUCHED, inHoursSql, LONGEST_TOTALLED_MS, MAX_DETAILS, TABLES, TOUCH_HOURS_SQL, traceHour,
   tracesOfRangeSql, type HourSpan,
 } from './traces-by-hour-sql.js';
 
@@ -63,7 +63,7 @@ type Run = (native: NativeQuery, op: string) => Promise<Record<string, unknown>[
 export function totalsCanAnswer(params: TraceQueryParams): boolean {
   return (
     params.projectId !== undefined && !params.organizationId && params.minDurationMs === undefined && params.maxDurationMs === undefined &&
-    !params.durationComparisons?.length && !params.spanCountComparisons?.length && params.operation === undefined && !params.attributeFilters?.length
+    !params.durationComparisons?.length && !params.spanCountComparisons?.length && params.operation === undefined && !params.spanServiceName?.length && !params.attributeFilters?.length
   );
 }
 
@@ -320,7 +320,8 @@ export class TraceTotals {
     for (const { h } of rows.filter((r) => r.k === 'counted')) {
       const of = pids.map((p) => totals.get(key({ p, h })));
       // No row: nothing starts in the hour, unless something arrived since.
-      if (of.some((r, i) => (r ? details && !Number(r.detailed) : touched.has(key({ p: pids[i], h }))))) continue;
+      // A row with a duration too long for it leaves the hour to the traces.
+      if (of.some((r, i) => (r ? (details && !Number(r.detailed)) || Number(r.ms_max) >= LONGEST_TOTALLED_MS : touched.has(key({ p: pids[i], h }))))) continue;
       const found = of.filter((r) => r !== undefined);
       const add = (column: 'n' | 'e' | 's' | 'ms') => found.reduce((total, r) => total + Number(r[column]), 0);
       hours.set(Number(h), {

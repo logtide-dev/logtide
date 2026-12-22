@@ -1,14 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 
-const api = vi.hoisted(() => ({ getConversations: vi.fn(), getConversationTurns: vi.fn() }));
+const api = vi.hoisted(() => ({ getConversations: vi.fn(), getConversationTurns: vi.fn(), getConversationFilters: vi.fn() }));
 vi.mock('$lib/api/traces', () => ({ tracesAPI: api }));
-vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
-vi.mock('$app/state', () => ({ page: { url: new URL('http://x/dashboard/traces/conversations?project=p1&range=24h') } }));
+const nav = vi.hoisted(() => ({ goto: vi.fn() }));
+vi.mock('$app/navigation', () => nav);
+vi.mock('$app/state', async () => await import('../test-page-state.svelte'));
 
+import { page } from '$app/state';
 import ConversationList from './ConversationList.svelte';
 import ConversationDetail from './ConversationDetail.svelte';
 import TurnPosition from './TurnPosition.svelte';
+import { conversationJson } from './conversation-export';
 import { conversationFromTraceUrl, conversationUrl, conversationsListUrl, rangeAround, turnPosition } from './conversation-links';
 
 const range = { from: '2026-12-15T00:00:00.000Z', to: '2026-12-16T00:00:00.000Z' };
@@ -22,7 +25,16 @@ const turn = (index: number, over = {}) => ({
 beforeEach(() => {
   api.getConversations.mockReset().mockResolvedValue({ conversations: [{ id: 'conv/1 "a"', preview: 'Where is it?', projectIds: ['p1'], firstProjectId: 'p1', ...counts }], total: 1 });
   api.getConversationTurns.mockReset();
+  api.getConversationFilters.mockReset().mockResolvedValue({ services: ['api', 'worker'], models: ['gpt-4o'] });
+  visit('?project=p1&range=24h');
+  nav.goto.mockReset().mockImplementation(async (url: URL) => {
+    (page as { url: URL }).url = new URL(url);
+  });
 });
+
+function visit(search: string) {
+  (page as { url: URL }).url = new URL(`http://x/dashboard/traces/conversations${search}`);
+}
 
 describe('conversation links', () => {
   it('keeps the scope of the list, with any id', () => {
@@ -39,6 +51,8 @@ describe('conversation links', () => {
     expect(multi.searchParams.get('range')).toBe('24h');
     expect(new URL(conversationUrl(here, 'c1', ['p1']), 'http://x').searchParams.get('project')).toBe('p1');
     expect(new URL(conversationUrl(here, 'c1'), 'http://x').searchParams.get('project')).toBe('p9');
+    // The breadcrumb goes back to the projects of the list, not to those of the row.
+    expect(conversationsListUrl(multi)).toBe('/dashboard/traces/conversations?project=p9&range=24h');
     expect(new URL(conversationFromTraceUrl('p1', 'c1', range.from), 'http://x').searchParams.get('project')).toBe('p1');
     expect(new URL(conversationFromTraceUrl(['p1', 'p2'], 'c1', range.from), 'http://x').searchParams.get('project')).toBe('p1,p2');
   });
@@ -66,6 +80,49 @@ describe('ConversationList', () => {
     expect(new URL(link.getAttribute('href')!, 'http://x').searchParams.get('id')).toBe('conv/1 "a"');
     expect(screen.getByText('1,500')).toHaveAttribute('title', '1,200 in, 300 out');
     expect(api.getConversations).toHaveBeenCalledWith(expect.objectContaining({ projectId: ['p1'], sortBy: 'lastAt', sortOrder: 'desc', limit: 50, offset: 0 }));
+  });
+
+  it('reads search, filters, order and page from the address bar', async () => {
+    visit('?project=p1&q=refund&service=worker&model=gpt-4o&errors=1&sort=calls&order=asc&page=3');
+    api.getConversations.mockResolvedValue({ conversations: [{ id: 'c', preview: null, projectIds: ['p1'], firstProjectId: 'p1', ...counts }], total: 120 });
+    render(ConversationList, props());
+    await screen.findByText('No message recorded');
+    expect(api.getConversations).toHaveBeenLastCalledWith(expect.objectContaining({
+      q: 'refund', hasService: 'worker', model: 'gpt-4o', hasErrors: true, sortBy: 'calls', sortOrder: 'asc', offset: 100,
+    }));
+    expect(screen.getByRole('searchbox', { name: 'Search conversations' })).toHaveValue('refund');
+    expect(screen.getByRole('combobox', { name: 'Filter by service' })).toHaveTextContent('worker');
+    expect(screen.getByRole('combobox', { name: 'Filter by errors' })).toHaveTextContent('With errors');
+    await fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
+    await waitFor(() => expect(api.getConversations).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 50 })));
+    expect(page.url.searchParams.get('page')).toBe('2');
+    expect(page.url.searchParams.get('service')).toBe('worker');
+  });
+
+  it('says when only the recent first messages were searched', async () => {
+    visit('?q=refund');
+    api.getConversations.mockResolvedValue({ conversations: [], total: 0, totalAtLeast: true, messagesSearched: 500 });
+    render(ConversationList, props());
+    expect(await screen.findByTestId('search-capped')).toHaveTextContent('500 most recently active conversations');
+    expect(screen.getAllByText('No match in the 500 most recent conversations').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/At least 0/)).toBeNull();
+    expect(screen.queryByText(/No conversation has/)).toBeNull();
+  });
+
+  it('says when id matches are sorted among part of them, and what the filter lists leave out', async () => {
+    visit('?q=conv');
+    api.getConversations.mockResolvedValue({ conversations: [], total: 700, totalAtLeast: true, idMatchesCapped: 500 });
+    api.getConversationFilters.mockResolvedValue({ services: [], models: ['m'], modelsFrom: range.from });
+    render(ConversationList, props());
+    expect(await screen.findByTestId('ids-capped')).toHaveTextContent('sorted among the 500');
+    expect(screen.getByTestId('filters-note')).toHaveTextContent('last 7 days of the range');
+  });
+
+  it('shows the last activity as a date and time', async () => {
+    render(ConversationList, props());
+    await screen.findByRole('link', { name: /Where is it\?/ });
+    expect(screen.queryByText(/ago$/)).toBeNull();
+    expect(document.querySelector('time')?.textContent).toMatch(/\d{2}:\d{2}:\d{2}/);
   });
 
   it('searches on Enter and goes back to the first page', async () => {
@@ -152,6 +209,55 @@ describe('ConversationDetail', () => {
     expect(screen.getAllByText('question 2')).toHaveLength(1);
     expect(api.getConversationTurns).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 2 }));
     expect(screen.queryByRole('button', { name: /Show more turns/ })).toBeNull();
+  });
+});
+
+describe('ConversationDetail, the whole conversation', () => {
+  const props = () => ({ projectIds: ['p1'], conversationId: 'c1', range, onRefresh: vi.fn() });
+  const ids = ['t1', 't2', 't3'];
+  const serve = () =>
+    api.getConversationTurns
+      .mockResolvedValueOnce({ id: 'c1', total: 3, summary: counts, traceIds: ids, turns: [turn(1)] })
+      .mockResolvedValueOnce({ id: 'c1', total: 3, summary: counts, traceIds: ids, turns: [turn(2)] })
+      .mockResolvedValueOnce({ id: 'c1', total: 3, summary: counts, traceIds: ids, turns: [turn(3, { answerTruncated: true, tools: [{ name: 'lookup', durationMs: 20, error: true }] })] });
+
+  it('shows all turns at once', async () => {
+    serve();
+    render(ConversationDetail, props());
+    await fireEvent.click(await screen.findByRole('button', { name: 'Show all turns' }));
+    await screen.findByText('question 3');
+    expect(screen.getByText('question 2')).toBeInTheDocument();
+    expect(api.getConversationTurns).toHaveBeenCalledTimes(3);
+  });
+
+  it('copies every turn as the page shows it, loading the missing ones first', async () => {
+    serve();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    vi.stubGlobal('isSecureContext', true);
+    render(ConversationDetail, props());
+    await screen.findByText('question 1');
+    await fireEvent.pointerDown(screen.getByRole('button', { name: 'Copy or export' }), { button: 0, pointerType: 'mouse' });
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Copy as text' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const text = writeText.mock.calls[0][0] as string;
+    for (const part of ['Conversation c1', 'question 1', 'answer 2', 'question 3', 'lookup, 20ms, failed', 'Cut here, the full text is in the trace.']) {
+      expect(text).toContain(part);
+    }
+    expect(await screen.findByText('Conversation copied')).toBeInTheDocument();
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('conversationJson', () => {
+  it('carries only the fields of the page', () => {
+    const data = { id: 'c1', total: 2, summary: { ...counts, cost: null }, traceIds: ['t1', 't2'], turns: [] };
+    const doc = JSON.parse(conversationJson({ data, turns: [turn(1, { cost: null }) as never], projectName: () => null, medianMs: 1000 }));
+    expect(Object.keys(doc.turns[0]).sort()).toEqual([
+      'answer', 'answerCut', 'cost', 'durationMs', 'errors', 'index', 'inputTokens', 'modelCalls', 'models',
+      'outputTokens', 'project', 'question', 'questionCut', 'startedAt', 'tools', 'traceId',
+    ]);
+    expect(doc.notes).toEqual(['Holds 1 of 2 turns.']);
   });
 });
 

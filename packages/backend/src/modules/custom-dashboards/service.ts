@@ -51,6 +51,8 @@ export interface CreateDashboardInput {
   isPersonal?: boolean;
   panels?: PanelInstance[];
   variables?: DashboardVariable[];
+  /** Set by "Customize" only: 'host:<name>' or 'service:<name>'. */
+  sourceRef?: string;
 }
 
 export interface UpdateDashboardInput {
@@ -294,6 +296,7 @@ export class CustomDashboardsService {
         schema_version: CURRENT_SCHEMA_VERSION,
         panels: JSON.stringify(panels) as unknown as PanelInstance[],
         variables: JSON.stringify(variables),
+        source_ref: input.sourceRef ?? null,
       })
       .returningAll()
       .executeTakeFirstOrThrow();

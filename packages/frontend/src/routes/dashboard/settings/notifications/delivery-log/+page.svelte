@@ -6,6 +6,10 @@
 	import type { Snippet } from 'svelte';
 	import { browser } from '$app/environment';
 	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import { untrack } from 'svelte';
+	import DeliveryDetailDialog from '$lib/components/notification-channels/DeliveryDetailDialog.svelte';
+	import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
 	import { authStore } from '$lib/stores/auth';
 	import { organizationStore } from '$lib/stores/organization';
 	import { notificationChannelsStore } from '$lib/stores/notification-channels';
@@ -58,6 +62,13 @@
 	});
 	let channelNames = $state<Record<string, string>>({});
 	let statusFilter = $state<WebhookDeliveryStatus | ''>('');
+	let destination = $state('');
+	let pageNumber = $state(1);
+	let detailId = $state<string | null>(null);
+	let resendOpen = $state(false);
+	let resendTarget = $state<WebhookDelivery | null>(null);
+	// Email is not in the log, so it is not offered as a filter.
+	let destinations = $state<{ value: string; label: string }[]>([]);
 	let replayingId = $state<string | null>(null);
 
 	const unsubAuthStore = authStore.subscribe((state) => {
@@ -71,6 +82,7 @@
 	});
 	const unsubChannels = notificationChannelsStore.subscribe((state) => {
 		channelNames = Object.fromEntries(state.channels.map((c) => [c.id, c.name]));
+		destinations = state.channels.filter((c) => c.type !== 'email').map((c) => ({ value: c.id, label: c.name }));
 	});
 
 	onDestroy(() => {
@@ -88,17 +100,34 @@
 
 	let canManage = $derived(currentOrg ? canManageMembers(currentOrg.role) : false);
 
+	// The URL holds the view, so reload, back and links from a destination keep it.
 	$effect(() => {
-		if (browser && currentOrg && currentOrg.id !== lastLoadedOrgId) {
-			lastLoadedOrgId = currentOrg.id;
-			void webhookDeliveriesStore.load(currentOrg.id);
-			void notificationChannelsStore.load(currentOrg.id);
-		}
+		const params = page.url.searchParams;
+		const status = params.get('status') ?? '';
+		statusFilter = STATUS_OPTIONS.some((o) => o.value === status) ? (status as WebhookDeliveryStatus | '') : '';
+		destination = params.get('destination') ?? '';
+		pageNumber = Math.max(1, Number.parseInt(params.get('page') ?? '1', 10) || 1);
+	});
+
+	$effect(() => {
+		if (!browser || !currentOrg) return;
+		const orgId = currentOrg.id;
+		void [statusFilter, destination, pageNumber];
+		untrack(() => {
+			if (orgId !== lastLoadedOrgId) {
+				lastLoadedOrgId = orgId;
+				void notificationChannelsStore.load(orgId);
+			}
+			void reload();
+		});
 	});
 
 	function reload(silent = false): Promise<void> {
 		if (!currentOrg) return Promise.resolve();
-		return webhookDeliveriesStore.load(currentOrg.id, statusFilter || undefined, storeState.page, { silent });
+		return webhookDeliveriesStore.load(currentOrg.id, statusFilter || undefined, pageNumber, {
+			silent,
+			channelId: destination,
+		});
 	}
 
 	const autoRefresh = createAutoRefresh({
@@ -107,27 +136,42 @@
 		disabled: () => !currentOrg,
 	});
 
-	function onStatusChange() {
-		if (!currentOrg) return;
-		void webhookDeliveriesStore.load(currentOrg.id, statusFilter || undefined, 1);
+	function navigate(next: { status?: WebhookDeliveryStatus | ''; destination?: string; page?: number }) {
+		statusFilter = next.status ?? statusFilter;
+		destination = next.destination ?? destination;
+		pageNumber = next.page ?? 1;
+		const params = new URLSearchParams();
+		if (statusFilter) params.set('status', statusFilter);
+		if (destination) params.set('destination', destination);
+		if (pageNumber > 1) params.set('page', String(pageNumber));
+		const query = params.toString();
+		void goto(`${page.url.pathname}${query ? `?${query}` : ''}`, { replaceState: true, keepFocus: true, noScroll: true });
 	}
 
-	function onPageChange(page: number) {
-		if (!currentOrg) return;
-		void webhookDeliveriesStore.setPage(currentOrg.id, page);
-	}
+	const destinationOptions = $derived([
+		{ value: '', label: 'All destinations' },
+		...destinations,
+		...(destination && !destinations.some((d) => d.value === destination)
+			? [{ value: destination, label: 'Deleted destination' }]
+			: []),
+	]);
 
 	async function handleReplay(delivery: WebhookDelivery) {
 		if (!currentOrg || replayingId) return;
 		replayingId = delivery.id;
 		try {
 			await webhookDeliveriesStore.replay(currentOrg.id, delivery.id);
-			toastStore.success('Delivery queued for retry');
+			toastStore.success('Delivery queued to be sent again');
 		} catch (e) {
-			toastStore.error(e instanceof Error ? e.message : 'Could not retry the delivery');
+			toastStore.error(e instanceof Error ? e.message : 'Could not send the delivery again');
 		} finally {
 			replayingId = null;
 		}
+	}
+
+	function askResend(delivery: WebhookDelivery) {
+		resendTarget = delivery;
+		resendOpen = true;
 	}
 
 	// Webhook URLs embed Slack and Discord tokens, so only the host is ever shown.
@@ -198,17 +242,20 @@
 {/snippet}
 
 {#snippet actionsCell(d: WebhookDelivery)}
-	{#if d.status === 'dead' && canManage}
-		<Button
-			variant="outline"
-			size="sm"
-			disabled={replayingId === d.id}
-			onclick={() => handleReplay(d)}
-		>
-			<RotateCcw class="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-			Retry
-		</Button>
-	{/if}
+	<div class="flex justify-end gap-2">
+		<Button variant="ghost" size="sm" onclick={() => (detailId = d.id)}>Details</Button>
+		{#if d.status === 'dead' && canManage}
+			<Button variant="outline" size="sm" disabled={replayingId === d.id} onclick={() => askResend(d)}>
+				<RotateCcw class="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+				Retry
+			</Button>
+		{:else if d.status === 'delivered' && canManage}
+			<Button variant="outline" size="sm" disabled={replayingId === d.id} onclick={() => askResend(d)}>
+				<RotateCcw class="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+				Send again
+			</Button>
+		{/if}
+	</div>
 {/snippet}
 
 <svelte:head>
@@ -218,20 +265,24 @@
 <div class="space-y-6">
 	<PageHeader
 		title="Delivery log"
-		description="Every outbound notification and webhook LogTide sent, with retries."
+		description="Webhook, Slack, PagerDuty, Jira Service Management, Telegram, Pushover and ntfy messages LogTide queued, with their attempts. Email, in-app notifications and destination tests are not recorded here."
 		appliesTo="organization"
 	>
 		{#snippet actions()}
 			<div class="flex items-center gap-2">
 				<SelectField
+					aria-label="Filter by destination"
+					class="w-48"
+					value={destination}
+					options={destinationOptions}
+					onValueChange={(v) => navigate({ destination: v })}
+				/>
+				<SelectField
 					aria-label="Filter by status"
 					class="w-36"
 					value={statusFilter}
 					options={STATUS_OPTIONS}
-					onValueChange={(v) => {
-						statusFilter = v as WebhookDeliveryStatus | '';
-						onStatusChange();
-					}}
+					onValueChange={(v) => navigate({ status: v as WebhookDeliveryStatus | '' })}
 				/>
 				<RefreshControl refresh={autoRefresh} busy={storeState.loading} disabled={!currentOrg} />
 			</div>
@@ -254,8 +305,8 @@
 			{#snippet empty()}
 				<EmptyState
 					variant="no-results"
-					title="No deliveries yet"
-					description="Notifications and webhooks LogTide sends will show up here."
+					title={statusFilter || destination || pageNumber > 1 ? 'No matching deliveries' : 'No deliveries yet'}
+					description="Messages LogTide sends to webhook, chat and on-call destinations show up here. Email does not."
 				/>
 			{/snippet}
 		</DataTable>
@@ -263,7 +314,18 @@
 			page={storeState.page}
 			pageSize={storeState.pageSize}
 			{total}
-			{onPageChange}
+			onPageChange={(p) => navigate({ page: p })}
 		/>
 	{/if}
 </div>
+
+<DeliveryDetailDialog bind:deliveryId={detailId} {channelNames} />
+
+<ConfirmDialog
+	bind:open={resendOpen}
+	title="Send this message again?"
+	description={`It goes to ${(resendTarget && destinationName(resendTarget)) ?? 'the same destination'} as it was first written, even if the event has since changed or been resolved. Whoever receives it may be notified or paged again.`}
+	confirmLabel="Send again"
+	destructive={false}
+	onConfirm={() => (resendTarget ? handleReplay(resendTarget) : undefined)}
+/>

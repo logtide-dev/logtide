@@ -9,6 +9,7 @@
  * delivery is logged and never throws.
  */
 import nodemailer, { type TransportOptions } from 'nodemailer';
+import { instrumentTransport } from '../../lib/email-status.js';
 import type { HardwareFinding } from '@logtide/shared';
 import { config, isSmtpConfigured } from '../../config/index.js';
 import { db } from '../../database/connection.js';
@@ -96,7 +97,7 @@ function createTransporter() {
   if (config.SMTP_USER && config.SMTP_PASS) {
     opts.auth = { user: config.SMTP_USER, pass: config.SMTP_PASS };
   }
-  return nodemailer.createTransport(opts as TransportOptions);
+  return instrumentTransport(nodemailer.createTransport(opts as TransportOptions));
 }
 
 async function sendWebhook(

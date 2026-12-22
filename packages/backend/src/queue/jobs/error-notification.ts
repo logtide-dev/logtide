@@ -7,6 +7,7 @@
  */
 
 import nodemailer, { type TransportOptions } from 'nodemailer';
+import { instrumentTransport } from '../../lib/email-status.js';
 import type { IJob } from '../abstractions/types.js';
 import { config, isSmtpConfigured } from '../../config/index.js';
 import { db } from '../../database/connection.js';
@@ -60,7 +61,7 @@ function createTransporter() {
       pass: config.SMTP_PASS,
     };
   }
-  return nodemailer.createTransport(opts as TransportOptions);
+  return instrumentTransport(nodemailer.createTransport(opts as TransportOptions));
 }
 
 

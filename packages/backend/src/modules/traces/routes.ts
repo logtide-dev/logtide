@@ -1,10 +1,11 @@
+import { ABSURD_DATE_MESSAGE, hasAbsurdDate } from '../../utils/date-range.js';
 import type { FastifyPluginAsync } from 'fastify';
 import { tracesService } from './service.js';
 import { requireFullAccess, resolveQueryProjectId } from '../auth/guards.js';
 import { verifyProjectAccess } from '../auth/verify-project-access.js';
-import { QueryTimeoutError } from '@logtide/reservoir';
 import { sendQueryError } from './query-errors.js';
 import { parseListScope, resolveScopeProjects, TRACE_FILTER_QUERY_PROPERTIES } from './list-params.js';
+import { createLiveTailPoll } from './live-tail.js';
 import { resolveTraceLookupProjects } from './trace-scope.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
@@ -84,6 +85,7 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
           projectId: scope.projectId,
           service: scope.service,
           rootService: scope.rootService,
+          touches: scope.touches,
           error: scope.error,
           from: scope.from,
           to: scope.to,
@@ -135,6 +137,7 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
           projectId: scope.projectId,
           service: scope.service,
           rootService: scope.rootService,
+          touches: scope.touches,
           error: scope.error,
           from: scope.from,
           to: scope.to,
@@ -162,6 +165,7 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
           ...TRACE_FILTER_QUERY_PROPERTIES,
           from: { type: 'string', format: 'date-time' },
           to: { type: 'string', format: 'date-time' },
+          timezone: { type: 'string', maxLength: 64 },
         },
         required: ['from', 'to'],
       },
@@ -175,11 +179,19 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
       const window = resolveWindow(reply, request.query.from, request.query.to);
       if (!window) return;
 
+      // Only the app sends a zone here; one this server does not know gives UTC days.
+      const { timezone } = request.query as { timezone?: string };
+      if (hasAbsurdDate(window.from!, window.to!)) {
+        return reply.code(400).send({ error: ABSURD_DATE_MESSAGE });
+      }
+
       try {
         return await tracesService.getVolume({
+          timeZone: timezone,
           projectId: scope.projectId,
           service: scope.service,
           rootService: scope.rootService,
+          touches: scope.touches,
           error: scope.error,
           from: window.from!,
           to: window.to!,
@@ -222,17 +234,15 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
       reply.raw.setHeader('Cache-Control', 'no-cache');
       reply.raw.setHeader('Connection', 'keep-alive');
 
-      let lastTimestamp = new Date();
-      let sentIds = new Set<string>();
-
       reply.raw.write(`data: ${JSON.stringify({ type: 'connected', timestamp: new Date() })}\n\n`);
 
-      const intervalId = setInterval(async () => {
-        try {
-          const result = await tracesService.listTraces({
+      const poll = createLiveTailPoll({
+        list: async (from, to) =>
+          (await tracesService.listTraces({
             projectId: scope.projectId,
             service: scope.service,
             rootService: scope.rootService,
+            touches: scope.touches,
             error: scope.error,
             minDurationMs: scope.minDurationMs,
             maxDurationMs: scope.maxDurationMs,
@@ -241,50 +251,22 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
             attributeFilters: scope.attributeFilters,
             durationComparisons: scope.durationComparisons,
             spanCountComparisons: scope.spanCountComparisons,
-            from: lastTimestamp,
-            to: new Date(),
+            from,
+            to,
             limit: 100,
             offset: 0,
             // Only the rows are used: the count would run every second for nothing.
             skipTotal: true,
-          });
-
-          if (result.traces.length > 0) {
-            const fresh = result.traces.filter((t) => !sentIds.has(t.trace_id));
-            if (fresh.length > 0) {
-              let maxTimeMs = lastTimestamp.getTime();
-              for (const t of result.traces) {
-                const tMs = new Date(t.start_time).getTime();
-                if (tMs > maxTimeMs) maxTimeMs = tMs;
-              }
-              lastTimestamp = new Date(maxTimeMs);
-
-              // Rebuild sentIds with just the latest-bucket trace_ids to bound memory.
-              sentIds = new Set<string>();
-              for (const t of result.traces) {
-                if (new Date(t.start_time).getTime() === maxTimeMs) {
-                  sentIds.add(t.trace_id);
-                }
-              }
-
-              for (const t of fresh) {
-                reply.raw.write(`data: ${JSON.stringify({ type: 'trace', data: t })}\n\n`);
-              }
-            }
-          }
-
-          reply.raw.write(`: heartbeat\n\n`);
-        } catch (e) {
-          // A poll stopped by the time limit sent nothing and moved nothing: the next one covers its window.
-          if (e instanceof QueryTimeoutError) {
-            reply.raw.write(`: heartbeat\n\n`);
-            return;
-          }
-          console.error('Error in traces SSE stream:', e);
+          })).traces,
+        send: (t) => reply.raw.write(`data: ${JSON.stringify({ type: 'trace', data: t })}\n\n`),
+        beat: () => reply.raw.write(`: heartbeat\n\n`),
+        stop: (reason) => {
           clearInterval(intervalId);
+          if (reason) reply.raw.write(`data: ${JSON.stringify({ type: 'stopped', reason })}\n\n`);
           reply.raw.end();
-        }
-      }, 1000);
+        },
+      });
+      const intervalId = setInterval(() => void poll(), 1000);
 
       request.raw.on('close', () => {
         clearInterval(intervalId);
@@ -509,6 +491,52 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
           to ? new Date(to) : undefined,
           { service: service || undefined, operation: operation || undefined }
         );
+      } catch (err) {
+        if (sendQueryError(reply, err)) return;
+        throw err;
+      }
+    },
+  });
+
+  // Totals of the list under its filters, parsed by the same function.
+  fastify.get('/api/v1/traces/stats/filtered', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          ...TRACE_FILTER_QUERY_PROPERTIES,
+          from: { type: 'string', format: 'date-time' },
+          to: { type: 'string', format: 'date-time' },
+        },
+        required: ['from', 'to'],
+      },
+    },
+    handler: async (request: any, reply) => {
+      if (!await requireFullAccess(request, reply)) return;
+
+      const scope = await parseListScope(request, reply);
+      if (!scope) return;
+
+      const window = resolveWindow(reply, request.query.from, request.query.to);
+      if (!window) return;
+
+      try {
+        return await tracesService.getFilteredStats({
+          projectId: scope.projectId,
+          service: scope.service,
+          rootService: scope.rootService,
+          touches: scope.touches,
+          error: scope.error,
+          from: window.from!,
+          to: window.to!,
+          minDurationMs: scope.minDurationMs,
+          maxDurationMs: scope.maxDurationMs,
+          operation: scope.operation,
+          operationExact: scope.operationExact,
+          attributeFilters: scope.attributeFilters,
+          durationComparisons: scope.durationComparisons,
+          spanCountComparisons: scope.spanCountComparisons,
+        });
       } catch (err) {
         if (sendQueryError(reply, err)) return;
         throw err;

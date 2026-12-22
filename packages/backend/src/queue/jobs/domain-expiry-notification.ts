@@ -3,6 +3,7 @@
  * monitor notifications, different words: nothing here says a service is down.
  */
 import nodemailer, { type TransportOptions } from 'nodemailer';
+import { instrumentTransport } from '../../lib/email-status.js';
 import type { Severity } from '@logtide/shared';
 import { config, isSmtpConfigured } from '../../config/index.js';
 import { db } from '../../database/connection.js';
@@ -136,12 +137,12 @@ export async function processDomainExpiryNotification(job: DomainJob): Promise<v
   const emails =
     needsDate || routing.fallback ? await resolveFallbackEmails(job.organizationId) : targets.emailRecipients;
   if (isSmtpConfigured() && emails.length > 0) {
-    const transporter = nodemailer.createTransport({
+    const transporter = instrumentTransport(nodemailer.createTransport({
       host: config.SMTP_HOST,
       port: config.SMTP_PORT,
       secure: config.SMTP_SECURE,
       ...(config.SMTP_USER && config.SMTP_PASS ? { auth: { user: config.SMTP_USER, pass: config.SMTP_PASS } } : {}),
-    } as TransportOptions);
+    } as TransportOptions));
     const { html, text } = generateDomainExpiryEmail({
       title,
       message,

@@ -12,6 +12,8 @@ export interface WebhookDeliveriesState {
   loading: boolean;
   error: string | null;
   statusFilter: WebhookDeliveryStatus | '';
+  /** Destination id, empty for all. */
+  channelFilter: string;
   /** 1-based page number. */
   page: number;
   pageSize: number;
@@ -24,6 +26,7 @@ const initialState: WebhookDeliveriesState = {
   loading: false,
   error: null,
   statusFilter: '',
+  channelFilter: '',
   page: 1,
   pageSize: DELIVERIES_PAGE_SIZE,
   hasMore: false,
@@ -41,11 +44,13 @@ function createWebhookDeliveriesStore() {
     organizationId: string,
     status: WebhookDeliveryStatus | undefined,
     page: number,
-    pageSize: number
+    pageSize: number,
+    channelId: string
   ) {
     const rows = await listWebhookDeliveries({
       organizationId,
       status,
+      channelId: channelId || undefined,
       limit: pageSize + 1,
       offset: (page - 1) * pageSize,
     });
@@ -56,17 +61,31 @@ function createWebhookDeliveriesStore() {
     subscribe,
 
     /** `silent` reloads without the loading state and keeps the rows on screen when it fails. */
-    async load(organizationId: string, status?: WebhookDeliveryStatus, page = 1, opts: { silent?: boolean } = {}) {
-      const { pageSize, loading } = get(store);
+    async load(
+      organizationId: string,
+      status?: WebhookDeliveryStatus,
+      page = 1,
+      opts: { silent?: boolean; channelId?: string } = {}
+    ) {
+      const { pageSize, loading, channelFilter } = get(store);
+      // A reload that does not say keeps the destination filter.
+      const channelId = opts.channelId ?? channelFilter;
       // A tick must not supersede a full load in flight.
       if (opts.silent && loading) return;
       const request = ++latest;
       if (!opts.silent) {
-        update((s) => ({ ...s, loading: true, error: null, statusFilter: status ?? '', page }));
+        update((s) => ({
+          ...s,
+          loading: true,
+          error: null,
+          statusFilter: status ?? '',
+          channelFilter: channelId,
+          page,
+        }));
       }
 
       try {
-        const result = await fetchPage(organizationId, status, page, pageSize);
+        const result = await fetchPage(organizationId, status, page, pageSize, channelId);
         if (request !== latest) return;
         update((s) => ({ ...s, ...result, loading: false, error: null }));
       } catch (error) {
@@ -85,9 +104,9 @@ function createWebhookDeliveriesStore() {
       let request: number | undefined;
       try {
         await replayWebhookDelivery(id);
-        const { statusFilter, page, pageSize } = get(store);
+        const { statusFilter, channelFilter, page, pageSize } = get(store);
         request = ++latest;
-        const result = await fetchPage(organizationId, statusFilter || undefined, page, pageSize);
+        const result = await fetchPage(organizationId, statusFilter || undefined, page, pageSize, channelFilter);
         if (request !== latest) return;
         update((s) => ({ ...s, ...result, loading: false }));
       } catch (error) {

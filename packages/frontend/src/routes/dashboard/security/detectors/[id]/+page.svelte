@@ -79,6 +79,7 @@
     volumeTried = false;
     revision++;
     testSummary = null;
+    lastPassAt = null;
     if (next.state !== 'test') return;
     const org = $currentOrganization;
     if (!org) return;
@@ -92,6 +93,8 @@
 
   /** What it did while in test; null when not in test or not readable. */
   let testSummary = $state<SigmaRuleTestSummary | null>(null);
+  /** Volume detectors only: when the background job last judged this one. */
+  let lastPassAt = $state<string | null>(null);
   /** Volume detectors never open incidents. */
   const wouldOpen = $derived(!!detector && detector.type === 'impossible_travel' && detector.opensIncident);
 
@@ -251,6 +254,9 @@
           {:else}
             Has not fired yet.
           {/if}
+          {#if live && lastPassAt}
+            Last checked <Timestamp value={lastPassAt} relative />.
+          {/if}
         </p>
         {#if canManage}
           <div class="flex flex-wrap items-center gap-2">
@@ -285,7 +291,7 @@
         <DecisionsPanel organizationId={$currentOrganization.id} detectorId={detector.id} {canManage} />
       {:else}
         {#key revision}
-          <VolumeStatus organizationId={$currentOrganization.id} detectorId={detector.id} />
+          <VolumeStatus organizationId={$currentOrganization.id} {detector} bind:lastPassAt />
         {/key}
       {/if}
 

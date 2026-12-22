@@ -23,10 +23,14 @@ describe('decideEntry', () => {
     expect(decideEntry(input({ organizationCount: 1, server: { skipped: true } }))).toEqual({ kind: 'redirect', to: '/dashboard' });
   });
 
-  it('offers the workspace step when completed or skipped but no organization is left', () => {
+  it('offers the workspace step when completed but no organization is left', () => {
     const expected = { kind: 'step', step: 'workspace', organizationId: null, projectId: null };
     expect(decideEntry(input({ server: { completed: true } }))).toEqual(expected);
-    expect(decideEntry(input({ server: { skipped: true, organizationId: null, projectId: 'stale' } }))).toEqual(expected);
+  });
+
+  it('does not bring back someone who skipped, organization or not', () => {
+    const d = decideEntry(input({ server: { completed: true, skipped: true, organizationId: null } }));
+    expect(d).toEqual({ kind: 'redirect', to: '/dashboard' });
   });
 
   it('goes to verify-email when required and unverified, keeping stored ids', () => {

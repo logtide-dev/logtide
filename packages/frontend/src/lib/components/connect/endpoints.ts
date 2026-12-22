@@ -58,3 +58,17 @@ export function resolveEndpoints(apiUrl: string, origin: string): ConnectEndpoin
 export function buildDsn(e: ConnectEndpoints, apiKey: string | null): string {
   return `${e.scheme}://${apiKey ?? API_KEY_PLACEHOLDER}@${e.host}${e.basePath}`;
 }
+
+/** What the auth config says about OTLP over gRPC. */
+export interface OtlpGrpcInfo {
+  port: number;
+  tls: boolean;
+  publicUrl?: string;
+}
+
+/** The configured address, else the API host on the gRPC port. */
+export function grpcEndpoint(e: ConnectEndpoints, grpc: OtlpGrpcInfo): string {
+  if (grpc.publicUrl) return grpc.publicUrl;
+  const host = e.hostname.includes(':') ? `[${e.hostname}]` : e.hostname;
+  return `${grpc.tls ? 'https' : 'http'}://${host}:${grpc.port}`;
+}

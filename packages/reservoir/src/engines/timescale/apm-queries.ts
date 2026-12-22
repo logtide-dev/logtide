@@ -554,9 +554,9 @@ export function spanOrderSql(params: Pick<SpanQueryParams, 'sortBy' | 'sortOrder
   return `ORDER BY ${key} ${order}, span_id ASC`;
 }
 
-/** The span-match block applies when an operation or at least one attribute filter is set. */
-export function isTraceSpanMatchActive(params: Pick<TraceQueryParams, 'operation' | 'attributeFilters'>): boolean {
-  return params.operation !== undefined || (params.attributeFilters?.length ?? 0) > 0;
+/** The span-match block applies when an operation, a span service or at least one attribute filter is set. */
+export function isTraceSpanMatchActive(params: Pick<TraceQueryParams, 'operation' | 'spanServiceName' | 'attributeFilters'>): boolean {
+  return params.operation !== undefined || (params.spanServiceName?.length ?? 0) > 0 || (params.attributeFilters?.length ?? 0) > 0;
 }
 
 /**
@@ -568,7 +568,7 @@ export function isTraceSpanMatchActive(params: Pick<TraceQueryParams, 'operation
  * block: `condition` is null.
  */
 export function traceSpanMatchSql(
-  params: Pick<TraceQueryParams, 'from' | 'to' | 'operation' | 'attributeFilters'>,
+  params: Pick<TraceQueryParams, 'from' | 'to' | 'operation' | 'spanServiceName' | 'attributeFilters'>,
   startIdx: number,
   schema: string,
 ): { condition: string | null; values: unknown[]; nextIdx: number } {
@@ -583,6 +583,10 @@ export function traceSpanMatchSql(
   if (params.operation !== undefined) {
     out.values.push(params.operation);
     out.conditions.push(`s.operation_name = $${out.nextIdx++}`);
+  }
+  if (params.spanServiceName?.length) {
+    out.values.push(asList(params.spanServiceName));
+    out.conditions.push(`s.service_name = ANY($${out.nextIdx++})`);
   }
   pushAttributeFilters(out, params.attributeFilters, 's.');
   return {

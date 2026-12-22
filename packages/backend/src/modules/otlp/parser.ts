@@ -11,9 +11,9 @@
 
 import type { OtlpExportLogsRequest } from './transformer.js';
 import { createRequire } from 'module';
-import { createGunzip } from 'zlib';
-import { pipeline } from 'stream/promises';
-import { Readable, Writable } from 'stream';
+import { gunzip } from 'zlib';
+import { promisify } from 'util';
+import { config } from '../../config/index.js';
 
 // Import the generated protobuf definitions from @opentelemetry/otlp-transformer
 // The module exports a protobufjs Root object with all OpenTelemetry proto definitions
@@ -36,22 +36,28 @@ export function isGzipCompressed(buffer: Buffer): boolean {
   return buffer.length >= 2 && buffer[0] === 0x1f && buffer[1] === 0x8b;
 }
 
+const gunzipAsync = promisify(gunzip);
+
+/** An export larger than OTLP_MAX_BODY_BYTES once inflated. */
+export class PayloadTooLargeError extends Error {
+  readonly statusCode = 413;
+  constructor() {
+    super('Request body is too large once decompressed');
+    this.name = 'PayloadTooLargeError';
+  }
+}
+
 /**
- * Decompress gzip data.
+ * Decompress gzip data, stopping at the limit: a few hundred kilobytes can
+ * hold gigabytes.
  */
 export async function decompressGzip(buffer: Buffer): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  const gunzip = createGunzip();
-  const input = Readable.from(buffer);
-  const output = new Writable({
-    write(chunk, _encoding, callback) {
-      chunks.push(chunk);
-      callback();
-    },
-  });
-
-  await pipeline(input, gunzip, output);
-  return Buffer.concat(chunks);
+  try {
+    return await gunzipAsync(buffer, { maxOutputLength: config.OTLP_MAX_BODY_BYTES });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') throw new PayloadTooLargeError();
+    throw error;
+  }
 }
 
 // ============================================================================
@@ -181,6 +187,7 @@ export async function parseOtlpProtobuf(buffer: Buffer): Promise<OtlpExportLogsR
     try {
       buffer = await decompressGzip(buffer);
     } catch (error) {
+      if (error instanceof PayloadTooLargeError) throw error;
       const errMsg = error instanceof Error ? error.message : 'Unknown error';
       console.error('[OTLP] Gzip decompression failed:', errMsg);
       throw new Error(`Failed to decompress gzip data: ${errMsg}`);
@@ -197,6 +204,14 @@ export async function parseOtlpProtobuf(buffer: Buffer): Promise<OtlpExportLogsR
     // Not JSON, continue to protobuf parsing
   }
 
+  return decodeOtlpLogsProtobuf(buffer);
+}
+
+/**
+ * The protobuf decoding alone: no gzip or JSON detection, for a transport that
+ * has already decompressed the message and takes protobuf only.
+ */
+export function decodeOtlpLogsProtobuf(buffer: Buffer): OtlpExportLogsRequest {
   // Verify ExportLogsServiceRequest is available
   if (!ExportLogsServiceRequest) {
     throw new Error(

@@ -36,6 +36,13 @@ export interface HardwareFinding {
   component: HardwareComponentKey;
   /** The `hw.id` attribute of the offending device (disk, DIMM controller, interface, sensor chip...). */
   hwId: string;
+  /**
+   * The `sensor` attribute, when one device has several (CPU cores, fans,
+   * voltages...). `component`, `code`, `hwId` and `sensor` together identify a
+   * finding. Absent on device level findings and on findings stored before it
+   * existed.
+   */
+  sensor?: string;
   severity: HardwareFindingSeverity;
   /** Stable machine code, e.g. `disk.reallocated_growing`. */
   code: string;

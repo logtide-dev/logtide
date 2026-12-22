@@ -182,6 +182,44 @@ describe('groupDetections', () => {
       expect((await incidentsOf(s.orgId)).map((i) => i.detection_count)).toEqual([2, 6]);
     });
 
+    it.each<[string, (i: number) => Partial<Hit>, string]>([
+      ['users', (i) => ({ metadata: { user: `u${i}` } }), 'on many users'],
+      ['hosts', (i) => ({ metadata: { hostname: `web-${i}` } }), 'on many hosts'],
+      ['private addresses', (i) => ({ ip: `10.0.0.${i}` }), 'from many addresses'],
+      ['a mix', (i) => (i % 2 ? { ip: `10.0.0.${i}` } : { metadata: { user: `u${i}` } }), 'from many sources'],
+    ])('two hundred %s on a critical rule are one incident', async (_name, about, title) => {
+      const s = await setup();
+      const rule = await s.rule('critical', 'Exploit');
+      await hit(s, times(200, (i) => ({ rule, ...about(i) })));
+      expect((await incidentsOf(s.orgId)).map((i) => [i.title, i.detection_count])).toEqual([[`Exploit ${title}`, 200]]);
+      expect(await invariants(s.orgId, 200)).toEqual([]);
+    });
+
+    it('a hundred invented names on a medium rule are one incident', async () => {
+      const s = await setup();
+      const rule = await s.rule('medium');
+      for (let b = 0; b < 5; b++) await hit(s, times(100, (i) => ({ rule, metadata: { user: `u${i}` } })));
+      expect((await incidentsOf(s.orgId)).map((i) => i.detection_count)).toEqual([500]);
+    });
+
+    it('a thousand names that open nothing are settled together, next to the ones that do', async () => {
+      const s = await setup();
+      const [low, high, critical] = [await s.rule('low'), await s.rule('high'), await s.rule('critical')];
+      await hit(s, [{ rule: critical, metadata: { user: 'known' } }]);
+      let transactions = 0;
+      const begin = db.transaction.bind(db);
+      const spy = vi.spyOn(db, 'transaction').mockImplementation(() => { transactions++; return begin(); });
+      await hit(s, [
+        ...times(1_000, (i) => ({ rule: low, metadata: { user: `u${i}` } })),
+        ...times(3, () => ({ rule: high, metadata: { user: 'u1' } })),
+        { rule: critical, metadata: { user: 'known' } },
+      ]);
+      spy.mockRestore();
+      expect(transactions).toBeLessThan(40);
+      expect((await incidentsOf(s.orgId)).map((i) => i.detection_count).sort()).toEqual([2, 3]);
+      expect(await invariants(s.orgId, 1_005)).toEqual([]);
+    });
+
     it('many addresses against a low rule open nothing', async () => {
       const s = await setup();
       const rule = await s.rule('low');
@@ -210,6 +248,18 @@ describe('groupDetections', () => {
       await hit(s, [{ rule, ip: '81.2.69.161' }]);
       await hit(s, [{ rule, ip: IP, traceId }, { rule, ip: '81.2.69.161', traceId }]);
       expect((await incidentsOf(s.orgId)).map((i) => i.detection_count)).toEqual([2, 2]);
+    });
+
+    it('made up traces join at most 20 entities to one incident, however many there are', async () => {
+      const s = await setup();
+      const low = await s.rule('low');
+      await hit(s, [{ rule: await s.rule('critical'), ip: IP, traceId: 't0' }]);
+      const [{ id }] = await incidentsOf(s.orgId);
+      for (let t = 0; t < 5; t++) {
+        await hit(s, [{ rule: low, ip: IP, traceId: `t${t}` }]);
+        for (let i = 0; i < 9; i++) await hit(s, [{ rule: low, ip: `93.184.${t}.${i}`, traceId: `t${t}` }]);
+      }
+      expect((await liveKeyRows(s.orgId)).filter((k) => k.incident_id === id)).toHaveLength(20);
     });
 
     it('a made up trace joins at most 10 entities', async () => {
@@ -292,17 +342,44 @@ describe('groupDetections', () => {
       expect(await invariants(s.orgId, 23)).toEqual([]);
     });
 
-    it('a campaign marked so does not come back one address at a time', async () => {
+    it('a campaign marked so silences its addresses, and never a new attacker', async () => {
       const s = await setup();
       const rule = await s.rule('critical');
       await hit(s, times(10, (i) => ({ rule, ip: `81.2.69.${i}` })));
       const [campaign] = await incidentsOf(s.orgId);
       await incidentsService.update(campaign.id, s.orgId, { status: 'false_positive' }, s.user.id);
-      await hit(s, times(10, (i) => ({ rule, ip: `81.2.69.${i + 5}` })));
-      await hit(s, [{ rule, ip: '81.2.69.99' }]);
+      const again = await hit(s, times(10, (i) => ({ rule, ip: `81.2.69.${i}` })));
+      expect(again.muted).toHaveLength(10);
       expect(await incidentsOf(s.orgId)).toHaveLength(1);
-      expect(await invariants(s.orgId, 21)).toEqual([]);
+      // One new address is an incident of its own, five more are another campaign.
+      await hit(s, [{ rule, ip: IP }, { rule, ip: '81.2.69.3' }]);
+      expect((await incidentsOf(s.orgId)).map((i) => i.title)).toContain(`Suspicious activity from ${IP}`);
+      const mixed = await hit(s, times(10, (i) => ({ rule, ip: `81.2.69.${i + 5}` })));
+      expect(mixed.muted).toHaveLength(5);
+      const incidents = await incidentsOf(s.orgId);
+      expect(incidents.map((i) => i.detection_count).sort((a, b) => a - b)).toEqual([1, 5, 10]);
+      expect(incidents.find((i) => i.detection_count === 5)!.previous_incident_id).toBe(campaign.id);
+      // The first ones stay silent next to the second campaign.
+      expect((await hit(s, times(10, (i) => ({ rule, ip: `81.2.69.${i}` })))).muted).toHaveLength(10);
+      expect(await invariants(s.orgId, 42)).toEqual([]);
     });
+  });
+
+  it('an incident from before 1.10 marked as false positive silences its attackers too', async () => {
+    const s = await setup();
+    const rule = await s.rule('critical');
+    const old = await db.insertInto('incidents').values({ organization_id: s.orgId, project_id: s.projectId, title: 'old', severity: 'high', source: 'sigma' } as never).returning('id').executeTakeFirstOrThrow();
+    await db
+      .insertInto('detection_events')
+      .values({
+        time: new Date(Date.now() - DAY), organization_id: s.orgId, project_id: s.projectId, sigma_rule_id: rule.id, incident_id: old.id,
+        log_id: crypto.randomUUID(), severity: 'high', rule_title: 'old', service: 'api', log_level: 'error', log_message: `from ${IP}`,
+      } as never)
+      .execute();
+    await incidentsService.update(old.id, s.orgId, { status: 'false_positive' }, s.user.id);
+    expect((await hit(s, [{ rule, ip: IP }, { rule, ip: '81.2.69.1' }])).muted).toHaveLength(1);
+    expect((await incidentsOf(s.orgId)).map((i) => i.title)).toEqual(expect.arrayContaining(['old', 'Suspicious activity from 81.2.69.1']));
+    expect(await incidentsOf(s.orgId)).toHaveLength(2);
   });
 
   describe('severity', () => {
@@ -365,6 +442,31 @@ describe('groupDetections', () => {
       expect((await incidentsOf(s.orgId)).map((i) => i.detection_count)).toEqual([5]);
       expect(await recoverPending()).toBe(0);
     });
+
+    it('takes the ones that waited in the last minutes of the old version, and nothing older', async () => {
+      const s = await setup();
+      const [rule, quiet] = [await s.rule('critical'), await s.rule('critical')];
+      await db.updateTable('sigma_rules').set({ quiet_until: new Date(Date.now() + HOUR) }).where('id', '=', quiet.id).execute();
+      const old = (minutes: number, sigma_rule_id: string, ip: string) => ({
+        time: new Date(Date.now() - minutes * MINUTE), organization_id: s.orgId, project_id: s.projectId, sigma_rule_id,
+        log_id: crypto.randomUUID(), severity: 'critical', rule_title: 'old', service: 'api', log_level: 'error', log_message: `from ${ip}`,
+      });
+      await db.insertInto('detection_events').values([old(5, rule.id, IP), old(5, quiet.id, '81.2.69.1'), old(30, rule.id, '81.2.69.2')] as never).execute();
+      await recoverPending();
+      expect((await incidentsOf(s.orgId)).map((i) => i.title)).toEqual([`Suspicious activity from ${IP}`]);
+      expect((await detectionsOf(s.orgId)).map((d) => d.grouping_state)).toEqual(expect.arrayContaining([null, 'grouped', 'apart']));
+    });
+
+    it('ends, whatever a pending detection already has', async () => {
+      const s = await setup();
+      const rule = await s.rule('critical');
+      await hit(s, [{ rule, ip: IP }]);
+      const [{ id }] = await incidentsOf(s.orgId);
+      const [stuck] = await record(s, [{ rule, ip: IP }], { ago: 2 * MINUTE });
+      await db.updateTable('detection_events').set({ incident_id: id }).where('id', '=', stuck).where('organization_id', '=', s.orgId).execute();
+      expect(await recoverPending()).toBe(0);
+      expect((await detectionsOf(s.orgId)).map((d) => d.grouping_state)).toEqual(['grouped', 'grouped']);
+    }, 10_000);
 
     it('leaves the ones a job is still working on', async () => {
       const s = await setup();

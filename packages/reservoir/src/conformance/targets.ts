@@ -316,11 +316,11 @@ async function resetNamespace(target: ConformanceTarget, timeoutMs: number): Pro
   }
 }
 
-function constructEngine(target: ConformanceTarget): StorageEngine {
+function constructEngine(target: ConformanceTarget, limits: { analyticsTimeoutMs?: number } = {}): StorageEngine {
   switch (target.engine) {
     case 'timescale':
       // The suite is too small for the span totals to be worth reading, and wants them read.
-      return new TimescaleEngine({ ...target.config, schema: TIMESCALE_CONFORMANCE_SCHEMA }, { spanTotalsMinSpans: 0 });
+      return new TimescaleEngine({ ...target.config, schema: TIMESCALE_CONFORMANCE_SCHEMA }, { spanTotalsMinSpans: 0, ...limits });
     case 'clickhouse':
       // Short flush windows and synchronous trace summaries: the suite reads
       // its writes back immediately. Every trace range goes to the by-hour
@@ -328,11 +328,11 @@ function constructEngine(target: ConformanceTarget): StorageEngine {
       // and long ranges to the span totals (opt-in), however few spans they hold.
       return new ClickHouseEngine(
         { ...target.config },
-        { insertFlushMs: 50, traceSummaryFlushMs: 0, tracesByHourOptions: TRACES_ALWAYS_BY_HOUR, spanTotals: true, spanTotalsMinSpans: 0 },
+        { insertFlushMs: 50, traceSummaryFlushMs: 0, tracesByHourOptions: TRACES_ALWAYS_BY_HOUR, spanTotals: true, spanTotalsMinSpans: 0, ...limits },
       );
     case 'mongodb':
       // The suite is too small for the span totals to be worth reading, and wants them read.
-      return new MongoDBEngine({ ...target.config }, { spanTotalsMinSpans: 0, traceTotalsMinTraces: 0 });
+      return new MongoDBEngine({ ...target.config }, { spanTotalsMinSpans: 0, traceTotalsMinTraces: 0, ...limits });
   }
 }
 
@@ -341,6 +341,19 @@ export interface CreateConformanceReservoirOptions {
   probeTimeoutMs?: number;
   /** Namespace reset timeout, default 30000 ms. */
   resetTimeoutMs?: number;
+}
+
+/**
+ * A second client on the namespace an existing subject already uses (nothing is
+ * reset), with another time limit on its log reads.
+ */
+export async function openConformanceReservoir(
+  engine: EngineType,
+  limits: { analyticsTimeoutMs: number },
+): Promise<Reservoir> {
+  const reservoir = Reservoir.fromEngine(constructEngine(resolveConformanceTarget(engine), limits));
+  await reservoir.initialize();
+  return reservoir;
 }
 
 /**

@@ -110,7 +110,7 @@ describe('Alerts routes: lifecycle fields', () => {
     });
 
     it('create returns 400 with position for an invalid query', async () => {
-      const res = await post({ ...validRule, query: 'timeout (a b)' });
+      const res = await post({ ...validRule, query: 'timeout a(b)' });
       expect(res.statusCode).toBe(400);
       expect(res.json()).toEqual({ error: expect.any(String), position: expect.any(Number) });
       const count = await alertsService.countAlertRules(organizationId);
@@ -197,7 +197,7 @@ describe('Alerts routes: lifecycle fields', () => {
       });
 
       const threshold = (await post(validRule)).json().alertRule;
-      const bad = await put(threshold.id, { query: 'timeout (a b)' });
+      const bad = await put(threshold.id, { query: 'timeout a(b)' });
       expect(bad.statusCode).toBe(400);
       expect(bad.json()).toEqual({ error: expect.any(String), position: expect.any(Number) });
       expect((await getRuleRow(threshold.id)).query).toBeNull();
@@ -229,7 +229,7 @@ describe('Alerts routes: lifecycle fields', () => {
     });
 
     it('update returns 404 for a missing rule before validating criteria', async () => {
-      const res = await put(crypto.randomUUID(), { query: 'timeout (a b)' });
+      const res = await put(crypto.randomUUID(), { query: 'timeout a(b)' });
       expect(res.statusCode).toBe(404);
       expect(res.json()).toEqual({ error: 'Alert rule not found' });
     });

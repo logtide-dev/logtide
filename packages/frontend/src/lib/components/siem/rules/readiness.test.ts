@@ -1,10 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/svelte';
-import { cannotRun, readinessView } from './readiness';
+import { SIGMA_READINESS_STATES, type SigmaReadinessState } from '@logtide/shared';
+import { cannotRun, READINESS_STATES, readinessView } from './readiness';
+import { matchText } from '../coverage/coverage-model';
 import ReadinessBadge from './ReadinessBadge.svelte';
 import { describeLogsource } from '../shared/plain-logsource';
 
-const summary = (state: 'can_match' | 'missing_fields' | 'no_logs', missing: string[] = []) => ({
+const summary = (state: SigmaReadinessState, missing: string[] = []) => ({
   state,
   missing,
   projects: 1,
@@ -20,6 +22,30 @@ describe('describeLogsource', () => {
     expect(describeLogsource({ product: 'linux', service: 'sshd' })).toBe('Linux: SSH server (sshd)');
     expect(describeLogsource({ product: 'zeek' })).toBe('Zeek logs');
     expect(describeLogsource({})).toBe('Any logs');
+  });
+});
+
+describe('every readiness there is', () => {
+  it.each(SIGMA_READINESS_STATES)('%s has a filter, a name, a colour, an explanation and a text in the coverage', (state) => {
+    const checked = { ...rule, readiness: summary(state) };
+    const none = readinessView(rule);
+    const view = readinessView(checked);
+    expect(view.key).toBe(state);
+    expect(view.label).toBeTruthy();
+    expect(view.label).not.toBe(none.label);
+    expect(view.what).not.toBe(none.what);
+    expect(READINESS_STATES.find((s) => s.value === state)?.label).toBe(view.label);
+
+    render(ReadinessBadge, { props: { rule: { ...checked, title: 'R' } } });
+    const badge = screen.getByRole('button', { name: `${view.label}: details for R` });
+    expect(badge.querySelector('[aria-hidden="true"]')?.className).toMatch(/ (bg-|border )/);
+
+    const inCoverage = { supported: true, readiness: state, missing: [], matchingProjects: 1, projects: 1 } as never;
+    expect(matchText(inCoverage)).not.toBe(matchText({ supported: true, readiness: null } as never));
+  });
+
+  it('has a name of its own for each', () => {
+    expect(new Set(READINESS_STATES.map((s) => s.label)).size).toBe(SIGMA_READINESS_STATES.length);
   });
 });
 
@@ -46,6 +72,13 @@ describe('readinessView', () => {
     });
     expect(view.label).toBe('Not supported');
     expect(view.problems).toEqual(['count() is not supported']);
+  });
+
+  it('does not call a rule hopeless when a service could not be read', () => {
+    const view = readinessView({ ...rule, readiness: summary('unknown') });
+    expect(view.label).toBe('Not known yet');
+    expect(view.what).toContain('tries again by itself');
+    expect(view.link).toBeUndefined();
   });
 
   it('says so when nothing was computed yet', () => {

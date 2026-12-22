@@ -5,10 +5,10 @@
   import { goto } from "$app/navigation";
   import { authStore } from "$lib/stores/auth";
   import { authAPI } from "$lib/api/auth";
-  import { currentOrganization, organizationStore } from "$lib/stores/organization";
+  import { currentOrganization } from "$lib/stores/organization";
   import { toastStore } from "$lib/stores/toast";
   import { shortcutsStore } from "$lib/stores/shortcuts";
-  import { NotificationsAPI, type Notification } from "$lib/api/notifications";
+  import NotificationBell from "$lib/components/NotificationBell.svelte";
   import { layoutStore, type ContentDensity } from "$lib/stores/layout";
   import { getPlatform } from "$lib/utils/keyboard";
   import CommandPalette from "$lib/components/CommandPalette.svelte";
@@ -23,10 +23,6 @@
   const DropdownMenu = DropdownMenuPrimitive.Root;
   const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger;
   const DropdownMenuGroup = DropdownMenuPrimitive.Group;
-  import { Badge } from "$lib/components/ui/badge";
-  import FolderKanban from "@lucide/svelte/icons/folder-kanban";
-  import AlertTriangle from "@lucide/svelte/icons/alert-triangle";
-  import Bell from "@lucide/svelte/icons/bell";
   import Building2 from "@lucide/svelte/icons/building-2";
   import Settings from "@lucide/svelte/icons/settings";
   import LogOut from "@lucide/svelte/icons/log-out";
@@ -37,7 +33,6 @@
   import LayoutGrid from "@lucide/svelte/icons/layout-grid";
   import Check from "@lucide/svelte/icons/check";
   import SearchIcon from "@lucide/svelte/icons/search";
-  import { formatRelative } from "$lib/utils/datetime";
   import Footer from "$lib/components/Footer.svelte";
   import EmailVerificationBanner from "$lib/components/EmailVerificationBanner.svelte";
   import QuotaBanner from "$lib/components/QuotaBanner.svelte";
@@ -45,6 +40,8 @@
   import ProjectHealthBanner from "$lib/components/projects/ProjectHealthBanner.svelte";
   import TermsAcceptanceModal from "$lib/components/TermsAcceptanceModal.svelte";
   import OnboardingChecklist from "$lib/components/OnboardingChecklist.svelte";
+  import { checklistStore } from "$lib/stores/checklist";
+  import Rocket from "@lucide/svelte/icons/rocket";
   import ThemeToggle from "$lib/components/ThemeToggle.svelte";
   import SidebarNav from "$lib/components/shell/SidebarNav.svelte";
   import HeaderBreadcrumb from "$lib/components/shell/HeaderBreadcrumb.svelte";
@@ -59,11 +56,6 @@
 
   let user = $state<any>(null);
   let token = $state<string | null>(null);
-  let notifications = $state<Notification[]>([]);
-  let unreadCount = $state(0);
-  let loadingNotifications = $state(false);
-  let lastLoadedToken = $state<string | null>(null);
-  let currentTime = $state(new Date());
   let mobileMenuOpen = $state(false);
   let sidebarVisible = $state(true);
   let contentDensity = $state<ContentDensity>('compact');
@@ -86,131 +78,6 @@
 
     return unsubscribe;
   });
-
-
-  // Update current time every minute to refresh relative timestamps
-  $effect(() => {
-    if (!browser) return;
-
-    const interval = setInterval(() => {
-      currentTime = new Date();
-    }, 60000); // Update every minute
-
-    return () => clearInterval(interval);
-  });
-
-  $effect(() => {
-    if (!browser || !token || token === lastLoadedToken || loadingNotifications)
-      return;
-
-    loadNotifications();
-  });
-
-  async function loadNotifications() {
-    if (!token || loadingNotifications) return;
-
-    loadingNotifications = true;
-    try {
-      const api = new NotificationsAPI(() => token);
-      const response = await api.getNotifications({ limit: 10 });
-      notifications = response.notifications;
-      unreadCount = response.unreadCount;
-      lastLoadedToken = token;
-    } catch (e) {
-      console.error("Failed to load notifications:", e);
-    } finally {
-      loadingNotifications = false;
-    }
-  }
-
-  async function markNotificationAsRead(notificationId: string) {
-    if (!token) return;
-
-    try {
-      const api = new NotificationsAPI(() => token);
-      await api.markAsRead(notificationId);
-
-      notifications = notifications.map((n) =>
-        n.id === notificationId ? { ...n, read: true } : n,
-      );
-      unreadCount = Math.max(0, unreadCount - 1);
-    } catch (e) {
-      console.error("Failed to mark notification as read:", e);
-      toastStore.error("Failed to mark notification as read");
-    }
-  }
-
-  async function markAllAsRead() {
-    if (!token) return;
-
-    try {
-      const api = new NotificationsAPI(() => token);
-      await api.markAllAsRead();
-
-      notifications = notifications.map((n) => ({ ...n, read: true }));
-      unreadCount = 0;
-
-      toastStore.success("All notifications marked as read");
-    } catch (e) {
-      console.error("Failed to mark all as read:", e);
-      toastStore.error("Failed to mark all as read");
-    }
-  }
-
-  async function deleteNotification(notificationId: string) {
-    if (!token) return;
-
-    try {
-      const api = new NotificationsAPI(() => token);
-      await api.deleteNotification(notificationId);
-
-      // Remove from local state
-      const deletedNotification = notifications.find(
-        (n) => n.id === notificationId,
-      );
-      notifications = notifications.filter((n) => n.id !== notificationId);
-
-      // Update unread count if the deleted notification was unread
-      if (deletedNotification && !deletedNotification.read) {
-        unreadCount = Math.max(0, unreadCount - 1);
-      }
-    } catch (e) {
-      console.error("Failed to delete notification:", e);
-      toastStore.error("Failed to delete notification");
-    }
-  }
-
-  async function deleteAllNotifications() {
-    if (!token) return;
-
-    try {
-      const api = new NotificationsAPI(() => token);
-      await api.deleteAllNotifications();
-
-      notifications = [];
-      unreadCount = 0;
-
-      toastStore.success("All notifications deleted");
-    } catch (e) {
-      console.error("Failed to delete all notifications:", e);
-      toastStore.error("Failed to delete all notifications");
-    }
-  }
-
-  function getNotificationIcon(type: string) {
-    switch (type) {
-      case "alert":
-        return AlertTriangle;
-      case "system":
-        return Bell;
-      case "organization_invite":
-        return Building2;
-      case "project_update":
-        return FolderKanban;
-      default:
-        return Bell;
-    }
-  }
 
 
   // Close the drawer on any route change (links, palette, browser back)
@@ -431,148 +298,7 @@
 
         <ThemeToggle />
 
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0 hover:bg-accent hover:text-accent-foreground h-10 w-10 relative"
-            aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : "Notifications"}
-          >
-            <Bell class="w-5 h-5" />
-            {#if unreadCount > 0}
-              <Badge
-                variant="destructive"
-                class="absolute -top-1 -right-1 h-5 w-5 flex items-center justify-center p-0 text-xs"
-              >
-                {unreadCount}
-              </Badge>
-            {/if}
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" class="w-96 max-w-[calc(100vw-2rem)]">
-            <div class="flex items-center justify-between px-4 py-2">
-              <DropdownMenuLabel class="p-0">Notifications</DropdownMenuLabel>
-              <div class="flex items-center gap-2">
-                {#if unreadCount > 0}
-                  <button
-                    onclick={markAllAsRead}
-                    class="text-xs text-primary hover:underline"
-                  >
-                    Mark all as read
-                  </button>
-                {/if}
-                {#if notifications.length > 0}
-                  <button
-                    onclick={deleteAllNotifications}
-                    class="text-xs text-destructive hover:underline"
-                  >
-                    Delete all
-                  </button>
-                {/if}
-              </div>
-            </div>
-            <DropdownMenuSeparator />
-            <div class="max-h-[400px] overflow-y-auto">
-              {#if loadingNotifications}
-                <div class="py-8 text-center">
-                  <p class="text-sm text-muted-foreground">
-                    Loading notifications...
-                  </p>
-                </div>
-              {:else if notifications.length === 0}
-                <div class="py-8 text-center">
-                  <Bell
-                    class="w-12 h-12 mx-auto mb-2 text-muted-foreground opacity-50"
-                  />
-                  <p class="text-sm text-muted-foreground">No notifications</p>
-                </div>
-              {:else}
-                {#each notifications as notification}
-                  {@const Icon = getNotificationIcon(notification.type)}
-                  <DropdownMenuItem
-                    onclick={() => {
-                      if (!notification.read) {
-                        markNotificationAsRead(notification.id);
-                      }
-                      // Switch org if notification belongs to a different one
-                      if (notification.organizationId && notification.organizationId !== $currentOrganization?.id) {
-                        organizationStore.setCurrentOrganization(notification.organizationId);
-                      }
-                      // Handle navigation based on notification type
-                      if (notification.metadata?.link) {
-                        goto(notification.metadata.link);
-                      } else if (notification.type === "alert") {
-                        goto(`/dashboard/alerts`);
-                      }
-                    }}
-                    class="cursor-pointer flex-col items-start gap-2 px-4 py-3 mb-1 relative group hover:bg-accent/30 transition-colors {!notification.read
-                      ? 'bg-accent/50'
-                      : ''}"
-                  >
-                    <div class="flex items-start gap-3 w-full">
-                      <div class="mt-0.5">
-                        <Icon
-                          class="w-4 h-4 {notification.type === 'alert'
-                            ? 'text-destructive'
-                            : 'text-primary'}"
-                        />
-                      </div>
-                      <div class="flex-1 min-w-0">
-                        <div class="flex items-start justify-between gap-2">
-                          <p
-                            class="text-sm font-medium text-foreground line-clamp-1"
-                          >
-                            {notification.title}
-                          </p>
-                          <div class="flex items-center gap-1">
-                            {#if !notification.read}
-                              <div
-                                class="w-2 h-2 rounded-full bg-destructive flex-shrink-0 mt-1.5"
-                              ></div>
-                            {/if}
-                            <button
-                              onclick={(e) => {
-                                e.stopPropagation();
-                                deleteNotification(notification.id);
-                              }}
-                              class="opacity-0 group-hover:opacity-100 transition-opacity p-1 hover:bg-destructive/20 rounded"
-                              title="Delete notification"
-                              aria-label="Delete notification"
-                            >
-                              <X class="w-3 h-3 text-destructive" />
-                            </button>
-                          </div>
-                        </div>
-                        <p
-                          class="text-xs text-muted-foreground line-clamp-2 mt-0.5"
-                        >
-                          {notification.message}
-                        </p>
-                        {#if notification.organizationName || notification.projectName}
-                          <div
-                            class="flex items-center gap-1 mt-1 text-xs text-muted-foreground"
-                          >
-                            {#if notification.organizationName}
-                              <Building2 class="w-3 h-3" />
-                              <span>{notification.organizationName}</span>
-                            {/if}
-                            {#if notification.projectName}
-                              {#if notification.organizationName}
-                                <span>•</span>
-                              {/if}
-                              <FolderKanban class="w-3 h-3" />
-                              <span>{notification.projectName}</span>
-                            {/if}
-                          </div>
-                        {/if}
-                        <p class="text-xs text-muted-foreground mt-1">
-                          {formatRelative(notification.createdAt, currentTime)}
-                        </p>
-                      </div>
-                    </div>
-                  </DropdownMenuItem>
-                {/each}
-              {/if}
-            </div>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <NotificationBell />
 
         <DropdownMenu>
           <DropdownMenuTrigger
@@ -612,6 +338,15 @@
                 <Building2 class="w-4 h-4 mr-2" />
                 Organization settings
               </DropdownMenuItem>
+              {#if $checklistStore.setupSkipped}
+                <DropdownMenuItem
+                  onclick={() => goto("/onboarding?resume=1")}
+                  class="cursor-pointer"
+                >
+                  <Rocket class="w-4 h-4 mr-2" />
+                  Resume setup
+                </DropdownMenuItem>
+              {/if}
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuItem

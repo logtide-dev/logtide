@@ -1,7 +1,7 @@
 // Query bar syntax highlighting and message match marks (spec 5.3, 5.4).
 // Everything returns plain-text segments: callers never use {@html}.
 
-import type { LogSearchQuery, QueryToken, TextTerm } from '@logtide/shared';
+import type { LogQueryNode, LogSearchQuery, QueryToken, TextTerm } from '@logtide/shared';
 
 export type HighlightKind = QueryToken['kind'] | 'plain';
 
@@ -10,6 +10,9 @@ export interface TokenSegment {
   kind: HighlightKind;
   start: number;
 }
+
+const FIELD_REGEX = /^([^:"]+:)~i?\(/;
+const HAS_REGEX = /~i?\(/;
 
 /** Splits `input` into token segments plus `plain` gaps, covering every character once. */
 export function tokenSegments(input: string, tokens: QueryToken[]): TokenSegment[] {
@@ -21,7 +24,14 @@ export function tokenSegments(input: string, tokens: QueryToken[]): TokenSegment
     const end = Math.min(token.end, input.length);
     if (end <= start) continue;
     if (start > cursor) segments.push({ text: input.slice(cursor, start), kind: 'plain', start: cursor });
-    segments.push({ text: input.slice(start, end), kind: token.kind, start });
+    const text = input.slice(start, end);
+    // `key:~("...")` is one token: the pattern gets the regex colour.
+    const key = token.kind === 'field' ? FIELD_REGEX.exec(text)?.[1] : undefined;
+    if (key === undefined) segments.push({ text, kind: token.kind, start });
+    else {
+      segments.push({ text: key, kind: 'field', start });
+      segments.push({ text: text.slice(key.length), kind: 'regex', start: start + key.length });
+    }
     cursor = end;
   }
   if (cursor < input.length) segments.push({ text: input.slice(cursor), kind: 'plain', start: cursor });
@@ -30,14 +40,15 @@ export function tokenSegments(input: string, tokens: QueryToken[]): TokenSegment
 
 /**
  * Range to underline for a parse error: the token around `position`, or the
- * single character there. A position at (or past) the end is clamped to the
+ * single character there (also inside a regex, which the message points into). A position at (or past) the end is clamped to the
  * last character.
  */
 export function errorRange(input: string, tokens: QueryToken[], position: number): { start: number; end: number } {
   if (input.length === 0) return { start: 0, end: 0 };
   const p = Math.min(Math.max(0, position), input.length - 1);
   const around = tokens.find((t) => t.start <= p && p < t.end);
-  if (around) return { start: around.start, end: Math.min(around.end, input.length) };
+  const inRegex = around && p > around.start && HAS_REGEX.test(input.slice(around.start, around.end));
+  if (around && !inRegex) return { start: around.start, end: Math.min(around.end, input.length) };
   return { start: p, end: p + 1 };
 }
 
@@ -81,6 +92,13 @@ function merge(ranges: Range[]): Range[] {
   return out;
 }
 
+/** The text conditions of a group tree that are not under a negation. */
+function positiveTerms(node: LogQueryNode | undefined): TextTerm[] {
+  if (!node) return [];
+  if (node.kind === 'and' || node.kind === 'or') return node.nodes.flatMap(positiveTerms);
+  return node.kind === 'text' ? [node.term] : [];
+}
+
 /**
  * Marks the parts of `message` the positive free text matches: words as
  * whole words (Unicode letters, digits, `_`; case-insensitive), phrases as
@@ -89,7 +107,7 @@ function merge(ranges: Range[]): Range[] {
 export function messageHighlights(message: string, query: LogSearchQuery | null): { text: string; match: boolean }[] {
   const value = message ?? '';
   if (!value || !query) return [{ text: value, match: false }];
-  const terms: TextTerm[] = [...query.text.all, ...query.text.anyOf.flat()];
+  const terms: TextTerm[] = [...query.text.all, ...query.text.anyOf.flat(), ...positiveTerms(query.expression)];
   const words = new Set(terms.filter((t) => t.kind === 'word').map((t) => t.value.toLowerCase()));
   const ranges = merge([
     ...wordRanges(value, words),

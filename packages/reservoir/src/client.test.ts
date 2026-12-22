@@ -360,7 +360,7 @@ describe('1.6 contract', () => {
 
   it('fromEngine accepts a MongoDB engine with an empty username', () => {
     const mongo = { host: 'localhost', port: 27017, database: 'x_conformance', username: '', password: '' };
-    expect(() => new Reservoir('mongodb', mongo)).toThrow('username is required');
+    expect(() => new Reservoir('mongodb', mongo)).not.toThrow();
     expect(Reservoir.fromEngine(new MongoDBEngine(mongo)).getEngineType()).toBe('mongodb');
   });
 

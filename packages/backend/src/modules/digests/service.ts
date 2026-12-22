@@ -15,6 +15,8 @@ export interface DigestConfigInput {
   deliveryHour: number;
   deliveryDayOfWeek?: number | null;
   enabled: boolean;
+  /** Zone of the delivery time and the daily figures; omitted keeps the stored one (new: UTC). */
+  timeZone?: string;
   /** Partial section map; undefined leaves the stored value alone, null resets to defaults. */
   sections?: Partial<DigestSections> | null;
 }
@@ -28,6 +30,7 @@ export class DigestsService {
         'frequency',
         'delivery_hour',
         'delivery_day_of_week',
+        'time_zone',
         'enabled',
         'last_sent_at',
         'sections',
@@ -45,6 +48,7 @@ export class DigestsService {
       delivery_hour: input.deliveryHour,
       delivery_day_of_week: input.frequency === 'weekly' ? input.deliveryDayOfWeek ?? null : null,
       enabled: input.enabled,
+      ...(input.timeZone !== undefined ? { time_zone: input.timeZone } : {}),
       // The partial is stored as given; defaults live in code, not in the row
       sections: input.sections ?? null,
     };
@@ -58,6 +62,7 @@ export class DigestsService {
           delivery_hour: values.delivery_hour,
           delivery_day_of_week: values.delivery_day_of_week,
           enabled: values.enabled,
+          ...(input.timeZone !== undefined ? { time_zone: input.timeZone } : {}),
           // An omitted sections field keeps whatever is stored; an explicit
           // null resets the organization to the code-side defaults.
           ...(input.sections !== undefined ? { sections: input.sections } : {}),
@@ -69,6 +74,7 @@ export class DigestsService {
         'frequency',
         'delivery_hour',
         'delivery_day_of_week',
+        'time_zone',
         'enabled',
         'last_sent_at',
         'sections',

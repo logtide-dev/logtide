@@ -12,6 +12,7 @@
     selectedMonitor,
     monitorResults,
     monitorUptime,
+    monitorLocalUptime,
     monitorSummary,
     monitorResponseTimes,
     monitorResponseTimeRange,
@@ -33,7 +34,9 @@
   import ResponseTimeChart from '$lib/components/monitoring/ResponseTimeChart.svelte';
   import UptimeBars from '$lib/components/monitoring/UptimeBars.svelte';
   import UptimeWindows from '$lib/components/monitoring/UptimeWindows.svelte';
-  import { buildDaySlots, weightedUptime } from '$lib/components/monitoring/uptime-bars';
+  import { buildDaySlots, buildLocalDaySlots, weightedUptime } from '$lib/components/monitoring/uptime-bars';
+  import DayZoneNote from '$lib/components/app/DayZoneNote.svelte';
+  import { zonedDayKey } from '@logtide/shared';
   import DomainExpiryCard from '$lib/components/monitoring/DomainExpiryCard.svelte';
   import {
     domainStateLabel,
@@ -98,6 +101,10 @@
   );
   const slots = $derived(buildDaySlots(uptime, 90));
   const overall90 = $derived(weightedUptime(slots));
+  const local = $derived($monitorLocalUptime);
+  const localSlots = $derived(
+    local ? buildLocalDaySlots(local.days, 30, zonedDayKey(Date.now(), local.timeZone)) : null
+  );
   const detail = $derived(monitor?.status?.detail ?? null);
   const heartbeatUrl = $derived(monitor ? `${getApiUrl()}/api/v1/monitors/${monitor.id}/heartbeat` : '');
   const heartbeatCurl = $derived(`curl -X POST -H "X-API-Key: YOUR_PROJECT_API_KEY" ${heartbeatUrl}`);
@@ -306,6 +313,16 @@
         <ResponseTimeChart points={responseTimes} range={responseRange} onRangeChange={changeRange} />
       </div>
 
+      {#if local && localSlots}
+        <div class="rounded-lg border bg-card p-4" data-testid="local-uptime">
+          <div class="mb-3 flex items-center justify-between">
+            <h2 class="text-sm font-medium">Last 30 days</h2>
+            <DayZoneNote zone={local.timeZone} />
+          </div>
+          <UptimeBars slots={localSlots} zone={local.timeZone} />
+        </div>
+      {/if}
+
       <div class="rounded-lg border bg-card p-4">
         <div class="mb-3 flex items-center justify-between">
           <h2 class="text-sm font-medium">Last 90 days</h2>
@@ -316,6 +333,7 @@
           </span>
         </div>
         <UptimeBars {slots} />
+        <DayZoneNote zone="UTC" class="mt-1" />
       </div>
 
       <div class="rounded-lg border bg-card p-4">

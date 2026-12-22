@@ -60,7 +60,7 @@ export const savedSearchStateSchema = z
     range: z.enum(TIME_RANGE_PRESETS).optional(),
     from: z.string().datetime().optional(),
     to: z.string().datetime().optional(),
-    view: z.enum(['table', 'terminal']).optional(),
+    view: z.enum(['table', 'terminal', 'patterns']).optional(),
     columns: z.array(z.string().min(1).max(200)).max(SAVED_SEARCH_MAX_COLUMNS).optional(),
   })
   .strict()
@@ -73,6 +73,8 @@ export const traceViewStateSchema = z
   .object({
     /** Root services the list is filtered to. An empty list means no filter. */
     services: z.array(traceViewText).max(SAVED_TRACE_VIEW_MAX_SERVICES).optional(),
+    /** Services the traces pass through, whatever their root. An empty list means no filter. */
+    touches: z.array(traceViewText).max(SAVED_TRACE_VIEW_MAX_SERVICES).optional(),
     operation: traceViewText.optional(),
     rootOperation: traceViewText.optional(),
     status: z.enum(['errors', 'ok']).optional(),

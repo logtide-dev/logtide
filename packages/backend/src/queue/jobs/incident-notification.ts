@@ -1,4 +1,5 @@
 import nodemailer, { type TransportOptions } from 'nodemailer';
+import { instrumentTransport } from '../../lib/email-status.js';
 import type { IJob } from '../abstractions/types.js';
 import { config, isSmtpConfigured } from '../../config/index.js';
 import { db } from '../../database/connection.js';
@@ -16,6 +17,7 @@ import { generateIncidentEmail, generateRestrictedIncidentEmail, getFrontendUrl 
 import { RESTRICTED_TITLE, withoutNames } from '@logtide/shared';
 import { hiddenNames } from '../../modules/incidents/hidden-names.js';
 import { restrictedIncident, restrictedNotice, type IncidentRefs } from '../../modules/incidents/outgoing.js';
+import { USER_RISK_MESSAGE, USER_RISK_TITLE, userRiskIncidents } from '../../modules/siem/risk/outgoing.js';
 import { highestSeverity } from '../../modules/siem/grouping/thresholds.js';
 import { webhookDispatcher, buildEnvelope } from '../../modules/webhooks/index.js';
 import type { Severity } from '../../database/types.js';
@@ -81,7 +83,7 @@ function createTransporter() {
       pass: config.SMTP_PASS,
     };
   }
-  return nodemailer.createTransport(opts as TransportOptions);
+  return instrumentTransport(nodemailer.createTransport(opts as TransportOptions));
 }
 
 
@@ -167,6 +169,18 @@ async function withoutRestricted(job: IncidentNotificationJob): Promise<{ job: I
     job: { ...job, incidents: listed, severity: shown.length ? highestSeverity(shown.map((i) => i.severity)) : 'high' },
     about: { incidentIds: shown.map((i) => i.id) },
   };
+}
+
+/** What may be said outside LogTide: not who the score of a user is about. */
+async function withoutPeople(job: IncidentNotificationJob): Promise<IncidentNotificationJob> {
+  const ids = job.incidents ? job.incidents.map((i) => i.id) : job.incidentId ? [job.incidentId] : [];
+  const people = await userRiskIncidents(job.organizationId, ids);
+  if (people.size === 0) return job;
+  if (job.incidents) {
+    return { ...job, incidents: job.incidents.map((i) => (people.has(i.id) ? { ...i, title: USER_RISK_TITLE } : i)) };
+  }
+  // An update says which severity and rules, never who.
+  return { ...job, title: USER_RISK_TITLE, ...(job.kind !== 'updated' && { description: USER_RISK_MESSAGE }) };
 }
 
 /**
@@ -273,33 +287,35 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
     console.log(`[IncidentNotification] In-app notifications sent`);
   }
 
+  const outward = await withoutPeople(data);
+
   // STEP 3: Email. Email destinations when they resolved; owners and admins
   // only when nothing resolved at all.
   const emailRecipients = routing.fallback
-    ? await resolveFallbackEmails(data.organizationId)
+    ? await resolveFallbackEmails(outward.organizationId)
     : targets.emailRecipients;
 
   if (isSmtpConfigured() && emailRecipients.length > 0) {
     const transporter = createTransporter();
     // Looked up right before writing: the label may be newer than the notice.
-    const held = data.incidentId ? await restrictedIncident(data.organizationId, about) : null;
+    const held = outward.incidentId ? await restrictedIncident(outward.organizationId, about) : null;
     let mail: { subject: string; html: string; text: string };
     if (held) {
       const notice = restrictedNotice(held.incidentId);
       mail = generateRestrictedIncidentEmail({ organizationName: org.name, message: notice.message, url: notice.link });
     } else {
       mail = {
-        subject: `[${severityLabels[data.severity]}] ${data.external ? 'Incident: ' : SUBJECT[data.kind ?? 'new']}${data.title}`,
+        subject: `[${severityLabels[outward.severity]}] ${outward.external ? 'Incident: ' : SUBJECT[outward.kind ?? 'new']}${outward.title}`,
         ...generateIncidentEmail({
-          incidentId: data.incidentId,
-          title: data.title,
-          description: data.description,
-          severity: data.severity,
-          affectedServices: data.affectedServices,
+          incidentId: outward.incidentId,
+          title: outward.title,
+          description: outward.description,
+          severity: outward.severity,
+          affectedServices: outward.affectedServices,
           organizationName: org.name,
-          external: data.external,
-          kind: data.kind,
-          incidents: data.incidents,
+          external: outward.external,
+          kind: outward.kind,
+          incidents: outward.incidents,
           ruleAuthors: authors,
         }),
       };
@@ -322,7 +338,7 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
   // STEP 4: Webhook destinations (Slack, Teams and Discord URLs are formatted by the dispatcher)
   if (targets.webhooks.length > 0) {
     const webhookPromises = targets.webhooks.map((target) =>
-      sendIncidentWebhook(target, data, org.name, authors, about)
+      sendIncidentWebhook(target, outward, org.name, authors, about)
         .then(() => console.log(`[IncidentNotification] Webhook sent to ${hostOf(target.url)}`))
         .catch((err) => console.error(`[IncidentNotification] Webhook failed for ${hostOf(target.url)}:`, err))
     );
@@ -334,37 +350,37 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
   // STEP 5: Telegram, Pushover, ntfy
   // A summary has no incident of its own: each one needs its own key, or a
   // second would be folded into one still waiting.
-  const noticeKey = data.incidentId ?? `summary:${data.organizationId}:${data.noticeId}`;
+  const noticeKey = outward.incidentId ?? `summary:${outward.organizationId}:${outward.noticeId}`;
   await notifyMessagingTargets(targets.messaging, {
-    organizationId: data.organizationId,
+    organizationId: outward.organizationId,
     eventType: 'incident.created',
     eventKey: noticeKey,
     about,
     message: {
-      title: data.title,
-      body: [data.description || `${data.external ? 'Incident' : 'Security incident'}: ${data.title}`, by].filter(Boolean).join('\n'),
-      severity: data.severity,
+      title: outward.title,
+      body: [outward.description || `${outward.external ? 'Incident' : 'Security incident'}: ${outward.title}`, by].filter(Boolean).join('\n'),
+      severity: outward.severity,
       link: `${getFrontendUrl()}${linkPath(data)}`,
       action: 'trigger',
-      dedupKey: data.incidentId ? `incident:${data.incidentId}` : noticeKey,
+      dedupKey: outward.incidentId ? `incident:${outward.incidentId}` : noticeKey,
     },
   });
 
   // STEP 6: PagerDuty and Jira Service Management
   if (targets.onCall.length > 0) {
     await notifyOnCallTargets(targets.onCall, {
-      organizationId: data.organizationId,
+      organizationId: outward.organizationId,
       about,
       action: 'trigger',
       // An update refreshes the page that is already open.
-      dedupKey: data.incidentId ? `incident:${data.incidentId}` : `incidents:${data.organizationId}:${data.noticeId}`,
-      eventType: WEBHOOK_TYPE[data.kind ?? 'new'],
-      summary: data.title,
-      severity: data.severity,
+      dedupKey: outward.incidentId ? `incident:${outward.incidentId}` : `incidents:${outward.organizationId}:${outward.noticeId}`,
+      eventType: WEBHOOK_TYPE[outward.kind ?? 'new'],
+      summary: outward.title,
+      severity: outward.severity,
       link: `${getFrontendUrl()}${linkPath(data)}`,
       details: {
-        description: data.description,
-        affected_services: data.affectedServices,
+        description: outward.description,
+        affected_services: outward.affectedServices,
         organization: org.name,
         ...(by && { rule_authors: authors.join(', ') }),
       },

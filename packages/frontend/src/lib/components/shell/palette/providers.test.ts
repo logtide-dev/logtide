@@ -129,7 +129,7 @@ describe('default palette providers', () => {
       '/dashboard/settings/audit-log': 'Audit log',
       '/dashboard/settings/pii-masking': 'PII masking',
       '/dashboard/settings/pipelines': 'Pipelines',
-      '/dashboard/settings/patterns': 'Identifier extraction',
+      '/dashboard/settings/identifiers': 'Identifiers',
       '/dashboard/settings/notifications/destinations': 'Destinations',
       '/dashboard/settings/notifications/routing': 'Routing',
       '/dashboard/settings/notifications/digests': 'Digests',

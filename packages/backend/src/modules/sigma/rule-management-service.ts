@@ -1,10 +1,11 @@
 import { sql } from 'kysely';
-import type {
-  DetectionEvent,
-  SigmaRuleDetail,
-  SigmaRuleListItem,
-  SigmaRuleListQuery,
-  SigmaRuleMatching,
+import {
+  SIGMA_READINESS_STATES,
+  type DetectionEvent,
+  type SigmaRuleDetail,
+  type SigmaRuleListItem,
+  type SigmaRuleListQuery,
+  type SigmaRuleMatching,
 } from '@logtide/shared';
 import { db } from '../../database/index.js';
 import { sampleCounts } from './rule-samples.js';
@@ -14,6 +15,7 @@ import { ruleAttribution } from './attribution.js';
 import { classifySource, packIdFor, packSigmaIdPatterns, reconstructYaml } from './yaml.js';
 import { readAttack, tacticSpellings } from '../siem/attack/read.js';
 import { readinessByRule, type RuleReadinessSummary } from './logsource/readiness.js';
+import { countSameAddress } from './webhook-address.js';
 import { loadOverrides, toOverride, type OverrideRow } from './override-service.js';
 
 export interface SigmaRuleListResult {
@@ -41,7 +43,6 @@ export const MAX_BULK_RULES = 5000;
 
 const DEFAULT_PAGE_SIZE = 25;
 /** Best first. */
-const READINESS_STATES = ['can_match', 'missing_fields', 'no_logs', 'not_supported'];
 const MAX_PAGE_SIZE = 100;
 const MAX_SEARCH_LENGTH = 100;
 
@@ -168,13 +169,13 @@ export class RuleManagementService {
     }
     if (q.readiness?.length) {
       // The best state of the rule, over the project asked for or all of them.
-      const ranks = q.readiness.map((s) => READINESS_STATES.indexOf(s));
+      const ranks = q.readiness.map((s) => SIGMA_READINESS_STATES.indexOf(s));
       const project = q.projectId ? sql`AND project_id = ${q.projectId}` : sql``;
       query = query.where(sql<boolean>`sigma_rules.id IN (
         SELECT sigma_rule_id FROM sigma_rule_readiness
         WHERE organization_id = ${q.organizationId} ${project}
         GROUP BY sigma_rule_id
-        HAVING min(array_position(${READINESS_STATES}::text[], state)) - 1 = ANY(${ranks}::int[])
+        HAVING min(array_position(${[...SIGMA_READINESS_STATES]}::text[], state)) - 1 = ANY(${ranks}::int[])
       )`);
     }
     if (q.projectId) {
@@ -346,13 +347,14 @@ export class RuleManagementService {
       .executeTakeFirst();
     if (!row) return null;
 
-    const [hits, exceptions, readiness, overrides, linkedAlert, samples] = await Promise.all([
+    const [hits, exceptions, readiness, overrides, linkedAlert, samples, sameWebhookRules] = await Promise.all([
       this.hitsFor(organizationId, [id]),
       this.exceptionCountsFor(organizationId, [id]),
       readinessByRule(organizationId, { ruleIds: [id] }),
       loadOverrides(organizationId, [id]),
       this.linkedAlertOf(row, organizationId),
       sampleCounts(id, organizationId),
+      countSameAddress(id, organizationId, row.webhook_url),
     ]);
     const item = toListItem(row, hits, exceptions, readiness, overrides);
     return {
@@ -369,6 +371,7 @@ export class RuleManagementService {
         lastSentAt: toIso(row.last_notified_at),
       },
       samples,
+      sameWebhookRules,
     };
   }
 

@@ -11,6 +11,7 @@ import { notifyOnCallTargets, notifyMessagingTargets, hostOf } from '../../modul
 import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
 import nodemailer, { type Transporter, type TransportOptions } from 'nodemailer';
+import { instrumentTransport } from '../../lib/email-status.js';
 import { config } from '../../config/index.js';
 import {
   generateAlertEmail,
@@ -18,6 +19,7 @@ import {
   generateSigmaDetectionEmail,
   getFrontendUrl,
 } from '../../lib/email-templates.js';
+import { processAlertChecks } from './alert-checks.js';
 import { webhookDispatcher, buildEnvelope } from '../../modules/webhooks/index.js';
 import type { MetricAlertInstancePayload, NotificationChannel, Severity, WebhookEnvelope } from '@logtide/shared';
 import type { ChannelMessage } from '../../modules/webhooks/index.js';
@@ -51,6 +53,7 @@ export type {
  *   is configured), webhook `alert.triggered`.
  * - `kind: 'resolved'`: only webhook `alert.resolved` to the same
  *   destinations; no email, no in-app, no history row.
+ * - `kind: 'checks_*'`: rules that cannot be evaluated, see alert-checks.ts.
  * - `event_type: 'sigma'`: the same with the `sigma` defaults, plus an email to
  *   the addresses set on the rule itself.
  * - no `kind` (Sigma detections, jobs left by a pre-1.6 worker): processed as
@@ -83,12 +86,22 @@ function getEmailTransporter() {
       };
     }
 
-    emailTransporter = nodemailer.createTransport(transportOpts as TransportOptions);
+    emailTransporter = instrumentTransport(nodemailer.createTransport(transportOpts as TransportOptions));
 
     console.log(`Email transporter configured: ${config.SMTP_HOST}:${config.SMTP_PORT}`);
   }
 
   return emailTransporter;
+}
+
+async function sendMail(mail: { to: string[]; subject: string; text: string; html: string }): Promise<void> {
+  const transporter = getEmailTransporter();
+  if (!transporter) throw new Error('Email transporter not configured');
+  await transporter.sendMail({
+    ...mail,
+    from: `"LogTide" <${config.SMTP_FROM || config.SMTP_USER}>`,
+    to: mail.to.join(', '),
+  });
 }
 
 function formatNumber(value: number): string {
@@ -133,6 +146,10 @@ function alertLink(
 
 export async function processAlertNotification(job: { data: AlertNotificationJobData }): Promise<void> {
   const data = job.data;
+  if ('rules' in data) {
+    await processAlertChecks(data, sendMail);
+    return;
+  }
   if (data.kind === 'resolved') {
     await processResolvedNotification(data);
     return;
@@ -148,7 +165,9 @@ export async function processAlertNotification(job: { data: AlertNotificationJob
  * defaults. Jobs without `kind` (pre-1.6) keep rule channels only: no
  * defaults, no fallback.
  */
-export async function resolveAlertChannels(data: AlertNotificationJobData): Promise<ResolvedRouting> {
+export async function resolveAlertChannels(
+  data: AlertNotificationData | AlertResolvedNotificationData
+): Promise<ResolvedRouting> {
   if (data.kind === 'resolved' && data.channel_ids && data.channel_ids.length > 0) {
     return resolveChannelsForEvent({
       organizationId: data.organization_id,
@@ -349,7 +368,7 @@ async function ownRecipients(data: AlertNotificationData, already: Set<string>):
 }
 
 /** The incidents a notice of a rule is about, for the TLP label. */
-function incidentsBehind(data: AlertNotificationJobData): IncidentRefs {
+function incidentsBehind(data: AlertNotificationData | AlertResolvedNotificationData): IncidentRefs {
   const known = data.kind === 'resolved' ? (data.about_incident_id ?? data.incident_id) : data.incident_id;
   if (data.kind !== 'resolved' && data.event_type === 'sigma') {
     return { detectionIds: data.detection_ids ?? [], ...(known && { incidentIds: [known] }) };

@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from 'fastify';
-import type { SpanAggregateOrderBy } from '@logtide/reservoir';
+import type { SpanAggregateOrderBy, SpanConversationSortBy } from '@logtide/reservoir';
 import { requireFullAccess } from '../auth/guards.js';
 import { sendQueryError } from './query-errors.js';
 import {
@@ -147,8 +147,11 @@ const spanRoutes: FastifyPluginAsync = async (fastify) => {
           from: SPAN_FILTER_QUERY_PROPERTIES.from,
           to: SPAN_FILTER_QUERY_PROPERTIES.to,
           service: SPAN_FILTER_QUERY_PROPERTIES.service,
+          hasService: { type: 'string', minLength: 1, maxLength: 500 },
+          model: { type: 'string', minLength: 1, maxLength: 500 },
+          hasErrors: { type: 'boolean' },
           q: { type: 'string', maxLength: CONVERSATION_ID_MAX_LENGTH },
-          sortBy: { type: 'string', enum: ['lastAt', 'turns', 'tokens', 'errors'] },
+          sortBy: { type: 'string', enum: ['lastAt', 'turns', 'calls', 'tokens', 'errors'] },
           sortOrder: { type: 'string', enum: ['asc', 'desc'] },
           limit: { type: 'integer', minimum: 1, maximum: CONVERSATIONS_MAX_LIMIT, default: 50 },
           offset: { type: 'integer', minimum: 0, maximum: CONVERSATIONS_MAX_OFFSET, default: 0 },
@@ -158,9 +161,12 @@ const spanRoutes: FastifyPluginAsync = async (fastify) => {
     },
     handler: async (request: any, reply) => {
       if (!await requireFullAccess(request, reply)) return;
-      const { q, sortBy, sortOrder, limit, offset } = request.query as {
+      const { q, hasService, model, hasErrors, sortBy, sortOrder, limit, offset } = request.query as {
         q?: string;
-        sortBy?: 'lastAt' | 'turns' | 'tokens' | 'errors';
+        hasService?: string;
+        model?: string;
+        hasErrors?: boolean;
+        sortBy?: SpanConversationSortBy;
         sortOrder?: 'asc' | 'desc';
         limit?: number;
         offset?: number;
@@ -177,11 +183,42 @@ const spanRoutes: FastifyPluginAsync = async (fastify) => {
           to: scope.to,
           service: scope.service,
           q: q || undefined,
+          hasService,
+          model,
+          hasErrors,
           sortBy,
           sortOrder,
           limit: limit ?? 50,
           offset: offset ?? 0,
         });
+      } catch (err) {
+        if (sendQueryError(reply, err)) return;
+        throw err;
+      }
+    },
+  });
+
+  // What the list can be filtered by: the services with traces and the models seen.
+  fastify.get('/api/v1/spans/conversations/filters', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          projectId: SPAN_FILTER_QUERY_PROPERTIES.projectId,
+          from: SPAN_FILTER_QUERY_PROPERTIES.from,
+          to: SPAN_FILTER_QUERY_PROPERTIES.to,
+        },
+        required: ['from', 'to'],
+      },
+    },
+    handler: async (request: any, reply) => {
+      if (!await requireFullAccess(request, reply)) return;
+
+      const scope = await parseConversationScope(request, reply);
+      if (!scope) return;
+
+      try {
+        return await conversationsService.filters({ projectId: scope.projectId, from: scope.from, to: scope.to });
       } catch (err) {
         if (sendQueryError(reply, err)) return;
         throw err;

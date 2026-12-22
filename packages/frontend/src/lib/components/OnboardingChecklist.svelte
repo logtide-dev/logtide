@@ -55,6 +55,12 @@
       }
     }
 
+    // A skipped setup has to be taken back before the setup page shows.
+    if (item.id === 'create-organization' && checklistState.setupSkipped) {
+      goto('/onboarding?resume=1');
+      return;
+    }
+
     // Default navigation
     if (item.link) {
       goto(item.link);

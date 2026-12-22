@@ -5,6 +5,8 @@
   import type { LogHistogramBucket } from "$lib/api/logs";
   import { themeStore } from "$lib/stores/theme";
   import { displayPreferences } from "$lib/stores/display-preferences";
+  import DayZoneNote from "$lib/components/app/DayZoneNote.svelte";
+  import { formatDay } from "$lib/utils/day-buckets";
   import { levelTone } from "$lib/utils/severity";
   import { formatTimestamp } from "$lib/utils/datetime";
   import Button from "$lib/components/ui/button/button.svelte";
@@ -27,6 +29,7 @@
   let { buckets, bucketSeconds, total, loading, error, disabled = false, onRangeSelect, onRetry }: Props = $props();
 
   const DAY_MS = 86_400_000;
+  const DAY_SECONDS = 86_400;
   const CLICK_PX = 4;
 
   const colors = Object.fromEntries(LOG_LEVELS.map((l) => [l, levelTone(l).chart])) as Record<LogLevel, string>;
@@ -57,11 +60,13 @@
 
   function buildOption() {
     const withDate = extent !== null && extent.to - extent.from > DAY_MS;
+    // Buckets of whole days start at UTC midnight: they are named as UTC days.
+    const days = bucketSeconds >= DAY_SECONDS;
     return buildHistogramOption({
       buckets,
       bucketSeconds,
       colors,
-      formatAxis: (ms) => formatTimestamp(ms, { precision: "minute", withDate }),
+      formatAxis: (ms) => (days ? formatDay(ms, "UTC") : formatTimestamp(ms, { precision: "minute", withDate })),
       compact,
     });
   }
@@ -164,6 +169,7 @@
 <div class="rounded-md border px-3 pt-2 pb-1">
   <div class="flex h-5 items-center justify-between gap-2">
     <p class="text-sm font-medium tabular-nums">{totalText}</p>
+    <DayZoneNote zone={bucketSeconds >= DAY_SECONDS ? "UTC" : null} />
     {#if !disabled && buckets.length > 0 && !error}
       <p class="text-xs text-muted-foreground">Click a bar or drag to zoom</p>
     {/if}

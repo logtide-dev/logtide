@@ -20,6 +20,8 @@
     createTitle?: string;
     renameTitle?: string;
     createDescription?: string;
+    /** Why it cannot be saved: shown, and the submit button stays off. */
+    problem?: string | null;
     onSubmit: (input: { name: string; visibility: SavedSearchVisibility }) => void | Promise<void>;
   }
 
@@ -33,6 +35,7 @@
     createTitle = 'Save search',
     renameTitle = 'Rename saved search',
     createDescription = 'Saves the current query, projects, time range, view and columns.',
+    problem = null,
     onSubmit,
   }: Props = $props();
 
@@ -43,7 +46,7 @@
   const uid = $props.id();
   const nameId = `save-search-name-${uid}`;
   const trimmed = $derived(name.trim());
-  const valid = $derived(trimmed.length > 0 && trimmed.length <= NAME_MAX);
+  const valid = $derived(trimmed.length > 0 && trimmed.length <= NAME_MAX && !problem);
 
   // Every opening starts from the initial values.
   $effect.pre(() => {
@@ -113,6 +116,10 @@
             </span>
           </label>
         </fieldset>
+      {/if}
+
+      {#if problem}
+        <p role="alert" class="text-sm text-destructive-text">{problem}</p>
       {/if}
 
       <Dialog.Footer>

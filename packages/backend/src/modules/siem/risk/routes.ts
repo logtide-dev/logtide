@@ -10,7 +10,7 @@ import type { AuditAction } from '../../audit-log/actions.js';
 import { listParam } from '../../incidents/query-params.js';
 import { OrganizationsService } from '../../organizations/service.js';
 import { parseRange } from '../grouping/address.js';
-import { entityDetail, listEntities, resetEntity } from './entities.js';
+import { entityDetail, forgetEntities, listEntities, resetEntity } from './entities.js';
 import { createGroup, deleteGroup, listGroups, updateGroup } from './groups.js';
 import { loadRiskSettings, saveRiskSettings, scoredSince, type RiskSettings } from './settings.js';
 import type { EntityType } from './types.js';
@@ -21,6 +21,7 @@ const TYPES = ['ip', 'host', 'user'] as const;
 const MAX_MEMBERS = 500;
 
 const READ = { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } };
+const COSTLY = { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } };
 const WRITE = { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } };
 
 // Postgres cannot store or compare a NUL.
@@ -148,6 +149,7 @@ export async function riskRoutes(fastify: FastifyInstance): Promise<void> {
       { entities: body.entitiesEnabled, users: body.usersEnabled },
       request.user!.id
     );
+    forgetEntities(body.organizationId);
     const target = { type: 'organization', id: body.organizationId };
     if (!before.entitiesSince !== !after.entitiesSince) {
       await audit(request, body.organizationId, after.entitiesSince ? 'risk.enabled' : 'risk.disabled', target);
@@ -158,7 +160,7 @@ export async function riskRoutes(fastify: FastifyInstance): Promise<void> {
     return reply.send(settingsReply(after, role));
   });
 
-  fastify.get('/api/v1/siem/risk/entities', READ, async (request, reply) => {
+  fastify.get('/api/v1/siem/risk/entities', COSTLY, async (request, reply) => {
     const query = listSchema.parse(request.query);
     const role = await roleOf(request, reply, query.organizationId);
     if (!role) return reply;
@@ -178,7 +180,7 @@ export async function riskRoutes(fastify: FastifyInstance): Promise<void> {
     );
   });
 
-  fastify.get('/api/v1/siem/risk/entity', READ, async (request, reply) => {
+  fastify.get('/api/v1/siem/risk/entity', COSTLY, async (request, reply) => {
     const query = detailSchema.parse(request.query);
     const role = await roleOf(
       request,
@@ -215,6 +217,7 @@ export async function riskRoutes(fastify: FastifyInstance): Promise<void> {
       reason: body.reason,
       userId: request.user!.id,
     });
+    forgetEntities(body.organizationId);
     // The name of a user stays out of the activity log: it is deleted with the score.
     await audit(
       request,
@@ -238,6 +241,7 @@ export async function riskRoutes(fastify: FastifyInstance): Promise<void> {
     const { organizationId, ...input } = groupSchema.parse(request.body);
     if (!(await roleOf(request, reply, organizationId, ['owner', 'admin']))) return reply;
     const group = await createGroup(organizationId, input, request.user!.id);
+    forgetEntities(organizationId);
     await audit(request, organizationId, 'risk.group_created', { type: 'entity_group', id: group.id });
     return reply.status(201).send({ group });
   });
@@ -248,6 +252,7 @@ export async function riskRoutes(fastify: FastifyInstance): Promise<void> {
     if (!(await roleOf(request, reply, organizationId, ['owner', 'admin']))) return reply;
     const group = await updateGroup(organizationId, id, input);
     if (!group) return reply.status(404).send({ error: 'Group not found' });
+    forgetEntities(organizationId);
     await audit(request, organizationId, 'risk.group_updated', { type: 'entity_group', id });
     return reply.send({ group });
   });
@@ -257,6 +262,7 @@ export async function riskRoutes(fastify: FastifyInstance): Promise<void> {
     const { organizationId } = orgSchema.parse(request.query);
     if (!(await roleOf(request, reply, organizationId, ['owner', 'admin']))) return reply;
     if (!(await deleteGroup(organizationId, id))) return reply.status(404).send({ error: 'Group not found' });
+    forgetEntities(organizationId);
     await audit(request, organizationId, 'risk.group_deleted', { type: 'entity_group', id });
     return reply.send({ success: true });
   });

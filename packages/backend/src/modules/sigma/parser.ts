@@ -15,12 +15,16 @@ export function isReservedPackSigmaId(id: string | null | undefined): boolean {
 /** Nodes a rule may have once its YAML aliases are written out, and how deep. */
 const MAX_RULE_NODES = 50_000;
 const MAX_RULE_DEPTH = 32;
+/** Characters of text a rule may hold once written out; a rule file is at most 64 KiB. */
+const MAX_RULE_TEXT = 256 * 1024;
 
 /** Aliases let a few lines stand for millions of values: count them all. */
 function expandsTooFar(value: unknown): boolean {
   let nodes = 0;
+  let text = 0;
   const walk = (node: unknown, depth: number): boolean => {
     if (++nodes > MAX_RULE_NODES || depth > MAX_RULE_DEPTH) return true;
+    if (typeof node === 'string') return (text += node.length) > MAX_RULE_TEXT;
     if (node === null || typeof node !== 'object' || node instanceof Date) return false;
     for (const child of Object.values(node)) if (walk(child, depth + 1)) return true;
     return false;

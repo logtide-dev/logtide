@@ -25,12 +25,14 @@ export const AUDIT_ACTIONS = {
   'project.hard_delete': 'data_modification',
   // api keys
   'apikey.created': 'config_change',
+  'apikey.updated': 'config_change',
   'apikey.revoked': 'config_change',
   // access tokens (MCP endpoint)
   'accesstoken.created': 'config_change',
   'accesstoken.revoked': 'config_change',
   // inbound webhook receivers (#155)
   'receiver.created': 'config_change',
+  'receiver.updated': 'config_change',
   'receiver.deleted': 'config_change',
   // users and membership
   'user.registered': 'user_management',

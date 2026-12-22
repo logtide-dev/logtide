@@ -9,6 +9,7 @@
   } from '@logtide/shared';
   import { HARDWARE_THRESHOLDS } from '@logtide/shared';
   import * as Table from '$lib/components/ui/table';
+  import { keyed } from '$lib/utils/keyed';
   import HardwareStatusBadge from './HardwareStatusBadge.svelte';
   import HardwareTrends from './HardwareTrends.svelte';
   import {
@@ -72,6 +73,14 @@
   ></span>
 {/snippet}
 
+<!-- Sensor names repeat across chips (two "fan1"): the chip tells the rows apart. -->
+{#snippet sensorName(hwId: string, sensor: string)}
+  <span class="text-xs font-medium">{sensor}</span>
+  {#if hwId !== sensor}
+    <span class="font-mono text-[11px] text-muted-foreground">{hwId}</span>
+  {/if}
+{/snippet}
+
 {#snippet section(
   key: HardwareComponentKey,
   status: HardwareComponentStatus,
@@ -94,7 +103,7 @@
         <div class="border-t px-4 py-3 text-xs" data-testid="missing-{key}">
           <p class="font-medium {hardwareStatusTone('warning').text}">Seen before, not reporting now</p>
           <ul class="mt-1 space-y-0.5 text-muted-foreground">
-            {#each missing as m (m.hwId + (m.sensor ?? '') + m.metric)}
+            {#each keyed(missing, (m) => [m.hwId, m.sensor, m.metric]) as { key, item: m } (key)}
               <li><span class="font-mono">{m.hwId}</span>{#if m.sensor} {m.sensor}{/if}</li>
             {/each}
           </ul>
@@ -124,7 +133,7 @@
         </Table.Row>
       </Table.Header>
       <Table.Body>
-        {#each snapshot.disks.disks as d (d.hwId)}
+        {#each keyed(snapshot.disks.disks, (d) => d.hwId) as { key, item: d } (key)}
           {@const tempStatus = diskTemperatureStatus(d.protocol, d.temperature)}
           {@const endStatus = enduranceStatus(d.endurance)}
           <Table.Row data-testid="disk-row" data-status={d.status}>
@@ -191,7 +200,7 @@
           </Table.Row>
         </Table.Header>
         <Table.Body>
-          {#each snapshot.memory.controllers as m (m.hwId)}
+          {#each keyed(snapshot.memory.controllers, (m) => m.hwId) as { key, item: m } (key)}
             <Table.Row data-testid="memory-row" data-status={m.status}>
               <Table.Cell class={cell}>
                 <div class="flex items-center gap-2">
@@ -237,7 +246,7 @@
           </Table.Row>
         </Table.Header>
         <Table.Body>
-          {#each snapshot.cpu.sensors as s (s.hwId + s.sensor)}
+          {#each keyed(snapshot.cpu.sensors, (s) => [s.hwId, s.sensor]) as { key, item: s } (key)}
             <Table.Row data-testid="cpu-row" data-status={s.status}>
               <Table.Cell class={cell}>
                 <div class="flex items-center gap-2">
@@ -275,7 +284,7 @@
           </Table.Row>
         </Table.Header>
         <Table.Body>
-          {#each snapshot.cpu.throttle as t (t.hwId)}
+          {#each keyed(snapshot.cpu.throttle, (t) => t.hwId) as { key, item: t } (key)}
             <Table.Row data-testid="throttle-row">
               <Table.Cell class="{cell} font-mono text-xs">{t.hwId}</Table.Cell>
               <Table.Cell class={cell}>{@render counter(t, true)}</Table.Cell>
@@ -308,12 +317,12 @@
         </Table.Row>
       </Table.Header>
       <Table.Body>
-        {#each snapshot.cooling.fans as f (f.hwId + f.sensor)}
+        {#each keyed(snapshot.cooling.fans, (f) => [f.hwId, f.sensor]) as { key, item: f } (key)}
           <Table.Row data-testid="fan-row" data-status={f.status}>
             <Table.Cell class={cell}>
               <div class="flex items-center gap-2">
                 {@render dot(f.status, f.sensor)}
-                <span class="text-xs font-medium">{f.sensor}</span>
+                {@render sensorName(f.hwId, f.sensor)}
               </div>
             </Table.Cell>
             <Table.Cell class="{cell} font-medium tabular-nums {valueTextClass(f.status)}">{num(f.rpm)} rpm</Table.Cell>
@@ -336,12 +345,12 @@
           </Table.Row>
         </Table.Header>
         <Table.Body>
-          {#each temperatures as t (t.hwId + t.sensor)}
+          {#each keyed(temperatures, (t) => [t.hwId, t.sensor, t.type]) as { key, item: t } (key)}
             <Table.Row data-testid="thermal-row" data-status={t.status}>
               <Table.Cell class={cell}>
                 <div class="flex items-center gap-2">
                   {@render dot(t.status, t.sensor)}
-                  <span class="text-xs font-medium">{t.sensor}</span>
+                  {@render sensorName(t.hwId, t.sensor)}
                 </div>
               </Table.Cell>
               <Table.Cell class={cell}>{t.type}</Table.Cell>
@@ -375,12 +384,12 @@
           </Table.Row>
         </Table.Header>
         <Table.Body>
-          {#each snapshot.power.supplies as p (p.hwId + p.sensor)}
+          {#each keyed(snapshot.power.supplies, (p) => [p.hwId, p.sensor]) as { key, item: p } (key)}
             <Table.Row data-testid="psu-row" data-status={p.status}>
               <Table.Cell class={cell}>
                 <div class="flex items-center gap-2">
                   {@render dot(p.status, p.sensor)}
-                  <span class="text-xs font-medium">{p.sensor}</span>
+                  {@render sensorName(p.hwId, p.sensor)}
                 </div>
               </Table.Cell>
               <Table.Cell class={cell}>
@@ -406,12 +415,12 @@
           </Table.Row>
         </Table.Header>
         <Table.Body>
-          {#each snapshot.power.voltages as v (v.hwId + v.sensor)}
+          {#each keyed(snapshot.power.voltages, (v) => [v.hwId, v.sensor]) as { key, item: v } (key)}
             <Table.Row data-testid="voltage-row" data-status={v.status}>
               <Table.Cell class={cell}>
                 <div class="flex items-center gap-2">
                   {@render dot(v.status, v.sensor)}
-                  <span class="text-xs font-medium">{v.sensor}</span>
+                  {@render sensorName(v.hwId, v.sensor)}
                 </div>
               </Table.Cell>
               <Table.Cell class="{cell} font-medium tabular-nums {valueTextClass(v.status)}">{num(v.volts)} V</Table.Cell>
@@ -448,7 +457,7 @@
         </Table.Row>
       </Table.Header>
       <Table.Body>
-        {#each snapshot.network.interfaces as n (n.hwId)}
+        {#each keyed(snapshot.network.interfaces, (n) => n.hwId) as { key, item: n } (key)}
           <Table.Row data-testid="nic-row" data-status={n.status}>
             <Table.Cell class={cell}>
               <div class="flex items-center gap-2">

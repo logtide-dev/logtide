@@ -11,6 +11,7 @@ import type {
   AuthProviderType,
   NotificationType,
   SigmaLevel,
+  SigmaReadinessState,
   Severity,
   IncidentStatus,
   ExceptionLanguage,
@@ -113,6 +114,10 @@ export interface UsersTable {
   // -1 = unlimited, n >= 0 = this user's limit. See organizations/user-limits.ts.
   max_organizations: ColumnType<number | null, number | null | undefined, number | null>;
   max_organization_creations_per_month: ColumnType<number | null, number | null | undefined, number | null>;
+  // Display preferences (migration 112). NULL = never chosen.
+  time_zone: ColumnType<string | null, string | null | undefined, string | null>;
+  hour12: ColumnType<boolean | null, boolean | null | undefined, boolean | null>;
+  theme: ColumnType<'light' | 'dark' | 'system' | null, 'light' | 'dark' | 'system' | null | undefined, 'light' | 'dark' | 'system' | null>;
 }
 
 export interface EmailVerificationTokensTable {
@@ -545,6 +550,8 @@ export interface PendingNoticeRow {
   severityFrom?: Severity;
   /** Critical and high rules that joined since the last notice. */
   rules?: string[];
+  /** A campaign grew: detections it had at the last notice. */
+  grownFrom?: number;
   /** Waits for the next summary instead of going out alone. */
   held?: boolean;
 }
@@ -647,7 +654,7 @@ export interface SigmaRuleReadinessTable {
   sigma_rule_id: string;
   project_id: string;
   organization_id: string;
-  state: 'can_match' | 'missing_fields' | 'no_logs' | 'not_supported';
+  state: SigmaReadinessState;
   missing: Generated<string[]>;
   checked_at: Generated<Timestamp>;
 }
@@ -658,6 +665,22 @@ export interface SigmaReadinessStateTable {
   checked_at: Generated<Timestamp | null>;
   requested_at: Generated<Timestamp | null>;
   claimed_at: Generated<Timestamp | null>;
+  resume_at: Generated<Timestamp | null>;
+  failures: Generated<number>;
+}
+
+export interface SigmaServiceFactsTable {
+  project_id: string;
+  service: string;
+  organization_id: string;
+  /** Metadata key -> day (YYYY-MM-DD) it was last seen; written as JSON text. */
+  keys: ColumnType<Record<string, string>, string | undefined, string>;
+  products: Generated<string[]>;
+  categories: Generated<string[]>;
+  last_minute: Generated<Timestamp | null>;
+  checked_at: Generated<Timestamp | null>;
+  failures: Generated<number>;
+  retry_at: Generated<Timestamp | null>;
 }
 
 // SpanKind and SpanStatusCode are imported from @logtide/shared
@@ -1700,6 +1723,8 @@ export interface CustomDashboardsTable {
   schema_version: Generated<number>;
   panels: ColumnType<PanelInstance[], PanelInstance[] | string, PanelInstance[] | string>;
   variables: ColumnType<DashboardVariable[], DashboardVariable[] | string | undefined, DashboardVariable[] | string>;
+  /** 'host:<name>' or 'service:<name>' for a copy made with "Customize", else null. */
+  source_ref: ColumnType<string | null, string | null | undefined, string | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
 }
@@ -1736,6 +1761,8 @@ export interface DigestConfigsTable {
   frequency: DigestFrequency;
   delivery_hour: number;           
   delivery_day_of_week: number | null; 
+  // Zone of delivery_hour, delivery_day_of_week and the daily figures (migration 112).
+  time_zone: Generated<string>;
   enabled: Generated<boolean>;
   last_sent_at: Timestamp | null;
   // JSONB partial map of section key to boolean; NULL means all defaults
@@ -1842,6 +1869,7 @@ export interface Database {
   sigma_rule_compliance_tags: SigmaRuleComplianceTagsTable;
   sigma_rule_readiness: SigmaRuleReadinessTable;
   sigma_readiness_state: SigmaReadinessStateTable;
+  sigma_service_facts: SigmaServiceFactsTable;
   // Continuous aggregates (TimescaleDB materialized views)
   logs_hourly_stats: LogsHourlyStatsTable;
   logs_daily_stats: LogsDailyStatsTable;

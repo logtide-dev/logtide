@@ -1,13 +1,14 @@
 // Rows that a real database cannot take, or has already, among others that it
-// can. Opt-in, like conformance/live.test.ts: RESERVOIR_CONFORMANCE_ENGINES
-// lists the engines and RESERVOIR_*_URL says where they are. Own database or
-// schema: the conformance suites drop theirs.
+// can. Runs on every engine where they are required (RESERVOIR_CONFORMANCE_REQUIRED=1,
+// as in CI), otherwise on those in RESERVOIR_CONFORMANCE_ENGINES; RESERVOIR_*_URL
+// says where they are. Own database or schema: the conformance suites drop theirs.
 
 import { randomUUID } from 'node:crypto';
 import { createClient } from '@clickhouse/client';
+import { MongoClient } from 'mongodb';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { probeConformanceTarget, resolveConformanceTarget } from '../conformance/index.js';
+import { isConformanceRequired, probeConformanceTarget, resolveConformanceTarget } from '../conformance/index.js';
 import { parseConformanceEngines } from '../conformance/targets.js';
 import { isWriteFailed } from '../core/ingest-outcome.js';
 import type { LogRecord, SpanRecord, StorageConfig, TraceRecord } from '../core/types.js';
@@ -15,7 +16,7 @@ import { ClickHouseEngine } from './clickhouse/clickhouse-engine.js';
 import { MongoDBEngine } from './mongodb/mongodb-engine.js';
 import { TimescaleEngine } from './timescale/timescale-engine.js';
 
-const engines = parseConformanceEngines();
+const engines = isConformanceRequired() ? ['timescale', 'clickhouse', 'mongodb'] : parseConformanceEngines();
 const DAY = 86_400_000;
 const SCHEMA = 'reservoir_ts_write_failures';
 const ORG = randomUUID();
@@ -97,6 +98,25 @@ describe.skipIf(!engines.includes('timescale'))('TimescaleDB', () => {
     await engine.upsertTraces([summary(p, { spanCount: 2 })]);
     expect((await engine.getTraceById('t1', p))?.spanCount).toBe(5);
   });
+
+  it('batches of one trace that come at once: no summary is lost, and a resent batch settles the count', async () => {
+    const p = randomUUID();
+    const first = Array.from({ length: 5 }, (_, i) => span(p, `r${i}`));
+    await engine.ingestSpans(first);
+    await engine.upsertTraces([summary(p, { spanCount: 5 })]);
+    for (let round = 0; round < 10; round++) {
+      const batches = Array.from({ length: 4 }, (_, b) => Array.from({ length: 3 }, (_, i) => span(p, `${round}-${b}-${i}`)));
+      await engine.ingestSpans(batches.flat());
+      await Promise.all([
+        ...batches.map((batch) => engine.upsertTraces([summary(p, { spanCount: batch.length })])),
+        engine.upsertTraces([summary(p, { spanCount: 5, recount: true })]),
+      ]);
+      // Never below what is there: a count that is too low would stay.
+      expect((await engine.getTraceById('t1', p))!.spanCount).toBeGreaterThanOrEqual(5 + (round + 1) * 12);
+      await engine.upsertTraces([summary(p, { spanCount: 5, recount: true })]);
+      expect((await engine.getTraceById('t1', p))!.spanCount).toBe(5 + (round + 1) * 12);
+    }
+  }, 30_000);
 
   it('a trace and a span longer than 24.8 days', async () => {
     const p = randomUUID();
@@ -215,7 +235,8 @@ describe.skipIf(!engines.includes('clickhouse'))('ClickHouse', () => {
     const p = randomUUID();
     const now = Date.now();
     await engine.ingestSpans([span(p, 'long', { startTime: new Date(now - 60 * DAY), endTime: new Date(now), durationMs: 60 * DAY })]);
-    expect((await engine.getSpansByTraceId('t1', p))[0].durationMs).toBe(4_294_967_295);
+    // Stored as the most the column holds, read from start and end.
+    expect((await engine.getSpansByTraceId('t1', p))[0].durationMs).toBe(60 * DAY);
     expect(await engine.upsertTraces([summary(p, { startTime: new Date(now - 60 * DAY), endTime: new Date(now), durationMs: 60 * DAY })])).toEqual({ refused: 0 });
     const trace = await engine.getTraceById('t1', p);
     expect(trace!.endTime.getTime() - trace!.startTime.getTime()).toBe(60 * DAY);
@@ -259,21 +280,31 @@ describe.skipIf(!engines.includes('mongodb'))('MongoDB', () => {
     60_000,
   );
 
-  it('waits for the journal before it confirms, and keeps the w of the server', async () => {
-    const p = randomUUID();
-    const db = (engine as any).getDb();
-    await db.command({ profile: 2 });
+  it('asks for the journal on every write it confirms, and leaves w to the server', async () => {
+    const { host, port, database } = await configOf('mongodb');
+    const client = new MongoClient(`mongodb://${host}:${port}/${database}`, { monitorCommands: true });
+    const sent: Record<string, unknown[]> = {};
+    client.on('commandStarted', ({ commandName, command }) => {
+      if (commandName === 'insert' || commandName === 'update') (sent[command[commandName]] ??= []).push(command.writeConcern);
+    });
+    await client.connect();
+    const own = new MongoDBEngine(await configOf('mongodb'), { client });
     try {
-      await engine.ingestReturning([log(p, 'journaled')]);
-      await engine.ingestSpans([span(p, 's1')]);
-      await engine.ingestMetrics([{ time: new Date(), projectId: p, organizationId: ORG, metricName: 'm', metricType: 'gauge', value: 1, serviceName: 's', exemplars: [{ exemplarValue: 1 }] }]);
-      await engine.upsertTraces([summary(p)]);
+      await own.initialize();
+      for (const name of Object.keys(sent)) delete sent[name];
+      const p = randomUUID();
+      await own.ingest([log(p, 'a')]);
+      await own.ingestReturning([log(p, 'b')]);
+      await own.ingestSpans([span(p, 's1')]);
+      await own.ingestMetrics([{ time: new Date(), projectId: p, organizationId: ORG, metricName: 'm', metricType: 'gauge', value: 1, serviceName: 's', exemplars: [{ exemplarValue: 1 }] }]);
+      await own.upsertTraces([summary(p)]);
+      const { logs, spans, metrics, metric_exemplars: exemplars, traces } = sent;
+      expect({ logs, spans, metrics, exemplars, traces }).toEqual({
+        logs: [{ j: true }, { j: true }], spans: [{ j: true }], metrics: [{ j: true }], exemplars: [{ j: true }], traces: [{ j: true }],
+      });
     } finally {
-      await db.command({ profile: 0 });
+      await client.close();
     }
-    const writes = (await db.collection('system.profile').find({ op: { $in: ['insert', 'update'] } }).toArray()) as any[];
-    const journaled = new Set(writes.filter((d) => d.writeConcern?.j === true).map((d) => d.ns.split('.')[1]));
-    expect([...journaled]).toEqual(expect.arrayContaining(['logs', 'spans', 'metrics', 'metric_exemplars', 'traces']));
   });
 
   it('a NUL in a key is removed and the log stored', async () => {

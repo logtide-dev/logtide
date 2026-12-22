@@ -34,8 +34,21 @@ export interface SigmaSupportProblem {
   path: string;
 }
 
-/** Whether a rule can match the logs of the last 7 days. An indication, not a promise. */
-export type SigmaReadinessState = 'can_match' | 'missing_fields' | 'no_logs' | 'not_supported';
+/**
+ * Whether a rule can match the logs of the last 7 days, best first. An
+ * indication, not a promise. The only list: a new state goes here and in the
+ * CHECK of sigma_rule_readiness, and the tests name every other place.
+ */
+export const SIGMA_READINESS_STATES = [
+  'can_match',
+  'missing_fields',
+  /** A service it may read from was not looked at yet, or could not be: tried again later. */
+  'unknown',
+  'no_logs',
+  'not_supported',
+] as const;
+
+export type SigmaReadinessState = (typeof SIGMA_READINESS_STATES)[number];
 
 export interface SigmaRuleReadinessSummary {
   /** The best state over the projects looked at. */
@@ -80,6 +93,7 @@ export interface SigmaRuleListItem {
   logsource: Record<string, unknown>;
   detection: Record<string, unknown>;
   emailRecipients: string[] | null;
+  /** An address set by an earlier version. It is never called: it can be made a channel. */
   webhookUrl: string | null;
   alertRuleId: string | null;
   conversionStatus: 'success' | 'partial' | 'failed' | null;
@@ -137,6 +151,8 @@ export interface SigmaRuleMatching {
 }
 
 export interface SigmaRuleDetail extends SigmaRuleListItem {
+  /** Other rules with the same `webhookUrl`. */
+  sameWebhookRules?: number;
   yaml: string;
   yamlReconstructed: boolean;
   editable: boolean;
@@ -261,8 +277,9 @@ export interface SigmaRuleListQuery {
 export type ExceptionOperator = 'equals' | 'contains' | 'in' | 'cidr';
 
 /**
- * Fields of an exception that look at the entities LogTide found in the log
- * (whatever field they came from) instead of at one field.
+ * Fields of an exception that look at the address, user or host a detection is
+ * about, as grouping chooses it, whatever field it came from. Other addresses
+ * of the same log do not count: the client can write those.
  */
 export const EXCEPTION_ENTITY_FIELDS = ['entity.ip', 'entity.user', 'entity.host'] as const;
 
@@ -316,9 +333,15 @@ export interface FalsePositiveProposal {
   deleted: boolean;
   services: { name: string; count: number }[];
   entities: { type: 'ip' | 'user' | 'host' | 'service'; value: string; count: number }[];
+  /** Empty when no exception is narrow enough to propose: `noProposal` says why. */
   conditions: ExceptionCondition[];
+  /** `many`: too many addresses or users. `shared`: only a host or a service, which others use too. */
+  noProposal: 'many' | 'shared' | null;
   estimate: ExceptionEstimate | null;
 }
+
+/** Days a new exception lasts, wherever it is made, unless somebody chooses otherwise. */
+export const EXCEPTION_DAYS = 30;
 
 export interface SigmaPreviewSample {
   id: string;
@@ -340,6 +363,9 @@ export interface SigmaRulePreviewResult {
   /** All the matches found; `samples` holds the newest 20. */
   matches: number;
   suppressed: number;
+  /** Logs the rule could not be run on in full: the count is then not complete. */
+  notEvaluated?: number;
+  evaluationError?: string | null;
   truncated: boolean;
   truncatedReason: 'max_logs' | 'timeout' | null;
   /** How far back the scan got; equal to `from` when it covered the range. */

@@ -15,7 +15,7 @@ import {
 import type { SavedSearch, SavedSearchState } from '$lib/api/saved-searches';
 import { appendClause, formatFieldClause, getFieldValues, quotePhrase } from './query-edit';
 
-export type ExplorerView = 'table' | 'terminal';
+export type ExplorerView = 'table' | 'terminal' | 'patterns';
 
 export const LOGS_PATH = '/dashboard/logs';
 export const LOG_LINK_WINDOW_MS = 5 * 60 * 1000;
@@ -124,7 +124,8 @@ export function parseExplorerUrl(url: URL): ParsedExplorerUrl {
   }
 
   const viewParam = p.get('view');
-  const view: ExplorerView | null = viewParam === 'table' || viewParam === 'terminal' ? viewParam : null;
+  const view: ExplorerView | null =
+    viewParam === 'table' || viewParam === 'terminal' || viewParam === 'patterns' ? viewParam : null;
   const logId = nonEmpty(p.get('logId'));
   const singleProject = scope.projectIds?.length === 1 ? scope.projectIds[0] : null;
   const logProjectId = logId

@@ -87,3 +87,23 @@ describe('DashboardSwitcher', () => {
     expect(screen.getByRole('menuitem', { name: 'Delete dashboard' })).toBeInTheDocument();
   });
 });
+
+describe('DashboardSwitcher default dashboard', () => {
+  it('says how to delete the default dashboard instead of hiding the action', async () => {
+    const handlers = mount(home);
+    await open();
+    const item = screen.getByRole('menuitem', { name: /Delete dashboard/ });
+    expect(item).toHaveAttribute('aria-disabled', 'true');
+    expect(item.textContent).toContain('set another shared organization dashboard as default first');
+    await fireEvent.keyDown(item, { key: 'Enter' });
+    expect(handlers.onDelete).not.toHaveBeenCalled();
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+  });
+
+  it('offers Set as default for the active dashboard from the keyboard', async () => {
+    const handlers = mount(other);
+    await open();
+    await fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Make default' }), { key: 'Enter' });
+    expect(handlers.onSetDefault).toHaveBeenCalledWith(other);
+  });
+});

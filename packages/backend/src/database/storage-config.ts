@@ -35,12 +35,13 @@ export function getMongoDBConfig(): StorageConfig {
   }
 
   const authSource = process.env.MONGODB_AUTH_SOURCE;
+  const noAuth = process.env.MONGODB_AUTH === 'none';
   return {
     host: process.env.MONGODB_HOST || 'localhost',
     port: parseInt(process.env.MONGODB_PORT || '27017', 10),
     database: process.env.MONGODB_DATABASE || 'logtide',
-    username: process.env.MONGODB_USERNAME || '',
-    password: process.env.MONGODB_PASSWORD || '',
+    username: noAuth ? '' : process.env.MONGODB_USERNAME || '',
+    password: noAuth ? '' : process.env.MONGODB_PASSWORD || '',
     ...(authSource ? { options: { authSource } } : {}),
   };
 }
@@ -60,6 +61,21 @@ export function validateStorageConfig(): void {
   if (STORAGE_ENGINE === 'mongodb') {
     if (!process.env.MONGODB_URI && !process.env.MONGODB_HOST) {
       throw new Error('Missing MONGODB_URI or MONGODB_HOST (required when STORAGE_ENGINE=mongodb)');
+    }
+    const auth = process.env.MONGODB_AUTH;
+    if (auth && auth !== 'none') {
+      throw new Error(`Invalid MONGODB_AUTH: "${auth}". Leave it empty, or set "none" for a MongoDB without authentication.`);
+    }
+    // A MONGODB_URI is a whole address: one without a user says there is none.
+    if (!process.env.MONGODB_URI && auth !== 'none') {
+      const missing = ['MONGODB_USERNAME', 'MONGODB_PASSWORD'].filter((name) => !process.env[name]);
+      if (missing.length > 0) {
+        throw new Error(
+          `Missing ${missing.join(' and ')} (required when STORAGE_ENGINE=mongodb). Set them in .env: ` +
+          'with the mongodb profile of docker compose the user is created at the first start. ' +
+          'For a MongoDB that runs without authentication set MONGODB_AUTH=none.',
+        );
+      }
     }
   }
 }

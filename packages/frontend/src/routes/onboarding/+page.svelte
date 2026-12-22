@@ -16,6 +16,7 @@
     decideEntry,
   } from '$lib/components/onboarding';
   import type { EntryInput } from '$lib/components/onboarding/entry';
+  import { toastStore } from '$lib/stores/toast';
   import Footer from '$lib/components/Footer.svelte';
   import TermsAcceptanceModal from '$lib/components/TermsAcceptanceModal.svelte';
 
@@ -40,6 +41,11 @@
     ready = true;
   }
 
+  async function skip() {
+    if (await onboardingStore.skip()) goto('/dashboard');
+    else toastStore.error('Could not skip the setup. Try again.');
+  }
+
   function handleVerified() {
     if (!entry || !serverState) return;
     entry = { ...entry, emailVerified: true };
@@ -54,6 +60,9 @@
     }
 
     const organizationsAPI = new OrganizationsAPI(() => auth.token);
+    if (new URLSearchParams(window.location.search).has('resume')) {
+      await onboardingStore.resume();
+    }
     const [config, me, orgs, server] = await Promise.all([
       authAPI.getAuthConfig().catch(() => ({ emailVerificationRequired: false })),
       authAPI.getMe(auth.token).catch(() => null),
@@ -89,7 +98,7 @@
 
 {#if ready && step}
   <TermsAcceptanceModal />
-  <OnboardingWizard {step} {showVerify}>
+  <OnboardingWizard {step} {showVerify} onSkip={skip}>
     {#if step === 'verify-email'}
       <VerifyEmailStep onVerified={handleVerified} />
     {:else if step === 'workspace'}

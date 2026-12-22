@@ -18,6 +18,8 @@ export const PREVIEW_MAX_LOGS_30D = 150_000;
 export const PREVIEW_PAGE_SIZE = 1_000;
 export const PREVIEW_TIMEOUT_MS = 30_000;
 export const PREVIEW_MAX_SAMPLES = 20;
+/** Slow evaluation hands the event loop back this often. */
+const PREVIEW_YIELD_AFTER_MS = 50;
 /** The deadline is also checked every this many scanned records. */
 export const PREVIEW_DEADLINE_CHECK_EVERY = 100;
 const SAMPLE_MESSAGE_MAX = 500;
@@ -83,6 +85,8 @@ export async function previewRule(
     scanned: 0,
     matches: 0,
     suppressed: 0,
+    notEvaluated: 0,
+    evaluationError: null,
     truncated: false,
     truncatedReason: null,
     scannedFrom: from.toISOString(),
@@ -104,6 +108,7 @@ export async function previewRule(
   const exceptions = input.exceptions.filter((e) => isExceptionActive(e, started));
 
   const readers = new Map<string, LogReader>();
+  let yielded = performance.now();
   // A month is read a day at a time: a page then never sorts the whole month.
   let window = { from: input.range === '30d' ? new Date(to.getTime() - DAY_MS) : from, to };
   let cursor: string | undefined;
@@ -123,9 +128,14 @@ export async function previewRule(
 
     for (const record of page.logs) {
       if (result.scanned >= maxLogs) return stop('max_logs');
-      if (result.scanned > 0 && result.scanned % PREVIEW_DEADLINE_CHECK_EVERY === 0) {
+      // Every so many logs, and sooner when they are slow to evaluate.
+      if (
+        result.scanned > 0 &&
+        (result.scanned % PREVIEW_DEADLINE_CHECK_EVERY === 0 || performance.now() - yielded > PREVIEW_YIELD_AFTER_MS)
+      ) {
         if (now().getTime() >= deadline) return stop('timeout');
         await new Promise((resolve) => setImmediate(resolve));
+        yielded = performance.now();
       }
       result.scanned++;
       reached = new Date(record.time);
@@ -134,7 +144,19 @@ export async function previewRule(
       const flattened = SigmaDetectionEngine.flatten(entry);
       const resolver = input.resolvers?.get(record.projectId);
       const mapped = resolver ? mappedLog(resolver, entry) : undefined;
-      const matched = SigmaDetectionEngine.matchRule(input.rule, entry, flattened, undefined, mapped);
+      // A rule that gave up on a log, whole or in part, makes the count incomplete.
+      let problem: string | null = null;
+      const matched = SigmaDetectionEngine.matchRule(
+        input.rule,
+        entry,
+        flattened,
+        (_id, message) => (problem = message),
+        mapped
+      );
+      if (problem !== null) {
+        result.notEvaluated = (result.notEvaluated ?? 0) + 1;
+        result.evaluationError ??= problem;
+      }
       if (!matched) continue;
 
       const reading = () => {

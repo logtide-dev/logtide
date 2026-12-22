@@ -24,8 +24,9 @@ import {
   SPAN_PROVIDER_KEYS,
   SPAN_TOKEN_USAGE_OPERATIONS,
   SPAN_UNPRICED_TOKEN_KEYS,
+  SPAN_CONVERSATION_OPENING_CALLS,
 } from '../../core/constants.js';
-import type { SpanConversation, SpanConversationSummary, SpanConversationTurn, SpanModel, SpanModelsParams, SpanTokenUsage } from '../../core/types.js';
+import type { SpanConversation, SpanConversationSummary, SpanConversationTurn, SpanModel, SpanModelsParams, SpanTokenUsage, SpanConversationOpening, SpanConversationOpeningsParams } from '../../core/types.js';
 import { toDateTime64 } from './query-translator.js';
 import { sortedProjectIds } from '../../core/aggregation-helpers.js';
 
@@ -49,6 +50,7 @@ function spanSource(
   extra: string[],
   queryParams: Record<string, unknown>,
   withProject = false,
+  matches: ConversationMatches = {},
 ): string {
   const multi = Array.isArray(params.projectId);
   queryParams.p_from = toDateTime64(params.from);
@@ -72,16 +74,42 @@ function spanSource(
   ];
   if (params.service) queryParams.p_svc = params.service;
   const side = (from: number): string => `coalesce(${usable(`n${from}`)}, ${usable(`n${from + 1}`)}, 0)`;
+  // What a filter asks a span of the conversation to be: one column per filter, read by HAVING.
+  const flags: { name: string; sql: string }[] = [];
+  if (matches.hasService) {
+    queryParams.p_has_svc = matches.hasService;
+    flags.push({ name: 'has_service', sql: 'service_name IN {p_has_svc:Array(String)}' });
+  }
+  if (matches.model !== undefined) {
+    queryParams.p_model = matches.model;
+    queryParams.p_billed_ops = [...SPAN_TOKEN_USAGE_OPERATIONS];
+    flags.push({
+      name: 'has_model',
+      sql: `JSONExtractString(attributes, {p_op:String}) IN {p_billed_ops:Array(String)} AND ${nameOf(SPAN_MODEL_KEYS, 'p_fm', queryParams)} = {p_model:String}`,
+    });
+  }
   const pid = withProject ? 'pid, ' : '';
   const pidColumn = withProject ? 'toString(project_id) AS pid, ' : '';
   return (
     `SELECT cid, ${pid}trace_id, time, status_code, w, call, ` +
-    `${side(0)} AS tin, ${side(2)} AS tout FROM (` +
+    `${side(0)} AS tin, ${side(2)} AS tout${flags.map((x) => `, ${x.name}`).join('')} FROM (` +
     `SELECT if(JSONType(attributes, {p_key:String}) = 'String', JSONExtractString(attributes, {p_key:String}), '') AS cid, ${pidColumn}trace_id, time, status_code, sample_weight AS w,` +
     ' JSONExtractString(attributes, {p_op:String}) IN {p_calls:Array(String)} AS call,' +
-    ` ${keys.map((_, i) => `${numberOf(`p_tk${i}`)} AS n${i}`).join(', ')}` +
+    ` ${keys.map((_, i) => `${numberOf(`p_tk${i}`)} AS n${i}`).join(', ')}${flags.map((x) => `, ${x.sql} AS ${x.name}`).join('')}` +
     ` FROM spans WHERE ${where.join(' AND ')})`
   );
+}
+
+type ConversationMatches = Pick<SpanConversationsScope, 'hasService' | 'model' | 'hasErrors'>;
+
+/** The conversations the filters keep, over the grouped spans of spanSource. */
+function having(matches: ConversationMatches): string {
+  const conditions = [
+    ...(matches.hasService ? ['countIf(has_service) > 0'] : []),
+    ...(matches.model !== undefined ? ['countIf(has_model) > 0'] : []),
+    ...(matches.hasErrors ? ["countIf(status_code = 'ERROR') > 0"] : []),
+  ];
+  return conditions.length > 0 ? ` HAVING ${conditions.join(' AND ')}` : '';
 }
 
 /** The aggregates every conversation and turn row carries. */
@@ -92,6 +120,7 @@ const TOTALS =
 const CONVERSATION_ORDER: Record<SpanConversationsScope['sortBy'], string> = {
   lastAt: 'last_ms',
   turns: 'turns',
+  calls: 'calls',
   tokens: 'input_tokens + output_tokens',
   errors: 'errors',
 };
@@ -107,8 +136,8 @@ export function spanConversationsSql(params: SpanConversationsScope): { list: Na
   const queryParams: Record<string, unknown> = {};
   if (params.search) queryParams.p_search = params.search;
   const extra = params.search ? ['positionCaseInsensitiveUTF8(cid, {p_search:String}) > 0'] : [];
-  const source = spanSource(params, extra, queryParams);
-  const listSource = multi ? spanSource(params, extra, queryParams, true) : source;
+  const source = spanSource(params, extra, queryParams, false, params);
+  const listSource = multi ? spanSource(params, extra, queryParams, true, params) : source;
   const direction = params.sortOrder === 'asc' ? 'ASC' : 'DESC';
   const perConversation = multi
     ? `uniqExact(pid, trace_id) AS turns, ${TOTALS}, toUnixTimestamp64Milli(min(time)) AS first_ms,` +
@@ -120,12 +149,12 @@ export function spanConversationsSql(params: SpanConversationsScope): { list: Na
     list: {
       query:
         `SELECT cid, ${perConversation}` +
-        ` FROM (${listSource}) GROUP BY cid ORDER BY ${CONVERSATION_ORDER[params.sortBy]} ${direction}, cid ASC` +
+        ` FROM (${listSource}) GROUP BY cid${having(params)} ORDER BY ${CONVERSATION_ORDER[params.sortBy]} ${direction}, cid ASC` +
         ' LIMIT {p_limit:UInt32} OFFSET {p_offset:UInt32}',
       parameters: [{ ...queryParams, p_limit: params.limit, p_offset: params.offset }],
     },
     total: {
-      query: `SELECT count() AS n FROM (SELECT cid FROM (${source}) GROUP BY cid LIMIT {p_cap:UInt32})`,
+      query: `SELECT count() AS n FROM (SELECT cid FROM (${source}) GROUP BY cid${having(params)} LIMIT {p_cap:UInt32})`,
       parameters: [{ ...queryParams, p_cap: SPAN_AGGREGATE_TOTAL_GROUPS_CAP }],
     },
   };
@@ -332,5 +361,61 @@ export function toSpanModel(row: Record<string, unknown>): SpanModel {
     provider: row.provider == null || row.provider === '' ? null : String(row.provider),
     model: String(row.model),
     calls: Number(row.calls),
+  };
+}
+
+/**
+ * getSpanConversationOpenings: the first SPAN_CONVERSATION_OPENING_CALLS model
+ * calls of each (project, conversation) in the named traces.
+ */
+export function spanConversationOpeningsSql(params: SpanConversationOpeningsParams): NativeQuery {
+  const queryParams: Record<string, unknown> = {
+    p_pid: params.projectId,
+    p_from: toDateTime64(params.from),
+    p_to: toDateTime64(params.to),
+    p_traces: params.traceIds,
+    p_key: SPAN_CONVERSATION_ATTRIBUTE,
+    p_needle: JSON.stringify(SPAN_CONVERSATION_ATTRIBUTE),
+    p_ids: params.conversationIds,
+    p_op: 'gen_ai.operation.name',
+    p_calls: [...SPAN_CONVERSATION_CALL_OPERATIONS],
+    p_each: SPAN_CONVERSATION_OPENING_CALLS,
+  };
+  const where = [
+    Array.isArray(params.projectId) ? 'project_id IN {p_pid:Array(String)}' : 'project_id = {p_pid:String}',
+    'time >= {p_from:DateTime64(3)}',
+    'time <= {p_to:DateTime64(3)}',
+    'trace_id IN {p_traces:Array(String)}',
+    'position(attributes, {p_needle:String}) > 0',
+    'cid IN {p_ids:Array(String)}',
+    'JSONExtractString(attributes, {p_op:String}) IN {p_calls:Array(String)}',
+  ];
+  return {
+    query:
+      `SELECT if(JSONType(attributes, {p_key:String}) = 'String', JSONExtractString(attributes, {p_key:String}), '') AS cid,` +
+      ` toString(project_id) AS pid, trace_id, attributes, events FROM spans WHERE ${where.join(' AND ')}` +
+      ' ORDER BY time, span_id LIMIT {p_each:UInt32} BY pid, cid',
+    parameters: [queryParams],
+  };
+}
+
+/** A JSON column as a value; absent when empty or unreadable. */
+function parsed(value: unknown): unknown {
+  if (typeof value !== 'string') return value ?? undefined;
+  if (value === '' || value === '{}' || value === '[]' || value === 'null') return undefined;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+}
+
+export function toSpanConversationOpening(row: Record<string, unknown>): SpanConversationOpening {
+  return {
+    conversationId: String(row.cid),
+    projectId: String(row.pid),
+    traceId: String(row.trace_id),
+    attributes: parsed(row.attributes) as SpanConversationOpening['attributes'],
+    events: parsed(row.events) as SpanConversationOpening['events'],
   };
 }

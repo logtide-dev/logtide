@@ -44,12 +44,31 @@ const ENTITY_FIELD: Record<string, DetectionEntity['type']> = {
 
 /** What a condition can look at besides the fields of the log. */
 export interface ExceptionScope {
+  /** In the order entitiesOf finds them. */
   entities: DetectionEntity[];
+  /**
+   * Of a detector: every entity counts. Impossible travel is about two
+   * addresses it chose itself, and an exception names either.
+   */
+  either?: boolean;
+}
+
+/**
+ * The one entity of its type the detection is about, the way grouping chooses
+ * it. The others do not count: a client adds a header with an address of its
+ * choice, and must not be excepted for it.
+ */
+function mainEntity(entities: DetectionEntity[], type: DetectionEntity['type']): string | undefined {
+  const all = entities.filter((e) => e.type === type);
+  return (all.find((e) => e.isPublicIp) ?? all[0])?.value;
 }
 
 function valueOf(flattened: Record<string, any>, field: string, scope: () => ExceptionScope): unknown {
   const type = ENTITY_FIELD[field];
-  if (type) return scope().entities.filter((e) => e.type === type).map((e) => e.value);
+  if (type) {
+    const { entities, either } = scope();
+    return either ? entities.filter((e) => e.type === type).map((e) => e.value) : mainEntity(entities, type);
+  }
   return flattened[field];
 }
 
@@ -109,11 +128,11 @@ export type PartitionableMatch = {
 /** What an exception compares: the fields as the rule read them, and the entities. */
 export function exceptionInput(
   reading: { fields: Record<string, any>; all: DetectionEntity[] },
-  match: { aliased?: Record<string, unknown> }
+  match: { aliased?: Record<string, unknown>; source?: DetectionSource }
 ): { fields: Record<string, any>; scope: ExceptionScope } {
   return {
     fields: match.aliased ? { ...reading.fields, ...match.aliased } : reading.fields,
-    scope: { entities: reading.all },
+    scope: { entities: reading.all, either: match.source?.kind === 'detector' },
   };
 }
 

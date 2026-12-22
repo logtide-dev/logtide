@@ -93,6 +93,7 @@ vi.mock('../../database/storage-config.js', () => ({
     },
     getClickHouseConfig: vi.fn(() => ({ host: 'ch', port: 8123 })),
     getMongoDBConfig: vi.fn(() => ({ host: 'mongo', port: 27017 })),
+    validateStorageConfig: vi.fn(),
 }));
 
 async function load() {

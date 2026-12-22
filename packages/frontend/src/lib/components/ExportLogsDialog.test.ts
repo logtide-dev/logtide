@@ -31,6 +31,7 @@ let errorSpy: ReturnType<typeof vi.spyOn>;
 function setup(
   props: Partial<{
     totalLogs: number;
+    totalAccuracy: 'estimate' | 'lowerBound';
     scope: typeof SCOPE;
     customColumns: string[];
     projects: { id: string; name: string }[];
@@ -40,6 +41,7 @@ function setup(
     props: {
       open: true,
       totalLogs: props.totalLogs ?? 2,
+      totalAccuracy: props.totalAccuracy,
       scope: props.scope ?? SCOPE,
       projects: props.projects ?? PROJECTS,
       customColumns: props.customColumns ?? [],
@@ -141,6 +143,16 @@ describe('ExportLogsDialog', () => {
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByText('No filters')).toBeInTheDocument();
     expect(within(dialog).getByText('Shop, Billing +3 more')).toBeInTheDocument();
+  });
+
+  it('does not limit the export to a total that is only a floor', async () => {
+    getLogs.mockResolvedValueOnce(page([makeLog(), makeLog()], 'c1')).mockResolvedValueOnce(page([makeLog()]));
+    setup({ totalLogs: 2, totalAccuracy: 'lowerBound' });
+    expect(screen.getByText('at least 2 logs')).toBeInTheDocument();
+    expect(screen.getByText('/ 50,000 max')).toBeInTheDocument();
+    await exportNow();
+    expect(JSON.parse(await exportedText())).toHaveLength(3);
+    expect(getLogs.mock.calls[0][0]).toMatchObject({ limit: 1000 });
   });
 
   it('pages with the cursor and the exact scope', async () => {

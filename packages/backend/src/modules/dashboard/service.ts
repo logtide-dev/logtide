@@ -1,17 +1,26 @@
 import { db } from '../../database/index.js';
 import { sql } from 'kysely';
 import { CacheManager, CACHE_TTL } from '../../utils/cache.js';
+import type { CountResult, TotalAccuracy } from '@logtide/reservoir';
 import { reservoir } from '../../database/reservoir.js';
 import { startOfUtcDay, startOfUtcHour } from '../../utils/time-buckets.js';
 
+/**
+ * `accuracy` is absent when a figure is exact. `estimate`: the value and its
+ * trend come from a guess of the database. `lowerBound`: a count behind them
+ * stopped early: a total or a rate per second is at least `value`, a percentage
+ * is not known, and no trend is drawn (0).
+ */
 export interface DashboardStats {
   totalLogsToday: {
     value: number;
     trend: number; // percentage change from yesterday
+    accuracy?: TotalAccuracy;
   };
   errorRate: {
     value: number; // percentage
     trend: number; // percentage point change from yesterday
+    accuracy?: TotalAccuracy;
   };
   activeServices: {
     value: number;
@@ -20,6 +29,7 @@ export interface DashboardStats {
   avgThroughput: {
     value: number; // logs per second (last hour)
     trend: number; // percentage change from previous hour
+    accuracy?: TotalAccuracy;
   };
 }
 
@@ -63,6 +73,12 @@ export interface TimelineEvent {
  * instances keep the fast aggregate path (their live ingestion keeps it warm).
  */
 const RAW_STATS_MAX_RECENT_VOLUME = 5000;
+
+/** How far a figure built on these counts is from exact; absent when all are. */
+function accuracyOf(...counts: CountResult[]): { accuracy?: TotalAccuracy } {
+  if (counts.some((c) => c.accuracy === 'lowerBound')) return { accuracy: 'lowerBound' };
+  return counts.some((c) => c.accuracy) ? { accuracy: 'estimate' } : {};
+}
 
 class DashboardService {
   /**
@@ -176,7 +192,8 @@ class DashboardService {
       from: lastHourStart, 
       to: new Date() 
     });
-    const recentVolume = recentTotalResult.count;
+    // A count that stopped early says nothing of how small the volume is.
+    const recentVolume = recentTotalResult.accuracy === 'lowerBound' ? Number.POSITIVE_INFINITY : recentTotalResult.count;
 
     // Low-volume instances (fresh installs, backfilled/seeded data, or a stale
     // continuous aggregate) are exactly where the aggregate undercounts "today",
@@ -264,7 +281,8 @@ class DashboardService {
       todayServiceCount,
       yesterdayServiceCount,
       lastHourCount,
-      prevHourCount.count
+      prevHourCount.count,
+      { today: [currentHourTotal], errors: [currentHourErrors], lastHour: [recentTotal], prevHour: [prevHourCount] }
     );
   }
 
@@ -314,7 +332,10 @@ class DashboardService {
     todayServiceCount: number,
     yesterdayServiceCount: number,
     lastHourCount: number,
-    prevHourCount: number
+    prevHourCount: number,
+    counts: { today: CountResult[]; errors: CountResult[]; lastHour: CountResult[]; prevHour: CountResult[] } = {
+      today: [], errors: [], lastHour: [], prevHour: [],
+    }
   ): DashboardStats {
     const logsTrend = yesterdayCount > 0 ? ((todayCount - yesterdayCount) / yesterdayCount) * 100 : 0;
     const todayErrorRate = todayCount > 0 ? (todayErrorCount / todayCount) * 100 : 0;
@@ -326,14 +347,21 @@ class DashboardService {
     const throughputTrend =
       prevHourThroughput > 0 ? ((lastHourThroughput - prevHourThroughput) / prevHourThroughput) * 100 : 0;
 
+    const total = accuracyOf(...counts.today);
+    const rate = accuracyOf(...counts.today, ...counts.errors);
+    const throughput = accuracyOf(...counts.lastHour, ...counts.prevHour);
+    const trendOf = (of: { accuracy?: TotalAccuracy }, trend: number) => (of.accuracy === 'lowerBound' ? 0 : trend);
+
     return {
       totalLogsToday: {
         value: todayCount,
-        trend: logsTrend,
+        trend: trendOf(total, logsTrend),
+        ...total,
       },
       errorRate: {
         value: todayErrorRate,
-        trend: errorRateTrend,
+        trend: trendOf(rate, errorRateTrend),
+        ...rate,
       },
       activeServices: {
         value: todayServiceCount,
@@ -341,7 +369,8 @@ class DashboardService {
       },
       avgThroughput: {
         value: lastHourThroughput,
-        trend: throughputTrend,
+        trend: trendOf(throughput, throughputTrend),
+        ...throughput,
       },
     };
   }

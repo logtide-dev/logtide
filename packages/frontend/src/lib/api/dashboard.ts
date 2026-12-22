@@ -1,14 +1,19 @@
 import { getApiUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
+import type { TotalAccuracy } from './logs';
 
 export interface DashboardStats {
   totalLogsToday: {
     value: number;
     trend: number;
+    /** Absent when exact. */
+    accuracy?: TotalAccuracy;
   };
   errorRate: {
     value: number;
     trend: number;
+    /** Absent when exact. */
+    accuracy?: TotalAccuracy;
   };
   activeServices: {
     value: number;
@@ -17,6 +22,8 @@ export interface DashboardStats {
   avgThroughput: {
     value: number;
     trend: number;
+    /** Absent when exact. */
+    accuracy?: TotalAccuracy;
   };
 }
 

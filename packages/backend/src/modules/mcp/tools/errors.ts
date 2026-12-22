@@ -1,3 +1,4 @@
+import { timeZoneSchema } from '../../../utils/time-zone-param.js';
 import { z } from 'zod';
 import { ERROR_GROUP_SORTS, ERROR_GROUP_STATUSES, type ErrorGroup } from '@logtide/shared';
 import type { RequestContext } from '@logtide/shared/context';
@@ -100,6 +101,7 @@ export function registerErrorTools(server: McpServer, ctx: McpAccessContext, bas
       inputSchema: {
         groupId: groupIdArg,
         events: z.number().int().min(0).max(5).default(3).describe('How many latest events to include, 0 to 5. Default 3.'),
+        timezone: timeZoneSchema.optional().describe('IANA time zone whose days the trend uses. Default UTC.'),
       },
       annotations: { readOnlyHint: true },
     },
@@ -108,7 +110,7 @@ export function registerErrorTools(server: McpServer, ctx: McpAccessContext, bas
         requireScope(ctx, 'errors');
         const group = await loadReachableErrorGroup(ctx, args.groupId);
         const { trend, events } = await inGroup(base, group, async () => ({
-          trend: await exceptionService.getErrorGroupTrend(group.id, '1d', 7),
+          trend: await exceptionService.getErrorGroupTrend(group.id, '1d', 7, args.timezone),
           events:
             args.events > 0
               ? await triageService.getEvents({

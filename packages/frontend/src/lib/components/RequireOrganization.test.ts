@@ -5,8 +5,15 @@ import { get } from 'svelte/store';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
-const { getOrganizations } = vi.hoisted(() => ({
+const { getOrganizations, getOnboarding } = vi.hoisted(() => ({
   getOrganizations: vi.fn(),
+  getOnboarding: vi.fn(),
+}));
+
+vi.mock('$lib/api/onboarding', () => ({
+  OnboardingAPI: class {
+    getState = getOnboarding;
+  },
 }));
 
 vi.mock('$lib/api/organizations', () => ({
@@ -50,6 +57,8 @@ describe('RequireOrganization', () => {
   beforeEach(() => {
     localStorage.clear();
     getOrganizations.mockReset();
+    getOnboarding.mockReset().mockResolvedValue({ tutorialSkipped: false });
+    vi.mocked(goto).mockClear();
     authStore.setAuth({ id: 'user-1', email: 'a@b.c', name: 'Test User' }, 'token-1');
     organizationStore.clear();
     (page as { url: URL }).url = new URL('http://localhost/dashboard/logs');
@@ -155,5 +164,31 @@ describe('RequireOrganization', () => {
 
     await waitFor(() => expect(goto).toHaveBeenCalledWith('/login'));
     expect(get(authStore).token).toBeNull();
+  });
+});
+
+describe('RequireOrganization with no organization', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    getOrganizations.mockReset().mockResolvedValue({ organizations: [] });
+    vi.mocked(goto).mockClear();
+    authStore.setAuth({ id: 'user-1', email: 'a@b.c', name: 'Test User' }, 'token-1');
+    organizationStore.clear();
+    (page as { url: URL }).url = new URL('http://localhost/dashboard/logs');
+  });
+
+  it('sends a new user to onboarding', async () => {
+    getOnboarding.mockReset().mockResolvedValue({ tutorialSkipped: false });
+    render(RequireOrganization);
+    await waitFor(() => expect(goto).toHaveBeenCalledWith('/onboarding'));
+  });
+
+  it('lets a user who skipped look around, with a way back', async () => {
+    getOnboarding.mockReset().mockResolvedValue({ tutorialSkipped: true });
+    render(RequireOrganization);
+    const button = await screen.findByRole('button', { name: 'Create organization' });
+    expect(goto).not.toHaveBeenCalled();
+    await fireEvent.click(button);
+    expect(goto).toHaveBeenCalledWith('/onboarding?resume=1');
   });
 });
