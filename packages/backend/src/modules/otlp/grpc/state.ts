@@ -19,3 +19,9 @@ export function setOtlpGrpcState(next: Partial<OtlpGrpcState> & Pick<OtlpGrpcSta
 export function getOtlpGrpcState(): OtlpGrpcState {
   return state;
 }
+
+/** For the setup instructions, only while it is listening. */
+export function publicOtlpGrpc(publicUrl?: string): { otlpGrpc?: { port: number; tls: boolean; publicUrl?: string } } {
+  if (state.status !== 'listening') return {};
+  return { otlpGrpc: { port: state.port!, tls: state.tls, ...(publicUrl ? { publicUrl } : {}) } };
+}
