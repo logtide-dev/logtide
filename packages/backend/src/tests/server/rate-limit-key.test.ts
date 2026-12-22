@@ -9,7 +9,7 @@ vi.mock('../../modules/users/service.js', () => ({
   usersService: { validateSession: async (t: string) => (valid.sessions.has(t) ? { id: 'u' } : null) },
 }));
 
-import { rateLimitKeyGenerator, credentialKey } from '../../utils/rate-limit-key.js';
+import { rateLimitKeyGenerator, credentialKey, addressKey } from '../../utils/rate-limit-key.js';
 
 const sha = (v: string) => createHash('sha256').update(v).digest('hex').slice(0, 32);
 
@@ -44,5 +44,15 @@ describe('rate limit key generator', () => {
     for (const headers of [{ 'x-api-key': 'lp_unknown' }, { authorization: 'Bearer unknown' }, {}]) {
       expect(await rateLimitKeyGenerator({ headers, ip: '9.9.9.9' })).toBe('9.9.9.9');
     }
+  });
+
+  it('counts IPv6 addresses by their /64 and IPv4 one by one', async () => {
+    expect(addressKey('2001:db8:1:2:aaaa::1')).toBe('2001:db8:1:2::/64');
+    expect(addressKey('2001:DB8:0001:0002:ffff:ffff:ffff:ffff')).toBe('2001:db8:1:2::/64');
+    expect(addressKey('2001:db8:1:3::1')).not.toBe(addressKey('2001:db8:1:2::1'));
+    expect(addressKey('2001:db8::1')).toBe('2001:db8:0:0::/64');
+    expect(addressKey('::ffff:10.0.0.1')).toBe('10.0.0.1');
+    expect(addressKey('10.0.0.1')).toBe('10.0.0.1');
+    expect(await rateLimitKeyGenerator({ headers: {}, ip: '2001:db8:1:2::9' })).toBe('2001:db8:1:2::/64');
   });
 });

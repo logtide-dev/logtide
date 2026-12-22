@@ -9,6 +9,7 @@ import { parsePipelineYaml } from './yaml.js';
 import type { Pipeline, PipelineStep } from './types.js';
 import { stepsSchema } from './step-schema.js';
 import { MAX_DESCRIPTION_LENGTH, MAX_YAML_LENGTH } from './limits.js';
+import { keyByIp } from '../../utils/rate-limit-key.js';
 import { PipelineExecutor } from './pipeline-executor.js';
 import { auditLogService } from '../audit-log/service.js';
 import { context } from '@logtide/shared/context';
@@ -53,7 +54,7 @@ const PREVIEW_ROWS_RATE_LIMIT = {
   max: 20,
   timeWindow: '1 minute',
   // Per user, whatever session they use. Authentication runs before this.
-  keyGenerator: (request: { user?: { id: string }; ip: string }) => `pipeline-preview:${request.user?.id ?? request.ip}`,
+  keyGenerator: (request: { user?: { id: string }; ip: string }) => `pipeline-preview:${request.user?.id ?? keyByIp(request)}`,
 };
 
 const parseYamlSchema = z.object({

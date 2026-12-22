@@ -200,7 +200,7 @@ export async function publicAuthRoutes(fastify: FastifyInstance) {
 
         // An unknown name and a known one count alike, as at the local sign-in.
         const result = await limitSignIn(
-          { account: `${slug}/${body.username}`, ip: request.ip, isWrong: isWrongSignIn },
+          { account: `${slug}/${body.username}`, ip: keyByIp(request), isWrong: isWrongSignIn },
           () => authenticationService.authenticateWithProvider(slug, body)
         );
 

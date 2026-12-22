@@ -98,7 +98,7 @@ export async function usersRoutes(fastify: FastifyInstance) {
       ? (fastify as any).createRateLimit({
           max: registrationHourlyLimit,
           timeWindow: ONE_HOUR_MS,
-          keyGenerator: (request: { ip: string }) => `registration-hourly:${request.ip}`,
+          keyGenerator: (request: { ip: string }) => `registration-hourly:${keyByIp(request)}`,
         })
       : null;
   if (registrationHourlyLimit && !hourlyLimiter) {
@@ -733,7 +733,7 @@ export async function usersRoutes(fastify: FastifyInstance) {
         rateLimit: {
           max: config.AUTH_RATE_LIMIT_LOGIN,
           timeWindow: config.AUTH_RATE_LIMIT_WINDOW,
-          keyGenerator: (request: { ip: string }) => request.ip,
+          keyGenerator: keyByIp,
         },
       },
       handler: async (request, reply) => {
@@ -769,7 +769,7 @@ export async function usersRoutes(fastify: FastifyInstance) {
         rateLimit: {
           max: 5,
           timeWindow: ONE_HOUR_MS,
-          keyGenerator: (request: { ip: string }) => request.ip,
+          keyGenerator: keyByIp,
         },
       },
       handler: async (request, reply) => {
@@ -806,7 +806,7 @@ export async function usersRoutes(fastify: FastifyInstance) {
     rateLimit: {
       max: config.AUTH_RATE_LIMIT_LOGIN,
       timeWindow: config.AUTH_RATE_LIMIT_WINDOW,
-      keyGenerator: (request: { ip: string }) => request.ip,
+      keyGenerator: keyByIp,
     },
   };
 
