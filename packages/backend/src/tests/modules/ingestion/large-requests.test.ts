@@ -85,7 +85,7 @@ describe('large ingestion requests', () => {
   });
 
   it('keeps a good log that comes after ten thousand bad ones, giving way while it reads', async () => {
-    const { turns, result } = await turnsDuring(() => post('/api/v1/ingest', [...many(30_000, {}), good]));
+    const { turns, result } = await turnsDuring(() => post('/api/v1/ingest', [...many(30_000, { message: 'x', time: 'never' }), good]));
     expect(result.statusCode).toBe(200);
     expect(result.json().received).toBe(1);
     expect(result.json().rejectedCount).toBe(30_000);
