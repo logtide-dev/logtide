@@ -4,8 +4,10 @@ import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
 import { projectsService } from '../projects/service.js';
 import { pipelineService } from './service.js';
+import { previewRows } from './preview-rows.js';
+import { parsePipelineYaml } from './yaml.js';
+import type { Pipeline, PipelineStep } from './types.js';
 import { stepSchema } from './step-schema.js';
-import { STORAGE_ENGINE } from '../../database/storage-config.js';
 import { PipelineExecutor } from './pipeline-executor.js';
 import { auditLogService } from '../audit-log/service.js';
 import { context } from '@logtide/shared/context';
@@ -38,6 +40,26 @@ const previewSchema = z.object({
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
+const previewRowsSchema = z.object({
+  organizationId: z.string().guid(),
+  projectId: z.string().guid(),
+  steps: z.array(stepSchema),
+  limit: z.number().int().min(1).max(50).default(20),
+});
+
+// Each run reads logs and runs the steps over them.
+const PREVIEW_ROWS_RATE_LIMIT = {
+  max: 20,
+  timeWindow: '1 minute',
+  // Per user, whatever session they use. Authentication runs before this.
+  keyGenerator: (request: { user?: { id: string }; ip: string }) => `pipeline-preview:${request.user?.id ?? request.ip}`,
+};
+
+const parseYamlSchema = z.object({
+  organizationId: z.string().guid(),
+  yaml: z.string().min(1),
+});
+
 const importYamlSchema = z.object({
   organizationId: z.string().guid(),
   projectId: z.string().guid().optional().nullable(),
@@ -59,6 +81,17 @@ async function projectInOrg(projectId: string | null | undefined, organizationId
   return projectsService.projectBelongsToOrg(projectId, organizationId);
 }
 
+async function withFailures(pipelines: Pipeline[], organizationId: string) {
+  const { byPipeline, unreadableLogs } = await pipelineService.failures24h(organizationId);
+  return {
+    pipelines: pipelines.map((pipeline) => ({
+      ...pipeline,
+      failures24h: byPipeline.get(pipeline.id) ?? { error: 0, timeout: 0, overload: 0 },
+    })),
+    unreadableLogs24h: unreadableLogs,
+  };
+}
+
 async function checkMembership(userId: string, orgId: string): Promise<boolean> {
   const orgs = await organizationsService.getUserOrganizations(userId);
   return orgs.some((o) => o.id === orgId);
@@ -73,7 +106,7 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
     if (!orgId) return reply.status(400).send({ error: 'organizationId required' });
     if (!await checkMembership(request.user.id, orgId)) return reply.status(403).send({ error: 'Forbidden' });
     const pipelines = await pipelineService.listForOrg(orgId);
-    return reply.send({ pipelines, storageEngine: STORAGE_ENGINE });
+    return reply.send(await withFailures(pipelines, orgId));
   });
 
   // Preview (before /:id routes to avoid conflict)
@@ -87,6 +120,45 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
       return reply.send(result);
     } catch (e) {
       if (e instanceof z.ZodError) return reply.status(400).send({ error: 'Validation error', details: e.issues });
+      throw e;
+    }
+  });
+
+  // What the steps would do to the latest logs of a project. Members can use it.
+  fastify.post('/preview-rows', { config: { rateLimit: PREVIEW_ROWS_RATE_LIMIT } }, async (request: any, reply) => {
+    try {
+      const orgIdFromQuery = (request.query as any).organizationId;
+      const body = previewRowsSchema.parse({ organizationId: orgIdFromQuery, ...request.body });
+      const { organizationId, projectId, limit } = body;
+      if (!await checkMembership(request.user.id, organizationId)) return reply.status(403).send({ error: 'Forbidden' });
+      if (!await projectInOrg(projectId, organizationId)) return reply.status(404).send({ error: 'Project not found' });
+      const preview = () =>
+        context.with({ organizationId, projectId }, () =>
+          previewRows({ organizationId, projectId, steps: body.steps as PipelineStep[], limit })
+        );
+      // Without the context plugin there is nothing to patch.
+      const result = context.currentOrNull()
+        ? await preview()
+        : await context.runAsSystem('pipelines:preview-rows', preview);
+      return reply.send(result);
+    } catch (e) {
+      if (e instanceof z.ZodError) return reply.status(400).send({ error: 'Validation error', details: e.issues });
+      throw e;
+    }
+  });
+
+  // What a YAML file holds, to load it into the edit form. Writes nothing.
+  fastify.post('/parse-yaml', async (request: any, reply) => {
+    try {
+      const orgIdFromQuery = (request.query as any).organizationId;
+      const body = parseYamlSchema.parse({ organizationId: orgIdFromQuery, ...request.body });
+      if (!await checkMembership(request.user.id, body.organizationId)) return reply.status(403).send({ error: 'Forbidden' });
+      if (!await organizationsService.isOwnerOrAdmin(body.organizationId, request.user.id)) return reply.status(403).send({ error: 'Only organization owners and admins can change log pipelines' });
+      const { name, description, steps } = parsePipelineYaml(body.yaml);
+      return reply.send({ name, description, steps });
+    } catch (e) {
+      if (e instanceof z.ZodError) return reply.status(400).send({ error: 'Validation error', details: e.issues });
+      if (e instanceof Error) return reply.status(400).send({ error: e.message });
       throw e;
     }
   });
@@ -156,7 +228,8 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
     if (!await checkMembership(request.user.id, orgId)) return reply.status(403).send({ error: 'Forbidden' });
     const pipeline = await pipelineService.getById((request.params as any).id, orgId);
     if (!pipeline) return reply.status(404).send({ error: 'Not found' });
-    return reply.send({ pipeline });
+    const { pipelines: [withCounts] } = await withFailures([pipeline], orgId);
+    return reply.send({ pipeline: withCounts });
   });
 
   // Update pipeline
