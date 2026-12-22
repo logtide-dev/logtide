@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { outgoingView, RESTRICTED_TITLE } from './outgoing.js';
+import { outgoingView, RESTRICTED_TITLE, withoutNames } from './outgoing.js';
 import { stricterTlp, suggestedPriority, TLP_LEVELS } from '../types/incident.js';
 
 const incident = {
@@ -36,5 +36,41 @@ describe('outgoingView', () => {
     );
     expect(stricterTlp(null, 'GREEN')).toBe('GREEN');
     expect(stricterTlp('AMBER', 'RED')).toBe('RED');
+  });
+});
+
+describe('withoutNames', () => {
+  const cut = (text: string, ...names: string[]) => withoutNames(text, names);
+  const X = '[name withheld]';
+
+  it('takes whole names only', () => {
+    const text = 'mongodb and db-1 behind api-gateway, webhook, my_web, administrator, superadmin';
+    expect(cut(text, 'db', 'web', 'api', 'admin')).toBe(text);
+    expect(cut('Login of admin on db, then web.', 'db', 'web', 'api', 'admin')).toBe(`Login of ${X} on ${X}, then ${X}.`);
+    expect(cut('web-10 and my-web-1', 'web-1')).toBe('web-10 and my-web-1');
+  });
+
+  it('in any case', () => {
+    expect(cut('Login on WEB-1 by Admin', 'web-1', 'ADMIN')).toBe(`Login on ${X} by ${X}`);
+  });
+
+  it('leaves no piece of a name with its domain, and no other name that holds it', () => {
+    expect(cut('on web-1.example.com by admin@example.com.', 'web-1', 'admin')).toBe(`on ${X} by ${X}.`);
+    expect(cut('see docs.api.example.com', 'api')).toBe('see docs.api.example.com');
+    expect(cut('web-1.example.com', 'web-1', 'web-1.example.com')).toBe(X);
+  });
+
+  it('takes an address as an address', () => {
+    const others = '10.0.0.12, 110.0.0.1, 10.0.0.1.5 and 5.10.0.0.1';
+    expect(cut(others, '10.0.0.1')).toBe(others);
+    expect(cut('from 10.0.0.1, 10.0.0.1:443 and 10.0.0.1-10.0.0.9.', '10.0.0.1')).toBe(`from ${X}, ${X}:443 and ${X}-10.0.0.9.`);
+    const six = '2001:db8::12, 2001:db8::1:5 and 1:2001:db8::1';
+    expect(cut(six, '2001:db8::1')).toBe(six);
+    expect(cut('from 2001:DB8::1.', '2001:db8::1')).toBe(`from ${X}.`);
+  });
+
+  it('takes a name as it is written, and nothing for an empty one', () => {
+    expect(cut('a (b) $1 c+', '(b)', 'c+')).toBe(`a ${X} $1 ${X}`);
+    expect(cut('nothing here', '', 'x')).toBe('nothing here');
   });
 });

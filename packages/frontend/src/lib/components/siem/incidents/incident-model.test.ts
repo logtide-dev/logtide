@@ -164,6 +164,16 @@ describe('incident-model', () => {
     expect(url.searchParams.has('q')).toBe(false);
   });
 
+  it('buildPublishToStatusPageUrl leaves out the names a RED incident is about', () => {
+    const incident = {
+      id: 'i1', projectId: null, title: 'Suspicious activity from 203.0.113.78', severity: 'high' as const,
+      description: 'Rules: Login on web-1, Port scan.', monitorId: null, tlp: null,
+    };
+    const url = new URL('http://x' + buildPublishToStatusPageUrl(incident, ['web-1']));
+    expect(url.searchParams.get('message')).toBe('Rules: Login on [name withheld], Port scan.');
+    expect(url.searchParams.get('title')).toBe('Suspicious activity from 203.0.113.78');
+  });
+
   it('buildPublishToStatusPageUrl emits the W12 contract with encoded title and message', () => {
     const base = {
       id: 'i1',

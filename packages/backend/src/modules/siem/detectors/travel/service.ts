@@ -4,9 +4,10 @@
  */
 import { sql } from 'kysely';
 import { isIP } from 'node:net';
-import type { Severity } from '@logtide/shared';
+import { withoutNames, type Severity } from '@logtide/shared';
 import { db } from '../../../../database/connection.js';
 import { geoLite2Service } from '../../geolite2-service.js';
+import { hiddenNames } from '../../../incidents/hidden-names.js';
 import { restrictedContext, restrictedIncident } from '../../../incidents/outgoing.js';
 import { notificationChannelsService } from '../../../notification-channels/service.js';
 import { afterGrouping } from '../../grouping/after.js';
@@ -542,6 +543,7 @@ async function tellChannels(detector: ActiveDetector, organizationId: string, ra
     .select('name')
     .where('id', '=', organizationId)
     .executeTakeFirst();
+  const names = await hiddenNames(organizationId, raised.map((r) => r.alert.userKey));
   for (const { id, alert, address, newProposal } of raised) {
     if (address && !newProposal) continue;
     const from = alert.from.place!;
@@ -557,7 +559,7 @@ async function tellChannels(detector: ActiveDetector, organizationId: string, ra
       organizationId,
       organizationName: organization?.name ?? '',
       eventType: 'sigma',
-      title: `${RULE_TITLE}: user ${alert.userKey}`,
+      title: withoutNames(`${RULE_TITLE}: user ${alert.userKey}`, names),
       message: `Sign-ins from ${from.city}, ${from.countryCode} and ${to.city}, ${to.countryCode}, ${Math.round(alert.distanceKm)} km apart.`,
       severity: detector.severity,
     });
