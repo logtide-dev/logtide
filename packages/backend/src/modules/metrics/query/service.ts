@@ -1028,7 +1028,17 @@ export async function runMetricQuery(query: ResolvedMetricQuery, now: Date = new
     if (cmp) for (const s of cmp.series) series.push(toSeries(f.spec.id, s, grid, name, unit, true));
   }
 
-  return { series, interval, queries: infos, warnings: [...new Set(warnings)], ...(dayZone ? { dayZone } : {}) };
+  // The first day, when the window starts inside it.
+  const partialDay = dayZone && grid.length > 0 && from.getTime() > grid[0] ? new Date(grid[0]).toISOString() : undefined;
+
+  return {
+    series,
+    interval,
+    queries: infos,
+    warnings: [...new Set(warnings)],
+    ...(dayZone ? { dayZone } : {}),
+    ...(partialDay ? { partialDay } : {}),
+  };
 }
 
 export const metricQueryService = {

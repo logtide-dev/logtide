@@ -119,7 +119,7 @@
     />
   {:else}
     <div class="relative">
-      <DayZoneNote zone={response.dayZone} class="mb-1" />
+      <DayZoneNote zone={response.dayZone} partial={response.partialDay !== undefined} class="mb-1" />
       {#if loading}
         <div class="absolute right-2 top-0 z-10 text-xs text-muted-foreground" role="status">Updating</div>
       {/if}
@@ -134,6 +134,7 @@
           {onSeriesClick}
           {threshold}
           dayZone={response.dayZone}
+          partialDay={response.partialDay}
         />
         <div class="mt-2 overflow-x-auto">
           <table class="w-full text-sm" aria-label="Series legend">
@@ -208,6 +209,7 @@
                 compact
                 yRange={sharedRange}
                 dayZone={response.dayZone}
+                partialDay={response.partialDay}
               />
             </div>
           {/each}

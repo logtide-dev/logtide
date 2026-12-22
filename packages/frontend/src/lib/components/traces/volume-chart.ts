@@ -4,7 +4,7 @@ import { displayPreferences } from '$lib/stores/display-preferences';
 import { getEChartsTheme, getTooltipStyle, getAxisStyle } from '$lib/utils/echarts-theme';
 import { formatTimestamp, type TimestampStyle } from '$lib/utils/format-time';
 import { escapeHtml } from '$lib/utils/html';
-import { formatDay } from '$lib/utils/day-buckets';
+import { dayLabel } from '$lib/utils/day-buckets';
 import { levelTone } from '$lib/utils/severity';
 
 function count(n: number): number {
@@ -46,7 +46,7 @@ export function volumeOption(buckets: TraceVolumeBucket[], bucketSeconds: number
         const total = count(bucket.total);
         const errs = Math.min(count(bucket.errors), total);
         return (
-          `${escapeHtml(dayZone ? formatDay(bucket.time, dayZone) : formatTimestamp(bucket.time, 'dateTime', prefs))}<br/>` +
+          `${escapeHtml(dayZone ? dayLabel(bucket.time, dayZone, bucket.partial) : formatTimestamp(bucket.time, 'dateTime', prefs))}<br/>` +
           `<b>${escapeHtml(total.toLocaleString('en-US'))}</b> traces, ` +
           `<b>${escapeHtml(errs.toLocaleString('en-US'))}</b> with errors`
         );
@@ -63,7 +63,7 @@ export function volumeOption(buckets: TraceVolumeBucket[], bucketSeconds: number
     },
     xAxis: {
       type: 'category',
-      data: buckets.map((b) => (dayZone ? formatDay(b.time, dayZone) : formatTimestamp(b.time, style, prefs))),
+      data: buckets.map((b) => (dayZone ? dayLabel(b.time, dayZone, b.partial) : formatTimestamp(b.time, style, prefs))),
       ...axis,
       axisTick: { show: false },
       axisLabel: { ...axis.axisLabel, fontSize: 10, hideOverlap: true },

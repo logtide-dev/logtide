@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isValidTimeZone, planZonedDays, zonedDayKey, zonedDayStarts, zonedTimeToInstant, dayIndex, isDeliveryDue } from './calendar.js';
+import { isValidTimeZone, planZonedDays, zonedDayKey, zonedDayStarts, zonedTimeToInstant, dayIndex, isDeliveryDue, MAX_ZONED_DAYS } from './calendar.js';
 
 const at = (iso: string) => Date.parse(iso);
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 16) + 'Z';
@@ -119,5 +119,29 @@ describe('isDeliveryDue', () => {
   });
   it('falls back to UTC for a zone it does not know', () => {
     expect(due('2026-06-10T00:00Z', 24, 'Mars/Olympus', 8)).toEqual(['2026-06-10T08:00Z']);
+  });
+});
+
+describe('ranges nobody can chart by day', () => {
+  it('gives UTC days, at once, for far years and very long ranges', () => {
+    const t0 = Date.now();
+    for (const [from, to] of [
+      ['9999-12-30T00:00:00Z', '9999-12-31T23:00:00Z'],
+      ['0005-06-01T00:00:00Z', '0005-06-10T00:00:00Z'],
+      ['1800-01-01T00:00:00Z', '2026-06-10T00:00:00Z'],
+      ['2026-01-01T00:00:00Z', '2126-01-01T00:00:00Z'],
+      ['2025-01-01T00:00:00Z', '2026-06-10T00:00:00Z'],
+      ['not a date', '2026-06-10T00:00:00Z'],
+    ]) {
+      expect(planZonedDays(at(from), at(to), 'Europe/Rome', 3600), `${from} ${to}`).toBeNull();
+    }
+    expect(Date.now() - t0).toBeLessThan(200);
+  });
+  it('still follows a zone over a year', () => {
+    expect(planZonedDays(at('2025-06-10T00:00:00Z'), at('2026-06-10T00:00:00Z'), 'Europe/Rome', 3600)).not.toBeNull();
+  });
+  it('never walks past its count, whatever it is given', () => {
+    expect(zonedDayStarts(at('9999-12-30T00:00:00Z'), at('9999-12-31T23:00:00Z'), 'Europe/Rome').length).toBeLessThanOrEqual(MAX_ZONED_DAYS + 1);
+    expect(zonedDayStarts(at('1970-01-01T00:00:00Z'), at('2070-01-01T00:00:00Z'), 'UTC')).toHaveLength(MAX_ZONED_DAYS + 1);
   });
 });

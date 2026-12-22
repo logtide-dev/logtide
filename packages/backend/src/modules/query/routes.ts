@@ -1,3 +1,4 @@
+import { ABSURD_DATE_MESSAGE, hasAbsurdDate } from '../../utils/date-range.js';
 import { isValidTimeZone } from '@logtide/shared';
 import type { FastifyPluginAsync } from 'fastify';
 import { CONTEXT_DEFAULT_SIZE, CONTEXT_MAX_SIZE, LogNotFoundError, queryService } from './service.js';
@@ -331,6 +332,10 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
       };
       if (timezone !== undefined && !isValidTimeZone(timezone)) {
         return reply.code(400).send({ error: 'Unknown time zone' });
+      }
+
+      if (hasAbsurdDate(new Date(from), new Date(to))) {
+        return reply.code(400).send({ error: ABSURD_DATE_MESSAGE });
       }
 
       // Resolve projectId enforcing API-key tenant boundary

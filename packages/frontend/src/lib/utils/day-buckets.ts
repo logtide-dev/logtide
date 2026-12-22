@@ -4,7 +4,7 @@
 
 import { isValidTimeZone } from '@logtide/shared';
 import { displayPreferences, resolveTimeZone } from '$lib/stores/display-preferences';
-import { formatTimestamp, getBrowserTimezone } from '$lib/utils/datetime';
+import { formatTimestamp, getBrowserTimezone, getDisplayZoneLabel } from '$lib/utils/datetime';
 
 /** The chosen zone, else the browser's, else UTC: always a name the server takes. */
 export function viewerTimeZone(): string {
@@ -17,4 +17,15 @@ export function formatDay(time: string | number | Date, dayZone: string): string
     dateOnly: true,
     prefs: { hour12: displayPreferences.get().hour12, timeZone: dayZone },
   });
+}
+
+/** True for a zone whose days are the UTC ones all year. */
+export function isUtcDayZone(zone: string): boolean {
+  const year = new Date().getUTCFullYear();
+  return [0, 6].every((month) => getDisplayZoneLabel(new Date(Date.UTC(year, month, 1)), { hour12: false, timeZone: zone }) === 'UTC');
+}
+
+/** A day's label, saying so when the day is only a part of one. */
+export function dayLabel(time: string | number | Date, dayZone: string, partial?: boolean): string {
+  return partial ? `${formatDay(time, dayZone)} (partial)` : formatDay(time, dayZone);
 }

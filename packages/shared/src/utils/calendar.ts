@@ -9,6 +9,13 @@ export const UTC_ZONE = 'UTC';
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 
+/** Longer ranges are drawn in UTC days: a chart of days never needs more. */
+export const MAX_ZONED_DAYS = 400;
+/** Dates outside these are not worth a zone: database and Intl calendars get strange. */
+const FIRST_INSTANT = Date.UTC(1970, 0, 1);
+const LAST_INSTANT = Date.UTC(2200, 0, 1) - 1;
+const chartable = (at: number) => at >= FIRST_INSTANT && at <= LAST_INSTANT;
+
 const formatters = new Map<string, Intl.DateTimeFormat>();
 
 function formatterFor(zone: string): Intl.DateTimeFormat {
@@ -93,11 +100,18 @@ export function addDays(day: string, days: number): string {
   return keyOfWallClock(Date.parse(`${day}T00:00:00Z`) + days * DAY_MS);
 }
 
-/** Starts of the local days holding `from` up to `to`, ascending. */
+/**
+ * Starts of the local days holding `from` up to `to`, ascending, at most
+ * MAX_ZONED_DAYS + 1 of them. The loop runs on a count, not on a comparison of
+ * date strings, which stops making sense after the year 9999.
+ */
 export function zonedDayStarts(from: number, to: number, zone: string): number[] {
-  const last = zonedDayKey(to, zone);
+  const first = zonedDayKey(from, zone);
+  const between = Math.round((Date.parse(`${zonedDayKey(to, zone)}T00:00:00Z`) - Date.parse(`${first}T00:00:00Z`)) / DAY_MS);
+  const count = Number.isFinite(between) ? Math.min(between, MAX_ZONED_DAYS) : 0;
   const out: number[] = [];
-  for (let day = zonedDayKey(from, zone); day <= last; day = addDays(day, 1)) {
+  for (let i = 0; i <= count; i++) {
+    const day = addDays(first, i);
     const start = startOfDay(day, zone);
     // A date the zone never had (Samoa, 30 December 2011) has no day of its own.
     if (start !== out[out.length - 1]) out.push(start);
@@ -127,6 +141,8 @@ export function planZonedDays(
   finestSeconds: 3600 | 900
 ): ZonedDays | null {
   if (!zone || zone === UTC_ZONE || !isValidTimeZone(zone)) return null;
+  // NaN fails every comparison, so a bad date ends here too.
+  if (!(chartable(from) && chartable(to) && to - from <= MAX_ZONED_DAYS * DAY_MS)) return null;
   const starts = zonedDayStarts(from, to, zone);
   const end = startOfDay(addDays(zonedDayKey(to, zone), 1), zone);
   const boundaries = [...starts, end];

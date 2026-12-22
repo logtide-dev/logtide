@@ -270,3 +270,33 @@ describe('MetricSeriesView y axes', () => {
     expect(option.yAxis[0].max({ max: 1 })).toBe(3);
   });
 });
+
+describe('daily points', () => {
+  const days = [mk('A|a', 'alpha', 10, {
+    points: [
+      { t: '2026-06-08T18:30:00.000Z', v: 1 },
+      { t: '2026-06-09T18:30:00.000Z', v: 2 },
+    ],
+  })];
+  const option = () => chart.setOption.mock.calls.at(-1)![0];
+
+  it('puts the ticks on the days of the data, not on the browser midnight', () => {
+    render(MetricSeriesView, { response: resp(days, { interval: '1d', dayZone: 'Asia/Kolkata' }) });
+    const at = [Date.parse('2026-06-08T18:30:00.000Z'), Date.parse('2026-06-09T18:30:00.000Z')];
+    expect(option().xAxis.axisLabel.customValues).toEqual(at);
+    expect(option().xAxis.axisTick.customValues).toEqual(at);
+    expect(option().xAxis.axisLabel.formatter(at[0])).toBe('Jun 9');
+  });
+
+  it('leaves the ticks to the chart for points inside a day', () => {
+    render(MetricSeriesView, { response: resp(three) });
+    expect(option().xAxis.axisLabel.customValues).toBeUndefined();
+  });
+
+  it('says when the first day is only a part of one', () => {
+    render(MetricSeriesView, {
+      response: resp(days, { interval: '1d', dayZone: 'Asia/Kolkata', partialDay: '2026-06-08T18:30:00.000Z' }),
+    });
+    expect(screen.getByTestId('day-zone')).toHaveTextContent('Days in Asia/Kolkata. The first day is partial.');
+  });
+});

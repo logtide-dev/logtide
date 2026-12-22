@@ -135,4 +135,87 @@ describe('account preferences sync', () => {
     expect(api.get).not.toHaveBeenCalled();
     expect(api.patch).not.toHaveBeenCalled();
   });
+
+  const UNSENT = 'logtide_prefs_unsent';
+  const account = (over: Record<string, unknown>) => api.get.mockResolvedValue({ ...none, ...over });
+
+  it('keeps a save that failed and sends it again at the next load', async () => {
+    account({ timeZone: 'UTC' });
+    const first = await setup();
+    first.signIn('u1');
+    await settled();
+    api.patch.mockRejectedValue(new Error('down'));
+    first.displayPreferences.set({ hour12: false, timeZone: 'Asia/Tokyo' });
+    await settled();
+    first.stop();
+
+    api.patch.mockReset().mockResolvedValue(none);
+    const again = await setup();
+    again.signIn('u1');
+    await settled();
+    expect(again.displayPreferences.get().timeZone).toBe('Asia/Tokyo');
+    expect(api.patch).toHaveBeenCalledWith('t', { timeZone: 'Asia/Tokyo' });
+    expect(localStorage.getItem(UNSENT)).toBeNull();
+  });
+
+  it('reads the account again after a failed first read, and then saves', async () => {
+    vi.useFakeTimers();
+    try {
+      api.get.mockRejectedValueOnce(new Error('down'));
+      const s = await setup();
+      s.signIn('u1');
+      await vi.advanceTimersByTimeAsync(0);
+      s.displayPreferences.set({ hour12: false, timeZone: 'Asia/Tokyo' });
+      expect(api.patch).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(api.get).toHaveBeenCalledTimes(2);
+      expect(api.patch).toHaveBeenCalledWith('t', { timeZone: 'Asia/Tokyo' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows the second person of a browser defaults, not the first one, while the read fails', async () => {
+    account({ timeZone: 'Asia/Tokyo', hour12: true, theme: 'light' });
+    const first = await setup();
+    first.signIn('u1');
+    await settled();
+    first.authStore.clearAuth();
+    first.stop();
+
+    api.get.mockRejectedValue(new Error('down'));
+    const second = await setup();
+    second.signIn('u2');
+    expect(second.displayPreferences.get()).toEqual({ hour12: false, timeZone: null });
+    expect(get(second.themeStore.preference)).toBe('system');
+    await settled();
+    second.authStore.clearAuth();
+    second.stop();
+
+    // Nothing of the first, and no default, passes for a choice of the second.
+    api.get.mockReset().mockResolvedValue(none);
+    api.patch.mockClear();
+    const reload = await setup();
+    reload.signIn('u2');
+    await settled();
+    expect(api.patch).not.toHaveBeenCalled();
+  });
+
+  it('never sends one account what another could not save', async () => {
+    const first = await setup();
+    first.signIn('u1');
+    await settled();
+    api.patch.mockRejectedValue(new Error('down'));
+    first.themeStore.setPreference('dark');
+    await settled();
+    first.authStore.clearAuth();
+    first.stop();
+
+    api.patch.mockReset().mockResolvedValue(none);
+    const second = await setup();
+    second.signIn('u2');
+    await settled();
+    expect(api.patch).not.toHaveBeenCalled();
+    expect(JSON.parse(localStorage.getItem(UNSENT)!)).toEqual({ u1: { theme: 'dark' } });
+  });
 });

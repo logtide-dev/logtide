@@ -1,4 +1,4 @@
-import { isValidTimeZone } from '@logtide/shared';
+import { ABSURD_DATE_MESSAGE, hasAbsurdDate } from '../../utils/date-range.js';
 import type { FastifyPluginAsync } from 'fastify';
 import { tracesService } from './service.js';
 import { requireFullAccess, resolveQueryProjectId } from '../auth/guards.js';
@@ -177,9 +177,10 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
       const window = resolveWindow(reply, request.query.from, request.query.to);
       if (!window) return;
 
+      // Only the app sends a zone here; one this server does not know gives UTC days.
       const { timezone } = request.query as { timezone?: string };
-      if (timezone !== undefined && !isValidTimeZone(timezone)) {
-        return reply.code(400).send({ error: 'Unknown time zone' });
+      if (hasAbsurdDate(window.from!, window.to!)) {
+        return reply.code(400).send({ error: ABSURD_DATE_MESSAGE });
       }
 
       try {

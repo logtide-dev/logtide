@@ -89,6 +89,18 @@ const metrics: MetricRecord[] = AT.map((time, i) => ({
   serviceName: 'cal',
 }));
 
+// A second service in the same hours: a rollup keeps a row per service, and an
+// average has to weigh them by their points (three of 100 against one).
+const otherMetrics: MetricRecord[] = [AT[0], AT[3], AT[3], AT[3]].map((time, i) => ({
+  time: new Date(time.getTime() + i),
+  organizationId: ORG,
+  projectId: PROJECT,
+  metricName: 'cal.value',
+  metricType: 'gauge',
+  value: 100,
+  serviceName: 'cal-b',
+}));
+
 export function describeCalendarDaysConformance(ctx: ConformanceContext): void {
   describe('calendar days', () => {
     let seeded: Promise<void> | null = null;
@@ -97,7 +109,7 @@ export function describeCalendarDaysConformance(ctx: ConformanceContext): void {
         const results = [
           await ctx.subject().ingest(structuredClone(logs)),
           await ctx.subject().ingestSpans(structuredClone(spans)),
-          await ctx.subject().ingestMetrics(structuredClone(metrics)),
+          await ctx.subject().ingestMetrics(structuredClone([...metrics, ...otherMetrics])),
         ];
         const failed = results.find((r) => r.failed > 0);
         if (failed) throw new Error(`Seeding calendar days failed: ${JSON.stringify(failed)}`);
@@ -126,20 +138,33 @@ export function describeCalendarDaysConformance(ctx: ConformanceContext): void {
       expect(perDay(days, volume, (r) => r.time, (r) => r.total)).toEqual(PER_ROME_DAY);
     });
 
-    it.each([
-      ['count', [3, 2, 1]],
-      ['sum', [6, 9, 6]],
-    ] as const)('D03 hourly metric %s', async (aggregation, expected) => {
+    it('D03 hourly metric count, sum and average across two services', async () => {
       const reservoir = await subject();
-      const result = await reservoir.aggregateMetrics({
-        projectId: PROJECT,
-        metricName: 'cal.value',
-        from: FROM,
-        to: TO,
-        interval: '1h',
-        aggregation: aggregation as MetricAggregationFn,
-      });
-      expect(perDay(plan('Europe/Rome'), result.timeseries, (b) => new Date(b.bucket), (b) => b.value)).toEqual(expected);
+      const days = plan('Europe/Rome');
+      const hourly = async (aggregation: MetricAggregationFn) =>
+        (
+          await reservoir.aggregateMetrics({
+            projectId: PROJECT,
+            metricName: 'cal.value',
+            from: FROM,
+            to: TO,
+            interval: '1h',
+            aggregation,
+            // This schema has no TimescaleDB rollups: a filter every point
+            // passes reads the raw points there, the others use their own.
+            ...(ctx.engine === 'timescale' ? { filters: [{ scope: 'metric', key: 'absent', op: 'notExists', values: [] }] } : {}),
+          })
+        ).timeseries;
+      const fold = (rows: Awaited<ReturnType<typeof hourly>>) =>
+        perDay(days, rows, (b) => new Date(b.bucket), (b) => b.value);
+
+      const [counts, sums, averages] = [await hourly('count'), await hourly('sum'), await hourly('avg')];
+      expect(fold(counts)).toEqual([4, 5, 1]);
+      expect(fold(sums)).toEqual([106, 309, 6]);
+      // Each hour's average weighed with its count gives the day's average.
+      const weights = new Map(counts.map((b) => [new Date(b.bucket).getTime(), b.value]));
+      const weighed = averages.map((b) => ({ ...b, value: b.value * (weights.get(new Date(b.bucket).getTime()) ?? 0) }));
+      fold(weighed).forEach((sum, day) => expect(sum / [4, 5, 1][day]).toBeCloseTo([26.5, 61.8, 6][day], 6));
     });
   });
 }

@@ -113,4 +113,26 @@ describe('daily panels in the viewer time zone', () => {
 
     expect((await trace('trace_volume', 'Asia/Kolkata')).dayZone).toBe('UTC');
   });
+
+  // NOW minus 30 days is 1 March at 12:00 UTC, minus 7 days 24 March at 12:00.
+  it('keeps the day the window starts inside, counted from there and marked', async () => {
+    await log('2026-03-01T11:00:00Z'); // before the window
+    await log('2026-03-01T13:00:00Z');
+    for (const zone of [undefined, 'Europe/Rome']) {
+      const data = await fetch(timeSeries, zone);
+      expect(data.series[0], zone).toMatchObject({ total: 1, partial: true });
+      expect(data.series.slice(1).some((p) => 'partial' in p), zone).toBe(false);
+    }
+  });
+
+  it('does the same for activity, on UTC days and local ones', async () => {
+    await log('2026-03-24T11:00:00Z');
+    await log('2026-03-24T13:00:00Z');
+    await createTestSpan({ projectId, organizationId, startTime: new Date('2026-03-24T13:10:00Z') });
+    const activity = { type: 'activity_overview', timeRange: '7d', series: ['logs', 'spans'] };
+    for (const zone of [undefined, 'Europe/Rome']) {
+      const data = await fetch(activity, zone);
+      expect(data.series[0], zone).toMatchObject({ logs: 1, spans: 1, partial: true });
+    }
+  });
 });

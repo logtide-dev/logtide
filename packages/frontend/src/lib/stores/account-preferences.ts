@@ -2,7 +2,8 @@
 // this browser. localStorage stays the copy that pages (and app.html, before
 // any script runs) read at load; the account is where the choices live. What a
 // browser had before is copied to an account that chose nothing, and only if no
-// other account used this browser since.
+// other account used this browser since. A change the server has not taken yet
+// is kept here, under the account that made it, until it has.
 
 import { get, writable } from 'svelte/store';
 import { browser } from '$app/environment';
@@ -14,7 +15,10 @@ import { themeStore, type ThemePreference } from './theme';
 const OWNER_KEY = 'logtide_prefs_owner';
 const DISPLAY_KEY = 'logtide_display_prefs';
 const THEME_KEY = 'logtide-theme';
+const UNSENT_KEY = 'logtide_prefs_unsent';
 const MAX_WAIT_MS = 3000;
+/** Waits before reading the account again; the last one repeats. */
+const RETRY_MS = [5_000, 30_000, 300_000];
 
 /** True while the first read of an account in this browser is in flight. */
 export const preferencesLoading = writable(false);
@@ -25,6 +29,33 @@ function read(key: string): string | null {
   } catch {
     return null;
   }
+}
+
+function write(key: string, value: string | null): void {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    // localStorage may be unavailable
+  }
+}
+
+type Unsent = Record<string, PreferencesPatch>;
+
+function allUnsent(): Unsent {
+  try {
+    const parsed = JSON.parse(read(UNSENT_KEY) ?? '{}');
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function setUnsent(userId: string, patch: PreferencesPatch): void {
+  const all = allUnsent();
+  if (Object.keys(patch).length > 0) all[userId] = patch;
+  else delete all[userId];
+  write(UNSENT_KEY, Object.keys(all).length > 0 ? JSON.stringify(all) : null);
 }
 
 /** What someone chose in this browser; a default is not a choice. */
@@ -52,60 +83,86 @@ export function startPreferenceSync(): () => void {
   let synced = false;
   let applying = false;
   let last = current();
-  // Changed here while the account was being read: these win over it.
-  let dirty: PreferencesPatch = {};
+  let retry: ReturnType<typeof setTimeout> | undefined;
 
-  const save = (token: string, patch: PreferencesPatch) => {
+  const send = (userId: string, token: string, patch: PreferencesPatch) => {
     if (Object.keys(patch).length === 0) return;
-    // Best effort: the browser copy already has the change.
-    void Promise.resolve(preferencesAPI.patch(token, patch)).catch(() => {});
+    void Promise.resolve(preferencesAPI.patch(token, patch)).then(
+      () => {
+        // Forget what the server has now, unless it changed again meanwhile.
+        const left = { ...allUnsent()[userId] };
+        for (const key of Object.keys(patch) as (keyof PreferencesPatch)[]) {
+          if (left[key] === patch[key]) delete left[key];
+        }
+        setUnsent(userId, left);
+      },
+      // Kept: sent again with the next change or at the next load.
+      () => {}
+    );
   };
 
-  const apply = (account: AccountPreferences, foreign: boolean) => {
-    const fallback = foreign ? DEFAULT_DISPLAY_PREFERENCES : displayPreferences.get();
+  /** Writes to the stores without taking it for a change made by someone. */
+  const quietly = (update: () => void) => {
+    applying = true;
+    try {
+      update();
+    } finally {
+      applying = false;
+      last = current();
+    }
+  };
+
+  const apply = (account: AccountPreferences, unsent: PreferencesPatch) => {
+    const here = displayPreferences.get();
     const next = {
-      timeZone: dirty.timeZone ?? account.timeZone ?? fallback.timeZone,
-      hour12: dirty.hour12 ?? account.hour12 ?? fallback.hour12,
+      timeZone: unsent.timeZone ?? account.timeZone ?? here.timeZone,
+      hour12: unsent.hour12 ?? account.hour12 ?? here.hour12,
     };
-    const now = displayPreferences.get();
-    if (next.timeZone !== now.timeZone || next.hour12 !== now.hour12) displayPreferences.set(next);
-    const theme: ThemePreference | null = dirty.theme ?? account.theme ?? (foreign ? 'system' : null);
+    if (next.timeZone !== here.timeZone || next.hour12 !== here.hour12) displayPreferences.set(next);
+    const theme: ThemePreference | null = unsent.theme ?? account.theme;
     if (theme && theme !== get(themeStore.preference)) themeStore.setPreference(theme);
   };
 
-  async function load(userId: string, token: string) {
+  /** What another account left in this browser goes before anything is read. */
+  const takeOver = (userId: string) => {
     const owner = read(OWNER_KEY);
-    const foreign = owner !== null && owner !== userId;
-    const mine = foreign ? {} : chosenHere();
-    dirty = {};
+    if (owner === null || owner === userId) return;
+    quietly(() => {
+      displayPreferences.set({ ...DEFAULT_DISPLAY_PREFERENCES });
+      themeStore.setPreference('system');
+    });
+    // Defaults are not choices: leave nothing stored that could be copied up.
+    write(DISPLAY_KEY, null);
+    write(THEME_KEY, null);
+    write(OWNER_KEY, userId);
+  };
+
+  async function load(userId: string, token: string, attempt = 0) {
+    const known = read(OWNER_KEY) === userId;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    if (owner !== userId) {
+    if (!known && attempt === 0) {
       preferencesLoading.set(true);
       timer = setTimeout(() => preferencesLoading.set(false), MAX_WAIT_MS);
     }
+    const mine = chosenHere();
     try {
       const account = await preferencesAPI.get(token);
       if (session?.userId !== userId) return;
-      const upload: PreferencesPatch = { ...dirty };
+      const unsent = allUnsent()[userId] ?? {};
+      const upload: PreferencesPatch = { ...unsent };
       for (const key of Object.keys(mine) as (keyof PreferencesPatch)[]) {
         if (account[key] === null && upload[key] === undefined) Object.assign(upload, { [key]: mine[key] });
       }
-      applying = true;
-      try {
-        apply(account, foreign);
-      } finally {
-        applying = false;
-        last = current();
-      }
+      quietly(() => apply(account, unsent));
       synced = true;
-      try {
-        localStorage.setItem(OWNER_KEY, userId);
-      } catch {
-        // localStorage may be unavailable
-      }
-      save(token, upload);
+      write(OWNER_KEY, userId);
+      setUnsent(userId, upload);
+      send(userId, token, upload);
     } catch {
-      // The browser's settings stay; the next load tries again.
+      // The browser's settings stay; read again in a while.
+      if (session?.userId === userId) {
+        retry = setTimeout(() => void load(userId, token, attempt + 1), RETRY_MS[Math.min(attempt, RETRY_MS.length - 1)]);
+      }
     } finally {
       clearTimeout(timer);
       preferencesLoading.set(false);
@@ -119,9 +176,10 @@ export function startPreferenceSync(): () => void {
       if (now[key] !== last[key]) Object.assign(patch, { [key]: now[key] });
     }
     last = now;
-    if (applying || !session) return;
-    if (synced) save(session.token, patch);
-    else Object.assign(dirty, patch);
+    if (applying || !session || Object.keys(patch).length === 0) return;
+    const unsent = { ...allUnsent()[session.userId], ...patch };
+    setUnsent(session.userId, unsent);
+    if (synced) send(session.userId, session.token, patch);
   };
 
   const stops = [
@@ -134,12 +192,16 @@ export function startPreferenceSync(): () => void {
       session = next;
       if (same) return;
       synced = false;
-      if (next) void load(next.userId, next.token);
+      clearTimeout(retry);
+      if (!next) return;
+      takeOver(next.userId);
+      void load(next.userId, next.token);
     }),
   ];
 
   return () => {
     for (const stop of stops) stop();
+    clearTimeout(retry);
     session = null;
   };
 }

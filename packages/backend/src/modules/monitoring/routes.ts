@@ -1,4 +1,3 @@
-import { isValidTimeZone } from '@logtide/shared';
 import { getLocalUptimeHistory } from './uptime-stats.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -533,13 +532,11 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     if (!organizationId) return reply.status(400).send({ error: 'organizationId required' });
     if (!(await checkOrgMembership(request.user.id, organizationId))) return reply.status(403).send({ error: 'Forbidden' });
 
-    if (timezone !== undefined && !(typeof timezone === 'string' && isValidTimeZone(timezone))) {
-      return reply.status(400).send({ error: 'Unknown time zone' });
-    }
     const history = await monitorService.getUptimeHistory(
       id, organizationId, parsePositiveInt(days, 90, 365)
     );
-    const localHistory = timezone ? await getLocalUptimeHistory(id, organizationId, timezone) : null;
+    // A zone this server does not know has no days of its own: the UTC ones stand.
+    const localHistory = typeof timezone === 'string' ? await getLocalUptimeHistory(id, organizationId, timezone) : null;
     return reply.send({ history, ...(localHistory ? { localHistory } : {}) });
   });
 

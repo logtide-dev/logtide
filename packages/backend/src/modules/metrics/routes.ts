@@ -1,3 +1,4 @@
+import { ABSURD_DATE_MESSAGE, hasAbsurdDate } from '../../utils/date-range.js';
 import { isValidTimeZone } from '@logtide/shared';
 import type { FastifyPluginAsync } from 'fastify';
 import { metricsService } from './service.js';
@@ -382,6 +383,9 @@ const metricsRoutes: FastifyPluginAsync = async (fastify) => {
       const toDate = new Date(to);
       if (fromDate.getTime() > toDate.getTime()) {
         return reply.code(400).send({ error: 'from must be before to' });
+      }
+      if (hasAbsurdDate(fromDate, toDate)) {
+        return reply.code(400).send({ error: ABSURD_DATE_MESSAGE });
       }
 
       if (request.user?.id) {

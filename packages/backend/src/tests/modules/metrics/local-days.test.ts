@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { MetricAggregationFn, MetricTimeBucket } from '@logtide/reservoir';
 import { planZonedDays } from '@logtide/shared';
+import { metricQueryRequestSchema } from '../../../modules/metrics/query/schema.js';
 import { canFoldToDays, readMetricDays } from '../../../modules/metrics/query/local-days.js';
 
 const days = planZonedDays(Date.parse('2026-06-09T12:00:00Z'), Date.parse('2026-06-10T12:00:00Z'), 'Europe/Rome', 3600)!;
@@ -46,5 +47,22 @@ describe('metric days of a zone', () => {
   it('does not add up percentiles', async () => {
     expect(canFoldToDays('p95')).toBe(false);
     await expect(fold('p95')).rejects.toThrow('cannot be added up');
+  });
+});
+
+// The app sends whatever zone the browser has: a name this server does not know
+// must not fail the request, it gives UTC days.
+describe('a viewer zone the server does not know', () => {
+  it('is accepted by the metrics query and drawn in UTC days', () => {
+    const request = {
+      organizationId: '00000000-0000-4000-8000-000000000001',
+      from: '2026-06-01T00:00:00Z',
+      to: '2026-06-10T00:00:00Z',
+      projectIds: null,
+      queries: [{ id: 'A', metricName: 'm', aggregation: 'avg' }],
+      timezone: 'Mars/Olympus',
+    };
+    expect(metricQueryRequestSchema.safeParse(request).success).toBe(true);
+    expect(planZonedDays(Date.parse(request.from), Date.parse(request.to), request.timezone, 3600)).toBeNull();
   });
 });

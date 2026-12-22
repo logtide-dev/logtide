@@ -5,7 +5,7 @@
   import { displayPreferences } from '$lib/stores/display-preferences';
   import { formatTimestamp } from '$lib/utils/format-time';
   import DayZoneNote from '$lib/components/app/DayZoneNote.svelte';
-  import { formatDay } from '$lib/utils/day-buckets';
+  import { dayLabel } from '$lib/utils/day-buckets';
   import {
     chartColors,
     getAxisStyle,
@@ -15,7 +15,7 @@
   import type { DetectionEventsConfig } from '@logtide/shared';
 
   interface DetectionEventsData {
-    series: Array<{ time: string; count: number }>;
+    series: Array<{ time: string; count: number; partial?: true }>;
     totalDetections: number;
     bySeverity: Array<{ severity: string; count: number }>;
     dayZone?: string;
@@ -47,7 +47,7 @@
         type: 'category',
         boundaryGap: true,
         data: series.map((d) =>
-          typed?.dayZone ? formatDay(d.time, typed.dayZone) : formatTimestamp(d.time, 'dateTime', prefs),
+          typed?.dayZone ? dayLabel(d.time, typed.dayZone, d.partial) : formatTimestamp(d.time, 'dateTime', prefs),
         ),
         ...axisStyle,
       },
@@ -105,5 +105,5 @@
   <div class="flex-1 min-h-0 p-3 pt-0">
     <div bind:this={chartContainer} class="w-full h-full"></div>
   </div>
-  <DayZoneNote zone={typed?.dayZone} class="shrink-0 px-3 pb-2" />
+  <DayZoneNote zone={typed?.dayZone} partial={typed?.series.some((d) => d.partial)} class="shrink-0 px-3 pb-2" />
 </div>

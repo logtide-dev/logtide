@@ -4,6 +4,8 @@
  * Handles CRUD operations for exceptions, stack frames, and error groups.
  */
 
+import { markPartialDay } from '../../utils/date-range.js';
+import { startOfUtcDay } from '../../utils/time-buckets.js';
 import { dayIndex } from '@logtide/shared';
 import { planDays } from '../../utils/day-plan.js';
 import type { Expression, ExpressionBuilder, Kysely, Selectable, SqlBool } from 'kysely';
@@ -624,10 +626,12 @@ export class ExceptionService {
       .execute();
 
     if (!local) {
-      return results.map((r) => ({
+      const trend = results.map((r) => ({
         timestamp: r.timestamp,
         count: r.count,
       }));
+      if (interval !== '1d') return trend;
+      return markPartialDay(trend, startDate, startOfUtcDay(startDate).getTime(), (p) => new Date(p.timestamp).getTime());
     }
 
     const counts = new Map<number, number>();
@@ -635,7 +639,8 @@ export class ExceptionService {
       const day = dayIndex(local.starts, new Date(r.timestamp).getTime());
       if (day >= 0) counts.set(day, (counts.get(day) ?? 0) + r.count);
     }
-    return [...counts].map(([day, count]) => ({ timestamp: new Date(local.starts[day]), count }));
+    const trend = [...counts].map(([day, count]) => ({ timestamp: new Date(local.starts[day]), count }));
+    return markPartialDay(trend, startDate, local.starts[0], (p) => p.timestamp.getTime());
   }
 
   /**

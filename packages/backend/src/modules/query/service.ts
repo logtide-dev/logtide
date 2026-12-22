@@ -1,3 +1,4 @@
+import { markPartialDay } from '../../utils/date-range.js';
 import { db } from '../../database/index.js';
 import { reservoir } from '../../database/reservoir.js';
 import type { TimeBucket, StoredLogRecord, IReservoir } from '@logtide/reservoir';
@@ -520,7 +521,13 @@ export class QueryService {
     const { projectId, service, from, to, interval } = params;
 
     const days = interval === '1d' ? planDays(from, to, params.timeZone, 'logs') : null;
-    if (days) return { timeseries: await this.statsPerDay(days, projectId, service, from, to), dayZone: days.zone };
+    if (days) {
+      const perDay = await this.statsPerDay(days, projectId, service, from, to);
+      return {
+        timeseries: markPartialDay(perDay, from, days.starts[0], (d) => d.bucket.getTime()),
+        dayZone: days.zone,
+      };
+    }
 
     const aggResult = await reservoir.aggregate({
       projectId,
@@ -537,7 +544,11 @@ export class QueryService {
       by_level: bucket.byLevel ?? {},
     }));
 
-    return { timeseries, ...(interval === '1d' ? { dayZone: 'UTC' } : {}) };
+    if (interval !== '1d') return { timeseries };
+    return {
+      timeseries: markPartialDay(timeseries, from, startOfUtcDay(from).getTime(), (d) => d.bucket.getTime()),
+      dayZone: 'UTC',
+    };
   }
 
   /** Non-empty days of the zone, counting only the logs of [from, to]. */

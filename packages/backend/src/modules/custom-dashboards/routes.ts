@@ -6,7 +6,7 @@ import { customDashboardsService } from './service.js';
 import { panelInstanceSchema } from './panel-registry.js';
 import { applyProjectVariable, dashboardVariablesSchema, selectedProject } from './variables.js';
 import { fetchPanelData, applyTimeRangeOverride } from './panel-data-service.js';
-import { timeZoneSchema } from '../../utils/time-zone-param.js';
+import { viewerZoneSchema } from '../../utils/time-zone-param.js';
 import { PANEL_TIME_RANGES } from '@logtide/shared';
 import { createWithinLimit } from './create-limit.js';
 import { CapabilityError } from '../../capabilities/errors.js';
@@ -78,7 +78,7 @@ const panelDataBatchSchema = z.object({
   // Dashboard variable values by name; null = All.
   variables: z.record(z.string(), z.string().max(500).nullable()).optional(),
   // The viewer's zone, for the daily series.
-  timezone: timeZoneSchema.optional(),
+  timezone: viewerZoneSchema.optional(),
 });
 
 async function checkMembership(userId: string, orgId: string): Promise<boolean> {

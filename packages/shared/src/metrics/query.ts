@@ -241,4 +241,6 @@ export interface MetricQueryResponse {
   warnings: string[];
   /** Daily interval only: the zone whose days the points are ('UTC' when not the requested one). */
   dayZone?: string;
+  /** Start of the first day, when the range starts inside it. */
+  partialDay?: string;
 }

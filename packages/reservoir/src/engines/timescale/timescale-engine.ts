@@ -2798,14 +2798,16 @@ export class TimescaleEngine extends StorageEngine {
       ? 'metrics_daily_stats'
       : 'metrics_hourly_stats';
 
-    const aggColumn: Record<string, string> = {
-      avg: 'avg_value',
-      sum: 'sum_value',
-      min: 'min_value',
-      max: 'max_value',
-      count: 'point_count',
+    // One row per project and service in every bucket: add them up. An average
+    // of averages weighs each row with its points.
+    const aggExpr: Record<string, string> = {
+      avg: 'SUM(avg_value * point_count) / NULLIF(SUM(point_count), 0)',
+      sum: 'SUM(sum_value)',
+      min: 'MIN(min_value)',
+      max: 'MAX(max_value)',
+      count: 'SUM(point_count)',
     };
-    const col = aggColumn[params.aggregation] || 'avg_value';
+    const expr = aggExpr[params.aggregation] || aggExpr.avg;
 
     const projectIds = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
     const placeholders: unknown[] = [params.from, params.to, projectIds, params.metricName];
@@ -2818,12 +2820,13 @@ export class TimescaleEngine extends StorageEngine {
     }
 
     const sql = `
-      SELECT bucket, ${col} AS agg_value
+      SELECT bucket, ${expr} AS agg_value
       FROM ${s}.${rollupTable}
       WHERE bucket >= $1 AND bucket <= $2
         AND project_id = ANY($3)
         AND metric_name = $4
         ${serviceFilter}
+      GROUP BY bucket
       ORDER BY bucket ASC
     `;
 

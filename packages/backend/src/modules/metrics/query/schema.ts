@@ -15,7 +15,8 @@
 // - unknown object keys are stripped (stored panels and alert rules keep only
 //   the known fields).
 
-import { timeZoneSchema } from '../../../utils/time-zone-param.js';
+import { viewerZoneSchema } from '../../../utils/time-zone-param.js';
+import { ABSURD_DATE_MESSAGE, hasAbsurdDate } from '../../../utils/date-range.js';
 import { z } from 'zod';
 import {
   METRIC_ATTR_FILTER_OPS,
@@ -156,12 +157,13 @@ const windowShape = {
   from: z.string().datetime({ offset: true }),
   to: z.string().datetime({ offset: true }),
   variables: metricVariablesSchema.optional(),
-  timezone: timeZoneSchema.optional(),
+  timezone: viewerZoneSchema.optional(),
 };
 
 /** from < to and the window is at most MAX_QUERY_WINDOW_MS long. */
 export function windowError(fromMs: number, toMs: number): string | null {
   if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) return '"from" must be before "to"';
+  if (hasAbsurdDate(new Date(fromMs), new Date(toMs))) return ABSURD_DATE_MESSAGE;
   if (toMs - fromMs > MAX_QUERY_WINDOW_MS) return 'The time range can be at most 90 days';
   return null;
 }

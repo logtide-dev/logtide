@@ -4,8 +4,8 @@
 //
 // The UTC series come from the daily aggregates (panel-data-service). A zone
 // with other day boundaries adds up hours, or quarter hours, into its own days.
-// Only whole days of the window are drawn, plus today: a day cut short by the
-// window would read as a quiet one.
+// The first day is counted from the start of the window and marked as partial,
+// as on every daily chart.
 
 import { sql } from 'kysely';
 import { dayIndex, type ZonedDays } from '@logtide/shared';
@@ -13,17 +13,12 @@ import { db } from '../../database/index.js';
 import { reservoir } from '../../database/reservoir.js';
 import { readLogBuckets } from '../query/log-buckets.js';
 
-/** The plan without the first day when the window starts inside it; null when none is left. */
-export function wholeDays(plan: ZonedDays, from: Date): ZonedDays | null {
-  const starts = plan.starts.filter((start) => start >= from.getTime());
-  return starts.length > 0 ? { ...plan, starts } : null;
-}
-
 export const dayTimes = (plan: ZonedDays): string[] => plan.starts.map((s) => new Date(s).toISOString());
 
-/** Log counts per day of the plan, with the error and critical ones apart. */
+/** Log counts of [from, to] per day of the plan, level by level. */
 export async function logsPerDay(
   plan: ZonedDays,
+  from: Date,
   to: Date,
   projectIds: string[],
   service: string | undefined,
@@ -32,12 +27,13 @@ export async function logsPerDay(
   const buckets = await readLogBuckets({
     projectIds,
     service,
-    from: new Date(plan.starts[0]),
+    from,
     to,
     bucketSeconds: plan.stepSeconds,
   });
   for (const bucket of buckets) {
-    const day = dayIndex(plan.starts, bucket.time.getTime());
+    // The first bucket can start before `from`: what it counts is from `from` on.
+    const day = dayIndex(plan.starts, Math.max(bucket.time.getTime(), from.getTime()));
     if (day < 0) continue;
     for (const [level, count] of Object.entries(bucket.byLevel)) add(day, level, Number(count));
   }
@@ -46,20 +42,21 @@ export async function logsPerDay(
 /** Span volume per day from the engine's hourly totals. */
 export async function spanVolumePerDay(
   plan: ZonedDays,
+  from: Date,
   to: Date,
   projectIds: string[],
   serviceName: string | undefined
 ) {
   const rows = await reservoir.getSpanTimeseries({
     projectIds,
-    from: new Date(plan.starts[0]),
+    from,
     to,
     bucket: 'hour',
     serviceName,
   });
   const days = plan.starts.map(() => ({ total: 0, errors: 0, rows: 0, estimated: false }));
   for (const row of rows) {
-    const i = dayIndex(plan.starts, row.time.getTime());
+    const i = dayIndex(plan.starts, Math.max(row.time.getTime(), from.getTime()));
     if (i < 0) continue;
     days[i].total += row.spanCount;
     days[i].errors += row.errorCount;
@@ -81,6 +78,7 @@ export interface DetectionFilters {
  */
 export async function detectionsPerDay(
   plan: ZonedDays,
+  from: Date,
   to: Date,
   filters: DetectionFilters,
   { securityOnly = true }: { securityOnly?: boolean } = {}
@@ -90,7 +88,7 @@ export async function detectionsPerDay(
     .selectFrom('detection_events')
     .select([hour.as('bucket'), sql<number>`count(*)::int`.as('count')])
     .where('organization_id', '=', filters.organizationId)
-    .where('time', '>=', new Date(plan.starts[0]))
+    .where('time', '>=', from)
     .where('time', '<=', to);
   if (securityOnly) query = query.where('category', '=', 'security');
   if (filters.projectId) query = query.where('project_id', '=', filters.projectId);
@@ -99,7 +97,7 @@ export async function detectionsPerDay(
   }
   const counts = plan.starts.map(() => 0);
   for (const row of await query.groupBy(hour).execute()) {
-    const i = dayIndex(plan.starts, new Date(row.bucket).getTime());
+    const i = dayIndex(plan.starts, Math.max(new Date(row.bucket).getTime(), from.getTime()));
     if (i >= 0) counts[i] += Number(row.count);
   }
   return plan.starts

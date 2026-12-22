@@ -10,6 +10,8 @@ export interface TraceVolumePoint {
   errors: number;
   /** Daily points only: the zone whose day this is. */
   dayZone?: string;
+  /** The first day, when the range starts inside it. */
+  partial?: true;
 }
 
 export interface TraceVolumePlan {

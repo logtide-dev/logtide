@@ -86,6 +86,8 @@ export interface TraceFacets {
 export interface TraceVolumeBucket {
   /** Daily buckets only: the zone whose day this is. */
   dayZone?: string;
+  /** The first day, when the range starts inside it. */
+  partial?: true;
   time: string;
   total: number;
   errors: number;

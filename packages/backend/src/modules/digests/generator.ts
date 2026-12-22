@@ -6,7 +6,8 @@
  * security detections and monitor uptime.
  */
 
-import { UTC_ZONE, dayIndex, zonedDayKey, type ZonedDays } from '@logtide/shared';
+import { markPartialDay } from '../../utils/date-range.js';
+import { UTC_ZONE, dayIndex, zonedDayKey, zonedDayStarts, zonedTimeToInstant, type ZonedDays } from '@logtide/shared';
 import { planDays } from '../../utils/day-plan.js';
 import { readLogBuckets } from '../query/log-buckets.js';
 import nodemailer, { type Transporter, type TransportOptions } from 'nodemailer';
@@ -69,7 +70,7 @@ export interface DigestReportData {
     errorRatePct: number;
     previousErrorRatePct: number;
     /** Weekly digests only */
-    daily?: Array<{ date: string; count: number }>;
+    daily?: Array<{ date: string; count: number; partial?: true }>;
     /** Zone whose days `daily` uses. */
     timeZone?: string;
   };
@@ -647,7 +648,7 @@ export class DigestGeneratorService {
     }
 
     const days = planDays(period.from, period.to, timeZone, 'logs');
-    const daily = days
+    const perDay = days
       ? await this.dailyByZone(days, projectIds, period)
       : (await reservoir.aggregate({
           projectId: projectIds,
@@ -658,12 +659,20 @@ export class DigestGeneratorService {
           date: new Date(bucket.bucket).toISOString().slice(0, 10),
           count: bucket.total,
         }));
+    // The period starts inside its first day.
+    const zone = days?.zone ?? UTC_ZONE;
+    const daily = markPartialDay(
+      perDay,
+      period.from,
+      zonedDayStarts(period.from.getTime(), period.from.getTime(), zone)[0],
+      (d) => zonedTimeToInstant(d.date, 0, zone)
+    );
 
     return {
       levels,
       errorRatePct,
       previousErrorRatePct,
-      ...(daily.length > 0 ? { daily, timeZone: days?.zone ?? UTC_ZONE } : {}),
+      ...(daily.length > 0 ? { daily, timeZone: zone } : {}),
     };
   }
 

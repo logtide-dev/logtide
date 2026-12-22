@@ -5,7 +5,7 @@
   import { displayPreferences } from '$lib/stores/display-preferences';
   import { formatTimestamp } from '$lib/utils/format-time';
   import DayZoneNote from '$lib/components/app/DayZoneNote.svelte';
-  import { formatDay } from '$lib/utils/day-buckets';
+  import { dayLabel } from '$lib/utils/day-buckets';
   import {
     chartColors,
     getAxisStyle,
@@ -21,7 +21,7 @@
     p95: number | null;
     p99: number | null;
     spanCount: number;
-    errorRate: number;
+    errorRate: number; partial?: true;
   }
 
   interface TraceLatencyData {
@@ -50,7 +50,7 @@
     const prefs = displayPreferences.get();
     const series = typed?.series ?? [];
     const xData = series.map((d) =>
-      typed?.dayZone ? formatDay(d.time, typed.dayZone) : formatTimestamp(d.time, 'time', prefs),
+      typed?.dayZone ? dayLabel(d.time, typed.dayZone, d.partial) : formatTimestamp(d.time, 'time', prefs),
     );
 
     const lineSeries: echarts.SeriesOption[] = [];
@@ -140,7 +140,7 @@
 
 <div class="flex h-full w-full flex-col p-3">
   <div bind:this={chartContainer} class="min-h-0 w-full flex-1"></div>
-  <DayZoneNote zone={typed?.dayZone} class="shrink-0 pt-1" />
+  <DayZoneNote zone={typed?.dayZone} partial={typed?.series.some((d) => d.partial)} class="shrink-0 pt-1" />
   {#if typed?.estimated === true}
     <div class="shrink-0 pt-1"><EstimatedHint /></div>
   {/if}

@@ -1,3 +1,5 @@
+import { markPartialDay } from '../../utils/date-range.js';
+import { startOfUtcDay } from '../../utils/time-buckets.js';
 import { planDays } from '../../utils/day-plan.js';
 import { pool } from '../../database/connection.js';
 import { reservoir } from '../../database/reservoir.js';
@@ -531,9 +533,17 @@ export class TracesService {
       to: query.to,
       bucketSeconds: days ? days.stepSeconds : bucketSeconds,
     });
-    if (days) return foldVolumeDays(rows, days);
-    const points = zeroFillVolume(rows, query.from, query.to, bucketSeconds);
-    return daily ? points.map((p) => ({ ...p, dayZone: 'UTC' })) : points;
+    const points = days
+      ? foldVolumeDays(rows, days)
+      : zeroFillVolume(rows, query.from, query.to, bucketSeconds);
+    if (!daily) return points;
+    const firstDay = days ? days.starts[0] : startOfUtcDay(query.from).getTime();
+    return markPartialDay(
+      days ? points : points.map((p) => ({ ...p, dayZone: 'UTC' })),
+      query.from,
+      firstDay,
+      (p) => Date.parse(p.time)
+    );
   }
 
   async getOperations(params: {

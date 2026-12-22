@@ -1,3 +1,5 @@
+import { markPartialDay } from '../../utils/date-range.js';
+import { startOfUtcDay } from '../../utils/time-buckets.js';
 import { reservoir } from '../../database/reservoir.js';
 import { projectsService } from '../projects/service.js';
 import { metering, recordMetricIngestion } from '../metering/index.js';
@@ -289,7 +291,14 @@ export class MetricsService {
     const first = results[0]?.result;
     return {
       ...(first ?? { metricName: params.metricName, metricType: 'gauge' as const }),
-      timeseries: capped.points,
+      timeseries: interval === '1d'
+        ? markPartialDay(
+            capped.points,
+            params.from,
+            days ? days.starts[0] : startOfUtcDay(params.from).getTime(),
+            (p) => new Date(p.bucket).getTime(),
+          )
+        : capped.points,
       interval,
       bucketSeconds,
       ...(interval === '1d' ? { dayZone: days?.zone ?? 'UTC' } : {}),
