@@ -39,6 +39,13 @@ export class SigmaParser {
   static validate(rule: SigmaRule): { valid: boolean; errors: string[] } {
     const errors: string[] = [];
 
+    if ('correlation' in rule) {
+      return { valid: false, errors: ['Sigma correlation rules are not supported yet'] };
+    }
+    if ('filter' in rule) {
+      return { valid: false, errors: ['Sigma filter rules are not supported yet'] };
+    }
+
     // Required: title
     if (!rule.title || typeof rule.title !== 'string') {
       errors.push('Missing or invalid "title" field');

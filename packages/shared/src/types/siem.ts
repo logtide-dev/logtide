@@ -85,6 +85,8 @@ export interface CreateDetectionEventInput {
   traceId?: string | null;
   matchedFields?: Record<string, unknown> | null;
   category?: PackCategory;
+  /** 'apart' keeps the detection out of incidents (rules in their quiet period). */
+  groupingState?: 'apart';
 }
 
 export interface Incident {

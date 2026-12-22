@@ -25,6 +25,8 @@ export interface RecordedMatch {
   mitreTactics?: string[];
   mitreTechniques?: string[];
   matchedFields?: Record<string, unknown>;
+  /** Found by a rule, a mapping or an alias in its quiet period. */
+  quiet?: boolean;
 }
 
 export interface RecordInput {
@@ -32,7 +34,7 @@ export interface RecordInput {
   projectId: string | null;
   logs: LogEntry[];
   matches: RecordedMatch[];
-  entities: (logIndex: number) => ReturnType<typeof entitiesOf>;
+  entities: (match: RecordedMatch) => ReturnType<typeof entitiesOf>;
   /** Of the queue job, to store nothing twice when it runs again. */
   job?: { id: string; queuedAt: Date };
 }
@@ -40,8 +42,11 @@ export interface RecordInput {
 export interface RecordOutcome {
   /** Detection id per match; null when the rule no longer exists. */
   ids: (string | null)[];
-  /** Rules in their quiet period: they open nothing and notify nobody. */
-  quietRules: Set<string>;
+  /**
+   * Per match: true when it opens nothing and notifies nobody, because it is
+   * quiet or because an earlier run of the job stored it as such.
+   */
+  silent: boolean[];
 }
 
 const textOf = (value: unknown) => storableText(String(value ?? ''));
@@ -85,17 +90,19 @@ export async function recordDetections(input: RecordInput): Promise<RecordOutcom
         ).map((r) => [r.id, r])
   );
   const now = new Date();
+  // The column too: the upgrade pass may have reached the rule after it was evaluated.
   const quietRules = new Set(
     [...rules.values()].filter((r) => r.quiet_until && new Date(r.quiet_until) > now).map((r) => r.id)
   );
+  const silent = matches.map((m) => m.quiet === true || quietRules.has(m.sigmaRuleId));
 
-  const rows = matches.map((match): (Insertable<DetectionEventsTable> & { id: string }) | null => {
+  const rows = matches.map((match, i): (Insertable<DetectionEventsTable> & { id: string }) | null => {
     const rule = rules.get(match.sigmaRuleId);
     if (!rule) return null;
     const log = logs[match.logIndex];
-    const found = input.entities(match.logIndex);
+    const found = input.entities(match);
     const category = rule.category ?? 'security';
-    const counts = category === 'security' && !quietRules.has(rule.id);
+    const counts = category === 'security' && !silent[i];
     return {
       id: randomUUID(),
       time: now,
@@ -123,7 +130,7 @@ export async function recordDetections(input: RecordInput): Promise<RecordOutcom
 
   const ids = rows.map((r) => r?.id ?? null);
   const fresh = rows.filter((r) => r !== null);
-  if (fresh.length === 0) return { ids, quietRules };
+  if (fresh.length === 0) return { ids, silent };
 
   await db.transaction().execute(async (trx) => {
     let missing = fresh;
@@ -132,17 +139,20 @@ export async function recordDetections(input: RecordInput): Promise<RecordOutcom
       const logIds = [...new Set(fresh.map((r) => r.log_id))].filter((id) => id !== NO_LOG_ID);
       const stored = await trx
         .selectFrom('detection_events')
-        .select(['id', 'log_id', 'sigma_rule_id'])
+        .select(['id', 'log_id', 'sigma_rule_id', 'category', 'grouping_key', 'incident_id'])
         .where('organization_id', '=', organizationId)
         .where('grouping_state', 'is not', null)
         .where('log_id', '=', sql<string>`ANY(${logIds}::uuid[])`)
         .where('time', '>=', new Date(input.job.queuedAt.getTime() - CLOCK_SKEW_MS))
         .execute();
       if (stored.length > 0) {
-        const known = new Map(stored.map((r) => [`${r.log_id}:${r.sigma_rule_id}`, r.id]));
+        const known = new Map(stored.map((r) => [`${r.log_id}:${r.sigma_rule_id}`, r]));
         rows.forEach((row, i) => {
-          const id = row && known.get(`${row.log_id}:${row.sigma_rule_id}`);
-          if (id) ids[i] = id;
+          const before = row && known.get(`${row.log_id}:${row.sigma_rule_id}`);
+          if (!before) return;
+          ids[i] = before.id;
+          // Quiet or muted when it was stored: it stays so, also if the period ended since.
+          if (before.category === 'security' && before.grouping_key === null && before.incident_id === null) silent[i] = true;
         });
         missing = fresh.filter((r) => !known.has(`${r.log_id}:${r.sigma_rule_id}`));
       }
@@ -151,5 +161,5 @@ export async function recordDetections(input: RecordInput): Promise<RecordOutcom
       await trx.insertInto('detection_events').values(missing.slice(i, i + INSERT_ROWS)).execute();
     }
   });
-  return { ids, quietRules };
+  return { ids, silent };
 }

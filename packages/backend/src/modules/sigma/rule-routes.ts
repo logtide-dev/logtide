@@ -7,8 +7,10 @@ import { sigmaExceptionsService } from './exceptions-service.js';
 import { ruleManagementService } from './rule-management-service.js';
 import { SigmaParser } from './parser.js';
 import { SigmaConverter } from './converter.js';
+import { checkRuleSupport } from './support-check.js';
+import { listSyncRuns, listSyncEntries, syncEntriesCsv } from './sync-results.js';
 import { YamlTooLargeError, assertYamlWithinLimit } from './yaml.js';
-import { previewRule, loadPreviewTarget, resolvePreviewProjectIds } from './preview-service.js';
+import { previewRule, loadPreviewTarget, resolvePreviewProjectIds, loadPreviewContexts, loadPreviewResolvers } from './preview-service.js';
 import { OrganizationsService } from '../organizations/service.js';
 import { auditLogService } from '../audit-log/service.js';
 import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
@@ -43,6 +45,15 @@ const matchesQuery = z.object({
   offset: z.coerce.number().int().min(0).default(0),
   days: z.coerce.number().int().min(1).max(30).default(7),
 });
+
+const syncEntriesQuery = z.object({
+  organizationId: z.string().guid(),
+  status: z.enum(['error', 'warning', 'unsupported']).optional(),
+  search: z.string().max(100).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+const runParams = z.object({ runId: z.string().guid() });
 
 const previewBody = z.object({
   organizationId: z.string().guid(),
@@ -108,7 +119,8 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
 
       // CapabilityError (enable over sigma.max_active_rules) propagates to the
       // global handler; nothing is changed in that case.
-      const affected = await ruleManagementService.bulk(body.organizationId, body.ids, body.action);
+      const unsupported: string[] = [];
+      const affected = await ruleManagementService.bulk(body.organizationId, body.ids, body.action, unsupported);
 
       if (affected > 0) {
         await auditLogService.record({
@@ -120,7 +132,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
         });
       }
 
-      return reply.send({ affected });
+      return reply.send({ affected, ...(unsupported.length > 0 ? { unsupported } : {}) });
     }
   );
 
@@ -152,10 +164,13 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
       }
 
       const conversion = SigmaConverter.convert(parsed.rule, { organizationId: body.organizationId });
+      const support = checkRuleSupport(parsed.rule);
       return reply.send({
         valid: true,
         errors: [],
         warnings: conversion.warnings,
+        supported: support.supported,
+        problems: support.problems,
         summary: {
           title: parsed.rule.title,
           level: parsed.rule.level,
@@ -185,6 +200,36 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
       days: query.days,
     });
     return reply.send(result);
+  });
+
+  // -------------------------------------------------------------------------
+  // Results of synchronizations
+  // -------------------------------------------------------------------------
+
+  fastify.get('/api/v1/sigma/sync/runs', async (request: any, reply) => {
+    const { organizationId } = orgQuery.parse(request.query);
+    const denied = await requireMember(request, reply, organizationId);
+    if (denied) return reply;
+    return reply.send({ runs: await listSyncRuns(organizationId) });
+  });
+
+  fastify.get('/api/v1/sigma/sync/runs/:runId/entries', async (request: any, reply) => {
+    const { runId } = runParams.parse(request.params);
+    const query = syncEntriesQuery.parse(request.query);
+    const denied = await requireMember(request, reply, query.organizationId);
+    if (denied) return reply;
+    return reply.send(await listSyncEntries({ ...query, runId }));
+  });
+
+  fastify.get('/api/v1/sigma/sync/runs/:runId/export', async (request: any, reply) => {
+    const { runId } = runParams.parse(request.params);
+    const query = syncEntriesQuery.parse(request.query);
+    const denied = await requireMember(request, reply, query.organizationId);
+    if (denied) return reply;
+    return reply
+      .header('content-type', 'text/csv; charset=utf-8')
+      .header('content-disposition', `attachment; filename="sigma-sync-${runId}.csv"`)
+      .send(await syncEntriesCsv({ ...query, runId }));
   });
 
   // -------------------------------------------------------------------------
@@ -224,21 +269,33 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
         rule = { ...parsed.rule, id };
       }
 
+      const support = checkRuleSupport(rule);
+      if (!support.supported) {
+        return reply.code(400).send({
+          error: 'This rule is not supported',
+          errors: support.problems.map((p) => p.message),
+          problems: support.problems,
+        });
+      }
+
       if (runningPreviews.has(body.organizationId)) {
         return reply.code(429).send({ error: 'A preview is already running for this organization' });
       }
       runningPreviews.add(body.organizationId);
       try {
         const [projectIds, exceptions] = await Promise.all([
-          resolvePreviewProjectIds(body.organizationId, target.projectId),
+          resolvePreviewProjectIds(body.organizationId, target.projectId, target.projectScope),
           sigmaExceptionsService.loadActiveForRules(body.organizationId, [id], new Date()),
         ]);
+        const active = exceptions.get(id) ?? [];
         const result = await previewRule({
           organizationId: body.organizationId,
           rule,
           projectIds,
+          resolvers: await loadPreviewResolvers(body.organizationId, projectIds),
+          ...(active.length > 0 && { contexts: await loadPreviewContexts(body.organizationId, projectIds) }),
           range: body.range,
-          exceptions: exceptions.get(id) ?? [],
+          exceptions: active,
         });
         return reply.send(result);
       } finally {

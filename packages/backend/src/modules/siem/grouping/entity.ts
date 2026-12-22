@@ -18,11 +18,14 @@ export interface DetectionEntity {
 export interface EntityContext {
   /** Proxy and NAT addresses or ranges of the organization; they identify nobody. */
   proxies: string[];
-  /** Other names of a field, for the services mapped to a Sigma logsource. */
-  aliases: Map<string, string[]>;
+  /**
+   * For a log of a service mapped to a Sigma logsource: the fields as the
+   * rules see them, and the names an alias stands behind. See reader.ts.
+   */
+  mapped?: { view: Record<string, unknown>; names: string[] };
 }
 
-export const EMPTY_ENTITY_CONTEXT: EntityContext = { proxies: [], aliases: new Map() };
+export const EMPTY_ENTITY_CONTEXT: EntityContext = { proxies: [] };
 
 export const MAX_ENTITY_LENGTH = 256;
 const MAX_ENTITIES = 20;
@@ -45,12 +48,14 @@ const IP_FIELDS = [
 const USER_FIELDS = [
   'user', 'username', 'user.name', 'user.id', 'userid', 'user.email', 'enduser.id', 'targetusername',
   'subjectusername', 'sourceusername', 'account', 'accountname', 'login', 'useridentity.username',
-  'useridentity.arn', 'principal', 'usr',
+  'useridentity.arn', 'principal', 'usr', 'csusername',
 ];
 const HOST_FIELDS = [
   'host', 'hostname', 'host.name', 'computer', 'computername', 'machine', 'machinename', 'node', 'nodename',
   'k8s.node.name', 'kubernetes.host',
 ];
+
+const KNOWN_FIELDS = new Set([...IP_FIELDS, ...USER_FIELDS, ...HOST_FIELDS]);
 
 // Prefixes that only say where the fields were put.
 const CONTAINER = /^(?:metadata|attributes|fields|data|extra|context|labels|eventdata|event|resource)\./;
@@ -61,14 +66,15 @@ function normalized(name: string): string {
   return name.toLowerCase().replace(/[_-]/g, '');
 }
 
+const plainValues = (value: unknown) =>
+  (Array.isArray(value) ? value : [value]).filter((v) => typeof v === 'string' || typeof v === 'number');
+
 /** Every plain value of the log by normalized name; the first of two equal names wins. */
 function fieldsOf(log: LogEntry): Map<string, unknown[]> {
   const out = new Map<string, unknown[]>();
   let seen = 0;
   const add = (path: string, value: unknown) => {
-    const values = (Array.isArray(value) ? value : [value]).filter(
-      (v) => typeof v === 'string' || typeof v === 'number'
-    );
+    const values = plainValues(value);
     if (values.length === 0) return;
     let name = normalized(path);
     if (!out.has(name)) out.set(name, values);
@@ -93,18 +99,29 @@ function fieldsOf(log: LogEntry): Map<string, unknown[]> {
   return out;
 }
 
-/** The known names, each followed by its aliases (in both directions). */
-function withAliases(names: string[], aliases: Map<string, string[]>): string[] {
-  if (aliases.size === 0) return names;
-  const other = new Map<string, string[]>();
-  const link = (from: string, to: string) => other.set(from, [...(other.get(from) ?? []), to]);
-  for (const [field, list] of aliases) {
-    for (const alias of list) {
-      link(normalized(field), normalized(alias));
-      link(normalized(alias), normalized(field));
-    }
+/**
+ * Adds what the mapping of the service makes readable. Returns the names an
+ * alias of the organization or of LogTide stands behind: they are read before
+ * the others, so that a rule and the grouping mean the same person.
+ */
+function addMapped(fields: Map<string, unknown[]>, mapped: EntityContext['mapped']): Set<string> {
+  const first = new Set<string>();
+  if (!mapped) return first;
+  for (const [key, value] of Object.entries(mapped.view)) {
+    const name = normalized(key);
+    if (!KNOWN_FIELDS.has(name) || fields.has(name)) continue;
+    const values = plainValues(value);
+    if (values.length > 0) fields.set(name, values);
   }
-  return names.flatMap((name) => [name, ...(other.get(name) ?? [])]);
+  for (const field of mapped.names) {
+    const name = normalized(field);
+    if (!KNOWN_FIELDS.has(name) || first.has(name)) continue;
+    const values = plainValues(mapped.view[field]);
+    if (values.length === 0) continue;
+    fields.set(name, values);
+    first.add(name);
+  }
+  return first;
 }
 
 /**
@@ -146,6 +163,9 @@ export function entitiesOf(
   ctx: EntityContext
 ): { primary: DetectionEntity; all: DetectionEntity[] } {
   const fields = fieldsOf(log);
+  const mapped = addMapped(fields, ctx.mapped);
+  const inOrder = (names: string[]) =>
+    mapped.size === 0 ? names : [...names.filter((n) => mapped.has(n)), ...names.filter((n) => !mapped.has(n))];
   const proxies = addressMatcher(ctx.proxies);
   const found = new Map<string, DetectionEntity>();
   const add = (entity: DetectionEntity) => {
@@ -153,7 +173,7 @@ export function entitiesOf(
     if (!found.has(id) && found.size < MAX_ENTITIES) found.set(id, entity);
   };
 
-  for (const name of withAliases(IP_FIELDS, ctx.aliases)) {
+  for (const name of inOrder(IP_FIELDS)) {
     const values = fields.get(name);
     const address = values && addressOf(values, proxies);
     if (address) add({ type: 'ip', value: address.value, isPublicIp: address.isPublic });
@@ -165,7 +185,7 @@ export function entitiesOf(
     if (written.length === 1) add({ type: 'ip', value: written[0], isPublicIp: true });
   }
   for (const [type, names] of [['user', USER_FIELDS], ['host', HOST_FIELDS]] as const) {
-    for (const field of withAliases(names, ctx.aliases)) {
+    for (const field of inOrder(names)) {
       for (const raw of fields.get(field) ?? []) {
         const value = cleanName(raw);
         if (!value) continue;

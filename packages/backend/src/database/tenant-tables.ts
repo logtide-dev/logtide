@@ -21,6 +21,7 @@ export const TENANT_TABLES = new Set<string>([
   'issue_integrations', 'project_issue_destinations', 'error_group_issues',
   'incident_grouping_keys', 'sigma_logsource_mappings', 'sigma_field_aliases',
   'sigma_rule_overrides', 'sigma_sync_runs', 'sigma_sync_entries', 'sigma_rule_readiness',
+  'sigma_readiness_state',
 ]);
 
 /**

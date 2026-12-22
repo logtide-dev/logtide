@@ -3,8 +3,14 @@ import type { SigmaPreviewSample, SigmaRulePreviewResult } from '@logtide/shared
 import { db } from '../../database/index.js';
 import { reservoir } from '../../database/reservoir.js';
 import { SigmaDetectionEngine } from './detection-engine.js';
-import { isExceptionActive, matchesException, type ActiveException } from './exceptions.js';
+import { exceptionInput, isExceptionActive, matchesException, type ActiveException } from './exceptions.js';
 import type { ParsedSigmaRule } from './types.js';
+import { isStale, planRuleUpgrade } from './rule-upgrade.js';
+import { mappedLog, type LogsourceResolver } from './logsource/resolver.js';
+import { loadLogsourceResolver } from './logsource/mapping-service.js';
+import { loadEntityContext } from '../siem/grouping/context.js';
+import { EMPTY_ENTITY_CONTEXT, type EntityContext } from '../siem/grouping/entity.js';
+import { createLogReader, type LogReader } from '../siem/grouping/reader.js';
 
 export const PREVIEW_MAX_LOGS = 50_000;
 export const PREVIEW_PAGE_SIZE = 1_000;
@@ -22,6 +28,10 @@ export interface PreviewInput {
   projectIds: string[];
   range: '24h' | '7d';
   exceptions: ActiveException[];
+  /** Mappings and aliases of each project that has them. */
+  resolvers?: Map<string, LogsourceResolver>;
+  /** Proxies of each project, for the exceptions that look at an address. */
+  contexts?: Map<string, EntityContext>;
 }
 
 export interface PreviewDeps {
@@ -64,6 +74,7 @@ export async function previewRule(
   // Fail toward alerting: only exceptions that are active right now count.
   const exceptions = input.exceptions.filter((e) => isExceptionActive(e, started));
 
+  const readers = new Map<string, LogReader>();
   let cursor: string | undefined;
   for (;;) {
     const page = await query({
@@ -94,12 +105,22 @@ export async function previewRule(
 
       const entry = SigmaDetectionEngine.toLogEntry(record);
       const flattened = SigmaDetectionEngine.flatten(entry);
-      const matched = SigmaDetectionEngine.matchRule(input.rule, entry, flattened);
+      const resolver = input.resolvers?.get(record.projectId);
+      const mapped = resolver ? mappedLog(resolver, entry) : undefined;
+      const matched = SigmaDetectionEngine.matchRule(input.rule, entry, flattened, undefined, mapped);
       if (!matched) continue;
 
-      if (exceptions.some((e) => matchesException(flattened, e))) {
-        result.suppressed++;
-        continue;
+      if (exceptions.length > 0) {
+        let read = readers.get(record.projectId);
+        if (!read) {
+          const context = input.contexts?.get(record.projectId) ?? EMPTY_ENTITY_CONTEXT;
+          readers.set(record.projectId, (read = createLogReader(context, resolver ?? null)));
+        }
+        const { fields, scope } = exceptionInput(read(entry, matched.quiet ?? false), matched);
+        if (exceptions.some((e) => matchesException(fields, e, scope))) {
+          result.suppressed++;
+          continue;
+        }
       }
 
       result.matches++;
@@ -134,6 +155,8 @@ function toSample(record: StoredLogRecord, matchedFields: Record<string, unknown
 export interface PreviewTarget {
   rule: ParsedSigmaRule;
   projectId: string | null;
+  /** Set when an override names the projects the rule runs in. */
+  projectScope?: string[];
 }
 
 /** The stored rule as the matcher sees it, or null outside the organization. */
@@ -145,26 +168,68 @@ export async function loadPreviewTarget(ruleId: string, organizationId: string):
     .where('organization_id', '=', organizationId)
     .executeTakeFirst();
   if (!row) return null;
+  const override = await db
+    .selectFrom('sigma_rule_overrides')
+    .select(['level', 'project_ids'])
+    .where('sigma_rule_id', '=', ruleId)
+    .where('organization_id', '=', organizationId)
+    .executeTakeFirst();
   return {
     projectId: row.project_id,
+    ...(override?.project_ids ? { projectScope: override.project_ids } : {}),
     rule: {
       id: row.id,
       title: row.title,
       description: row.description || undefined,
-      level: (row.level || 'medium') as ParsedSigmaRule['level'],
+      level: (override?.level || row.level || 'medium') as ParsedSigmaRule['level'],
       status: (row.status || 'stable') as ParsedSigmaRule['status'],
       logsource: row.logsource as any,
-      detection: row.detection as any,
+      detection: (isStale(row) ? planRuleUpgrade(row).detection : row.detection) as any,
       tags: row.tags || undefined,
     },
   };
 }
 
-/** Rule project when set, else the organization's non-deleted projects. */
+export async function loadPreviewContexts(
+  organizationId: string,
+  projectIds: string[]
+): Promise<Map<string, EntityContext>> {
+  const contexts = new Map<string, EntityContext>();
+  for (const projectId of projectIds) contexts.set(projectId, await loadEntityContext(organizationId, projectId));
+  return contexts;
+}
+
+export async function loadPreviewResolvers(
+  organizationId: string,
+  projectIds: string[]
+): Promise<Map<string, LogsourceResolver>> {
+  const resolvers = new Map<string, LogsourceResolver>();
+  for (const projectId of projectIds) {
+    const resolver = await loadLogsourceResolver(organizationId, projectId);
+    if (resolver) resolvers.set(projectId, resolver);
+  }
+  return resolvers;
+}
+
+/**
+ * The projects an override names, else the rule project when set, else the
+ * organization's non-deleted projects.
+ */
 export async function resolvePreviewProjectIds(
   organizationId: string,
-  ruleProjectId: string | null
+  ruleProjectId: string | null,
+  projectScope?: string[]
 ): Promise<string[]> {
+  if (projectScope) {
+    const rows = await db
+      .selectFrom('projects')
+      .select('id')
+      .where('id', 'in', projectScope)
+      .where('organization_id', '=', organizationId)
+      .where('deleted_at', 'is', null)
+      .execute();
+    return rows.map((r) => r.id);
+  }
   if (ruleProjectId) {
     const row = await db
       .selectFrom('projects')

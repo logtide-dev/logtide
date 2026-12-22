@@ -9,6 +9,7 @@ import { listDetections } from '../../siem/detections-query.js';
 import { SiemDashboardService } from '../../siem/dashboard-service.js';
 import { IncidentError } from '../../incidents/types.js';
 import { setSigmaRuleEnabledChecked } from '../../sigma/rule-commands.js';
+import { SigmaRuleUnsupportedError } from '../../sigma/support-state.js';
 import { getPackById } from '../../detection-packs/pack-definitions.js';
 import { CapabilityError } from '../../../capabilities/errors.js';
 import { ruleManagementService } from '../../sigma/rule-management-service.js';
@@ -429,7 +430,7 @@ async function asSecurityToolError<T>(body: () => Promise<T>): Promise<T> {
   try {
     return await body();
   } catch (err) {
-    if (err instanceof IncidentError || err instanceof CapabilityError) throw new McpToolError(err.message);
+    if (err instanceof IncidentError || err instanceof CapabilityError || err instanceof SigmaRuleUnsupportedError) throw new McpToolError(err.message);
     throw err;
   }
 }
@@ -564,6 +565,13 @@ function registerSecurityWriteTools(server: McpServer, ctx: McpAccessContext, ba
         const organizationId = rule.organizationId;
         const actor = await resolveActor(ctx, organizationId);
         requireAdmin(actor, 'Enabling or disabling a Sigma rule');
+        // An override can make a rule run in projects this credential does not reach.
+        const reachable = reachableProjectIds(ctx, organizationId);
+        // For a credential of the whole organization the others are deleted projects.
+        const everywhere = ctx.fullOrganizations.has(organizationId);
+        if (!everywhere && rule.override?.projectIds?.some((id) => !reachable.has(id))) {
+          throw new McpToolError('This rule also runs in projects this credential does not reach');
+        }
         checkWriteRate(ctx);
 
         const toggled = await asSecurityToolError(() =>

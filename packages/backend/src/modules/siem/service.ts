@@ -40,7 +40,7 @@ export class SiemService {
       { service: input.service, message: input.logMessage, metadata: input.matchedFields ?? undefined },
       EMPTY_ENTITY_CONTEXT
     );
-    const counts = (input.category ?? 'security') === 'security';
+    const counts = (input.category ?? 'security') === 'security' && input.groupingState !== 'apart';
     const result = await this.db
       .insertInto('detection_events')
       .values({
