@@ -9,7 +9,9 @@
  * - calls at once are limited, per process and per project, and the ones over
  *   the limit are asked to send again (UNAVAILABLE), never queued;
  * - a message has to arrive in receiveTimeoutMs and be at most 16 MB once
- *   decompressed (grpc-js stops inflating there);
+ *   decompressed (grpc-js stops inflating there) and 100 000 records;
+ * - large exports are processed one after the other, or their decoded form
+ *   does not fit in memory;
  * - a stream the server has answered is closed, or grpc-js would keep the part
  *   of a message it received for as long as the client holds the stream open;
  * - connections, streams per connection and idle connections are limited.
@@ -18,6 +20,8 @@ import * as grpc from '@grpc/grpc-js';
 import net from 'node:net';
 import http2 from 'node:http2';
 import { GrpcStatusError, toGrpcStatus } from './status.js';
+import { measureExport } from './shape.js';
+import { Turns } from './turns.js';
 
 export type OtlpSignal = 'logs' | 'traces' | 'metrics';
 
@@ -70,6 +74,16 @@ const MAX_STREAMS_PER_CONNECTION = 16;
 const RECEIVE_TIMEOUT_MS = 30_000;
 const IDLE_TIMEOUT_MS = 5 * 60_000;
 const SHUTDOWN_GRACE_MS = 10_000;
+/** What one export may hold: 12 times the batch of a default collector. */
+export const MAX_RECORDS = 100_000;
+const MAX_MESSAGES = 1_000_000;
+/** Bytes of messages received and not yet answered. */
+const MAX_HELD_BYTES = 2 * MAX_MESSAGE_BYTES;
+/** Cost of the exports processed at once: their bytes and their messages decoded. */
+const PROCESSING_BUDGET = 2 * MAX_MESSAGE_BYTES;
+const MESSAGE_COST = 256;
+/** Within the 10 seconds an SDK waits for an answer. */
+const TURN_WAIT_MS = 5000;
 /** Seconds asked of a call turned away because the server is full. */
 const BUSY_RETRY_SECONDS = 1;
 /** Time to send the status of a call before its stream is closed. */
@@ -106,6 +120,8 @@ export async function startOtlpGrpcServer(
   const perProject = new Map<string, number>();
   let requests = 0;
   let authenticating = 0;
+  let held = 0;
+  const turns = new Turns(PROCESSING_BUDGET);
   let closing = false;
 
   function takeSlot(state: CallState, projectId: string): void {
@@ -180,6 +196,35 @@ export async function startOtlpGrpcServer(
     });
   };
 
+  /** Stores a received message, when there is memory for it. */
+  async function process(signal: OtlpSignal, message: Buffer, state: CallState): Promise<Uint8Array> {
+    const shape = measureExport(signal, message, { records: MAX_RECORDS, messages: MAX_MESSAGES });
+    if (shape.records > MAX_RECORDS || shape.messages > MAX_MESSAGES) {
+      // Without RetryInfo: the same batch would be refused again.
+      throw new GrpcStatusError(
+        grpc.status.RESOURCE_EXHAUSTED,
+        `Too much in one export, the limit is ${MAX_RECORDS} records: send smaller batches`
+      );
+    }
+    if (held > 0 && held + message.length > MAX_HELD_BYTES) throw busy();
+    held += message.length;
+    try {
+      const free = await turns.take(message.length + shape.messages * MESSAGE_COST, TURN_WAIT_MS);
+      if (!free) throw busy();
+      try {
+        // The client stopped waiting and will send again: storing now would
+        // keep the records twice.
+        if (state.ended) throw busy();
+        state.processing = true;
+        return await deps.handlers[signal](message, state.identity!);
+      } finally {
+        free();
+      }
+    } finally {
+      held -= message.length;
+    }
+  }
+
   const unary =
     (signal: OtlpSignal): grpc.handleUnaryCall<Buffer, Uint8Array> =>
     (call, callback) => {
@@ -188,13 +233,15 @@ export async function startOtlpGrpcServer(
         callback({ code: grpc.status.INTERNAL, details: 'Call not admitted' });
         return;
       }
-      state.processing = true;
-      deps.handlers[signal](call.request, state.identity)
+      process(signal, call.request, state)
         .then(
           (response) => callback(null, response),
           (error) => callback(toGrpcStatus(error))
         )
-        .finally(() => state.release());
+        .finally(() => {
+          state.processing = false;
+          state.release();
+        });
     };
 
   const server = new grpc.Server({

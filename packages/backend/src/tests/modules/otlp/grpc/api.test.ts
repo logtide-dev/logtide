@@ -125,6 +125,11 @@ describe('OTLP over gRPC', () => {
     const overGrpc = await project();
 
     expect((await post(signal, overHttp.key)).statusCode).toBe(200);
+    await new Promise((r) => setTimeout(r, 100));
+    const sentOverHttp = await rows(signal, overHttp.id);
+    // A span id and start time belong to one project: make room for the same ones.
+    await db.deleteFrom('spans').where('project_id', '=', overHttp.id).execute();
+    await db.deleteFrom('traces').where('project_id', '=', overHttp.id).execute();
     const answer = await send(signal, overGrpc.key);
     expect(answer.code).toBe(grpc.status.OK);
     // A full success leaves partial_success unset.
@@ -134,7 +139,7 @@ describe('OTLP over gRPC', () => {
 
     const stored = await rows(signal, overGrpc.id);
     expect(stored.length).toBeGreaterThan(0);
-    expect(stored).toEqual(await rows(signal, overHttp.id));
+    expect(stored).toEqual(sentOverHttp);
     expect(billed(overGrpc.id)).toEqual(billed(overHttp.id));
   });
 

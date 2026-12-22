@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as grpc from '@grpc/grpc-js';
 import http2 from 'node:http2';
 import net from 'node:net';
+import protobuf from 'protobufjs/minimal.js';
 import { gzipSync } from 'node:zlib';
 import {
   startOtlpGrpcServer,
@@ -239,6 +240,60 @@ describe('OTLP gRPC server', () => {
     expect((await pending).code).toBe(grpc.status.DEADLINE_EXCEEDED);
     expect(server.stats().requests).toBe(1);
     open();
+    await until(() => server.stats().requests === 0);
+    expect(received).toHaveLength(1);
+  });
+
+  /** An export of `count` empty log records: 2 bytes each. */
+  const emptyRecords = (count: number) => {
+    const scope = protobuf.Writer.create();
+    for (let i = 0; i < count; i++) scope.uint32(18).bytes(new Uint8Array());
+    const resource = protobuf.Writer.create().uint32(18).bytes(scope.finish()).finish();
+    return Buffer.from(protobuf.Writer.create().uint32(10).bytes(resource).finish());
+  };
+
+  it('refuses more than 100 000 records, whatever their size', async () => {
+    const { server, received } = await setup();
+    expect((await call(client(server.port), PATHS.logs, emptyRecords(100_000), KEY)).code).toBe(grpc.status.OK);
+    const over = await call(client(server.port), PATHS.logs, emptyRecords(100_001), KEY);
+    expect(over).toMatchObject({ code: grpc.status.RESOURCE_EXHAUSTED, retrySeconds: null });
+    expect(received).toHaveLength(1);
+  });
+
+  it('processes large messages one at a time and turns away those there is no memory for', async () => {
+    let running = 0;
+    let most = 0;
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const { server, received } = await setup({}, async () => {
+      most = Math.max(most, ++running);
+      await gate;
+      running--;
+    });
+    const big = () => call(client(server.port, GZIP), PATHS.logs, Buffer.alloc(15 * 1024 * 1024), KEY);
+    const calls = [big(), big()];
+    await wait(500);
+    const third = await big();
+    expect(third).toMatchObject({ code: grpc.status.UNAVAILABLE, retrySeconds: 1 });
+    open();
+    expect((await Promise.all(calls)).map((r) => r.code)).toEqual([0, 0]);
+    expect(most).toBe(1);
+    expect(received).toHaveLength(2);
+  });
+
+  it('does not store a message whose caller left while it waited', async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const { server, received } = await setup({}, () => gate);
+    const first = call(client(server.port, GZIP), PATHS.logs, Buffer.alloc(15 * 1024 * 1024), KEY);
+    await until(() => server.stats().requests === 1);
+    await wait(300);
+    const second = await call(client(server.port, GZIP), PATHS.logs, Buffer.alloc(15 * 1024 * 1024), KEY, {
+      deadline: Date.now() + 1000,
+    });
+    expect(second.code).toBe(grpc.status.DEADLINE_EXCEEDED);
+    open();
+    expect((await first).code).toBe(grpc.status.OK);
     await until(() => server.stats().requests === 0);
     expect(received).toHaveLength(1);
   });
