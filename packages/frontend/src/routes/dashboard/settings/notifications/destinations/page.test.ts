@@ -81,10 +81,11 @@ describe('destinations page', () => {
 		api.list.mockResolvedValue(channels);
 		api.delete.mockResolvedValue(undefined);
 		api.getUsage.mockResolvedValue({
-			c1: { rules: [], defaults: [], lastDeliveredAt: null, lastError: null },
+			c1: { rules: [], defaults: [], openIncidents: 0, lastDeliveredAt: null, lastError: null },
 			c2: {
 				rules: [{ kind: 'monitor', id: 'm1', name: 'API up', otherDestinations: 0 }],
 				defaults: [{ eventType: 'alert', otherDestinations: 1 }],
+				openIncidents: 0,
 				lastDeliveredAt: '2026-08-10T00:00:00.000Z',
 				lastError: { message: 'HTTP 404: no_service', at: '2026-08-11T00:00:00.000Z' },
 			},
@@ -166,7 +167,7 @@ describe('destinations page', () => {
 		expect(await screen.findByText('1 rule, 1 default')).toBeInTheDocument();
 		expect(screen.getByText('Not used')).toBeInTheDocument();
 		expect(screen.getByText(/The address or chat was not found/)).toBeInTheDocument();
-		expect(screen.getByText('Not recorded for email')).toBeInTheDocument();
+		expect(screen.getByText('None yet')).toBeInTheDocument();
 		expect(screen.getByRole('link', { name: 'Deliveries of Team Slack' })).toHaveAttribute(
 			'href',
 			'/dashboard/settings/notifications/delivery-log?destination=c2'
