@@ -137,3 +137,50 @@ describe('SigmaRulesTable', () => {
     expect(header).toHaveAttribute('aria-sort', 'descending');
   });
 });
+
+describe('SigmaRulesTable, real state of a rule', () => {
+  it('shows whether the rule can match', () => {
+    render(SigmaRulesTable, {
+      ...base,
+      rules: [
+        rule({
+          readiness: { state: 'no_logs', missing: [], projects: 1, totalProjects: 1, checkedAt: '2026-10-01T00:00:00.000Z' },
+        }),
+      ],
+    });
+    expect(screen.getAllByRole('button', { name: 'No matching logs: details for Suspicious login' }).length).toBeGreaterThan(0);
+  });
+
+  it('cannot switch on a rule that is not supported', () => {
+    render(SigmaRulesTable, { ...base, rules: [rule({ supported: false, enabled: false })] });
+    for (const toggle of screen.getAllByRole('switch', { name: 'Enable Suspicious login (not supported, stays off)' })) {
+      expect(toggle).toBeDisabled();
+    }
+  });
+
+  it('marks tuned and quiet rules', () => {
+    render(SigmaRulesTable, {
+      ...base,
+      rules: [
+        rule({
+          quietUntil: new Date(Date.now() + 3_600_000).toISOString(),
+          override: {
+            level: 'low', projectIds: null, notes: null, emailRecipients: null, channelIds: null,
+            sourceLevel: 'high', sourceLevelChanged: false, updatedAt: '2026-10-01T00:00:00.000Z', updatedBy: null,
+          },
+        }),
+      ],
+    });
+    expect(screen.getAllByText('Tuned').length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Quiet until/).length).toBeGreaterThan(0);
+  });
+});
+
+describe('SigmaRulesTable, a count that is not applied', () => {
+  it('says so, explains it and leaves the rule switchable', async () => {
+    render(SigmaRulesTable, { ...base, rules: [{ ...rule({ supported: false, enabled: false }), ignoresCount: true }] });
+    expect(screen.getAllByRole('switch', { name: 'Enable Suspicious login' })[0]).not.toBeDisabled();
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Ignores the count: what it means for Suspicious login' })[0]);
+    expect(await screen.findByText(/fires on every single one/)).toBeInTheDocument();
+  });
+});

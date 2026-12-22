@@ -1,0 +1,116 @@
+import { timeRangePresetToMs } from '@logtide/shared';
+import type { DetectionEntityType, DetectionGroup, DetectionGroupRef, PackCategory, Severity } from '@logtide/shared';
+import type { TimeRangeValue } from '$lib/stores/scope';
+
+export const PAGE_SIZE = 50;
+/** The server takes this many rows of the grouped list in one action. */
+export const MAX_SELECTED_ROWS = 50;
+
+export const SEVERITY_ORDER: Severity[] = ['critical', 'high', 'medium', 'low', 'informational'];
+export const CATEGORIES: PackCategory[] = ['security', 'reliability', 'database', 'business'];
+export const ENTITY_TYPES: DetectionEntityType[] = ['ip', 'user', 'host', 'service'];
+export const ENTITY_LABEL: Record<DetectionEntityType, string> = {
+  ip: 'IP',
+  user: 'User',
+  host: 'Host',
+  service: 'Service',
+};
+
+export interface DetectionFilterState {
+  ruleId?: string;
+  severity: Severity[];
+  category: PackCategory[];
+  service?: string;
+  entity?: { type: DetectionEntityType; value: string };
+  withoutIncident: boolean;
+  page: number;
+}
+
+const KEYS = ['ruleId', 'severity', 'category', 'service', 'entityType', 'entity', 'incident', 'page'];
+
+function list<T extends string>(url: URL, key: string, allowed: readonly T[]): T[] {
+  const parts = url.searchParams.getAll(key).flatMap((v) => v.split(','));
+  return allowed.filter((a) => parts.includes(a));
+}
+
+export function parseFilters(url: URL): DetectionFilterState {
+  const p = url.searchParams;
+  const page = Number.parseInt(p.get('page') ?? '', 10);
+  const state: DetectionFilterState = {
+    severity: list(url, 'severity', SEVERITY_ORDER),
+    category: list(url, 'category', CATEGORIES),
+    withoutIncident: p.get('incident') === 'none',
+    page: Number.isFinite(page) && page >= 1 ? page : 1,
+  };
+  const ruleId = p.get('ruleId');
+  if (ruleId) state.ruleId = ruleId;
+  const service = p.get('service');
+  if (service) state.service = service;
+  const type = p.get('entityType') as DetectionEntityType | null;
+  const value = p.get('entity');
+  if (type && ENTITY_TYPES.includes(type) && value) state.entity = { type, value };
+  return state;
+}
+
+export function serializeFilters(state: DetectionFilterState, base: URL): URL {
+  const next = new URL(base.href);
+  const p = next.searchParams;
+  for (const key of KEYS) p.delete(key);
+  if (state.ruleId) p.set('ruleId', state.ruleId);
+  if (state.severity.length > 0) p.set('severity', state.severity.join(','));
+  if (state.category.length > 0) p.set('category', state.category.join(','));
+  if (state.service) p.set('service', state.service);
+  if (state.entity) {
+    p.set('entityType', state.entity.type);
+    p.set('entity', state.entity.value);
+  }
+  if (state.withoutIncident) p.set('incident', 'none');
+  if (state.page > 1) p.set('page', String(state.page));
+  return next;
+}
+
+export function hasFilters(s: DetectionFilterState): boolean {
+  return !!(s.ruleId || s.service || s.entity || s.withoutIncident || s.severity.length || s.category.length);
+}
+
+/** Address of the Detections page with these filters, for links from elsewhere. */
+export function detectionsHref(filter: Partial<DetectionFilterState>): string {
+  const url = serializeFilters(
+    { severity: [], category: [], withoutIncident: false, page: 1, ...filter },
+    new URL('http://x/dashboard/security/detections')
+  );
+  return `${url.pathname}${url.search}`;
+}
+
+/** The period of the scope at `now`. A preset has no end: the list sets one from what it reads. */
+export function periodOf(range: TimeRangeValue, now: Date): { from: string; to?: string } {
+  if (range.kind === 'custom') return { from: range.from, to: range.to };
+  return { from: new Date(now.getTime() - timeRangePresetToMs(range.preset)).toISOString() };
+}
+
+/** A row of the grouped list stays the same row while detections join it. */
+export function groupKey(g: DetectionGroupRef): string {
+  return JSON.stringify([
+    g.sigmaRuleId, g.projectId, g.service, g.severity, g.entity?.type ?? null, g.entity?.value ?? null, g.incidentId,
+  ]);
+}
+
+/** What the server wants back to act on a row. */
+export function groupRef(g: DetectionGroup): DetectionGroupRef {
+  const { sigmaRuleId, projectId, service, severity, entity, incidentId, from, to } = g;
+  return { sigmaRuleId, projectId, service, severity, entity, incidentId, from, to };
+}
+
+/** Just after the newest detection of a row: its time lost the microseconds. */
+export function rowEnd(g: Pick<DetectionGroupRef, 'to'>): string {
+  return new Date(new Date(g.to).getTime() + 1).toISOString();
+}
+
+/** A value hidden by masking reads better as such than as its whole hash. */
+export function entityText(value: string): string {
+  const hashed = /^\[HASH:([0-9a-f]+)\]$/.exec(value);
+  return hashed ? `hidden value ${hashed[1].slice(0, 8)}` : value;
+}
+
+export const count = (n: number, one: string, many = `${one}s`) =>
+  `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;

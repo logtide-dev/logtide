@@ -2,6 +2,7 @@ import type { Severity, IncidentStatus } from '../constants/siem-constants.js';
 import type { PackCategory } from '../constants/sigma-constants.js';
 import type { IncidentSource } from '../constants/monitoring-constants.js';
 import type { PanelTimeRange } from './dashboard.js';
+import type { IncidentPriority, Tlp } from './incident.js';
 
 export interface DetectionEvent {
   id: string;
@@ -30,6 +31,8 @@ export interface DetectionEvent {
   primaryEntity?: DetectionEntityRef | null;
   /** Made by a rule in test: it opened nothing, notified nobody and counts nowhere. */
   isTest?: boolean;
+  /** Author of the rule, when it has one (the rule license asks to keep it). */
+  ruleAuthor?: string;
 }
 
 export type DetectionEntityType = 'ip' | 'user' | 'host' | 'service';
@@ -66,7 +69,15 @@ export interface DetectionGroup extends DetectionGroupRef {
 /** What an incident holds, counted over all its detections. */
 export interface IncidentDetectionSummary {
   total: number;
-  rules: { ruleId: string; title: string; severity: Severity; count: number; lastTime: string; deleted: boolean }[];
+  rules: {
+    ruleId: string;
+    title: string;
+    severity: Severity;
+    count: number;
+    lastTime: string;
+    deleted: boolean;
+    author?: string;
+  }[];
   services: { name: string; count: number }[];
   entities: (DetectionEntityRef & { count: number })[];
 }
@@ -93,6 +104,11 @@ export interface CreateDetectionEventInput {
 
 export interface Incident {
   id: string;
+  /** Chosen by hand; without it the one proposed from the severity applies. */
+  priority?: IncidentPriority | null;
+  tlp?: Tlp | null;
+  /** Ticket of another system, text or link. */
+  caseReference?: string | null;
   organizationId: string;
   projectId: string | null;
   title: string;

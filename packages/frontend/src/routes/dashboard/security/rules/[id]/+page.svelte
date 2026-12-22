@@ -21,6 +21,10 @@
   import MitreTechniqueBadge from '$lib/components/siem/shared/MitreTechniqueBadge.svelte';
   import RuleYamlPanel from '$lib/components/siem/rules/RuleYamlPanel.svelte';
   import RulePreviewPanel from '$lib/components/siem/rules/RulePreviewPanel.svelte';
+  import RuleTuningPanel from '$lib/components/siem/rules/RuleTuningPanel.svelte';
+  import ReadinessDetails from '$lib/components/siem/rules/ReadinessDetails.svelte';
+  import { cannotRun, ignoresCount, IGNORES_COUNT_TEXT } from '$lib/components/siem/rules/readiness';
+  import { formatDateTime } from '$lib/utils/datetime';
   import RuleExceptionsPanel from '$lib/components/siem/rules/RuleExceptionsPanel.svelte';
   import WillNotify from '$lib/components/notification-channels/WillNotify.svelte';
   import EditSigmaChannelsDialog from '$lib/components/EditSigmaChannelsDialog.svelte';
@@ -60,6 +64,8 @@
   $effect(() => layoutStore.containerPadding.subscribe((v) => (containerPadding = v)));
 
   const ruleId = $derived(page.params.id ?? '');
+  const synced = $derived(rule?.source === 'sigmahq' || rule?.source === 'pack');
+  const quiet = $derived(!!rule?.quietUntil && new Date(rule.quietUntil).getTime() > Date.now());
   const references = $derived(rule ? extractReferences(rule.yaml) : []);
 
   let loadSequence = 0;
@@ -250,8 +256,10 @@
         {/if}
         <Switch
           checked={rule!.enabled}
-          disabled={toggling || !canManage}
-          aria-label="Enable {rule!.title}"
+          disabled={toggling || !canManage || (cannotRun(rule!) && !rule!.enabled)}
+          aria-label={cannotRun(rule!)
+            ? `Enable ${rule!.title} (not supported, stays off)`
+            : `Enable ${rule!.title}`}
           onCheckedChange={toggleEnabled}
         />
       {/snippet}
@@ -267,6 +275,28 @@
     </PageHeader>
 
     <div class="space-y-10">
+      {#if quiet}
+        <p role="status" class="rounded-md border border-border bg-muted/50 px-3 py-2 text-sm">
+          Quiet until {formatDateTime(rule.quietUntil!)}. Matches are recorded, but open no incident and notify nobody.
+          An update changed the way this rule is read, so you get time to look at what it finds.
+        </p>
+      {/if}
+
+      {#if ignoresCount(rule)}
+        <section aria-labelledby="rule-count" class="space-y-1 rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-sm">
+          <h2 id="rule-count" class="font-semibold">Ignores the count</h2>
+          <p>{IGNORES_COUNT_TEXT.what}</p>
+          <p><span class="font-medium">What you can do:</span> {IGNORES_COUNT_TEXT.fix}</p>
+        </section>
+      {/if}
+
+      <section aria-labelledby="rule-readiness" class="space-y-3">
+        <h2 id="rule-readiness" class="text-lg font-semibold">Can it match your logs</h2>
+        <div class="max-w-3xl">
+          <ReadinessDetails {rule} />
+        </div>
+      </section>
+
       <section aria-labelledby="rule-overview" class="space-y-4">
         <h2 id="rule-overview" class="text-lg font-semibold">Overview</h2>
         {#if rule.description}
@@ -275,8 +305,32 @@
         <dl class="grid grid-cols-1 gap-x-8 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
           <div>
             <dt class="text-muted-foreground">Author</dt>
-            <dd>{rule.author ?? 'Unknown'}</dd>
+            <dd class="break-words">{rule.attribution?.author ?? rule.author ?? 'Unknown'}</dd>
           </div>
+          {#if rule.attribution?.sourceUrl}
+            <div>
+              <dt class="text-muted-foreground">Source</dt>
+              <dd>
+                <a href={rule.attribution.sourceUrl} target="_blank" rel="noopener noreferrer" class="underline underline-offset-2 hover:text-foreground">
+                  Original rule on SigmaHQ
+                </a>
+              </dd>
+            </div>
+          {/if}
+          {#if rule.attribution?.license}
+            <div>
+              <dt class="text-muted-foreground">Licence</dt>
+              <dd class="break-words">
+                {#if rule.attribution.license.url}
+                  <a href={rule.attribution.license.url} target="_blank" rel="noopener noreferrer" class="underline underline-offset-2 hover:text-foreground">
+                    {rule.attribution.license.name}
+                  </a>
+                {:else}
+                  {rule.attribution.license.name}
+                {/if}
+              </dd>
+            </div>
+          {/if}
           <div>
             <dt class="text-muted-foreground">Date</dt>
             <dd>{rule.date ?? 'Unknown'}</dd>
@@ -327,6 +381,18 @@
         {/if}
       </section>
 
+      {#if synced}
+        <section aria-labelledby="rule-tuning" class="space-y-3">
+          <h2 id="rule-tuning" class="text-lg font-semibold">Your changes</h2>
+          <RuleTuningPanel
+            {rule}
+            organizationId={loadedRuleOrgId!}
+            {canManage}
+            onChanged={(next) => (rule = next)}
+          />
+        </section>
+      {/if}
+
       <section id="rule-yaml" aria-labelledby="rule-yaml-title" class="space-y-3">
         <h2 id="rule-yaml-title" class="text-lg font-semibold">YAML</h2>
         <RuleYamlPanel
@@ -371,8 +437,8 @@
 
       <section aria-labelledby="rule-destinations" class="space-y-3">
         <h2 id="rule-destinations" class="text-lg font-semibold">Destinations</h2>
-        <WillNotify eventType="sigma" projectId={rule.projectId} {channelIds} />
-        {#if canManage}
+        <WillNotify eventType="sigma" projectId={rule.projectId} channelIds={rule.override?.channelIds ?? channelIds} />
+        {#if canManage && !rule.override?.channelIds}
           <Button variant="outline" onclick={() => (showChannels = true)}>Edit destinations</Button>
         {/if}
       </section>

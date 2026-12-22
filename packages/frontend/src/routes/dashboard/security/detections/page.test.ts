@@ -1,0 +1,212 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
+
+const h = vi.hoisted(() => ({
+  goto: vi.fn(),
+  groups: vi.fn(),
+  list: vi.fn(),
+  createIncident: vi.fn(),
+  addToIncident: vi.fn(),
+  success: vi.fn(),
+  error: vi.fn(),
+}));
+
+vi.mock('$app/navigation', () => ({ goto: h.goto }));
+vi.mock('$lib/api/detections', async (original) => ({
+  ...(await original<typeof import('$lib/api/detections')>()),
+  detectionsAPI: {
+    groups: h.groups,
+    list: h.list,
+    createIncident: h.createIncident,
+    addToIncident: h.addToIncident,
+  },
+}));
+vi.mock('$lib/api/projects', () => ({
+  projectsAPI: { getProjects: vi.fn().mockResolvedValue({ projects: [{ id: 'p1', name: 'Web' }] }) },
+}));
+vi.mock('$lib/api/sigma', () => ({
+  sigmaAPI: { getRuleDetail: vi.fn().mockResolvedValue({ rule: { title: 'Nine' } }), listRules: vi.fn().mockResolvedValue({ rules: [], total: 0 }) },
+}));
+vi.mock('$lib/api/stream-tickets', () => ({ requestStreamTicket: vi.fn().mockResolvedValue('t') }));
+vi.mock('$lib/api/siem', () => ({ getDashboardStats: vi.fn() }));
+vi.mock('$lib/stores/toast', () => ({
+  toastStore: { success: h.success, warning: vi.fn(), error: h.error, info: vi.fn() },
+}));
+
+import Page from './+page.svelte';
+import { page } from '$app/state';
+import { authStore } from '$lib/stores/auth';
+import { organizationStore } from '$lib/stores/organization';
+import { siemStore } from '$lib/stores/siem';
+import { scopeStore } from '$lib/stores/scope';
+import { DetectionApiError } from '$lib/api/detections';
+
+class FakeEventSource {
+  static instances: FakeEventSource[] = [];
+  onmessage: ((e: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor(public url: string) {
+    FakeEventSource.instances.push(this);
+  }
+  close() {}
+  emit(payload: unknown) {
+    this.onmessage?.({ data: JSON.stringify(payload) });
+  }
+}
+
+const row = (extra: Record<string, unknown> = {}) => ({
+  sigmaRuleId: 'r1',
+  ruleTitle: '<img src=x onerror=alert(1)>',
+  projectId: 'p1',
+  service: 'api',
+  severity: 'high',
+  category: 'security',
+  entity: { type: 'ip', value: '81.2.69.160' },
+  incidentId: null,
+  count: 700,
+  from: '2026-12-22T10:00:00.000Z',
+  to: '2026-12-22T10:05:00.000Z',
+  latestDetectionId: 'd1',
+  ...extra,
+});
+
+beforeEach(() => {
+  vi.stubGlobal('EventSource', FakeEventSource);
+  FakeEventSource.instances = [];
+  Object.values(h).forEach((m) => m.mockReset());
+  h.groups.mockResolvedValue({ groups: [row()], total: 1 });
+  (page as { url: URL }).url = new URL('http://localhost/dashboard/security/detections');
+  siemStore.clear();
+  scopeStore.reset();
+  authStore.setAuth({ id: 'user-1', email: 'a@b.c', name: 'Test User' }, 'token-1');
+  organizationStore.clear();
+  organizationStore.setCurrentOrganization({
+    id: 'org-1', name: 'Acme', slug: 'acme', ownerId: 'user-1', role: 'member', retentionDays: 90,
+    createdAt: new Date(), updatedAt: new Date(),
+  });
+});
+
+afterEach(() => {
+  siemStore.stopRealtimeUpdates();
+  vi.unstubAllGlobals();
+});
+
+async function renderPage() {
+  const view = render(Page);
+  await screen.findByRole('button', { name: '<img src=x onerror=alert(1)>' });
+  return view;
+}
+
+async function selectFirst() {
+  await fireEvent.click(screen.getByRole('checkbox', { name: 'Select row' }));
+}
+
+describe('detections page', () => {
+  it('lists grouped rows with their count, text from rules never as markup', async () => {
+    const { container } = await renderPage();
+    expect(screen.getByText('700')).toBeTruthy();
+    expect(container.querySelector('img')).toBeNull();
+  });
+
+  it('asks for the filters in the address', async () => {
+    (page as { url: URL }).url = new URL(
+      'http://localhost/dashboard/security/detections?ruleId=r9&severity=critical&incident=none&service=web&entityType=user&entity=bob'
+    );
+    await renderPage();
+    expect(h.groups.mock.calls[0][0]).toMatchObject({
+      organizationId: 'org-1', ruleIds: ['r9'], severity: ['critical'], withoutIncident: true,
+      service: 'web', entityType: 'user', entityValue: 'bob', limit: 50, offset: 0,
+    });
+  });
+
+  it('does not move when detections arrive, and keeps the selection when the analyst asks for them', async () => {
+    await renderPage();
+    await selectFirst();
+    await waitFor(() => expect(FakeEventSource.instances.length).toBe(1));
+    FakeEventSource.instances[0].emit({ type: 'detection_created', data: {} });
+    await screen.findByText('New detections have arrived');
+    expect(h.groups).toHaveBeenCalledTimes(1);
+
+    h.groups.mockResolvedValue({ groups: [row({ count: 702 })], total: 1 });
+    await fireEvent.click(screen.getByRole('button', { name: 'Show them' }));
+    expect(h.groups.mock.calls[0][0].to).toBeUndefined();
+    await screen.findByText('702');
+    expect(screen.getByText('1 row selected, 702 detections')).toBeTruthy();
+    expect(screen.queryByText('New detections have arrived')).toBeNull();
+  });
+
+  it('creates an incident from the selected rows', async () => {
+    h.createIncident.mockResolvedValue({ id: 'i9' });
+    await renderPage();
+    await selectFirst();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Create incident' }));
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Create incident' }));
+    await waitFor(() => expect(h.createIncident).toHaveBeenCalled());
+    expect(h.createIncident.mock.calls[0][0]).toEqual({
+      organizationId: 'org-1',
+      detectionGroups: [
+        {
+          sigmaRuleId: 'r1', projectId: 'p1', service: 'api', severity: 'high',
+          entity: { type: 'ip', value: '81.2.69.160' }, incidentId: null,
+          from: '2026-12-22T10:00:00.000Z', to: '2026-12-22T10:05:00.000Z',
+        },
+      ],
+    });
+    await waitFor(() => expect(h.goto).toHaveBeenCalledWith('/dashboard/incidents/i9'));
+  });
+
+  it('asks before taking detections out of an open incident', async () => {
+    h.createIncident
+      .mockRejectedValueOnce(
+        new DetectionApiError('in use', 409, 'already_in_incident', { incidents: [{ id: 'i1', title: 'Old one' }] })
+      )
+      .mockResolvedValue({ id: 'i9' });
+    await renderPage();
+    await selectFirst();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Create incident' }));
+    await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Create incident' }));
+    const confirm = await screen.findByRole('alertdialog');
+    expect(confirm.textContent).toContain('Old one');
+    expect(h.createIncident).toHaveBeenCalledTimes(1);
+    await fireEvent.click(within(confirm).getByRole('button', { name: 'Move detections' }));
+    await waitFor(() => expect(h.createIncident).toHaveBeenCalledTimes(2));
+    expect(h.createIncident.mock.calls[1][0]).toMatchObject({ move: true });
+  });
+
+  it('opens a row with its detections', async () => {
+    h.list.mockResolvedValue({
+      total: 1,
+      detections: [
+        {
+          id: 'd1', time: '2026-12-22T10:05:00.000Z', organizationId: 'org-1', projectId: 'p1', sigmaRuleId: 'r1',
+          logId: 'l1', severity: 'high', ruleTitle: 'Failed logins', ruleDescription: null, mitreTactics: null,
+          mitreTechniques: null, service: 'api', logLevel: 'error', logMessage: '<b>bad password</b>', traceId: null,
+          matchedFields: null, incidentId: null, category: 'security',
+        },
+      ],
+    });
+    await renderPage();
+    await fireEvent.click(screen.getByRole('button', { name: '<img src=x onerror=alert(1)>' }));
+    const sheet = await screen.findByRole('dialog');
+    await within(sheet).findByText('<b>bad password</b>');
+    expect(h.list.mock.calls[0][0]).toMatchObject({ like: 'd1', to: '2026-12-22T10:05:00.001Z' });
+    expect(within(sheet).getByRole('link', { name: 'Open log' }).getAttribute('href')).toContain('logId=l1');
+  });
+
+  it('says when nothing matches, when it fails and when it is not allowed', async () => {
+    h.groups.mockResolvedValue({ groups: [], total: 0 });
+    const first = render(Page);
+    expect(await screen.findByText('No detections in this period')).toBeTruthy();
+    first.unmount();
+
+    h.groups.mockRejectedValue(new DetectionApiError('boom', 500));
+    const second = render(Page);
+    expect(await screen.findByText('Could not load the detections')).toBeTruthy();
+    second.unmount();
+
+    h.groups.mockRejectedValue(new DetectionApiError('no', 403));
+    render(Page);
+    expect(await screen.findByText('You cannot see these detections')).toBeTruthy();
+  });
+});

@@ -4,7 +4,9 @@ import { createExceptionSchema, SIGMA_RULE_STATES } from '@logtide/shared';
 import { context } from '@logtide/shared/context';
 import { SigmaService } from './service.js';
 import { sigmaExceptionsService } from './exceptions-service.js';
-import { ruleManagementService } from './rule-management-service.js';
+import { MAX_BULK_RULES, ruleManagementService } from './rule-management-service.js';
+import { ruleListQuerySchema } from './rule-query.js';
+import { rulesCsv } from './rule-export.js';
 import { trySamples } from './rule-samples.js';
 import { auditActionFor, setRuleState, stateForEnabled } from './rule-state.js';
 import { SigmaParser } from './parser.js';
@@ -36,7 +38,7 @@ const exceptionParams = z.object({ id: z.string().guid(), exceptionId: z.string(
 const createBody = createExceptionSchema.extend({ organizationId: z.string().guid() });
 const bulkBody = z.object({
   organizationId: z.string().guid(),
-  ids: z.array(z.string().guid()).min(1).max(200),
+  ids: z.array(z.string().guid()).min(1).max(MAX_BULK_RULES),
   action: z.enum(['enable', 'disable', 'delete', 'set_state']),
   /** With set_state. enable is production, disable is off. */
   state: z.enum(SIGMA_RULE_STATES).optional(),
@@ -148,6 +150,31 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
         affected: changed.length,
         ...(unsupported.length > 0 ? { unsupported: unsupported.map((u) => u.id) } : {}),
       });
+    }
+  );
+
+  // -------------------------------------------------------------------------
+  // Everything the filters of the list match: ids for bulk actions, CSV
+  // -------------------------------------------------------------------------
+
+  fastify.get('/api/v1/sigma/rules/matching', async (request: any, reply) => {
+    const query = ruleListQuerySchema.parse(request.query);
+    const denied = await requireMember(request, reply, query.organizationId);
+    if (denied) return reply;
+    return reply.send(await ruleManagementService.matching(query));
+  });
+
+  fastify.get(
+    '/api/v1/sigma/rules/export',
+    { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    async (request: any, reply) => {
+      const query = ruleListQuerySchema.parse(request.query);
+      const denied = await requireMember(request, reply, query.organizationId);
+      if (denied) return reply;
+      return reply
+        .header('content-type', 'text/csv; charset=utf-8')
+        .header('content-disposition', 'attachment; filename="detection-rules.csv"')
+        .send(await rulesCsv(query));
     }
   );
 

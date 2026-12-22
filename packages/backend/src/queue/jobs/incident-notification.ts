@@ -12,9 +12,13 @@ import {
 } from '../../modules/notification-channels/resolver.js';
 import { notifyOnCallTargets, notifyMessagingTargets } from '../../modules/notification-channels/dispatch.js';
 import { createQueue } from '../connection.js';
-import { generateIncidentEmail, getFrontendUrl } from '../../lib/email-templates.js';
+import { generateIncidentEmail, generateRestrictedIncidentEmail, getFrontendUrl } from '../../lib/email-templates.js';
+import { RESTRICTED_TITLE } from '@logtide/shared';
+import { restrictedIncident, restrictedNotice, type IncidentRefs } from '../../modules/incidents/outgoing.js';
+import { highestSeverity } from '../../modules/siem/grouping/thresholds.js';
 import { webhookDispatcher, buildEnvelope } from '../../modules/webhooks/index.js';
 import type { Severity } from '../../database/types.js';
+import { incidentRuleAuthors } from '../../modules/sigma/rule-authors.js';
 
 export interface IncidentNotificationJob {
   /** Absent on a new incident. A summary stands for many incidents and has no incidentId. */
@@ -22,7 +26,7 @@ export interface IncidentNotificationJob {
   /** Tells apart the updates of one incident. */
   noticeId?: string;
   /** Summary only: the incidents to list, most severe first. */
-  incidents?: { id: string; title: string; severity: Severity }[];
+  incidents?: { id: string; title: string; severity?: Severity }[];
   incidentId: string | null;
   organizationId: string;
   title: string;
@@ -90,7 +94,13 @@ function hostOf(url: string): string {
 /**
  * Send webhook notification for incident
  */
-async function sendIncidentWebhook(target: DeliveryTargets['webhooks'][number], job: IncidentNotificationJob, orgName: string): Promise<void> {
+async function sendIncidentWebhook(
+  target: DeliveryTargets['webhooks'][number],
+  job: IncidentNotificationJob,
+  orgName: string,
+  authors: string[],
+  about: IncidentRefs
+): Promise<void> {
   const type = WEBHOOK_TYPE[job.kind ?? 'new'];
 
   // Wrap in the unified envelope (WS3). organization{id,name} object stays in
@@ -110,6 +120,7 @@ async function sendIncidentWebhook(target: DeliveryTargets['webhooks'][number], 
       },
       ...(job.incidentId ? { incident_id: job.incidentId, affected_services: job.affectedServices } : {}),
       ...(job.incidents ? { incidents: job.incidents } : {}),
+      ...(authors.length > 0 ? { rule_authors: authors } : {}),
       link: `${getFrontendUrl()}${linkPath(job)}`,
     },
   });
@@ -123,6 +134,7 @@ async function sendIncidentWebhook(target: DeliveryTargets['webhooks'][number], 
     headers: target.headers,
     organizationId: job.organizationId,
     eventType: type,
+    about,
     // Without the notice id an update would be folded into one still in flight.
     eventId: [job.incidentId, job.noticeId, target.url].filter(Boolean).join(':'),
     payload: envelope,
@@ -130,11 +142,36 @@ async function sendIncidentWebhook(target: DeliveryTargets['webhooks'][number], 
 }
 
 /**
+ * A summary lists many incidents: the RED ones keep only their label and link,
+ * and do not show in the severity of the whole message either.
+ */
+async function withoutRestricted(job: IncidentNotificationJob): Promise<{ job: IncidentNotificationJob; about: IncidentRefs }> {
+  if (!job.incidents) {
+    return { job, about: { incidentIds: job.incidentId ? [job.incidentId] : [] } };
+  }
+  const listed: NonNullable<IncidentNotificationJob['incidents']> = [];
+  const shown: { id: string; severity: Severity }[] = [];
+  for (const incident of job.incidents) {
+    if (await restrictedIncident(job.organizationId, { incidentIds: [incident.id] })) {
+      listed.push({ id: incident.id, title: RESTRICTED_TITLE });
+    } else {
+      listed.push(incident);
+      shown.push({ id: incident.id, severity: incident.severity ?? 'high' });
+    }
+  }
+  if (shown.length === listed.length) return { job, about: { incidentIds: shown.map((i) => i.id) } };
+  return {
+    job: { ...job, incidents: listed, severity: shown.length ? highestSeverity(shown.map((i) => i.severity)) : 'high' },
+    about: { incidentIds: shown.map((i) => i.id) },
+  };
+}
+
+/**
  * Process incident notification job
  */
 export async function processIncidentNotification(job: IJob<IncidentNotificationJob>): Promise<void> {
-  const data = job.data;
-  console.log(`[IncidentNotification] Processing notification for ${data.incidentId ? `incident ${data.incidentId}` : 'a summary'}`);
+  console.log(`[IncidentNotification] Processing notification for ${job.data.incidentId ? `incident ${job.data.incidentId}` : 'a summary'}`);
+  const { job: data, about } = await withoutRestricted(job.data);
 
   // Get organization details
   const org = await db
@@ -148,6 +185,17 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
     console.error(`[IncidentNotification] Organization ${data.organizationId} not found`);
     return;
   }
+
+  // The license of the rules asks to keep their authors. Never holds a notice back.
+  const authors = await incidentRuleAuthors(
+    data.organizationId,
+    // In a summary, not those of the RED incidents: their rules are not named.
+    about.incidentIds ?? []
+  ).catch((err) => {
+    console.error('[IncidentNotification] Could not read the rule authors:', err);
+    return [] as string[];
+  });
+  const by = authors.length > 0 ? `Rule by ${authors.join(', ')}` : '';
 
   // STEP 1: Resolve destinations with the shared rule: channels attached to the
   // incident, else organization defaults, else the owners and admins email
@@ -210,24 +258,34 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
 
   if (isSmtpConfigured() && emailRecipients.length > 0) {
     const transporter = createTransporter();
-    const { html, text } = generateIncidentEmail({
-      incidentId: data.incidentId,
-      title: data.title,
-      description: data.description,
-      severity: data.severity,
-      affectedServices: data.affectedServices,
-      organizationName: org.name,
-      kind: data.kind,
-      incidents: data.incidents,
-    });
+    // Looked up right before writing: the label may be newer than the notice.
+    const held = data.incidentId ? await restrictedIncident(data.organizationId, about) : null;
+    let mail: { subject: string; html: string; text: string };
+    if (held) {
+      const notice = restrictedNotice(held.incidentId);
+      mail = generateRestrictedIncidentEmail({ organizationName: org.name, message: notice.message, url: notice.link });
+    } else {
+      mail = {
+        subject: `[${severityLabels[data.severity]}] ${SUBJECT[data.kind ?? 'new']}${data.title}`,
+        ...generateIncidentEmail({
+          incidentId: data.incidentId,
+          title: data.title,
+          description: data.description,
+          severity: data.severity,
+          affectedServices: data.affectedServices,
+          organizationName: org.name,
+          kind: data.kind,
+          incidents: data.incidents,
+          ruleAuthors: authors,
+        }),
+      };
+    }
 
     const emailPromises = emailRecipients.map((email) =>
       transporter.sendMail({
         from: config.SMTP_FROM,
         to: email,
-        subject: `[${severityLabels[data.severity]}] ${SUBJECT[data.kind ?? 'new']}${data.title}`,
-        html,
-        text,
+        ...mail,
       }).catch((err) => console.error(`[IncidentNotification] Failed to send email to ${email}:`, err))
     );
 
@@ -240,7 +298,7 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
   // STEP 4: Webhook destinations (Slack, Teams and Discord URLs are formatted by the dispatcher)
   if (targets.webhooks.length > 0) {
     const webhookPromises = targets.webhooks.map((target) =>
-      sendIncidentWebhook(target, data, org.name)
+      sendIncidentWebhook(target, data, org.name, authors, about)
         .then(() => console.log(`[IncidentNotification] Webhook sent to ${hostOf(target.url)}`))
         .catch((err) => console.error(`[IncidentNotification] Webhook failed for ${hostOf(target.url)}:`, err))
     );
@@ -250,18 +308,21 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
   }
 
   // STEP 5: Telegram, Pushover, ntfy
+  // A summary has no incident of its own: each one needs its own key, or a
+  // second would be folded into one still waiting.
+  const noticeKey = data.incidentId ?? `summary:${data.organizationId}:${data.noticeId}`;
   await notifyMessagingTargets(targets.messaging, {
     organizationId: data.organizationId,
     eventType: 'incident.created',
-    // A summary stands for many incidents and has none of its own.
-    eventKey: data.incidentId ?? data.noticeId ?? data.organizationId,
+    eventKey: noticeKey,
+    about,
     message: {
       title: data.title,
-      body: data.description || `Security incident: ${data.title}`,
+      body: [data.description || `Security incident: ${data.title}`, by].filter(Boolean).join('\n'),
       severity: data.severity,
-      link: `${getFrontendUrl()}/dashboard/incidents/${data.incidentId}`,
+      link: `${getFrontendUrl()}${linkPath(data)}`,
       action: 'trigger',
-      dedupKey: `incident:${data.incidentId}`,
+      dedupKey: data.incidentId ? `incident:${data.incidentId}` : noticeKey,
     },
   });
 
@@ -269,6 +330,7 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
   if (targets.onCall.length > 0) {
     await notifyOnCallTargets(targets.onCall, {
       organizationId: data.organizationId,
+      about,
       action: 'trigger',
       // An update refreshes the page that is already open.
       dedupKey: data.incidentId ? `incident:${data.incidentId}` : `incidents:${data.organizationId}:${data.noticeId}`,
@@ -280,6 +342,7 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
         description: data.description,
         affected_services: data.affectedServices,
         organization: org.name,
+        ...(by && { rule_authors: authors.join(', ') }),
       },
     });
   }

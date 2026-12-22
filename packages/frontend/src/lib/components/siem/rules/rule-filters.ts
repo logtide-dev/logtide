@@ -4,6 +4,14 @@ export interface RuleFilterValue {
   tactic: string[];
   source: string[];
   enabled: 'all' | 'true' | 'false';
+  /** "Can it match" states. */
+  readiness: string[];
+  /** Project id, or '' for all. */
+  project: string;
+  /** Only rules in a quiet period. */
+  quiet: boolean;
+  /** Only rules that never found anything. */
+  neverFired: boolean;
 }
 
 export const EMPTY_RULE_FILTERS: RuleFilterValue = {
@@ -12,4 +20,8 @@ export const EMPTY_RULE_FILTERS: RuleFilterValue = {
   tactic: [],
   source: [],
   enabled: 'all',
+  readiness: [],
+  project: '',
+  quiet: false,
+  neverFired: false,
 };

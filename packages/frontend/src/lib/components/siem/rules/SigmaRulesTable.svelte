@@ -11,6 +11,10 @@
   import { Button } from '$lib/components/ui/button';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import { sourceLabel } from './rule-source';
+  import ReadinessBadge from './ReadinessBadge.svelte';
+  import { cannotRun, ignoresCount, IGNORES_COUNT_TEXT } from './readiness';
+  import * as Popover from '$lib/components/ui/popover';
+  import { formatDateTime } from '$lib/utils/datetime';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
 
   interface Props {
@@ -26,6 +30,8 @@
     onDelete?: (rule: SigmaRuleListItem) => void | Promise<void>;
     /** Owners and admins change rules; members only read them. */
     canManage?: boolean;
+    /** Column keys left out. */
+    hidden?: string[];
   }
 
   let {
@@ -39,6 +45,7 @@
     onEditDestinations,
     onDelete,
     canManage = true,
+    hidden = ['tags'],
   }: Props = $props();
 
   let deleteOpen = $state(false);
@@ -54,17 +61,59 @@
   // Svelte types template snippets loosely; the table wants the Snippet type.
   const snip = (s: unknown) => s as Snippet<[SigmaRuleListItem]>;
 
-  const columns = $derived.by<DataTableColumn<SigmaRuleListItem>[]>(() => [
+  const allColumns = $derived.by<DataTableColumn<SigmaRuleListItem>[]>(() => [
     { key: 'title', header: 'Name', sortable: true, class: 'min-w-[16rem]', cell: snip(nameCell) },
     { key: 'level', header: 'Severity', sortable: true, cell: snip(severityCell) },
+    { key: 'readiness', header: 'Can it match', cell: snip(readinessCell) },
     { key: 'mitre', header: 'MITRE', cell: snip(mitreCell) },
     { key: 'source', header: 'Source', cell: snip(sourceCell) },
-    { key: 'enabled', header: 'Enabled', cell: snip(enabledCell) },
+    { key: 'tags', header: 'Labels', cell: snip(tagsCell) },
+    { key: 'enabled', header: 'Enabled', cell: snip(stateCell) },
     { key: 'hits7d', header: 'Hits (7d)', sortable: true, class: 'text-right', cell: snip(hitsCell) },
     { key: 'lastFiredAt', header: 'Last fired', sortable: true, cell: snip(lastFiredCell) },
     { key: 'actions', header: '', class: 'w-10', cell: snip(actionsCell) },
   ]);
+  const columns = $derived(allColumns.filter((c) => !hidden.includes(c.key)));
 </script>
+
+{#snippet marks(rule: SigmaRuleListItem)}
+  {#if ignoresCount(rule)}
+    <Popover.Root>
+      <Popover.Trigger
+        class="rounded-full border border-warning/50 bg-warning/10 px-2 py-0.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:h-9 max-md:px-3"
+        aria-label="Ignores the count: what it means for {rule.title}"
+      >
+        Ignores the count
+      </Popover.Trigger>
+      <Popover.Content class="w-80 max-w-[calc(100vw-2rem)] space-y-2 text-sm" align="start">
+        <p>{IGNORES_COUNT_TEXT.what}</p>
+        <p><span class="font-medium">What you can do:</span> {IGNORES_COUNT_TEXT.fix}</p>
+      </Popover.Content>
+    </Popover.Root>
+  {/if}
+  {#if rule.override}
+    <span class="rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium">
+      Tuned
+    </span>
+  {/if}
+  {#if rule.quietUntil && new Date(rule.quietUntil).getTime() > Date.now()}
+    <span class="rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium">
+      Quiet until {formatDateTime(rule.quietUntil)}
+      <span class="sr-only">: matches are recorded, but open no incident and notify nobody</span>
+    </span>
+  {/if}
+{/snippet}
+
+{#snippet stateCell(rule: SigmaRuleListItem)}
+  <Switch
+    checked={rule.enabled}
+    disabled={togglingId === rule.id || !canManage || (cannotRun(rule) && !rule.enabled)}
+    aria-label={cannotRun(rule)
+      ? `Enable ${rule.title} (not supported, stays off)`
+      : `Enable ${rule.title}`}
+    onCheckedChange={(v) => onToggle(rule, v)}
+  />
+{/snippet}
 
 {#snippet mobileRow(rule: SigmaRuleListItem)}
   {@const tactics = rule.mitreTactics ?? []}
@@ -80,12 +129,7 @@
         <p class="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{rule.description}</p>
       {/if}
     </div>
-    <Switch
-      checked={rule.enabled}
-      disabled={togglingId === rule.id || !canManage}
-      aria-label="Enable {rule.title}"
-      onCheckedChange={(v) => onToggle(rule, v)}
-    />
+    {@render stateCell(rule)}
     {@render actionsCell(rule)}
   </div>
   <div class="mt-2 flex flex-wrap items-center gap-1.5">
@@ -96,6 +140,8 @@
     {#if tactics.length > 1}
       <span class="text-xs text-muted-foreground">+{tactics.length - 1}</span>
     {/if}
+    <ReadinessBadge {rule} />
+    {@render marks(rule)}
   </div>
   <p class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
     <span>{sourceLabel(rule, packNames)}</span>
@@ -121,7 +167,14 @@
     {#if rule.description}
       <p class="max-w-md truncate text-xs text-muted-foreground">{rule.description}</p>
     {/if}
+    {#if rule.override || rule.quietUntil || ignoresCount(rule)}
+      <div class="mt-1 flex flex-wrap gap-1">{@render marks(rule)}</div>
+    {/if}
   </div>
+{/snippet}
+
+{#snippet readinessCell(rule: SigmaRuleListItem)}
+  <ReadinessBadge {rule} />
 {/snippet}
 
 {#snippet severityCell(rule: SigmaRuleListItem)}
@@ -148,13 +201,16 @@
   <span class="text-sm">{sourceLabel(rule, packNames)}</span>
 {/snippet}
 
-{#snippet enabledCell(rule: SigmaRuleListItem)}
-  <Switch
-    checked={rule.enabled}
-    disabled={togglingId === rule.id || !canManage}
-    aria-label="Enable {rule.title}"
-    onCheckedChange={(v) => onToggle(rule, v)}
-  />
+{#snippet tagsCell(rule: SigmaRuleListItem)}
+  {#if rule.tags?.length}
+    <ul class="flex max-w-xs flex-wrap gap-1">
+      {#each rule.tags as tag (tag)}
+        <li class="break-all rounded-md border border-border bg-muted px-1.5 py-0.5 text-xs">{tag}</li>
+      {/each}
+    </ul>
+  {:else}
+    <span class="text-muted-foreground">-</span>
+  {/if}
 {/snippet}
 
 {#snippet hitsCell(rule: SigmaRuleListItem)}

@@ -3,10 +3,12 @@
   import { browser } from '$app/environment';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
-  import type { SigmaLevel, SigmaRuleSortKey, SigmaRuleSource, SigmaRuleListItem } from '@logtide/shared';
+  import type { SigmaLevel, SigmaReadinessState, SigmaRuleSortKey, SigmaRuleSource, SigmaRuleListItem, SigmaRuleListQuery, SigmaRuleMatching } from '@logtide/shared';
   import { currentOrganization } from '$lib/stores/organization';
   import { sigmaAPI, type SigmaRule } from '$lib/api/sigma';
   import { detectionPacksAPI } from '$lib/api/detection-packs';
+  import { sigmaTuningAPI } from '$lib/api/sigma-tuning';
+  import { projectsAPI } from '$lib/api/projects';
   import { toastStore } from '$lib/stores/toast';
   import { layoutStore } from '$lib/stores/layout';
   import RefreshControl from '$lib/components/app/RefreshControl.svelte';
@@ -21,12 +23,16 @@
   import RuleFilters from '$lib/components/siem/rules/RuleFilters.svelte';
   import ImportRuleDialog from '$lib/components/siem/rules/ImportRuleDialog.svelte';
   import { EMPTY_RULE_FILTERS, type RuleFilterValue } from '$lib/components/siem/rules/rule-filters';
+  import RuleViews from '$lib/components/siem/rules/RuleViews.svelte';
+  import { hiddenColumns, storeHiddenColumns } from '$lib/components/siem/rules/rule-views';
   import SigmaSyncDialog from '$lib/components/SigmaSyncDialog.svelte';
   import DetectionPacksGalleryDialog from '$lib/components/DetectionPacksGalleryDialog.svelte';
   import EditSigmaChannelsDialog from '$lib/components/EditSigmaChannelsDialog.svelte';
   import Package from '@lucide/svelte/icons/package';
   import Download from '@lucide/svelte/icons/download';
   import FileUp from '@lucide/svelte/icons/file-up';
+  import { cannotRun, READINESS_STATES } from '$lib/components/siem/rules/readiness';
+  import { sourcesAPI } from '$lib/api/sigma-sources';
 
   const PAGE_SIZE = 25;
   const SORT_KEYS: SigmaRuleSortKey[] = ['title', 'level', 'hits7d', 'lastFiredAt', 'createdAt'];
@@ -38,6 +44,13 @@
   let selected = $state<string[]>([]);
   let togglingId = $state<string | null>(null);
   let packNames = $state<Record<string, string>>({});
+  let projects = $state<Array<{ id: string; name: string }>>([]);
+  let rechecking = $state(false);
+  let hidden = $state(hiddenColumns());
+  // Every rule the filters match, once someone asked for all of them.
+  let allMatching = $state<SigmaRuleMatching | null>(null);
+  let selectingAll = $state(false);
+  let exporting = $state(false);
 
   let showImport = $state(false);
   let showSync = $state(false);
@@ -67,6 +80,10 @@
     severity: list('severity'),
     tactic: list('tactic'),
     source: list('source'),
+    readiness: list('readiness').filter((v) => READINESS_STATES.some((s) => s.value === v)),
+    project: page.url.searchParams.get('project') ?? '',
+    quiet: page.url.searchParams.get('quiet') === 'true',
+    neverFired: page.url.searchParams.get('fired') === 'false',
     enabled: (['true', 'false'] as const).find((v) => v === page.url.searchParams.get('enabled')) ?? 'all',
   });
 
@@ -83,6 +100,10 @@
       filters.severity.length > 0 ||
       filters.tactic.length > 0 ||
       filters.source.length > 0 ||
+      filters.readiness.length > 0 ||
+      filters.project !== '' ||
+      filters.quiet ||
+      filters.neverFired ||
       filters.enabled !== 'all',
   );
 
@@ -119,9 +140,90 @@
       severity: next.severity,
       tactic: next.tactic,
       source: next.source,
+      readiness: next.readiness,
+      project: next.project,
+      quiet: next.quiet ? 'true' : null,
+      fired: next.neverFired ? 'false' : null,
       enabled: next.enabled === 'all' ? null : next.enabled,
       page: null,
     });
+  }
+
+  /** What the filters mean to the API, for the list and for everything it matches. */
+  function filterQuery(organizationId: string): SigmaRuleListQuery {
+    return {
+      organizationId,
+      search: filters.q || undefined,
+      severity: filters.severity.length ? (filters.severity as SigmaLevel[]) : undefined,
+      tactic: filters.tactic.length ? filters.tactic : undefined,
+      source: filters.source.length ? (filters.source as SigmaRuleSource[]) : undefined,
+      enabled: filters.enabled === 'all' ? undefined : filters.enabled === 'true',
+      readiness: filters.readiness.length ? (filters.readiness as SigmaReadinessState[]) : undefined,
+      projectId: filters.project || undefined,
+      quiet: filters.quiet || undefined,
+      fired: filters.neverFired ? false : undefined,
+      // Reliability, database and business packs are managed from Alerts.
+      category: ['security'],
+    };
+  }
+
+  // A selection of everything belongs to the filters it was made with.
+  const filterKey = $derived(JSON.stringify([$currentOrganization?.id, filters]));
+  $effect(() => {
+    filterKey;
+    untrack(() => {
+      if (allMatching) clearSelection();
+    });
+  });
+
+  const selectedCount = $derived(allMatching ? allMatching.rules.length : selected.length);
+  const pageSelected = $derived(rules.length > 0 && rules.every((r) => selected.includes(r.id)));
+
+  // Unticking a row means the choice is by hand again.
+  $effect(() => {
+    if (allMatching && rules.length > 0 && !loading && !pageSelected) {
+      untrack(() => (allMatching = null));
+    }
+  });
+
+  function clearSelection() {
+    selected = [];
+    allMatching = null;
+  }
+
+  async function selectAll() {
+    const org = $currentOrganization;
+    if (!org) return;
+    selectingAll = true;
+    const asked = filterKey;
+    try {
+      const result = await sigmaTuningAPI.matchingRules(filterQuery(org.id));
+      if (asked !== filterKey) return;
+      selected = rules.map((r) => r.id);
+      allMatching = result;
+    } catch (e) {
+      toastStore.error(e instanceof Error ? e.message : 'Could not select every rule');
+    } finally {
+      selectingAll = false;
+    }
+  }
+
+  async function exportCsv() {
+    const org = $currentOrganization;
+    if (!org) return;
+    exporting = true;
+    try {
+      const url = URL.createObjectURL(await sigmaTuningAPI.rulesCsv(filterQuery(org.id)));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'detection-rules.csv';
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      toastStore.error(e instanceof Error ? e.message : 'Could not export the rules');
+    } finally {
+      exporting = false;
+    }
   }
 
   let loadSequence = 0;
@@ -137,16 +239,9 @@
     }
     try {
       const res = await sigmaAPI.listRules({
-        organizationId: org.id,
+        ...filterQuery(org.id),
         page: pageNumber,
         pageSize: PAGE_SIZE,
-        search: filters.q || undefined,
-        severity: filters.severity.length ? (filters.severity as SigmaLevel[]) : undefined,
-        tactic: filters.tactic.length ? filters.tactic : undefined,
-        source: filters.source.length ? (filters.source as SigmaRuleSource[]) : undefined,
-        enabled: filters.enabled === 'all' ? undefined : filters.enabled === 'true',
-        // Reliability, database and business packs are managed from Alerts.
-        category: ['security'],
         sortBy: sortKey,
         sortOrder: sortKey ? sortDir : undefined,
       });
@@ -194,6 +289,47 @@
       });
   });
 
+  $effect(() => {
+    const org = $currentOrganization;
+    if (!browser || !org) return;
+    projectsAPI
+      .getProjects(org.id)
+      .then((res) => (projects = res.projects.map((p) => ({ id: p.id, name: p.name }))))
+      .catch(() => (projects = []));
+  });
+
+  // Sources whose changes wait for a decision. Without the sources API, none.
+  let waitingSources = $state<Array<{ id: string; name: string; run: string }>>([]);
+  $effect(() => {
+    const org = $currentOrganization?.id;
+    if (!browser || !org) return;
+    waitingSources = [];
+    Promise.allSettled([sourcesAPI.repositories(org), sourcesAPI.sigmahq(org)]).then(([repos, hq]) => {
+      if ($currentOrganization?.id !== org) return;
+      const found = repos.status === 'fulfilled' ? repos.value.repositories : [];
+      waitingSources = [
+        ...(hq.status === 'fulfilled' && hq.value.sigmahq.waitingRunId
+          ? [{ id: 'sigmahq', name: 'SigmaHQ', run: hq.value.sigmahq.waitingRunId }]
+          : []),
+        ...found.flatMap((r) => (r.waitingRunId ? [{ id: r.id, name: r.name, run: r.waitingRunId }] : [])),
+      ];
+    });
+  });
+
+  async function recheck() {
+    const org = $currentOrganization;
+    if (!org) return;
+    rechecking = true;
+    try {
+      await sigmaTuningAPI.recheckReadiness(org.id);
+      toastStore.success('Rules are being compared with your logs again. Refresh in a few minutes.');
+    } catch (e) {
+      toastStore.error(e instanceof Error ? e.message : 'Could not ask for a new check');
+    } finally {
+      rechecking = false;
+    }
+  }
+
   async function toggle(rule: SigmaRuleListItem, enabled: boolean) {
     const org = $currentOrganization;
     if (!org) return;
@@ -223,20 +359,52 @@
     }
   }
 
+  const count = (n: number) => `${n.toLocaleString('en-US')} ${n === 1 ? 'rule' : 'rules'}`;
+
   async function bulk(action: 'enable' | 'disable' | 'delete') {
     const org = $currentOrganization;
     if (!org || selected.length === 0) return;
+    const chosen = allMatching ? allMatching.rules.map((r) => r.id) : selected;
+    // Only the rules that will change can be put back.
+    const known = allMatching ? allMatching.rules : rules.filter((r) => selected.includes(r.id));
+    const changing =
+      action === 'delete'
+        ? []
+        : known
+            .filter((r) => r.enabled !== (action === 'enable'))
+            .filter((r) => action === 'disable' || !cannotRun(r))
+            .map((r) => r.id);
     try {
-      const res = await sigmaAPI.bulk(org.id, selected, action);
-      const n = res.affected.toLocaleString('en-US');
-      const noun = res.affected === 1 ? 'rule' : 'rules';
+      const res = await sigmaAPI.bulk(org.id, chosen, action);
       const verb = action === 'enable' ? 'enabled' : action === 'disable' ? 'disabled' : 'deleted';
-      toastStore.success(`${n} ${noun} ${verb}`);
-      selected = [];
+      const refused = res.unsupported?.length ?? 0;
+      const message =
+        `${count(res.affected)} ${verb}` +
+        (refused > 0 ? `. ${count(refused)} not supported and left off.` : '');
+      if (changing.length > 0 && res.affected > 0) {
+        toastStore.successWithAction(
+          message,
+          { label: 'Undo', onClick: () => undo(org.id, changing, action === 'enable' ? 'disable' : 'enable') },
+          10_000,
+        );
+      } else {
+        toastStore.success(message);
+      }
+      clearSelection();
       await load();
     } catch (e) {
       toastStore.error(e instanceof Error ? e.message : 'Bulk action failed');
       throw e;
+    }
+  }
+
+  async function undo(organizationId: string, ids: string[], action: 'enable' | 'disable') {
+    try {
+      const res = await sigmaAPI.bulk(organizationId, ids, action);
+      toastStore.success(`${count(res.affected)} put back`);
+      await load();
+    } catch (e) {
+      toastStore.error(e instanceof Error ? e.message : 'Could not undo');
     }
   }
 
@@ -261,6 +429,15 @@
   >
     {#snippet actions()}
       <RefreshControl refresh={autoRefresh} busy={loading} disabled={!$currentOrganization} />
+      <Button variant="outline" class="max-md:flex-1" disabled={exporting || total === 0} onclick={exportCsv}>
+        Export CSV
+      </Button>
+      <Button variant="outline" class="max-md:flex-1" href="/dashboard/security/rules/sources">
+        Rule sources
+      </Button>
+      <Button variant="outline" class="max-md:flex-1" href="/dashboard/security/rules/sync-results">
+        Sync results
+      </Button>
       {#if canManage}
         <Button variant="outline" class="max-md:flex-1" onclick={() => (showImport = true)}>
           <FileUp aria-hidden="true" />
@@ -279,6 +456,15 @@
       {/if}
     {/snippet}
   </PageHeader>
+
+  {#each waitingSources as source (source.id)}
+    <p role="status" class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-sm">
+      <span>Rule changes from {source.name} wait for a decision. Nothing has changed yet.</span>
+      <a class="font-medium underline underline-offset-2" href="/dashboard/security/rules/sources/changes?source={source.id}&run={source.run}">
+        {canManage ? 'Review changes' : 'See changes'}
+      </a>
+    </p>
+  {/each}
 
   {#if error}
     <EmptyState variant="error" title="Could not load detection rules" description={error}>
@@ -304,7 +490,28 @@
     </EmptyState>
   {:else}
     <div class="space-y-4">
-      <RuleFilters value={filters} onChange={onFiltersChange} />
+      {#if $currentOrganization}
+        <RuleViews
+          organizationId={$currentOrganization.id}
+          {filters}
+          onChoose={onFiltersChange}
+          {hidden}
+          onColumns={(next) => {
+            hidden = next;
+            storeHiddenColumns(next);
+          }}
+        />
+      {/if}
+      <RuleFilters value={filters} onChange={onFiltersChange} {projects} />
+
+      <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+        <span>"Can it match" compares each rule with your logs of the last 7 days, once a day.</span>
+        {#if canManage}
+          <Button variant="link" class="h-auto p-0" disabled={rechecking} onclick={recheck}>Check again now</Button>
+        {:else}
+          <span>Only owners and admins can change rules.</span>
+        {/if}
+      </p>
 
       {#if canManage && selected.length > 0}
         <div
@@ -312,11 +519,21 @@
           role="region"
           aria-label="Bulk actions"
         >
-          <span class="text-sm max-md:basis-full">{selected.length.toLocaleString('en-US')} selected</span>
+          <span class="text-sm max-md:basis-full" role="status">
+            {selectedCount.toLocaleString('en-US')} selected
+            {#if allMatching?.truncated}
+              (the first {selectedCount.toLocaleString('en-US')} that match)
+            {/if}
+          </span>
+          {#if !allMatching && pageSelected && total > rules.length}
+            <Button size="sm" variant="link" class="max-md:basis-full" disabled={selectingAll} onclick={selectAll}>
+              Select all {total.toLocaleString('en-US')} matching rules
+            </Button>
+          {/if}
           <Button size="sm" variant="outline" class="max-md:h-11 max-md:flex-1" onclick={() => bulk('enable').catch(() => {})}>Enable</Button>
           <Button size="sm" variant="outline" class="max-md:h-11 max-md:flex-1" onclick={() => bulk('disable').catch(() => {})}>Disable</Button>
           <Button size="sm" variant="destructive" class="max-md:h-11 max-md:flex-1" onclick={() => (showBulkDelete = true)}>Delete</Button>
-          <Button size="sm" variant="ghost" class="max-md:h-11 max-md:basis-full" onclick={() => (selected = [])}>Clear selection</Button>
+          <Button size="sm" variant="ghost" class="max-md:h-11 max-md:basis-full" onclick={clearSelection}>Clear selection</Button>
         </div>
       {/if}
 
@@ -332,6 +549,7 @@
         </EmptyState>
       {:else}
         <SigmaRulesTable
+          {hidden}
           {rules}
           {loading}
           bind:selected
@@ -385,7 +603,7 @@
 <ConfirmDialog
   bind:open={showBulkDelete}
   title="Delete rules"
-  description="Delete {selected.length.toLocaleString('en-US')} selected {selected.length === 1
+  description="Delete {selectedCount.toLocaleString('en-US')} selected {selectedCount === 1
     ? 'rule'
     : 'rules'}? Their exceptions are removed too. This cannot be undone."
   confirmLabel="Delete rules"
