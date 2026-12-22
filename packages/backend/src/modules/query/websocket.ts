@@ -11,6 +11,7 @@ import {
 } from '../streaming/index.js';
 import { createBoundedStream, logsMessages } from '../streaming/bounded-stream.js';
 import { isActiveUser, watchAccess } from '../streaming/access-watch.js';
+import { takeStreamSlot, TOO_MANY_STREAMS } from '../streaming/stream-slots.js';
 import { randomUUID } from 'crypto';
 import { verifyProjectAccess } from '../auth/verify-project-access.js';
 import { buildLogFilter, LogQueryError, type SearchMode } from './build-log-filter.js';
@@ -100,6 +101,14 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
 
     const userId: string = reader!;
 
+    const release = await takeStreamSlot(userId);
+    if (!release) {
+      socket.close(1008, TOO_MANY_STREAMS);
+      return;
+    }
+    // Also for the ways out below, before the stream is set up.
+    socket.once('close', release);
+
     // Generate unique subscriber ID
     const subscriberId = randomUUID();
 
@@ -114,9 +123,8 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
     // What waits for a client that reads slowly, or not at all, is bounded.
     const stream = createBoundedStream(
       {
-        buffered: () => socket.bufferedAmount,
-        write: (data) => {
-          if (socket.readyState === 1) socket.send(data);
+        write: (data, taken) => {
+          if (socket.readyState === 1) socket.send(data, taken);
         },
         drop: () => socket.close(1013, 'Live tail fell behind'),
       },
@@ -265,7 +273,7 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
             apiLogs.sort((x, y) => new Date(x.time).getTime() - new Date(y.time).getTime());
             messages = logsMessages(apiLogs);
           }
-          for (const message of messages) safeSend(message.data, message.lines);
+          if (isSocketOpen && socket.readyState === 1) stream.sendBatch(messages);
         } catch (error) {
           console.error(`[WebSocket:${subscriberId}] Error handling notification:`, error);
           warn('Some rows may be missing: new logs could not be read for a moment. Search to see them all.');
@@ -290,6 +298,7 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
     const cleanup = () => {
       if (!isSocketOpen) return; // Already cleaned up
       isSocketOpen = false;
+      release();
       stream.close();
       unwatch();
       unsubscribe();

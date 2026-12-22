@@ -103,11 +103,13 @@ function makeReply() {
         setHeader: vi.fn((k: string, v: string) => {
             reply.headers[k] = v;
         }),
-        write: vi.fn((chunk: string) => {
-            reply.writes.push(chunk);
-        }),
         // The client of these tests takes everything at once.
-        writableLength: 0,
+        write: vi.fn((chunk: string, taken?: () => void) => {
+            reply.writes.push(chunk);
+            taken?.();
+        }),
+        destroyed: false,
+        on: vi.fn(),
         once: vi.fn(),
         end: vi.fn(),
         destroy: vi.fn(),

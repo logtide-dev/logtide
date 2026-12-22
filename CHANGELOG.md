@@ -11,11 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **LogTide's own frontend monitoring sends origin and path only**: logs, spans, breadcrumbs, error reports and the referrer carry no query string or fragment, and invitation tokens in paths are masked.
-- **Live streams hold a bounded amount for each client**: WebSocket and SSE streams keep at most a few MB for a reader that is behind, count what they leave out and say so, and close a connection that takes nothing for a minute. The interface reconnects by itself.
+- **Live streams hold a bounded amount for each client**: WebSocket and SSE streams keep a bounded amount for a reader that is behind, count what they leave out and say so, and close a connection that takes nothing for a minute. The interface reconnects by itself. One person keeps at most 20 live streams open at once.
 - **The top-level hostname of a log follows the masking rules**, like its metadata.
 - **A live tail ends when its reader loses access**: every live stream checks again every minute, and at once when a member is removed, that the account, the membership or the API key still allow it.
 - **CSV exports write text that starts like a formula as text**, the audit log export included.
-- **Sigma rules show members only the host of a webhook address**; owners and admins see the whole of it.
+- **Sigma rules and alert rules show members only the host of a webhook address**; owners and admins see the whole of it.
 - **The request log holds no tokens**: stream and session tokens, sign-in codes and the tokens of invitations and receivers are replaced.
 - **The incident CSV and the MCP history hide what the other exits hide**: names a TLP:RED incident is about, the person of a risk score, and edits of a description that is not shown.
 - **Pattern searches leave a place for every organization that waits.**

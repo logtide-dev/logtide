@@ -17,6 +17,7 @@ import { requireFullAccess, resolveQueryProjectId } from '../auth/guards.js';
 import { auditLogService } from '../audit-log/service.js';
 import { resolveTraceLookupProjects } from '../traces/trace-scope.js';
 import { createSseStream } from '../streaming/bounded-stream.js';
+import { takeStreamSlot, TOO_MANY_STREAMS } from '../streaming/stream-slots.js';
 import { ACCESS_REMOVED, isActiveApiKey, isActiveUser, watchAccess } from '../streaming/access-watch.js';
 
 
@@ -704,6 +705,11 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
         organizationId: null,
       }, { buffered: true });
 
+      const release = await takeStreamSlot(request.user?.id ?? `key:${request.apiKeyId}`);
+      if (!release) return reply.code(429).send({ error: TOO_MANY_STREAMS });
+      reply.raw.once('close', release);
+      if (reply.raw.destroyed) release();
+
       reply.raw.setHeader('Access-Control-Allow-Origin', '*');
       reply.raw.setHeader('Access-Control-Allow-Credentials', 'false');
 
@@ -778,7 +784,7 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
         } catch (error) {
           console.error('Error in SSE stream:', error);
           clearInterval(intervalId);
-          reply.raw.end();
+          stream.end();
         } finally {
           polling = false;
         }
@@ -793,8 +799,7 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
             : isActiveApiKey(request.apiKeyId, request.projectId),
         revoke: () => {
           clearInterval(intervalId);
-          stream.send(`data: ${JSON.stringify({ type: 'stopped', reason: ACCESS_REMOVED })}\n\n`);
-          reply.raw.end();
+          stream.end(`data: ${JSON.stringify({ type: 'stopped', reason: ACCESS_REMOVED })}\n\n`);
         },
       });
 

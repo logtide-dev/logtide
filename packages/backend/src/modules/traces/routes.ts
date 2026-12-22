@@ -9,6 +9,7 @@ import { createLiveTailPoll } from './live-tail.js';
 import { resolveTraceLookupProjects } from './trace-scope.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { createSseStream } from '../streaming/bounded-stream.js';
+import { takeStreamSlot, TOO_MANY_STREAMS } from '../streaming/stream-slots.js';
 import { ACCESS_REMOVED, isActiveApiKey, isActiveUser, watchAccess } from '../streaming/access-watch.js';
 
 /** Span cap of GET /api/v1/traces/:traceId/spans (also the default limit). */
@@ -230,6 +231,11 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
       const scope = await parseListScope(request, reply);
       if (!scope) return;
 
+      const release = await takeStreamSlot(request.user?.id ?? `key:${request.apiKeyId}`);
+      if (!release) return reply.code(429).send({ error: TOO_MANY_STREAMS });
+      reply.raw.once('close', release);
+      if (reply.raw.destroyed) release();
+
       reply.raw.setHeader('Access-Control-Allow-Origin', '*');
       reply.raw.setHeader('Access-Control-Allow-Credentials', 'false');
       reply.raw.setHeader('Content-Type', 'text/event-stream');
@@ -265,8 +271,7 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
         beat: () => stream.send(`: heartbeat\n\n`),
         stop: (reason) => {
           clearInterval(intervalId);
-          if (reason) stream.send(`data: ${JSON.stringify({ type: 'stopped', reason })}\n\n`);
-          reply.raw.end();
+          stream.end(reason ? `data: ${JSON.stringify({ type: 'stopped', reason })}\n\n` : undefined);
         },
       });
       // A client that is behind is not read for: the next poll covers the gap.
@@ -286,8 +291,7 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
         },
         revoke: () => {
           clearInterval(intervalId);
-          stream.send(`data: ${JSON.stringify({ type: 'stopped', reason: ACCESS_REMOVED })}\n\n`);
-          reply.raw.end();
+          stream.end(`data: ${JSON.stringify({ type: 'stopped', reason: ACCESS_REMOVED })}\n\n`);
         },
       });
 
