@@ -99,8 +99,10 @@ services:
       POSTGRES_DB: ${DB_NAME}
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
+    # Only this host (the containers use their own network). Up to 1.9 open on
+    # every interface: DATABASE_BIND_ADDRESS=0.0.0.0 in .env opens it again.
     ports:
-      - "${DB_PORT:-5432}:5432"
+      - "${DATABASE_BIND_ADDRESS:-127.0.0.1}:${DB_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     command:

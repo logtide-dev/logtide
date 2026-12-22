@@ -12,12 +12,7 @@ import { WEBHOOK_DELIVERY_QUEUE, WEBHOOK_RENDERED_QUEUE } from '../../modules/we
 import { webhookDeliveryService } from '../../modules/webhooks/service.js';
 import { OrgConcurrencyLimiter } from '../../modules/webhooks/concurrency.js';
 import { deliverySecrets, redactText } from '../../modules/webhooks/redact.js';
-import type {
-  ChannelMessage,
-  DeliverOnceResult,
-  MessagingKind,
-  WebhookDeliveryJobData,
-} from '../../modules/webhooks/types.js';
+import type { DeliverOnceResult, WebhookDeliveryJobData } from '../../modules/webhooks/types.js';
 import { sendStoredMessage } from '../../modules/notification-channels/render.js';
 import { restrictStored } from '../../modules/incidents/outgoing.js';
 

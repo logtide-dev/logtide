@@ -148,6 +148,22 @@ describe('editing a receiver and trying its field mapping', () => {
     expect(fresh.statusCode).toBe(200);
   });
 
+  it('refuses incident settings on a receiver whose settings changed since it was opened', async () => {
+    const { admin, base, row } = await setup();
+    const theirs = { output: 'both', notify: true, mapping: { title: 't', key: 'k' } };
+    await db.updateTable('receivers').set({ incident_settings: JSON.stringify(theirs) as never }).execute();
+    const patch = (expected: object) =>
+      app.inject({ method: 'PATCH', url: base, headers: admin.headers, payload: { incidentSettings: { output: 'logs' }, expected } });
+
+    const stale = await patch({ name: 'ci', incidentSettings: null });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().current.incidentSettings).toEqual(theirs);
+    expect(await row()).toMatchObject({ incident_settings: theirs });
+
+    expect((await patch({ name: 'ci', incidentSettings: theirs })).statusCode).toBe(200);
+    expect(await row()).toMatchObject({ incident_settings: { output: 'logs' } });
+  });
+
   it('caps a new or changed level map at 100 entries, and leaves a stored larger one usable', async () => {
     const { admin, ctx, base, eventId } = await setup();
     const levelMap = Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`l${i}`, 'info' as const]));

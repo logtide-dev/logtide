@@ -10,15 +10,24 @@ import { sql } from 'kysely';
 import type { Severity } from '@logtide/shared';
 import { db } from '../../../../database/connection.js';
 import { bufferBacklogMs } from '../../../../database/reservoir.js';
-import { backtest } from '../../../anomaly/backtest.js';
-import { addWindow, baselineAt, emptyHistory, MIN_HISTORY_MS, type History } from '../../../anomaly/baseline.js';
+import { backtestInThread } from '../../../anomaly/backtest-thread.js';
+import {
+  addWindow,
+  baselineAt,
+  emptyHistory,
+  localSlot,
+  MIN_HISTORY_MS,
+  neededRanges,
+  type History,
+} from '../../../anomaly/baseline.js';
 import { arrivalDelay, evaluatePair, LIMITS, REARM_WINDOWS } from '../../../anomaly/evaluate.js';
 import { readableUntil, readLogWindows, sinceFirstSeen, type LogWindowsSource } from '../../../anomaly/log-windows.js';
 import { WINDOW_MS, type AnomalyKind } from '../../../anomaly/types.js';
 import { recordDetections } from '../../grouping/record.js';
+import { isKnown, loadAlive, type Alive } from './alive.js';
 import { serviceKey, volumeConfigSchema, type VolumeConfig, type WatchedService } from './config.js';
 import { HISTORY_DAYS, readableFrom } from './history.js';
-import { notifyVolume, type Notify, type VolumeNotice } from './notify.js';
+import { forgetNoticeClaims, queueVolumeNotice, type Notify, type VolumeNotice } from './notify.js';
 import {
   emptyState,
   forgetServices,
@@ -48,9 +57,12 @@ const TOGETHER_EVERYWHERE = 5;
 const TROUBLE_LOOKBACK_MS = 30 * 60_000;
 const BACKLOG_MS = 5 * 60_000;
 const UNREADABLE_AFTER_MS = HOUR_MS;
+/** More than this to catch up on, and everything kept is read. */
+const SAMPLED_SPAN_MS = 6 * HOUR_MS;
 /** A silence with no log for this long is now taken as usual. */
 const SILENT_GIVES_UP_MS = DAY_MS;
-const NO_LOG_ID = '00000000-0000-0000-0000-000000000000';
+/** Time one organization may take in a pass: the rest of its services wait for the next minute. */
+const ORGANIZATION_BUDGET_MS = 20_000;
 
 export interface PassOptions {
   now?: Date;
@@ -58,12 +70,18 @@ export interface PassOptions {
   source?: LogWindowsSource;
   /** Tests of one detector need not judge the others. */
   organizationIds?: string[];
+  /** How long the ingestion buffer is behind, ms. */
+  backlog?: () => Promise<number>;
+  /** Time one organization may take. */
+  budgetMs?: number;
 }
 
 export interface PassResult {
   /** False when another worker holds the pass. */
   ran: boolean;
   detectors: number;
+  /** Stored windows read to judge. */
+  windowsRead: number;
 }
 
 interface DetectorRow {
@@ -95,6 +113,10 @@ interface Evaluated {
   runtime: Runtime;
   services: Judged[];
   unreadable: boolean;
+  windowsRead: number;
+  /** Services left for the next pass: the organization used up its time. */
+  partial: boolean;
+  costMs: number;
 }
 
 export async function runVolumePass(options: PassOptions = {}): Promise<PassResult> {
@@ -102,16 +124,23 @@ export async function runVolumePass(options: PassOptions = {}): Promise<PassResu
   return db.connection().execute(async (connection) => {
     const lock = await sql<{ got: boolean }>`
       SELECT pg_try_advisory_lock(hashtext('logtide:volume-detectors')) AS got`.execute(connection);
-    if (!lock.rows[0]?.got) return { ran: false, detectors: 0 };
+    if (!lock.rows[0]?.got) return { ran: false, detectors: 0, windowsRead: 0 };
     try {
-      return { ran: true, detectors: await pass(options) };
+      return { ran: true, ...(await pass(options)) };
     } finally {
       await sql`SELECT pg_advisory_unlock(hashtext('logtide:volume-detectors'))`.execute(connection);
     }
   });
 }
 
-async function pass({ now = new Date(), notify = notifyVolume, source, organizationIds }: PassOptions): Promise<number> {
+async function pass({
+  now = new Date(),
+  notify = queueVolumeNotice,
+  source,
+  organizationIds,
+  backlog = bufferBacklogMs,
+  budgetMs = ORGANIZATION_BUDGET_MS,
+}: PassOptions): Promise<Omit<PassResult, 'ran'>> {
   const target = readableUntil(now);
   let query = db
     .selectFrom('detectors as d')
@@ -136,19 +165,37 @@ async function pass({ now = new Date(), notify = notifyVolume, source, organizat
     const until = ((d.runtime ?? {}) as Runtime).judgedUntil;
     return !until || new Date(until) < target;
   });
-  if (due.length === 0) return 0;
+  if (due.length === 0) return { detectors: 0, windowsRead: 0 };
+  let windowsRead = 0;
+
+  const alive = await loadAlive();
+  const organizations = new Map<string, DetectorRow[]>();
+  for (const d of due) organizations.set(d.organization_id, [...(organizations.get(d.organization_id) ?? []), d]);
+  // The quickest first: a tenant that costs much waits for the others, not they for it.
+  const costOf = (list: DetectorRow[]) => list.reduce((n, d) => n + (((d.runtime ?? {}) as Runtime).costMs ?? 0), 0);
+  const inOrder = [...organizations.values()].sort((a, b) => costOf(a) - costOf(b));
 
   const evaluated: Evaluated[] = [];
-  for (const detector of due) {
-    try {
-      const result = await evaluate(detector, now, target, source);
-      if (result) evaluated.push(result);
-    } catch (error) {
-      console.error(`[VolumeDetector] detector ${detector.id} failed:`, error instanceof Error ? error.message : error);
+  const lastPass = (d: DetectorRow) => ((d.runtime ?? {}) as Runtime).lastPassAt ?? '';
+  for (const detectors of inOrder) {
+    detectors.sort((a, b) => lastPass(a).localeCompare(lastPass(b)));
+    const deadline = Date.now() + budgetMs;
+    for (const [index, detector] of detectors.entries()) {
+      // The first always gets a turn, so that there is progress at every pass.
+      if (index > 0 && Date.now() >= deadline) break;
+      try {
+        const result = await evaluate(detector, now, target, alive, deadline, source);
+        if (result) {
+          evaluated.push(result);
+          windowsRead += result.windowsRead;
+        }
+      } catch (error) {
+        console.error(`[VolumeDetector] detector ${detector.id} failed:`, error instanceof Error ? error.message : error);
+      }
     }
   }
 
-  const holds = await decideHolds(evaluated, now);
+  const holds = await decideHolds(evaluated, now, backlog);
   for (const item of evaluated) {
     try {
       await tell(item, holds.get(item.detector.organization_id) ?? null, now, notify);
@@ -158,8 +205,10 @@ async function pass({ now = new Date(), notify = notifyVolume, source, organizat
   }
   await tellHolds(evaluated, holds, now, notify);
 
-  await pruneWindows(new Date(now.getTime() - HISTORY_DAYS * DAY_MS));
-  return evaluated.length;
+  const expired = new Date(now.getTime() - HISTORY_DAYS * DAY_MS);
+  await pruneWindows(expired);
+  await forgetNoticeClaims(expired);
+  return { detectors: evaluated.length, windowsRead };
 }
 
 /** The services of the configuration whose project is still there. */
@@ -178,8 +227,11 @@ async function evaluate(
   detector: DetectorRow,
   now: Date,
   target: Date,
+  alive: Alive,
+  deadline: number,
   source?: LogWindowsSource,
 ): Promise<Evaluated | null> {
+  const started = Date.now();
   const parsed = volumeConfigSchema.safeParse(detector.config);
   if (!parsed.success) return null;
   const config = parsed.data;
@@ -190,7 +242,6 @@ async function evaluate(
   const wanted = new Set(services.map(serviceKey));
   const gone = [...states.values()].filter((s) => !wanted.has(serviceKey(s)));
   if (gone.length) await forgetServices(organizationId, detector.id, gone);
-  const stored = await loadWindows(organizationId, detector.id, new Date(now.getTime() - HISTORY_DAYS * DAY_MS));
   const incidents = await openIncidents(organizationId, services);
   const earliest = readableFrom(now, detector.retention_days);
 
@@ -204,6 +255,8 @@ async function evaluate(
         state: emptyState(),
       },
   );
+  const stored = await loadNeeded(detector, config, rows, now, target);
+  await markIncidents(detector, incidents);
 
   const result: Evaluated = {
     detector,
@@ -211,20 +264,30 @@ async function evaluate(
     runtime: (detector.runtime ?? {}) as Runtime,
     services: [],
     unreadable: false,
+    windowsRead: [...stored.values()].reduce((n, windows) => n + windows.length, 0),
+    partial: false,
+    costMs: 0,
   };
 
   // One read for the services of a project judged before, one for the new ones.
   const reads = new Map<string, StateRow[]>();
-  for (const row of rows) {
+  // The longest waiting first, one never looked at before any: nothing waits for good.
+  const waiting = (row: StateRow) => row.judgedUntil?.getTime() ?? 0;
+  for (const row of [...rows].sort((a, b) => waiting(a) - waiting(b))) {
     const key = `${row.projectId} ${row.judgedUntil ? 'known' : 'new'}`;
     reads.set(key, [...(reads.get(key) ?? []), row]);
   }
+  let judgedOne = false;
   for (const group of reads.values()) {
+    if (judgedOne && Date.now() >= deadline) {
+      result.partial = true;
+      break;
+    }
     const from = group[0].judgedUntil
       ? new Date(
           Math.max(
             earliest.getTime(),
-            Math.min(...group.map((r) => r.judgedUntil!.getTime())) - RECHECK * WINDOW_MS,
+            group.reduce((min, r) => Math.min(min, r.judgedUntil!.getTime()), Infinity) - RECHECK * WINDOW_MS,
           ),
         )
       : earliest;
@@ -240,6 +303,11 @@ async function evaluate(
       continue;
     }
     for (const row of group) {
+      if (judgedOne && Date.now() >= deadline) {
+        result.partial = true;
+        break;
+      }
+      judgedOne = true;
       const judged = await judgeService(
         detector,
         config,
@@ -248,11 +316,68 @@ async function evaluate(
         read.get(row.service)!,
         incidents,
         target,
+        alive,
       );
       result.services.push({ ...judged, projectName: names.get(row.projectId)! });
     }
   }
+  result.costMs = Date.now() - started;
   return result;
+}
+
+/**
+ * What the judgements of this pass read, not the five weeks of every service:
+ * the windows since the last pass, and the same hour over the past weeks.
+ */
+async function loadNeeded(
+  detector: DetectorRow,
+  config: VolumeConfig,
+  rows: StateRow[],
+  now: Date,
+  target: Date,
+): Promise<Map<string, StoredWindow[]>> {
+  const oldest = now.getTime() - HISTORY_DAYS * DAY_MS;
+  const groups = new Map<number, StateRow[]>();
+  for (const row of rows) {
+    // 0: never looked at (again after a switch on), all that is kept is read.
+    const since = row.judgedUntil?.getTime() ?? 0;
+    groups.set(since, [...(groups.get(since) ?? []), row]);
+  }
+  const stored = new Map<string, StoredWindow[]>();
+  for (const [since, group] of groups) {
+    const end = now.getTime() + DAY_MS;
+    let ranges: [number, number][] = [[oldest, end]];
+    if (since && target.getTime() - since <= SAMPLED_SPAN_MS) {
+      const recent = since - (RECHECK + 1) * WINDOW_MS;
+      ranges = [[recent, end]];
+      // Each hour that will be judged: the delay of a late sender moves them back a little.
+      const delay = group.reduce((max, r) => Math.max(max, r.delayWindows), 0);
+      for (let at = since - (delay + 2) * WINDOW_MS; at < target.getTime(); at += WINDOW_MS) {
+        for (const [from, to] of neededRanges(new Date(at), config.timezone)) {
+          if (to > oldest && from < recent) ranges.push([Math.max(from, oldest), to]);
+        }
+      }
+    }
+    for (const [key, windows] of await loadWindows(detector.organization_id, detector.id, group, ranges)) {
+      stored.set(key, windows);
+    }
+  }
+  return stored;
+}
+
+/** Windows inside an open incident stay out of the reference, also those not read now. */
+async function markIncidents(detector: DetectorRow, incidents: OpenIncident[]): Promise<void> {
+  for (const incident of incidents) {
+    await db
+      .updateTable('service_volume_windows')
+      .set({ in_incident: true })
+      .where('organization_id', '=', detector.organization_id)
+      .where('detector_id', '=', detector.id)
+      .where('service', 'in', incident.services)
+      .where('window_start', '>', new Date(incident.from.getTime() - WINDOW_MS))
+      .where('in_incident', '=', false)
+      .execute();
+  }
 }
 
 interface OpenIncident {
@@ -269,7 +394,9 @@ async function openIncidents(organizationId: string, services: WatchedService[])
     .where('status', 'not in', ['resolved', 'false_positive'])
     .where(sql<boolean>`affected_services && ${[...new Set(services.map((s) => s.service))]}::text[]`)
     .execute();
-  return rows.map((r) => ({ services: r.affected_services ?? [], from: new Date(r.created_at) }));
+  return rows
+    .filter((r) => r.affected_services?.length)
+    .map((r) => ({ services: r.affected_services!, from: new Date(r.created_at) }));
 }
 
 /** Brings the stored windows of a service up to date and judges the new ones. */
@@ -281,17 +408,29 @@ async function judgeService(
   read: { start: Date; total: number; errors: number }[],
   incidents: OpenIncident[],
   target: Date,
+  alive: Alive,
 ): Promise<Omit<Judged, 'projectName'>> {
   const windows = new Map(before.map((w) => [w.start.getTime(), w]));
   const changed = new Set<StoredWindow>();
+  // What is kept per day, so that judging does not read every window again.
+  const days = row.judgedUntil && row.state.days ? { ...row.state.days } : {};
+  if (!row.judgedUntil) for (const window of before) countWindow(days, config.timezone, window.start, 1, window.total > 0);
+  let first = row.judgedUntil && row.state.first ? new Date(row.state.first).getTime() : (before[0]?.start.getTime() ?? null);
+  let arrived = false;
   // Before its first log a service is not silent: there is nothing to store.
-  for (const window of before.length ? read : sinceFirstSeen(read)) {
+  for (const window of first !== null ? read : sinceFirstSeen(read)) {
     const known = windows.get(window.start.getTime());
+    // Without a sign that logs could arrive, nothing is known: not even that there were none.
+    if (!known && !isKnown(alive, window.start.getTime(), row.watchedSince.getTime())) continue;
     if (!known) {
       const added = { ...window, firstTotal: window.total };
       windows.set(window.start.getTime(), added);
       changed.add(added);
+      countWindow(days, config.timezone, window.start, 1, window.total > 0);
+      first = Math.min(first ?? Infinity, window.start.getTime());
     } else if (known.total !== window.total || known.errors !== window.errors) {
+      countWindow(days, config.timezone, window.start, 0, window.total > 0, known.total > 0);
+      arrived ||= window.total > known.total;
       known.total = window.total;
       known.errors = window.errors;
       changed.add(known);
@@ -308,12 +447,19 @@ async function judgeService(
 
   const history = emptyHistory(config.timezone);
   for (const window of all) addWindow(history, window);
+  // Only part of the windows was read: the counts per day and the oldest one are kept apart.
+  const today = localSlot(target, config.timezone).day;
+  for (const day of Object.keys(days)) if (Number(day) < today - HISTORY_DAYS) delete days[day];
+  history.days = new Map(Object.entries(days).map(([day, [windows, writing]]) => [Number(day), { windows, writing }]));
+  if (first !== null) history.first = first;
+  row.state.days = days;
+  row.state.first = first === null ? null : new Date(first).toISOString();
   const anomalies: Judged['anomalies'] = [];
   let end = target;
 
   if (!row.judgedUntil) {
     // The first look only marks what was unusual, so it stays out of the reference. Nothing is told.
-    const trial = backtest(all, config.sensitivity, config.timezone);
+    const trial = await backtestInThread(all, config.sensitivity, config.timezone);
     const flagged = new Set(trial.anomalous.map((d) => d.getTime()));
     // Already going on at the switch on: it began before, so it is never told.
     const ongoing = trial.episodes.at(-1);
@@ -335,10 +481,12 @@ async function judgeService(
     row.judgedUntil = target;
   } else {
     const recent = all.slice(-RECHECK);
-    row.delayWindows = Math.min(
+    const lag = Math.min(
       RECHECK,
       arrivalDelay(recent.map((w) => ({ ...w, total: w.firstTotal })), recent),
     );
+    // A delay grows only when something does arrive late: a sender that stops is not one falling behind.
+    row.delayWindows = arrived ? lag : Math.min(lag, row.delayWindows);
     end = new Date(target.getTime() - row.delayWindows * WINDOW_MS);
     for (let at = row.judgedUntil.getTime(); at < end.getTime(); at += WINDOW_MS) {
       const previous = windows.get(at - WINDOW_MS);
@@ -366,7 +514,7 @@ async function judgeService(
 
   const last = windows.get(end.getTime() - WINDOW_MS);
   const earlier = windows.get(end.getTime() - 2 * WINDOW_MS);
-  Object.assign(row.state, readiness(history, all, end, config));
+  Object.assign(row.state, readiness(history, end, config));
   return {
     row,
     anomalies,
@@ -376,8 +524,22 @@ async function judgeService(
   };
 }
 
+/** Adds a window to the counts of its local day, or records that it now holds a log or not. */
+function countWindow(
+  days: Record<string, [number, number]>,
+  zone: string,
+  start: Date,
+  added: 0 | 1,
+  writes: boolean,
+  wrote = false,
+): void {
+  const day = String(localSlot(start, zone).day);
+  const [windows, writing] = days[day] ?? [0, 0];
+  days[day] = [windows + added, writing + Number(writes) - Number(wrote)];
+}
+
 /** Whether the service can be judged now, and its silence noticed. */
-function readiness(history: History, all: StoredWindow[], end: Date, config: VolumeConfig) {
+function readiness(history: History, end: Date, config: VolumeConfig) {
   const baseline = baselineAt(history, new Date(end.getTime() - WINDOW_MS));
   return {
     ready: !!baseline,
@@ -385,12 +547,16 @@ function readiness(history: History, all: StoredWindow[], end: Date, config: Vol
       !!baseline &&
       baseline.silenceTellable &&
       baseline.silenceMedian >= LIMITS[config.sensitivity].minSilenceMedian,
-    readyAt: baseline || !all.length ? null : new Date(all[0].start.getTime() + MIN_HISTORY_MS).toISOString(),
+    readyAt: baseline || !Number.isFinite(history.first) ? null : new Date(history.first + MIN_HISTORY_MS).toISOString(),
   };
 }
 
 /** Which organizations have their silences held, and why. */
-async function decideHolds(evaluated: Evaluated[], now: Date): Promise<Map<string, Omit<Hold, 'told' | 'since'>>> {
+async function decideHolds(
+  evaluated: Evaluated[],
+  now: Date,
+  backlog: () => Promise<number>,
+): Promise<Map<string, Omit<Hold, 'told' | 'since'>>> {
   const byOrganization = new Map<string, Judged[]>();
   for (const item of evaluated) {
     const id = item.detector.organization_id;
@@ -409,7 +575,7 @@ async function decideHolds(evaluated: Evaluated[], now: Date): Promise<Map<strin
   const tellable = counts.reduce((n, c) => n + c.tellable, 0);
   const everywhere =
     silentOnes.length > 1 && silent >= TOGETHER_EVERYWHERE && silent * 2 >= tellable;
-  const behind = everywhere || (await bufferBacklogMs().catch(() => 0)) > BACKLOG_MS;
+  const behind = everywhere || (await backlog().catch(() => 0)) > BACKLOG_MS;
 
   const refused = new Set(
     (
@@ -475,16 +641,29 @@ function notice(
   };
 }
 
+/** The same episode gets the same id, however often it is stored. */
+function episodeId(detectorId: string, row: StateRow, kind: AnomalyKind, startedAt: string): string {
+  const hex = hashOf(`${detectorId}:${row.projectId}:${row.service}:${kind}:${startedAt}`);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 /** Stores the detection of a new episode and returns its id. Null when an exception takes it. */
-async function record(item: Evaluated, service: Judged, kind: AnomalyKind, message: string): Promise<string | null> {
+async function record(
+  item: Evaluated,
+  service: Judged,
+  kind: AnomalyKind,
+  startedAt: string,
+  message: string,
+): Promise<string | null> {
   const { detector } = item;
+  const identity = episodeId(detector.id, service.row, kind, startedAt);
   const entity = { type: 'service' as const, value: service.row.service, isPublicIp: false };
   const outcome = await recordDetections({
     organizationId: detector.organization_id,
     projectId: service.row.projectId,
     logs: [
       {
-        id: NO_LOG_ID,
+        id: identity,
         service: service.row.service,
         level: kind === 'errors' ? 'error' : 'warn',
         message,
@@ -501,6 +680,8 @@ async function record(item: Evaluated, service: Judged, kind: AnomalyKind, messa
       },
     ],
     entities: () => ({ primary: entity, all: [entity] }),
+    // A second time, after a crash before the state was saved, stores nothing.
+    job: { id: `volume:${identity}`, queuedAt: new Date(startedAt) },
   });
   // In test it is stored apart, which is stored all the same.
   return outcome.ids[0] ?? outcome.testIds[0];
@@ -548,7 +729,7 @@ async function tell(
       // What started while nothing was judging, and still holds, is told. What is past is not.
       if (!episode.announced && end.getTime() - new Date(episode.lastAt).getTime() <= CATCH_UP_MS && !over) {
         const message = notice(item, service, kind, episode, false);
-        const id = await record(item, service, kind, message.message);
+        const id = await record(item, service, kind, episode.startedAt, message.message);
         const kept = id !== null;
         if (kept && production) {
           episode.detectionId = id;
@@ -649,10 +830,25 @@ async function tellHolds(
         }
         runtime.unreadable = unreadable;
       } else {
+        if (runtime.unreadable?.told && item.detector.state === 'production') {
+          await notify({
+            organizationId,
+            detectorId: item.detector.id,
+            projectId: null,
+            severity: item.detector.severity,
+            channelIds: item.detector.channel_ids ?? [],
+            action: 'resolve',
+            key: `unreadable:${item.detector.id}:${runtime.unreadable.since}`,
+            title: 'Over: log volume cannot be checked',
+            message: 'LogTide can count logs again. Volume anomalies are being checked.',
+          });
+        }
         runtime.unreadable = null;
       }
-      // Left alone while a count could not be read, so that the next pass comes back.
-      if (!item.unreadable) runtime.judgedUntil = readableUntil(now).toISOString();
+      runtime.lastPassAt = now.toISOString();
+      runtime.costMs = item.costMs;
+      // Left alone while a count could not be read or a service waits, so that the next pass comes back.
+      if (!item.unreadable && !item.partial) runtime.judgedUntil = readableUntil(now).toISOString();
       await saveRuntime(organizationId, item.detector.id, runtime);
     }
   }
