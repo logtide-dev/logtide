@@ -37,15 +37,15 @@
 
   // The search, the filters, the order and the page live in the address bar, so
   // a reload or Back finds the list as it was.
-  const state = $derived(readListState(page.url));
-  const stateKey = $derived(JSON.stringify(state));
-  const offset = $derived((state.page - 1) * PAGE_SIZE);
-  const filtered = $derived(state.q !== '' || state.service !== '' || state.model !== '' || state.errorsOnly);
+  const view = $derived(readListState(page.url));
+  const stateKey = $derived(JSON.stringify(view));
+  const offset = $derived((view.page - 1) * PAGE_SIZE);
+  const filtered = $derived(view.q !== '' || view.service !== '' || view.model !== '' || view.errorsOnly);
 
   let draft = $state('');
   // Follows the URL, also on Back.
   $effect(() => {
-    const q = state.q;
+    const q = view.q;
     untrack(() => (draft = q));
   });
 
@@ -69,7 +69,7 @@
   const unpriced = $derived([...new Set(rows.flatMap((r) => r.cost?.missingModels ?? []))]);
 
   function search() {
-    if (draft.trim() === state.q) return;
+    if (draft.trim() === view.q) return;
     patch({ q: draft.trim() });
   }
 
@@ -78,7 +78,7 @@
   $effect(() => {
     const key = JSON.stringify([projectIds, $scopeStore.range]);
     untrack(() => {
-      if (shownScope !== null && key !== shownScope && state.page > 1) patch({ page: 1 });
+      if (shownScope !== null && key !== shownScope && view.page > 1) patch({ page: 1 });
       shownScope = key;
     });
   });
@@ -109,12 +109,12 @@
     const query = { projectId: projectIds, ...range };
     untrack(() => void load({
       ...query,
-      q: state.q || undefined,
-      hasService: state.service || undefined,
-      model: state.model || undefined,
-      hasErrors: state.errorsOnly || undefined,
-      sortBy: state.sortBy,
-      sortOrder: state.sortOrder,
+      q: view.q || undefined,
+      hasService: view.service || undefined,
+      model: view.model || undefined,
+      hasErrors: view.errorsOnly || undefined,
+      sortBy: view.sortBy,
+      sortOrder: view.sortOrder,
       limit: PAGE_SIZE,
       offset,
     }));
@@ -134,7 +134,7 @@
       totalAtLeast = result.totalAtLeast === true;
       messagesSearched = result.messagesSearched ?? null;
       // A link to a page past the end shows the last one.
-      if (rows.length === 0 && total > 0 && state.page > 1) patch({ page: Math.ceil(total / PAGE_SIZE) });
+      if (rows.length === 0 && total > 0 && view.page > 1) patch({ page: Math.ceil(total / PAGE_SIZE) });
     } catch (e) {
       if (!isCurrent()) return;
       rows = [];
@@ -221,21 +221,21 @@
   <SelectField
     class="w-44 max-md:h-11"
     aria-label="Filter by service"
-    value={state.service}
+    value={view.service}
     onValueChange={(service) => patch({ service })}
-    options={options('All services', choices.services, state.service)}
+    options={options('All services', choices.services, view.service)}
   />
   <SelectField
     class="w-48 max-md:h-11"
     aria-label="Filter by model"
-    value={state.model}
+    value={view.model}
     onValueChange={(model) => patch({ model })}
-    options={options('All models', choices.models, state.model)}
+    options={options('All models', choices.models, view.model)}
   />
   <SelectField
     class="w-40 max-md:h-11"
     aria-label="Filter by errors"
-    value={state.errorsOnly ? '1' : ''}
+    value={view.errorsOnly ? '1' : ''}
     onValueChange={(v) => patch({ errorsOnly: v === '1' })}
     options={[{ value: '', label: 'With or without errors' }, { value: '1', label: 'With errors' }]}
   />
@@ -269,13 +269,13 @@
         {rows}
         rowKey={(r) => r.id}
         loading={loading && rows.length === 0}
-        bind:sort={() => ({ key: state.sortBy, dir: state.sortOrder }), (next) => patch(next ? { sortBy: next.key as ConversationSortBy, sortOrder: next.dir } : { sortBy: 'lastAt', sortOrder: 'desc' })}
+        bind:sort={() => ({ key: view.sortBy, dir: view.sortOrder }), (next) => patch(next ? { sortBy: next.key as ConversationSortBy, sortOrder: next.dir } : { sortBy: 'lastAt', sortOrder: 'desc' })}
         rowHref={(r) => conversationUrl(page.url, r.id, r.projectIds)}
         mobileRow={mobileSnippet}
         dense
         framed
       >
-        {#snippet empty()}{state.q ? `No conversation has "${state.q}" in its first message or id` : 'No conversation matches these filters'}{/snippet}
+        {#snippet empty()}{view.q ? `No conversation has "${view.q}" in its first message or id` : 'No conversation matches these filters'}{/snippet}
       </DataTable>
       {#if unpriced.length > 0}
         <p class="mt-2 text-xs text-muted-foreground" data-testid="cost-reason">
@@ -289,8 +289,8 @@
       {#if total > PAGE_SIZE}
         <div class="mt-3 flex items-center justify-end gap-2 text-sm">
           <span class="tabular-nums text-muted-foreground">{fmt(offset + 1)} to {fmt(Math.min(offset + PAGE_SIZE, total))} of {fmt(total)}</span>
-          <Button variant="outline" size="sm" disabled={offset === 0 || loading} onclick={() => patch({ page: state.page - 1 })}>Previous</Button>
-          <Button variant="outline" size="sm" disabled={offset + PAGE_SIZE >= total || loading} onclick={() => patch({ page: state.page + 1 })}>Next</Button>
+          <Button variant="outline" size="sm" disabled={offset === 0 || loading} onclick={() => patch({ page: view.page - 1 })}>Previous</Button>
+          <Button variant="outline" size="sm" disabled={offset + PAGE_SIZE >= total || loading} onclick={() => patch({ page: view.page + 1 })}>Next</Button>
         </div>
       {/if}
     </div>
