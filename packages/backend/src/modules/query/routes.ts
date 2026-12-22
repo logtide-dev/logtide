@@ -5,6 +5,7 @@ import { db } from '../../database/index.js';
 import { buildLogFilter, LogQueryError, type SearchMode } from './build-log-filter.js';
 import { QueryTimeoutError } from '@logtide/reservoir';
 import { logExplorerRoutes } from './explorer-routes.js';
+import { logPatternsRoutes } from '../log-patterns/routes.js';
 import {
   LOG_FILTER_QUERYSTRING_PROPERTIES,
   readLogFilterRequest,
@@ -29,6 +30,7 @@ async function verifyProjectAccess(projectId: string, userId: string): Promise<b
 
 const queryRoutes: FastifyPluginAsync = async (fastify) => {
   await fastify.register(logExplorerRoutes);
+  await fastify.register(logPatternsRoutes);
 
   // GET /api/v1/logs - Search and filter logs
   fastify.get('/api/v1/logs', {

@@ -55,7 +55,7 @@ interface LogReadRequest {
 }
 
 /** Access checks plus the shared filter params; null when a reply was sent. */
-async function readLogRead(request: FastifyRequest, reply: FastifyReply): Promise<LogReadRequest | null> {
+export async function readLogRead(request: FastifyRequest, reply: FastifyReply): Promise<LogReadRequest | null> {
   if (!(await requireFullAccess(request, reply))) return null;
   const query = request.query as Record<string, unknown>;
   const read = readLogFilterRequest(query);
@@ -80,7 +80,7 @@ async function readLogRead(request: FastifyRequest, reply: FastifyReply): Promis
  * explorer param (`{ error }`); rethrows anything else (hook rejections,
  * capability errors, server errors reach the global error handler).
  */
-function handleQueryError(reply: FastifyReply, err: unknown): FastifyReply {
+export function handleQueryError(reply: FastifyReply, err: unknown): FastifyReply {
   if (err instanceof LogQueryError) {
     return reply.code(400).send({ error: err.message, position: err.position });
   }
@@ -95,7 +95,7 @@ function handleQueryError(reply: FastifyReply, err: unknown): FastifyReply {
   throw err;
 }
 
-function recordStatsViewed(projectId: string | string[], metadata: Record<string, unknown>): void {
+export function recordStatsViewed(projectId: string | string[], metadata: Record<string, unknown>): void {
   void auditLogService.record({
     action: 'data.stats_viewed',
     target: { type: 'project', id: Array.isArray(projectId) ? projectId.join(',') : projectId },
