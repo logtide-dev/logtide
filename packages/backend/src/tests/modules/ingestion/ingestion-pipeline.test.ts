@@ -110,7 +110,7 @@ describe('pipelines at ingestion', () => {
       projectId,
       name: 'p',
       steps: [
-        { type: 'grok', pattern: 'password=%{NOTSPACE:pwd} user_id=%{NOTSPACE:user_id} status %{INT:http_status:int}' },
+        { type: 'grok', pattern: 'password=%{NOTSPACE:pwd} user=%{NOTSPACE:user_id} status %{INT:http_status:int}' },
         { type: 'parser', parser: 'logfmt' },
         { type: 'parser', parser: 'json' },
       ],
@@ -120,7 +120,7 @@ describe('pipelines at ingestion', () => {
 
     // What each log was before the pipeline and the masking.
     const sent = records.map((r, i) =>
-      log(i === 0 ? LOGIN_LINE : r.message, {
+      log(i === 0 ? 'password=hunter2 user=alice42 status 500' : r.message, {
         service: r.service,
         level: r.level as LogInput['level'],
         ...(i === 3 ? { metadata: r.metadata, trace_id: r.traceId } : {}),

@@ -8,6 +8,7 @@ import { requireFullAccess } from '../auth/guards.js';
 import { auditLogService } from '../audit-log/service.js';
 import { LogQueryError } from './build-log-filter.js';
 import { QueryTimeoutError, RegexNotSupportedError } from '@logtide/reservoir';
+import { isValidTimeZone } from '@logtide/shared';
 import {
   DISCOVER_DEFAULT_SAMPLE_SIZE,
   DISCOVER_MAX_SAMPLE_SIZE,
