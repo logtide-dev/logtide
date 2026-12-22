@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { canManageMembers } from '@logtide/shared';
   import { currentOrganization } from '$lib/stores/organization';
   import { integrationsAPI, type Integration, type ProjectDestination } from '$lib/api/integrations';
@@ -139,7 +140,7 @@
             {/each}
           </ul>
         {/if}
-        <Button onclick={() => connect(null)} disabled={!encryptionAvailable}>Connect a tracker</Button>
+        <Button {@attach shortcutKey(PAGE_KEYS.create, 'Connect a tracker')} onclick={() => connect(null)} disabled={!encryptionAvailable}>Connect a tracker</Button>
       </div>
     </SettingsSection>
 

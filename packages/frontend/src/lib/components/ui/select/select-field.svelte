@@ -7,6 +7,7 @@
 <script lang="ts">
   import { Select as SelectPrimitive } from 'bits-ui';
   import { cn } from '$lib/utils.js';
+  import { shortcutKey } from '$lib/utils/page-shortcuts';
   import SelectTrigger from './select-trigger.svelte';
   import SelectContent from './select-content.svelte';
   import SelectItem from './select-item.svelte';
@@ -28,6 +29,8 @@
     'aria-label'?: string;
     'aria-describedby'?: string;
     'data-testid'?: string;
+    /** Opens it with a key of the page, shown on it where its width is free. */
+    shortcut?: { key: string; label: string };
   }
 
   let {
@@ -44,10 +47,17 @@
     'aria-label': ariaLabel,
     'aria-describedby': ariaDescribedby,
     'data-testid': testId,
+    shortcut,
   }: Props = $props();
 
   const toInner = (v: string) => (v === '' ? EMPTY : v);
   const selected = $derived(options.find((o) => o.value === value));
+
+  let trigger = $state<HTMLElement | null>(null);
+  $effect(() => {
+    if (!trigger || !shortcut) return;
+    return shortcutKey(shortcut.key, shortcut.label)(trigger);
+  });
 </script>
 
 <SelectPrimitive.Root
@@ -64,6 +74,7 @@
 >
   <!-- role combobox: the select-only combobox pattern, same role a <select> exposes -->
   <SelectTrigger
+    bind:ref={trigger}
     role="combobox"
     {id}
     {title}

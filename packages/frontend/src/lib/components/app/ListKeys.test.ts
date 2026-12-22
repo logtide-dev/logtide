@@ -55,6 +55,8 @@ describe('ListKeys', () => {
     const b = render(ListKeys, { list: two });
     await waitFor(() => expect(text(a.container.firstElementChild!.parentElement!)).toBe('JK move'));
     expect(b.container.querySelectorAll('kbd')).toHaveLength(0);
+    // Its line stays, so that nothing moves when the keys pass to it.
+    expect(text(b.container)).toBe('');
     two.querySelector<HTMLElement>('[data-list-row]')!.focus();
     await waitFor(() => expect(b.container.querySelectorAll('kbd')).toHaveLength(2));
     expect(a.container.querySelectorAll('kbd')).toHaveLength(0);

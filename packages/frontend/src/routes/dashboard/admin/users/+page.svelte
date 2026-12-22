@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
     import { untrack } from "svelte";
     import RefreshControl from "$lib/components/app/RefreshControl.svelte";
     import { createAutoRefresh } from "$lib/utils/auto-refresh.svelte";
@@ -235,7 +236,7 @@
     >
         {#snippet actions()}
             <RefreshControl refresh={autoRefresh} busy={loading} />
-            <Button
+            <Button {@attach shortcutKey(PAGE_KEYS.create, 'New user')}
                 onclick={() => {
                     resetCreateForm();
                     showCreateDialog = true;

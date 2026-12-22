@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ListKeys from '$lib/components/app/ListKeys.svelte';
   import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { onMount, onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
@@ -553,6 +554,9 @@
     if (action === 'mask') return 'secondary';
     return 'outline';
   }
+
+  let contentList = $state<HTMLElement | null>(null);
+  let fieldList = $state<HTMLElement | null>(null);
 </script>
 
 <svelte:head>
@@ -562,6 +566,7 @@
 <!-- One rule, in both lists. It wraps instead of scrolling: nothing to reach is ever off-screen. -->
 {#snippet ruleRow(rule: PiiMaskingRule)}
   <div
+    data-list-row
     class="flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between {rule.id.startsWith(
       'builtin:'
     )
@@ -720,7 +725,8 @@
       {:else if loadFailed}
         <div class="min-h-[40rem]">{@render loadError()}</div>
       {:else}
-        <div class="space-y-3">
+        <ListKeys list={contentList} />
+        <div bind:this={contentList} class="space-y-3">
           {#each contentRules as rule}
             {@render ruleRow(rule)}
           {/each}
@@ -748,7 +754,8 @@
       {:else if fieldRules.length === 0}
         <p class="text-sm text-muted-foreground py-4">No field name rules configured.</p>
       {:else}
-        <div class="space-y-3">
+        <ListKeys list={fieldList} />
+        <div bind:this={fieldList} class="space-y-3">
           {#each fieldRules as rule}
             {@render ruleRow(rule)}
           {/each}

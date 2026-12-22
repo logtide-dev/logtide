@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack, type Snippet } from 'svelte';
   import { browser } from '$app/environment';
   import { currentOrganization } from '$lib/stores/organization';
@@ -290,7 +291,7 @@
 </div>
 
 {#snippet newGroup()}
-  <Button size="sm" class="max-md:h-11 max-md:flex-1" onclick={() => edit()}>
+  <Button {@attach shortcutKey(PAGE_KEYS.create, 'New group')} size="sm" class="max-md:h-11 max-md:flex-1" onclick={() => edit()}>
     <Plus aria-hidden="true" />
     New group
   </Button>

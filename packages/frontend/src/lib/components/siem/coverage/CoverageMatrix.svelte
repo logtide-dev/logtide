@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ListKeys from '$lib/components/app/ListKeys.svelte';
 	import type { TechniqueCoverage } from '@logtide/shared';
 	import ExternalMark from './ExternalMark.svelte';
 	import MoveHorizontal from '@lucide/svelte/icons/move-horizontal';
@@ -15,6 +16,7 @@
 
 	let { columns, onSelect, unfolded = () => false }: Props = $props();
 
+	let matrix = $state<HTMLElement | null>(null);
 	let expanded = $state<Record<string, boolean>>({});
 	// Small screens show one tactic open at a time, by its own button.
 	let openColumn = $state<string | null>(null);
@@ -56,6 +58,8 @@
 		<button
 			type="button"
 			data-cell
+			data-list-row
+			data-list-open
 			data-state={t.state}
 			class="flex w-full min-w-0 items-start gap-1.5 rounded-md px-2 py-1 text-left text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-md:min-h-11 md:scroll-mt-14"
 			aria-label={cellLabel(t)}
@@ -94,6 +98,7 @@
 	</div>
 {/snippet}
 
+<ListKeys list={matrix} />
 <p class="mb-2 flex items-center gap-1.5 text-xs text-muted-foreground max-md:hidden">
 	<MoveHorizontal class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 	{columns.length} tactics side by side: scroll sideways to see them all, or move with the arrow keys.
@@ -101,7 +106,7 @@
 <!-- A box of its own, so that the headings of the tactics stay in view while it scrolls both ways. -->
 <!-- relative: hidden labels inside must scroll with the matrix, not widen the page. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="relative md:max-h-[75vh] md:overflow-auto md:rounded-md md:border" onkeydown={onKeydown}>
+<div bind:this={matrix} class="relative md:max-h-[75vh] md:overflow-auto md:rounded-md md:border" onkeydown={onKeydown}>
 	<!-- As tall as the longest tactic, not as the box: a heading sticks only as far as its own column goes. -->
 	<div class="flex flex-col divide-border max-md:divide-y md:w-max md:min-w-full md:flex-row md:divide-x">
 		{#each columns as column (column.key)}

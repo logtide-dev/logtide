@@ -27,6 +27,12 @@ describe('floating content primitives', () => {
     });
   }
 
+  it('an open one does not move the page: the gutter keeps the place of the scrollbar, so the body is not padded too', () => {
+    const css = readFileSync(path.join(HERE, '../../../app.css'), 'utf8');
+    expect(css).toMatch(/html \{\s*scrollbar-gutter: stable;/);
+    expect(css).toMatch(/@supports \(scrollbar-gutter: stable\) \{\s*body \{\s*padding-right: 0 !important;/);
+  });
+
   it('tooltip and submenu content are width capped', () => {
     expect(read('tooltip/tooltip-content.svelte')).toContain('max-w-[calc(100vw-1rem)]');
     expect(read('dropdown-menu/dropdown-menu-sub-content.svelte')).toContain('max-w-[calc(100vw-1rem)]');

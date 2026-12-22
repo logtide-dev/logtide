@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ListKeys from '$lib/components/app/ListKeys.svelte';
   import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import { goto } from '$app/navigation';
@@ -197,6 +198,8 @@
     toastStore.success('Maintenance deleted');
     await load();
   }
+
+  let list = $state<HTMLElement | null>(null);
 </script>
 
 <div class="space-y-4">
@@ -227,9 +230,10 @@
       description="Schedule a window to tell visitors about planned work."
     />
   {:else}
-    <ul class="space-y-2">
+    <ListKeys {list} />
+    <ul bind:this={list} class="space-y-2">
       {#each items as m (m.id)}
-        <li class="rounded-lg border bg-card px-4 py-3" data-testid="maintenance-row">
+        <li data-list-row class="rounded-lg border bg-card px-4 py-3" data-testid="maintenance-row">
           <div class="flex items-center justify-between gap-2">
             <div class="flex min-w-0 flex-wrap items-center gap-2">
               <StateBadge state={STATUS_TONES[m.status] ?? 'pending'} label={STATUS_LABELS[m.status] ?? m.status} />

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { tick } from 'svelte';
   import { organizationStore } from '$lib/stores/organization';
   import { toastStore } from '$lib/stores/toast';
@@ -328,7 +329,7 @@
   <PageHeader title="AI prices" description="US dollars per million tokens, used to cost the model calls in your traces.">
     {#snippet actions()}
       {#if canEdit}
-        <Button size="sm" class="gap-1.5" onclick={() => open(null)}>
+        <Button {@attach shortcutKey(PAGE_KEYS.create, 'Add model')} size="sm" class="gap-1.5" onclick={() => open(null)}>
           <Plus class="size-4" aria-hidden="true" />
           Add model
         </Button>

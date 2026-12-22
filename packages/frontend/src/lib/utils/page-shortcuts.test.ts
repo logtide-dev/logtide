@@ -158,6 +158,53 @@ describe('page shortcuts', () => {
     expect(document.activeElement).toBe(q('#c'));
   });
 
+  it('a menu opened from a row changes nothing of what the page shows', async () => {
+    const settle = () => new Promise((r) => setTimeout(r, 20));
+    document.body.innerHTML =
+      '<div id="t"><button role="tab">1</button></div><ul id="one"><li data-list-row></li></ul>' +
+      '<ul id="two"><li data-list-row data-list-open><button id="more">...</button></li></ul>';
+    const one = vi.fn();
+    const two = vi.fn();
+    attach(keyboardTabs(), q('#t'));
+    attach(keyboardList(one), q('#one'));
+    attach(keyboardList(two), q('#two'));
+    q('#more').focus();
+    await settle();
+    expect(two).toHaveBeenLastCalledWith({ rows: true, move: true, open: true, select: false });
+    expect(one).toHaveBeenLastCalledWith({ rows: true, move: false, open: false, select: false });
+    const calls = [one.mock.calls.length, two.mock.calls.length];
+    document.body.insertAdjacentHTML('beforeend', '<div role="menu" data-state="open"><button id="item">a</button></div>');
+    q('#item').focus();
+    q('#two').append(document.createElement('li'));
+    await settle();
+    expect([one.mock.calls.length, two.mock.calls.length]).toEqual(calls);
+    expect(q('#t button').getAttribute('data-key')).toBe('1');
+    // The keys themselves are the menu's.
+    expect(press('j').defaultPrevented).toBe(false);
+  });
+
+  it('opens a select, and takes its marks away with the key', () => {
+    document.body.innerHTML = '<button role="combobox" title="Period">x</button>';
+    const keydown = vi.fn();
+    q('button').addEventListener('keydown', (e) => keydown(e.key));
+    const off = shortcutKey('t', 'Choose the period')(q('button')) as () => void;
+    press('t');
+    expect(keydown).toHaveBeenLastCalledWith('ArrowDown');
+    off();
+    expect([q('button').title, q('button').hasAttribute('aria-keyshortcuts')]).toEqual(['Period', false]);
+  });
+
+  it('numbers follow tabs that are links, but not the one of this page', () => {
+    document.body.innerHTML = '<ul id="t"><a data-tab aria-current="page" href="#a">a</a><a data-tab href="#b">b</a></ul>';
+    const click = vi.fn((e: Event) => e.preventDefault());
+    q('#t').addEventListener('click', click);
+    attach(keyboardTabs(), q('#t'));
+    press('1');
+    expect(click).not.toHaveBeenCalled();
+    press('2');
+    expect(click).toHaveBeenCalledTimes(1);
+  });
+
   it('numbers switch tabs, up to the ones there are', () => {
     document.body.innerHTML = '<div id="t"><button role="tab">1</button><button role="tab">2</button></div>';
     const click = vi.fn();
