@@ -74,15 +74,14 @@ export async function activeDetectors(organizationId: string, projectId: string)
 }
 
 /** Sign-ins of the batch by user, without excluded users. */
-function extract(detector: ActiveDetector, logs: SignInLog[], lookup: PlaceLookup) {
+async function extract(detector: ActiveDetector, logs: SignInLog[], lookup: PlaceLookup) {
   const read = signInReader(detector.config.signIns, lookup);
   const excluded = new Set(detector.config.excludedUsers.map(userKey));
   const byUser = new Map<string, ExtractedSignIn[]>();
-  logs.forEach((log, i) => {
-    const found = read(log, i);
-    if (!found || typeof found === 'string' || excluded.has(found.userKey)) return;
+  for (const found of await read(logs)) {
+    if (!found || typeof found === 'string' || excluded.has(found.userKey)) continue;
     byUser.set(found.userKey, [...(byUser.get(found.userKey) ?? []), found]);
-  });
+  }
   return byUser;
 }
 
@@ -90,7 +89,7 @@ export async function processSignIns(batch: SignInBatch, lookup: PlaceLookup = g
   const detectors = await activeDetectors(batch.organizationId, batch.projectId);
   const failures: unknown[] = [];
   for (const detector of detectors) {
-    for (const [user, signIns] of extract(detector, batch.logs, lookup)) {
+    for (const [user, signIns] of await extract(detector, batch.logs, lookup)) {
       try {
         await processUser(detector, batch, user, signIns);
       } catch (error) {

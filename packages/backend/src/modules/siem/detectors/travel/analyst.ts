@@ -8,7 +8,7 @@ import { travelConfigSchema, type AddressView, type KnownPlaceView, type Preview
 import { CONFIRMATION_DAYS, evaluateTravel } from './evaluate.js';
 import { comparableIp, pairKey, userKey } from './places.js';
 import { geoLookup, HISTORY_DAYS } from './service.js';
-import { compileMatcher, signInReader, type ExtractedSignIn, type PlaceLookup, type SignInLog } from './signins.js';
+import { signInReader, type ExtractedSignIn, type PlaceLookup, type SignInLog } from './signins.js';
 
 const DAY_MS = 86_400_000;
 const PAGE = 1_000;
@@ -224,7 +224,6 @@ export async function previewTravel(
   };
   if (projects.length === 0) return result;
 
-  const read = signInReader(config.signIns, lookup);
   const excluded = new Set(config.excludedUsers.map(userKey));
   const byUser = new Map<string, ExtractedSignIn[]>();
   const seen = new Set<string>();
@@ -233,26 +232,29 @@ export async function previewTravel(
 
   for (const source of config.signIns) {
     const { filter } = buildLogFilter({ q: source.query });
-    const matches = compileMatcher(source.query);
+    const readPage = signInReader([source], lookup);
     let cursor: string | undefined;
     do {
       const page = await reservoir.query({ ...filter, projectId: projects, from, to, limit: PAGE, sortOrder: 'desc', cursor });
-      for (const log of page.logs) {
-        const entry: SignInLog = {
+      const entries: SignInLog[] = page.logs
+        .filter((log) => !seen.has(log.id!))
+        .map((log) => ({
           id: log.id!,
           service: log.service,
           level: log.level,
           message: log.message,
           metadata: log.metadata,
           time: log.time as never,
-        };
-        if (seen.has(entry.id) || !matches(entry)) continue;
-        seen.add(entry.id);
+        }));
+      const read = await readPage(entries);
+      for (let i = 0; i < entries.length; i++) {
+        const found = read[i];
+        if (found === null) continue;
+        seen.add(entries[i].id);
         result.logs++;
-        const found = read(entry, 0);
         if (found === 'no_user') result.unreadable.noUser++;
         else if (found === 'no_place') result.unreadable.noPlace++;
-        else if (found && !excluded.has(found.userKey)) {
+        else if (!excluded.has(found.userKey)) {
           result.signIns++;
           byUser.set(found.userKey, [...(byUser.get(found.userKey) ?? []), found]);
         }
