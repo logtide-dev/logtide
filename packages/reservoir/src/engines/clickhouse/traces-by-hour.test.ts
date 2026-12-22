@@ -406,6 +406,61 @@ describe('ClickHouse traces by hour (integration)', { timeout: 30_000 }, () => {
     expect(await names(engine), why).toEqual(await names(await byHourOnly));
   }
 
+  // 2^32 ms are 49.7 days: a UInt32 of milliseconds wraps there.
+  const LONG = 60 * DAY;
+  const longRange = { projectId: 'p1', from: at(0), to: at(3 * HOUR - 1) };
+  async function expectLongDurations(engine: ClickHouseEngine): Promise<void> {
+    const { traces } = await engine.queryTraces({ ...longRange, sortBy: 'duration' });
+    expect(traces.map((t) => [t.traceId, t.durationMs])).toEqual([['long', LONG], ['short', 5_000]]);
+    expect((await engine.queryTraces({ ...longRange, minDurationMs: LONG })).traces.map((t) => t.traceId)).toEqual(['long']);
+    expect((await engine.queryTraces({ ...longRange, maxDurationMs: 6_000 })).traces.map((t) => t.traceId)).toEqual(['short']);
+    expect((await engine.queryTraces(longRange)).traces.map((t) => t.durationMs).sort((a, b) => a - b)).toEqual([5_000, LONG]);
+    expect((await engine.getTraceById('long', 'p1'))?.durationMs).toBe(LONG);
+    expect(await engine.getTraceStats(longRange)).toMatchObject({ total: 2, maxDurationMs: LONG, avgDurationMs: (LONG + 5_000) / 2 });
+    expect(await engine.getTraceStats({ ...longRange, error: false })).toMatchObject({ total: 2, maxDurationMs: LONG });
+  }
+  const longTraces = () => [partial('long', 10, 10 + LONG), partial('short', HOUR, HOUR + 5_000)];
+
+  it('a trace longer than 49.7 days reads with its duration, from the traces and from the totals', async () => {
+    const engine = await start({ tracesByHourOptions: { ...FAST, totals: QUICK } });
+    await engine.upsertTraces(longTraces());
+    await expectLongDurations(engine);
+    await expectLongDurations(await plain());
+    // Its hour is not answered by totals, the others are.
+    await expect.poll(() => totalled(0, 3 * HOUR - 1), { timeout: 30_000, interval: 200 }).toEqual([1, 2]);
+    await expectLongDurations(engine);
+  }, 60_000);
+
+  it('an existing install reads long durations without rewriting its traces', async () => {
+    const first = await start({ tracesByHourOptions: { ...FAST, totals: QUICK } });
+    await first.upsertTraces(longTraces());
+    await closeAll();
+    await command(`ALTER TABLE traces MODIFY COLUMN duration_ms UInt32 ALIAS toUInt32(greatest(0, dateDiff('millisecond', start_time, end_time)))`);
+    const parts = () => rows(`SELECT name, modification_time FROM system.parts WHERE database = currentDatabase() AND table = 'traces' AND active ORDER BY name`);
+    const before = await parts();
+    const touches = await count(HOURLY_TOUCHED);
+
+    const engine = await start({ tracesByHourOptions: { ...FAST, totals: QUICK } });
+    expect(await rows(`SELECT type FROM system.columns WHERE database = currentDatabase() AND table = 'traces' AND name = 'duration_ms'`)).toEqual([{ type: 'UInt64' }]);
+    expect(await count('system.mutations', `database = currentDatabase() AND table = 'traces'`)).toBe(0);
+    expect(await parts()).toEqual(before);
+    // The totals of its hour, counted by the version before, are counted again.
+    expect(await count(HOURLY_TOUCHED)).toBeGreaterThan(touches);
+    await expectLongDurations(engine);
+  }, 60_000);
+
+  it('a span longer than 49.7 days reads with its duration', async () => {
+    const engine = await start();
+    await engine.ingestSpans([{
+      time: at(0), spanId: 'a', traceId: 'long', projectId: 'p1', serviceName: 'api', operationName: 'job',
+      startTime: at(0), endTime: at(LONG), durationMs: LONG,
+    }, {
+      time: at(1), spanId: 'b', traceId: 'long', projectId: 'p1', serviceName: 'api', operationName: 'job',
+      startTime: at(1), endTime: at(1 + LONG), durationMs: LONG, durationUs: LONG * 1000,
+    }]);
+    await expect.poll(async () => (await engine.getSpansByTraceId('long', 'p1')).map((s) => s.durationMs), { timeout: 10_000 }).toEqual([LONG, LONG]);
+  });
+
   it('totals answer the whole hours of a range as traces does, for any filter, order and page', async () => {
     const engine = await start();
     const partials = randomPartials(41, 400);

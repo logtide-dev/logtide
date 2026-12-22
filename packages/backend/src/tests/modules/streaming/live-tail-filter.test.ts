@@ -1,10 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { parseLogQuery, type LogSearchQuery } from '@logtide/shared';
 import {
+  createLiveTailBatchFilter,
   createLiveTailFilter,
   toMatchableLog,
   type LiveTailLog,
 } from '../../../modules/streaming/live-tail-filter.js';
+import { GrokPool } from '../../../modules/log-pipeline/grok-pool.js';
 
 function query(input: string): LogSearchQuery {
   const parsed = parseLogQuery(input);
@@ -121,5 +123,51 @@ describe('numeric comparisons', () => {
     expect(filter(log({ metadata: { status: 'x' } }))).toBe(false);
     expect(filter(log({ metadata: { status: true } }))).toBe(false);
     expect(filter(log({ metadata: null }))).toBe(false);
+  });
+});
+
+describe('createLiveTailBatchFilter', () => {
+  const org = async () => 'org-1';
+  const messages = (rows: LiveTailLog[]) => rows.map((r) => r.message);
+
+  it('runs the regexes off the main thread and keeps the rest of the query', async () => {
+    const pool = new GrokPool({ size: 2 });
+    try {
+      const filter = createLiveTailBatchFilter(
+        { levels: ['info'], query: query('(~("^user \\d+$")) OR (path:~i("/API/")) -~("skip")') },
+        org,
+        pool,
+      );
+      const result = await filter([
+        log({ message: 'user 12' }),
+        log({ message: 'user 12', level: 'error' }),
+        log({ message: 'other', metadata: { path: '/api/x' } }),
+        log({ message: 'other skip', metadata: { path: '/api/x' } }),
+        log({ message: 'user x' }),
+      ]);
+      expect(messages(result.matched)).toEqual(['user 12', 'other']);
+      expect(result.incomplete).toBe(false);
+    } finally {
+      await pool.close();
+    }
+  });
+
+  it('leaves out a log a regex did not finish on, under a negation too', async () => {
+    const pool = new GrokPool({ size: 2, valueBudgetMs: 50 });
+    try {
+      const filter = createLiveTailBatchFilter({ query: query('-~("^(a+)+$")') }, org, pool);
+      let ticks = 0;
+      const timer = setInterval(() => ticks++, 5);
+      const result = await filter([log({ message: 'fine' }), log({ message: `${'a'.repeat(40)}!` }), log({ message: 'late' })]);
+      clearInterval(timer);
+      expect(messages(result.matched)).toEqual(['fine']);
+      expect(result.incomplete).toBe(true);
+      // The event loop kept turning while the thread was stuck.
+      expect(ticks).toBeGreaterThan(3);
+      // Suspended for this organization now.
+      expect((await filter([log({ message: 'fine' })])).matched).toEqual([]);
+    } finally {
+      await pool.close();
+    }
   });
 });

@@ -47,7 +47,6 @@ import { bindJsonKey, CH_COMPARISON_OPERATORS, chJsonScalarExpr, compileJsonFilt
 export const SPAN_DURATION_MS_SQL = '(if(abs(toFloat64(duration_us) / 1000 - duration_ms) < 1, toFloat64(duration_us) / 1000, toFloat64(duration_ms)))';
 import { jsonKeysExpr } from './log-analytics.js';
 import { toDateTime64 } from './query-translator.js';
-import { TRACE_DURATION_MS_SQL } from './traces-table.js';
 import {
   ROOT_SPAN_SQL, spanTotalsSql, TOTALS_BUCKET_MS_SQL, TOTALS_CH, TOTALS_HOUR_TIME_SQL, totalsQuantilesSql, type TotalsColumn, type WholeHours,
 } from './span-totals.js';
@@ -657,15 +656,15 @@ export function traceConditionParts(params: TraceQueryParams, queryParams: Recor
     queryParams.p_pids = asList(params.projectId);
   }
   if (params.minDurationMs !== undefined) {
-    common.push(`${TRACE_DURATION_MS_SQL} >= {p_minDur:Float64}`);
+    common.push('duration_ms >= {p_minDur:Float64}');
     queryParams.p_minDur = params.minDurationMs;
   }
   if (params.maxDurationMs !== undefined) {
-    common.push(`${TRACE_DURATION_MS_SQL} <= {p_maxDur:Float64}`);
+    common.push('duration_ms <= {p_maxDur:Float64}');
     queryParams.p_maxDur = params.maxDurationMs;
   }
   (params.durationComparisons ?? []).forEach((c, i) => {
-    common.push(`toFloat64(${TRACE_DURATION_MS_SQL}) ${CH_COMPARISON_OPERATORS[c.op]} {p_tdc${i}:Float64}`);
+    common.push(`toFloat64(duration_ms) ${CH_COMPARISON_OPERATORS[c.op]} {p_tdc${i}:Float64}`);
     queryParams[`p_tdc${i}`] = c.value;
   });
   (params.spanCountComparisons ?? []).forEach((c, i) => {
@@ -737,7 +736,7 @@ export function traceStatsSql(params: TraceStatsParams, floor: number | null = n
   return {
     query:
       'SELECT count() AS total, countIf(error = 1) AS errors, sum(span_count) AS spans,' +
-      ` avg(${TRACE_DURATION_MS_SQL}) AS avg_ms, max(${TRACE_DURATION_MS_SQL}) AS max_ms FROM ${source} WHERE ${where}`,
+      ` avg(duration_ms) AS avg_ms, max(duration_ms) AS max_ms FROM ${source} WHERE ${where}`,
     parameters: [queryParams],
   };
 }
@@ -778,7 +777,7 @@ export function traceFacetsOneReadSql(
 
 /** Trace ORDER BY: start_time (default) or duration, default descending, trace_id tie-break. */
 export function traceOrderSql(params: Pick<TraceQueryParams, 'sortBy' | 'sortOrder'>): string {
-  const column = params.sortBy === 'duration' ? TRACE_DURATION_MS_SQL : 'start_time';
+  const column = params.sortBy === 'duration' ? 'duration_ms' : 'start_time';
   const direction = String(params.sortOrder ?? '').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
   return `ORDER BY ${column} ${direction}, trace_id ASC`;
 }

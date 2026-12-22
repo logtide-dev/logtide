@@ -391,3 +391,25 @@ describe('createLiveTail', () => {
     expect(b.logs).toHaveLength(2);
   });
 });
+
+describe('live tail with regex queries', () => {
+  it('leaves the regex to the server and keeps filtering the rest', async () => {
+    const t = setup({ query: query('level:info ~("h[0-9]+")') });
+    await goLive(t);
+    t.socket().emit({
+      type: 'logs',
+      logs: [makeLog({ level: 'info', message: 'h1' }), makeLog({ level: 'error', message: 'h2' })],
+    });
+    expect(t.last().logs.map((l) => l.message)).toEqual(['h1']);
+  });
+
+  it('shows a server warning until the next connection', async () => {
+    const t = setup();
+    await goLive(t);
+    t.socket().emit({ type: 'warning', error: 'Some logs were left out' });
+    expect(t.last()).toMatchObject({ state: 'live', warning: 'Some logs were left out', error: null });
+    t.tail.retry();
+    await flush();
+    expect(t.last().warning).toBeNull();
+  });
+});

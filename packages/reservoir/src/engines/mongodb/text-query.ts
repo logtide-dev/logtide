@@ -53,6 +53,11 @@ function termClause(term: TextTerm): Document | null {
   return { $and: tokens.map(tokenClause) };
 }
 
+/** One term of a boolean expression, where a blank phrase is matched as written, like the in-memory matcher. */
+export function compileTerm(term: TextTerm): Document {
+  return termClause(term) ?? phraseClause(term.value);
+}
+
 function clausesOf(terms: TextTerm[]): Document[] {
   return terms.map(termClause).filter((c): c is Document => c !== null);
 }

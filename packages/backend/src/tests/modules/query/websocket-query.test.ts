@@ -271,3 +271,35 @@ describe('WebSocket live tail with q', () => {
     conn.ws.terminate();
   });
 });
+
+describe('WebSocket live tail with groups and regex', () => {
+  let app: FastifyInstance;
+
+  beforeAll(async () => {
+    app = await build();
+    await app.ready();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('delivers the logs the search would return', async () => {
+    const ctx = await createTestContext();
+    const projectId = ctx.project.id;
+    const token = (await createTestSession(ctx.user.id)).token;
+    const seeded = await seedLogs(projectId, [
+      { message: 'user 7 failed', metadata: { region: 'eu' } },
+      { message: 'user x failed', metadata: { region: 'eu' } },
+      { message: 'cache miss', metadata: { region: 'us' } },
+    ]);
+    const qs = new URLSearchParams({ projectId, token, q: '(~("user [0-9]+")) OR (region:us)' });
+    const conn = await connect(app, `/api/v1/logs/ws?${qs.toString()}`);
+    expect((await conn.next()).type).toBe('connected');
+
+    await notify(projectId, seeded.map((log) => log.id));
+    const msg = await conn.next(10_000);
+    expect(msg.logs.map((log: any) => log.message).sort()).toEqual(['cache miss', 'user 7 failed']);
+    conn.ws.terminate();
+  });
+});

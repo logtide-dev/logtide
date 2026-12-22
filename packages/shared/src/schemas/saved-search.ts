@@ -60,7 +60,7 @@ export const savedSearchStateSchema = z
     range: z.enum(TIME_RANGE_PRESETS).optional(),
     from: z.string().datetime().optional(),
     to: z.string().datetime().optional(),
-    view: z.enum(['table', 'terminal']).optional(),
+    view: z.enum(['table', 'terminal', 'patterns']).optional(),
     columns: z.array(z.string().min(1).max(200)).max(SAVED_SEARCH_MAX_COLUMNS).optional(),
   })
   .strict()

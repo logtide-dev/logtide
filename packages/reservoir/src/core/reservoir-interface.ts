@@ -77,6 +77,8 @@ import type {
   LogHistogramResult,
   LogFacetsParams,
   LogFacetsResult,
+  LogSampleParams,
+  LogSampleResult,
   DiscoverMetadataKeysParams,
   MetadataKeyOccurrence,
   OperationStatsParams,
@@ -120,6 +122,8 @@ export interface IReservoir {
   histogram(params: LogHistogramParams): Promise<LogHistogramResult>;
   /** Top values per field over the matching logs. */
   facets(params: LogFacetsParams): Promise<LogFacetsResult>;
+  /** A random sample of the matching logs, spread over the range; every one when there are fewer than `size`. */
+  sampleLogs(params: LogSampleParams): Promise<LogSampleResult>;
   /** Metadata keys of the most recent logs (top level and one nested level). */
   discoverMetadataKeys(params: DiscoverMetadataKeysParams): Promise<MetadataKeyOccurrence[]>;
   /** Sessions grouped from logs, cursor paginated. */

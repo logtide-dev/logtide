@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
+  import { authAPI } from '$lib/api/auth';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
   import { getApiUrl } from '$lib/config';
-  import { resolveEndpoints } from './endpoints';
+  import { resolveEndpoints, type OtlpGrpcInfo } from './endpoints';
   import { PLATFORMS, buildSnippets, type PlatformId } from './snippets';
   import { BrandIcon, platformBrand } from '$lib/components/brand';
 
@@ -29,7 +31,16 @@
       origin ?? (typeof window !== 'undefined' ? window.location.origin : 'http://localhost')
     )
   );
-  const snippets = $derived(buildSnippets(platform, { endpoints, apiKey, service }));
+  let grpc = $state<OtlpGrpcInfo | undefined>();
+  onMount(() => {
+    // Without an answer the HTTP instructions stand on their own.
+    authAPI
+      .getAuthConfig()
+      .then((config) => (grpc = config.otlpGrpc))
+      .catch(() => {});
+  });
+
+  const snippets = $derived(buildSnippets(platform, { endpoints, apiKey, service, grpc }));
 
   function onKeydown(event: KeyboardEvent, index: number) {
     let next = index;
@@ -76,6 +87,9 @@
           class="overflow-x-auto p-4 pr-12 text-xs leading-relaxed"
           data-language={snippet.language}><code>{snippet.code}</code></pre>
       </div>
+      {#if snippet.note}
+        <p class="text-xs text-muted-foreground">{snippet.note}</p>
+      {/if}
     </div>
   {/each}
 </div>

@@ -407,7 +407,7 @@ describe('clickhouse trace conditions', () => {
 
   it('trace sort defaults to start_time desc with a trace_id tie-break', () => {
     expect(traceOrderSql(traceBase)).toBe('ORDER BY start_time DESC, trace_id ASC');
-    expect(traceOrderSql({ ...traceBase, sortBy: 'duration', sortOrder: 'asc' })).toBe(`ORDER BY toUInt64(greatest(0, dateDiff('millisecond', start_time, end_time))) ASC, trace_id ASC`);
+    expect(traceOrderSql({ ...traceBase, sortBy: 'duration', sortOrder: 'asc' })).toBe('ORDER BY duration_ms ASC, trace_id ASC');
     expect(traceOrderSql({ ...traceBase, sortBy: 'start_time', sortOrder: 'asc' })).toBe('ORDER BY start_time ASC, trace_id ASC');
   });
 
@@ -417,7 +417,7 @@ describe('clickhouse trace conditions', () => {
     const [count, page] = calls();
     expect(count.query).toMatch(/^SELECT count\(\) AS count FROM traces FINAL WHERE /);
     expect(whereOf(page.query)).toBe(whereOf(count.query));
-    expect(page.query).toContain(`ORDER BY toUInt64(greatest(0, dateDiff('millisecond', start_time, end_time))) DESC, trace_id ASC LIMIT {p_limit:UInt32} OFFSET {p_offset:UInt32}`);
+    expect(page.query).toContain('ORDER BY duration_ms DESC, trace_id ASC LIMIT {p_limit:UInt32} OFFSET {p_offset:UInt32}');
     expect(page.query_params).toMatchObject({ p_op: 'GET /x', p_limit: 3, p_offset: 0 });
   });
 });

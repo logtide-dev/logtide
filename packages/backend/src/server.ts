@@ -83,10 +83,12 @@ import { backfillMetricSources } from './modules/metrics/sources/backfill.js';
 /** Holes the backends fill in themselves: a restart, not a downgrade of days. */
 const SHORT_HOLE_MS = 2 * 60 * 60 * 1000;
 import { readFileSync } from 'fs';
-import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { fastifyTrustProxy } from './config/trust-proxy.js';
+import { rateLimitKeyGenerator } from './utils/rate-limit-key.js';
+import { createRouteRateLimitStore } from './utils/rate-limit-store.js';
+import { startOtlpGrpc, type RouteStore } from './modules/otlp/grpc/start.js';
 
 const __serverDirname = path.dirname(fileURLToPath(import.meta.url));
 const packageJson = JSON.parse(readFileSync(path.resolve(__serverDirname, '../package.json'), 'utf-8'));
@@ -96,15 +98,12 @@ const HOST = config.HOST;
 
 const quotaEvaluator = new QuotaEvaluator(meteringService);
 
-/**
- * Rate-limit key: per credential when one is sent, else per client IP. The
- * credential is hashed so raw API keys and bearer tokens never land in the
- * rate-limit store (Redis keys are visible to anyone with Redis access).
- */
-export function rateLimitKeyGenerator(request: { headers: Record<string, any>; ip: string }): string {
-  const credential = request.headers['x-api-key'] || request.headers['authorization']?.replace('Bearer ', '');
-  if (!credential) return request.ip;
-  return `key:${createHash('sha256').update(String(credential)).digest('hex').slice(0, 32)}`;
+export { rateLimitKeyGenerator };
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    rateLimitStoreOf: RouteStore;
+  }
 }
 
 export type BuildOptions = FastifyServerOptions & {
@@ -195,22 +194,21 @@ export async function build(opts: BuildOptions = {}) {
   });
 
   const redisConn = getConnection();
-  if (isRedisConfigured() && redisConn) {
-    await fastify.register(rateLimit, {
-      max: config.RATE_LIMIT_MAX,
-      timeWindow: config.RATE_LIMIT_WINDOW,
-      keyGenerator: rateLimitKeyGenerator,
-      redis: redisConn,
-    });
-    console.log('[RateLimit] Using Redis store (distributed rate limiting)');
-  } else {
-    await fastify.register(rateLimit, {
-      max: config.RATE_LIMIT_MAX,
-      timeWindow: config.RATE_LIMIT_WINDOW,
-      keyGenerator: rateLimitKeyGenerator,
-    });
-    console.log('[RateLimit] Using in-memory store (single instance only)');
-  }
+  const useRedis = isRedisConfigured() && redisConn;
+  // Keeps the counter of each route within reach of OTLP over gRPC.
+  const rateLimitStore = createRouteRateLimitStore(useRedis ? redisConn : undefined);
+  await fastify.register(rateLimit, {
+    max: config.RATE_LIMIT_MAX,
+    timeWindow: config.RATE_LIMIT_WINDOW,
+    keyGenerator: rateLimitKeyGenerator,
+    store: rateLimitStore.Store,
+  });
+  fastify.decorate('rateLimitStoreOf', rateLimitStore.route);
+  console.log(
+    useRedis
+      ? '[RateLimit] Using Redis store (distributed rate limiting)'
+      : '[RateLimit] Using in-memory store (single instance only)'
+  );
 
   await fastify.register(internalLoggingPlugin);
   await fastify.register(compressionPlugin);
@@ -356,8 +354,12 @@ async function start() {
 
   const app = await build({ extensions });
 
+  let stopOtlpGrpc = async () => {};
+
   const shutdown = async () => {
     console.log('[Server] Shutting down gracefully...');
+    // First: its calls in progress still record usage and write to the storage.
+    await stopOtlpGrpc();
     quotaEvaluator.stop();
     storageSnapshotJob.stop();
     await meteringRecorder.stop();
@@ -394,6 +396,8 @@ async function start() {
       console.log(banner);
     } catch { /* ascii art file missing, skip */ }
     console.log(`  LogTide v${packageJson.version} running on ${HOST}:${PORT}\n`);
+
+    stopOtlpGrpc = await startOtlpGrpc(app.rateLimitStoreOf);
 
     // Fire-and-forget: one-shot backfill of project data-availability flags.
     // Guarded by system_settings so subsequent boots return immediately.

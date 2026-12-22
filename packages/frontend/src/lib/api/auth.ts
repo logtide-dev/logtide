@@ -77,6 +77,8 @@ export interface AuthConfig {
   signupEnabled: boolean;
   /** Present (true) only when the host configured the external upgrade handoff. */
   upgradeEnabled?: boolean;
+  /** Present only while the backend receives OTLP over gRPC. */
+  otlpGrpc?: { port: number; tls: boolean; publicUrl?: string };
   /** Public config of enabled backend extensions, keyed by extension name. */
   extensions?: Record<string, Record<string, unknown>>;
   /** Present (true) only when REQUIRE_EMAIL_VERIFICATION is on. */

@@ -78,6 +78,8 @@ import type {
   LogHistogramResult,
   LogFacetsParams,
   LogFacetsResult,
+  LogSampleParams,
+  LogSampleResult,
   DiscoverMetadataKeysParams,
   MetadataKeyOccurrence,
   OperationStatsParams,
@@ -206,6 +208,11 @@ export abstract class StorageEngine {
   /** Top values per field over the matching logs (1.6) */
   async facets(_params: LogFacetsParams): Promise<LogFacetsResult> {
     throw new NotImplementedError('facets', this.constructor.name);
+  }
+
+  /** A random sample of the matching logs, spread over the range (1.10) */
+  async sampleLogs(_params: LogSampleParams): Promise<LogSampleResult> {
+    throw new NotImplementedError('sampleLogs', this.constructor.name);
   }
 
   /** Distinct metric sources: values of one resource attribute (1.8) */

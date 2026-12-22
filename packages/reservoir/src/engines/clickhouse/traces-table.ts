@@ -14,17 +14,9 @@
 
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
+import { HOURLY_TOUCHED, TOUCH_LONG_SQL, traceDurationSql } from './traces-by-hour-sql.js';
 
 export const TRACES_ENGINE = 'AggregatingMergeTree';
-
-/**
- * The duration of a trace summary as the reads compute it. The `duration_ms`
- * alias of the table is a UInt32 and wraps around past 49.7 days; changing it
- * would take a migration, so the reads take it from the window instead.
- */
-export const TRACE_DURATION_MS_SQL = "toUInt64(greatest(0, dateDiff('millisecond', start_time, end_time)))";
-/** What fits the UInt32 maximum of the hourly totals: longer ones count as 49.7 days there. */
-export const TRACE_DURATION_MAX_STORED = 4_294_967_295;
 
 export function tracesTableDdl(name: string, ifNotExists: boolean, extraSettings = ''): string {
   return `
@@ -37,7 +29,7 @@ export function tracesTableDdl(name: string, ifNotExists: boolean, extraSettings
       root_operation_name SimpleAggregateFunction(anyLast, Nullable(String)),
       start_time SimpleAggregateFunction(min, DateTime64(3)),
       end_time SimpleAggregateFunction(max, DateTime64(3)),
-      duration_ms UInt32 ALIAS toUInt32(greatest(0, dateDiff('millisecond', start_time, end_time))),
+      duration_ms UInt64 ALIAS ${traceDurationSql('start_time', 'end_time')},
       span_count SimpleAggregateFunction(sum, UInt64),
       error SimpleAggregateFunction(max, UInt8),
       updated_at SimpleAggregateFunction(max, DateTime) DEFAULT now()
@@ -305,4 +297,20 @@ export async function ensureAggregatingTracesTable(
       await run.command(`DROP TABLE IF EXISTS ${TRACES_MIGRATION_LOCK}`).catch(() => undefined);
     }
   }
+}
+
+/**
+ * Up to 1.9 duration_ms was a UInt32, which wraps at 49.7 days. It is an
+ * ALIAS, computed by every read: changing it rewrites nothing. The totals by
+ * hour of 1.9 hold what it gave, so the hours with such a trace are counted
+ * again. Those are touched first: the type tells whether this is still to do,
+ * and two processes that both do it do no harm.
+ */
+export async function ensureWideTraceDuration(run: TracesMigrationRunner): Promise<void> {
+  const [column] = await run.rows<{ type: string }>(
+    "SELECT type FROM system.columns WHERE database = currentDatabase() AND table = 'traces' AND name = 'duration_ms'",
+  );
+  if (column?.type !== 'UInt32') return;
+  if ((await tableEngine(run, HOURLY_TOUCHED)) !== null) await run.command(TOUCH_LONG_SQL);
+  await run.command(`ALTER TABLE traces MODIFY COLUMN duration_ms UInt64 ALIAS ${traceDurationSql('start_time', 'end_time')}`);
 }

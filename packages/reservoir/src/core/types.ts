@@ -5,7 +5,18 @@
  * They align with @logtide/shared types but are designed to be storage-agnostic.
  */
 
-import type { LogLevel, SpanKind, SpanStatusCode, MetadataFilter, NumericComparison, LogSearchQuery } from '@logtide/shared';
+import type {
+  LogLevel,
+  SpanKind,
+  SpanStatusCode,
+  MetadataFilter,
+  NumericComparison,
+  LogSearchQuery,
+  BuiltinField,
+  FieldRef,
+  LogRegex,
+  TextTerm,
+} from '@logtide/shared';
 export type { LogLevel, SpanKind, SpanStatusCode, MetadataFilter, NumericComparison };
 
 /** Sentinel for log queries that intentionally span all projects (admin / platform). */
@@ -69,6 +80,19 @@ export interface Filter {
 export type TextQuery = LogSearchQuery['text'];
 
 /**
+ * The boolean part of a parsed log query (groups, OR across fields, regex).
+ * Every leaf is true or false, never unknown: a log without the value does not
+ * match a leaf, so `not` of it does.
+ */
+export type CompiledNode =
+  | { kind: 'and' | 'or'; nodes: CompiledNode[] }
+  | { kind: 'not'; node: CompiledNode }
+  | { kind: 'text'; term: TextTerm }
+  | { kind: 'builtin'; field: BuiltinField; values: string[] }
+  | { kind: 'metadata'; filter: MetadataFilter }
+  | { kind: 'regex'; field: FieldRef | 'message'; regex: LogRegex };
+
+/**
  * Exclusions on typed fields. A log is dropped when its value is in the list;
  * `hostname` exclusions keep logs that have no hostname.
  */
@@ -101,6 +125,8 @@ export interface LogFilterParams {
   textQuery?: TextQuery;
   exclude?: LogExclude;
   metadataFilters?: MetadataFilter[];
+  /** ANDed with every other filter. Engines refuse a regex they cannot bound (RegexNotSupportedError). */
+  expression?: CompiledNode;
   /**
    * Set by `mergeCompiledSearch` when the filters cannot match any log (empty
    * intersection). Answered by the client, never sent to engines.
@@ -252,9 +278,23 @@ export interface CountParams extends LogFilterParams {
   filters?: Filter[];
 }
 
+/**
+ * How far a total is from the truth, when it is not exact:
+ * - `estimate`: a guess that may be above or below (the planner's).
+ * - `lowerBound`: there are at least this many, the count stopped early. 0 is
+ *   a valid one: it says nothing was counted.
+ * An exact total carries no mark.
+ */
+export type TotalAccuracy = 'estimate' | 'lowerBound';
+
 /** Result of a count query */
 export interface CountResult {
   count: number;
+  /**
+   * Absent: `count` is exact. Only countEstimate may set it; count() is whole or
+   * it fails, so nothing that decides on a number ever gets a part of it.
+   */
+  accuracy?: TotalAccuracy;
   executionTimeMs?: number;
 }
 
@@ -948,8 +988,8 @@ export type TraceQueryResultWithoutTotal = Omit<TraceQueryResult, 'total'> & { t
 export interface IngestSpansResult extends IngestResult {
   /**
    * Positions of the spans counted in `ingested` that were there already, for
-   * an engine that keeps one of each (TimescaleDB). The others store the span
-   * again and read it once.
+   * an engine that keeps one of each (TimescaleDB): empty when all are new.
+   * Left out by the others, which store the span again and read it once.
    */
   repeated?: number[];
 }
@@ -1477,6 +1517,36 @@ export interface LogFacetsResult {
    * matching log of the window when it has fewer logs than both limits.
    */
   sampleSize: number;
+}
+
+/** A random sample of the logs matching the filters, spread over the whole range (log-sample.ts). */
+export interface LogSampleParams extends LogFilterParams {
+  /** Logs to return, default and maximum LOG_SAMPLE_SIZE. */
+  size: number;
+  /** A non-negative integer: the same seed over the same logs gives the same sample. */
+  seed: number;
+  /** Logs to read from, about; default and maximum LOG_SAMPLE_SCAN_LIMIT. */
+  scanLimit?: number;
+}
+
+export interface SampledLog {
+  id: string;
+  time: Date;
+  service: string;
+  level: LogLevel;
+  /** The first LOG_SAMPLE_MESSAGE_CHARS characters. */
+  message: string;
+}
+
+export interface LogSampleResult {
+  /** In no particular order. */
+  logs: SampledLog[];
+  /** Logs matching the filters. */
+  total: number;
+  /** True when `logs` are all of them. */
+  exact: boolean;
+  /** True when `total` was worked out from a part of the range instead of counted. */
+  totalEstimated: boolean;
 }
 
 /** Metadata keys seen in the most recent `sampleSize` logs of the range (at most DISCOVER_MAX_KEYS keys). */

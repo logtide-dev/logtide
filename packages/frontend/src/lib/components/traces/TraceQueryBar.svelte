@@ -47,8 +47,11 @@
     onAttr(next);
   }
 
+  // The Enter that confirms Japanese or Chinese composition is not ours (229 is Safari).
+  const composing = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229;
+
   function onQueryKeydown(e: KeyboardEvent) {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !composing(e)) {
       e.preventDefault();
       commit();
     }
@@ -61,7 +64,7 @@
   }
 
   function onTraceKeydown(e: KeyboardEvent) {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !composing(e)) {
       e.preventDefault();
       jump();
     }
