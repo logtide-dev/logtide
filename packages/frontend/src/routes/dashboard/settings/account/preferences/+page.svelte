@@ -108,10 +108,10 @@
   <PageHeader
     title="Preferences"
     appliesTo="you"
-    description="How LogTide looks and shows time for you in this browser."
+    description="How LogTide looks and shows time for you, on every computer you sign in from."
   />
 
-  <SettingsSection title="Time format" description="Applies to every page in this browser.">
+  <SettingsSection title="Time format" description="Applies to every page.">
     <div class="space-y-2 max-w-sm">
       <Label>Time format</Label>
       <Select type="single" value={timeFormatValue} onValueChange={(v) => v && setTimeFormat(v)}>
@@ -129,7 +129,7 @@
     </div>
   </SettingsSection>
 
-  <SettingsSection title="Time zone" description="Applies to every page in this browser.">
+  <SettingsSection title="Time zone" description="Applies to every page.">
     <div class="space-y-4 max-w-sm">
       <div class="space-y-2">
         <Label>Time zone</Label>
@@ -152,7 +152,7 @@
     </div>
   </SettingsSection>
 
-  <SettingsSection title="Theme" description="Applies to every page in this browser.">
+  <SettingsSection title="Theme" description="Applies to every page.">
     <div class="flex flex-wrap gap-2" role="group" aria-label="Theme">
       {#each themeOptions as option (option.value)}
         {@const Icon = option.icon}
