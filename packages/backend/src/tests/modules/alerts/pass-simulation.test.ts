@@ -176,6 +176,8 @@ class World {
   private readonly checkedAt = new Map<string, number>();
   private readonly toldLast = new Map<string, number>();
   private readonly switchedAt = new Map<string, number>();
+  /** By the clock of the world: the times in a message are those of its worker, whose clock can be minutes off. */
+  private readonly decidedAt = new WeakMap<object, number>();
   private handingOver = 0;
   private healthyMinutes = 0;
   tries = 0;
@@ -280,6 +282,7 @@ class World {
         const rules = this.enabled().filter((r) => r.organization_id === organization && r.metadata?.checks) as ToldRule[];
         const { result, writes } = change(rules);
         for (const [rule, checks] of writes) this.write(rule.id, { metadata: withChecks(this.rows.get(rule.id)!.metadata, checks) });
+        if (result) this.decidedAt.set(result, clock);
         return result;
       }) as PassStore['checks']) as PassStore['checks'],
       notices: this.noticeStore(alive),
@@ -547,13 +550,18 @@ class World {
     }
   }
 
+  /** Whether the rule was switched off after the message about it was decided. */
+  private switchedSince(id: string, message: AlertChecksNotificationData): boolean {
+    return this.decidedAt.get(message)! <= (this.switchedAt.get(id) ?? -1);
+  }
+
   private receive(message: AlertChecksNotificationData) {
     this.messages++;
     if (message.kind === 'checks_failing') {
       this.incidents.add(message.organization_id);
       for (const { id } of message.rules) {
         // Nobody waits for a rule that was switched off since, and what is on again has started anew.
-        if (!this.rows.get(id)?.enabled || Date.parse(message.at) < (this.switchedAt.get(id) ?? 0) + 5_000) continue;
+        if (!this.rows.get(id)?.enabled || this.switchedSince(id, message)) continue;
         // 4: once. A worker that dies before it noted that the queue has the message may repeat it.
         if (this.told.has(id) && !this.died) this.fail(`${id} told twice that it fails`);
         this.told.set(id, clock);
@@ -562,7 +570,7 @@ class World {
       return;
     }
     if (message.kind === 'checks_recovered') {
-      for (const { id } of message.rules) if (!this.told.delete(id) && !this.died && !this.clockMoved && !this.droppedFor.has(id) && (this.switchedAt.get(id) ?? 0) + 5_000 < Date.parse(message.at)) this.fail(`${id} works again, but nobody was told that it failed`);
+      for (const { id } of message.rules) if (!this.told.delete(id) && !this.died && !this.clockMoved && !this.droppedFor.has(id) && !this.switchedSince(id, message)) this.fail(`${id} works again, but nobody was told that it failed`);
     }
     if (message.still_failing === 0) this.incidents.delete(message.organization_id);
   }
