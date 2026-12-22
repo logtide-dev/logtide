@@ -1,6 +1,6 @@
 import { getApiUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
-import type { CoverageResponse, TimeRangePreset } from '@logtide/shared';
+import type { AttackScope, CoverageResponse, TimeRangePreset } from '@logtide/shared';
 
 export type {
   Severity,
@@ -375,15 +375,11 @@ export interface CoverageParams {
   organizationId: string;
   projectId?: string;
   window: SecurityWindow;
-  platforms?: string[];
-  includePreAttack?: boolean;
 }
 
 async function coverageRequest(path: string, params: CoverageParams): Promise<Response> {
   const search = new URLSearchParams({ organizationId: params.organizationId, ...params.window });
   if (params.projectId) search.append('projectId', params.projectId);
-  if (params.platforms?.length) search.append('platforms', params.platforms.join(','));
-  if (params.includePreAttack) search.append('includePreAttack', 'true');
 
   const response = await fetch(`${getApiUrl()}${path}?${search}`, {
     headers: { Authorization: `Bearer ${getAuthToken()}` },
@@ -402,4 +398,16 @@ export async function getCoverage(params: CoverageParams): Promise<CoverageRespo
 /** The layer file for MITRE ATT&CK Navigator. */
 export async function getNavigatorLayer(params: CoverageParams): Promise<Blob> {
   return (await coverageRequest('/api/v1/siem/coverage/navigator', params)).blob();
+}
+
+export async function setAttackScope(organizationId: string, scope: AttackScope): Promise<void> {
+  const response = await fetch(`${getApiUrl()}/api/v1/siem/coverage/scope`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${getAuthToken()}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ organizationId, ...scope }),
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.error || 'Could not save the scope');
+  }
 }

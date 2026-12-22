@@ -6,7 +6,9 @@ import { ATTACK_PLATFORMS } from '@logtide/shared';
 import { db } from '../../database/index.js';
 import { OrganizationsService } from '../organizations/service.js';
 import { projectsService } from '../projects/service.js';
+import { auditLogService } from '../audit-log/service.js';
 import { getCoverage, type CoverageQuery } from './attack/coverage-service.js';
+import { platformsInScope, setAttackScope } from './attack/scope.js';
 import { navigatorLayer } from './attack/coverage.js';
 import { resolveWindow, windowFields, windowIsValid, WINDOW_ERROR } from './time-window.js';
 
@@ -16,14 +18,15 @@ const coverageQuery = z
   .object({
     organizationId: z.string().guid(),
     projectId: z.string().guid().optional(),
-    platforms: z.preprocess(
-      (v) => (typeof v === 'string' ? v.split(',').filter(Boolean) : v),
-      z.array(z.enum(ATTACK_PLATFORMS as [string, ...string[]])).max(50).optional()
-    ),
-    includePreAttack: z.enum(['true', 'false']).optional(),
     ...windowFields,
   })
   .refine(windowIsValid, WINDOW_ERROR);
+
+const scopeBody = z.object({
+  organizationId: z.string().guid(),
+  excludedPlatforms: z.array(z.enum(ATTACK_PLATFORMS as [string, ...string[]])).max(50),
+  includePreAttack: z.boolean(),
+});
 
 /** The query of a member of the organization, or null once a reply was sent. */
 async function authorize(request: FastifyRequest, reply: FastifyReply): Promise<CoverageQuery | null> {
@@ -32,7 +35,7 @@ async function authorize(request: FastifyRequest, reply: FastifyReply): Promise<
     reply.code(400).send({ error: 'Validation error', details: parsed.error.issues });
     return null;
   }
-  const { organizationId, projectId, platforms, includePreAttack } = parsed.data;
+  const { organizationId, projectId } = parsed.data;
   const userId = (request as any).user.id as string;
   const organizations = await organizationsService.getUserOrganizations(userId);
   if (!organizations.some((org) => org.id === organizationId)) {
@@ -43,13 +46,7 @@ async function authorize(request: FastifyRequest, reply: FastifyReply): Promise<
     reply.code(404).send({ error: 'Project not found' });
     return null;
   }
-  return {
-    organizationId,
-    projectId,
-    platforms,
-    includePreAttack: includePreAttack === 'true',
-    ...resolveWindow(parsed.data),
-  };
+  return { organizationId, projectId, ...resolveWindow(parsed.data) };
 }
 
 const limited = { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } };
@@ -77,7 +74,25 @@ export async function coverageRoutes(fastify: FastifyInstance) {
     return navigatorLayer(coverage, {
       organization: names.organization,
       project: names.project ?? undefined,
-      platforms: query.platforms,
+      platforms: platformsInScope(coverage.scope),
     });
+  });
+
+  fastify.put('/api/v1/siem/coverage/scope', limited, async (request, reply) => {
+    const parsed = scopeBody.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Validation error', details: parsed.error.issues });
+    const { organizationId, ...scope } = parsed.data;
+    const userId = (request as any).user.id as string;
+    if (!(await organizationsService.isOwnerOrAdmin(organizationId, userId))) {
+      return reply.code(403).send({ error: 'Only organization owners and admins can change the coverage scope' });
+    }
+    await setAttackScope(organizationId, scope);
+    await auditLogService.record({
+      action: 'coverage.scope_changed',
+      target: { type: 'organization', id: organizationId },
+      organizationId,
+      metadata: scope,
+    });
+    return reply.code(204).send();
   });
 }

@@ -19,7 +19,7 @@ async function session(userId: string) {
 async function rule(
   ctx: Context,
   techniques: string[],
-  over: { enabled?: boolean; category?: string; projectId?: string | null } = {}
+  over: { state?: 'draft' | 'test' | 'production' | 'off'; category?: string; projectId?: string | null } = {}
 ) {
   return db
     .insertInto('sigma_rules')
@@ -31,7 +31,7 @@ async function rule(
       detection: { selection: { message: 'x' }, condition: 'selection' },
       level: 'high',
       status: 'stable',
-      enabled: over.enabled ?? true,
+      state: over.state ?? 'production',
       category: (over.category ?? 'security') as 'security',
       mitre_techniques: techniques,
     })
@@ -97,7 +97,9 @@ describe('ATT&CK coverage routes', () => {
   it('computes the state from rules, "can it match" and detections of this organization only', async () => {
     const covered = await rule(mine, ['T1190']);
     await canMatch(mine, covered.id);
-    await rule(mine, ['T1133'], { enabled: false });
+    await rule(mine, ['T1133'], { state: 'off' });
+    const inTest = await rule(mine, ['T1110'], { state: 'test' });
+    await canMatch(mine, inTest.id);
     await detection(mine, covered.id, ['T1190']);
 
     const foreign = await rule(theirs, ['T1078', 'T1190']);
@@ -107,6 +109,7 @@ describe('ATT&CK coverage routes', () => {
     const body = await coverage();
     expect(technique(body, 'T1190')).toMatchObject({ state: 'covered', ruleCount: 1, detections: 1 });
     expect(technique(body, 'T1133')).toMatchObject({ state: 'available' });
+    expect(technique(body, 'T1110')).toMatchObject({ state: 'limited', reasons: ['test_only'] });
     expect(technique(body, 'T1078')).toMatchObject({ state: 'not_covered', ruleCount: 0, detections: 0 });
     expect(body.rules.map((r: any) => r.id)).not.toContain(foreign.id);
     expect(body.summary.covered).toBe(1);
@@ -156,14 +159,38 @@ describe('ATT&CK coverage routes', () => {
     expect(project.statusCode).toBe(404);
   });
 
+  const putScope = (organizationId: string, excludedPlatforms: string[], includePreAttack = false, as = token) =>
+    app.inject({
+      method: 'PUT',
+      url: '/api/v1/siem/coverage/scope',
+      headers: { authorization: `Bearer ${as}` },
+      payload: { organizationId, excludedPlatforms, includePreAttack },
+    });
+
   it('rejects half a window and an unknown platform', async () => {
     const base = `/api/v1/siem/coverage?organizationId=${mine.organization.id}`;
     expect((await get(`${base}&from=2026-01-01T00:00:00Z`)).statusCode).toBe(400);
-    expect((await get(`${base}&platforms=Amiga`)).statusCode).toBe(400);
+    expect((await putScope(mine.organization.id, ['Amiga'])).statusCode).toBe(400);
+  });
+
+  it('counts what the organization says it has, and keeps that to its admins', async () => {
+    const before = (await coverage()).summary.total;
+    expect((await putScope(mine.organization.id, ['Windows', 'macOS'])).statusCode).toBe(204);
+    const narrowed = await coverage();
+    expect(narrowed.summary.total).toBeLessThan(before);
+    expect(narrowed.scope).toEqual({ excludedPlatforms: ['Windows', 'macOS'], includePreAttack: false });
+
+    expect((await putScope(theirs.organization.id, ['Linux'])).statusCode).toBe(403);
+    await db
+      .updateTable('organization_members')
+      .set({ role: 'member' })
+      .where('organization_id', '=', mine.organization.id)
+      .execute();
+    expect((await putScope(mine.organization.id, [])).statusCode).toBe(403);
   });
 
   it('exports a Navigator layer', async () => {
-    await rule(mine, ['T1562.001'], { enabled: false });
+    await rule(mine, ['T1562.001'], { state: 'off' });
     const response = await get(`/api/v1/siem/coverage/navigator?organizationId=${mine.organization.id}`);
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-disposition']).toContain('attachment');

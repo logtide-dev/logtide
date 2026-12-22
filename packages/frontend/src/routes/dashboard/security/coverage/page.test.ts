@@ -4,6 +4,7 @@ vi.mock('$app/environment', () => ({ browser: true }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 const api = vi.hoisted(() => ({
+  setAttackScope: vi.fn(),
   getCoverage: vi.fn(),
   getNavigatorLayer: vi.fn(),
   getRecentDetections: vi.fn(),
@@ -13,6 +14,7 @@ const api = vi.hoisted(() => ({
 vi.mock('$lib/api/siem', async (importOriginal) => ({
   ...(await importOriginal<typeof import('$lib/api/siem')>()),
   getCoverage: api.getCoverage,
+  setAttackScope: api.setAttackScope,
   getNavigatorLayer: api.getNavigatorLayer,
   getRecentDetections: api.getRecentDetections,
 }));
@@ -59,6 +61,7 @@ const coverage = {
   ],
   summary: { covered: 0, limited: 1, available: 0, notCovered: 1, total: 2 },
   unknown: [],
+  scope: { excludedPlatforms: [], includePreAttack: false },
   rules: [
     { id: 'r1', title: 'Web exploit', level: 'high', state: 'production', supported: true, readiness: 'no_logs', missing: [] },
   ],
@@ -74,6 +77,7 @@ beforeEach(() => {
   api.getCoverage.mockReset().mockResolvedValue(coverage);
   api.getRecentDetections.mockReset().mockResolvedValue({ detections: [] });
   api.getProjects.mockReset().mockResolvedValue({ projects: [] });
+  api.setAttackScope.mockReset().mockResolvedValue(undefined);
   organizationStore.clear();
   organizationStore.setCurrentOrganization({ ...org });
 });
@@ -117,6 +121,19 @@ describe('ATT&CK coverage page', () => {
       technique: 'T1190',
       from: coverage.from,
       to: coverage.to,
+    });
+  });
+
+  it('lets an admin say which platforms the organization has', async () => {
+    render(Page);
+    await screen.findByText('Covered 0 of 2 techniques in scope');
+    await fireEvent.click(screen.getByRole('button', { name: 'What counts' }));
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Windows' }));
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(api.setAttackScope).toHaveBeenCalledWith('org-1', {
+      excludedPlatforms: ['Windows'],
+      includePreAttack: false,
     });
   });
 

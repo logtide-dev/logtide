@@ -46,7 +46,16 @@ export interface CoverageRuleInfo {
   missing: string[];
 }
 
+/** What the organization counts in its coverage. */
+export interface AttackScope {
+  /** ATT&CK platforms the organization does not have. */
+  excludedPlatforms: string[];
+  /** Also count Reconnaissance and Resource Development. */
+  includePreAttack: boolean;
+}
+
 export interface CoverageResponse {
+  scope: AttackScope;
   techniques: TechniqueCoverage[];
   summary: CoverageSummary;
   /** Identifiers of rules or detections that ATT&CK no longer has. */

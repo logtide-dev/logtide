@@ -13,14 +13,13 @@ import { db } from '../../../database/connection.js';
 import { appliesToProject, loadRuleScopes } from '../../sigma/override-scope.js';
 import { readinessByRule } from '../../sigma/logsource/readiness.js';
 import { computeCoverage, type CoverageRule, type DetectionGroup } from './coverage.js';
+import { getAttackScope, platformsInScope } from './scope.js';
 
 export interface CoverageQuery {
   organizationId: string;
   projectId?: string;
   from: Date;
   to: Date;
-  platforms?: string[];
-  includePreAttack?: boolean;
 }
 
 /** The security rules of the organization that name a technique. */
@@ -34,7 +33,7 @@ async function loadRules(query: CoverageQuery): Promise<Array<CoverageRule & Cov
         'title',
         'level',
         'project_id',
-        'enabled',
+        'state',
         'conversion_status',
         'support_problems',
         'mitre_techniques',
@@ -59,7 +58,7 @@ async function loadRules(query: CoverageQuery): Promise<Array<CoverageRule & Cov
         id: row.id,
         title: row.title,
         level: row.level,
-        state: row.enabled ? ('production' as const) : ('off' as const),
+        state: row.state,
         supported: row.conversion_status !== 'failed' && row.support_problems === null,
         readiness: match?.state ?? null,
         missing: match?.missing ?? [],
@@ -85,15 +84,20 @@ async function loadDetections(query: CoverageQuery): Promise<DetectionGroup[]> {
 }
 
 export async function getCoverage(query: CoverageQuery): Promise<CoverageResponse> {
-  const [rules, detections] = await Promise.all([loadRules(query), loadDetections(query)]);
+  const [rules, detections, scope] = await Promise.all([
+    loadRules(query),
+    loadDetections(query),
+    getAttackScope(query.organizationId),
+  ]);
   const result = computeCoverage({
     rules,
     detections,
-    platforms: query.platforms,
-    includePreAttack: query.includePreAttack,
+    platforms: platformsInScope(scope),
+    includePreAttack: scope.includePreAttack,
   });
   return {
     ...result,
+    scope,
     rules: rules.map(({ techniques: _techniques, ...info }) => info),
     from: query.from.toISOString(),
     to: query.to.toISOString(),

@@ -25,6 +25,7 @@
 	import { Skeleton } from '$lib/components/ui/skeleton';
 	import Download from '@lucide/svelte/icons/download';
 	import CoverageSummary from '$lib/components/siem/coverage/CoverageSummary.svelte';
+	import ScopeDialog from '$lib/components/siem/coverage/ScopeDialog.svelte';
 	import CoverageMatrix from '$lib/components/siem/coverage/CoverageMatrix.svelte';
 	import TechniqueDialog from '$lib/components/siem/coverage/TechniqueDialog.svelte';
 	import {
@@ -49,6 +50,10 @@
 	let platformFilter = $state('');
 	let textFilter = $state('');
 	let sequence = 0;
+	let editingScope = $state(false);
+	const canManage = $derived(
+		$currentOrganization?.role === 'owner' || $currentOrganization?.role === 'admin'
+	);
 
 	const projectId = $derived($scopeStore.projectIds.length === 1 ? $scopeStore.projectIds[0] : undefined);
 	const timeWindow = $derived(toSecurityWindow($scopeStore.range));
@@ -129,6 +134,9 @@
 	<PageHeader title="ATT&CK coverage" description="Which attack techniques your detection rules can find.">
 		{#snippet actions()}
 			<ScopeBar mode="multi" {projects} hideZoneOnMobile />
+			<Button variant="outline" size="sm" class="h-8 max-md:h-11" disabled={!coverage} onclick={() => (editingScope = true)}>
+				What counts
+			</Button>
 			<Button variant="outline" size="sm" class="h-8 max-md:h-11" disabled={!coverage} onclick={exportLayer}>
 				<Download class="mr-1 h-4 w-4" aria-hidden="true" />
 				Export for Navigator
@@ -229,6 +237,13 @@
 	{/if}
 
 	{#if $currentOrganization && coverage}
+		<ScopeDialog
+			bind:open={editingScope}
+			scope={coverage.scope}
+			organizationId={$currentOrganization.id}
+			{canManage}
+			onSaved={load}
+		/>
 		<TechniqueDialog
 			technique={selected}
 			rules={coverage.rules}
