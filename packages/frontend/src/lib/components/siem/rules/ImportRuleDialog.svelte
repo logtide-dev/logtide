@@ -106,8 +106,10 @@
         yaml,
         organizationId,
         channelIds: channelIds.length > 0 ? channelIds : undefined,
+        // Written here, it alerts nobody until somebody says so.
+        state: 'draft',
       });
-      toastStore.success('Rule imported');
+      toastStore.success('Rule imported as a draft');
       open = false;
       onImported(res.sigmaRule.id);
     } catch (e) {
@@ -123,7 +125,8 @@
     <Dialog.Header>
       <Dialog.Title>Import rule</Dialog.Title>
       <Dialog.Description>
-        Paste a Sigma rule or upload a YAML file. The rule is checked as you type.
+        Paste a Sigma rule or upload a YAML file. The rule is checked as you type, and saved as a draft: it does
+        not run until you move it to Test or Production.
       </Dialog.Description>
     </Dialog.Header>
 

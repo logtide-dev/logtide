@@ -116,6 +116,7 @@ describe('ImportRuleDialog', () => {
       yaml: 'title: Login',
       organizationId: 'org-1',
       channelIds: undefined,
+      state: 'draft',
     });
     expect(onImported).toHaveBeenCalledWith('rule-9');
   });
