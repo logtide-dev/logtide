@@ -4,7 +4,7 @@
   import { resolveMetadataPath, formatMetadataCell, type LogSearchQuery } from "@logtide/shared";
   import { formatTimestamp, formatRelative, getDisplayZoneLabel } from "$lib/utils/datetime";
   import { displayPreferences, type DisplayPreferences } from "$lib/stores/display-preferences";
-  import { isMobile, isNarrow } from "$lib/stores/media-query";
+  import { isMobile, isNarrow, mediaQuery } from "$lib/stores/media-query";
   import SeverityBadge from "$lib/components/app/SeverityBadge.svelte";
   import Button from "$lib/components/ui/button/button.svelte";
   import Spinner from "$lib/components/Spinner.svelte";
@@ -58,6 +58,9 @@
     onScrollTopChange,
   }: Props = $props();
 
+  /** Below this window the table gives way to the phone rows. */
+  const belowTable = mediaQuery("(max-width: 899.98px)");
+
   // A row is one truncated line, so the text beyond this is never visible.
   const MAX_MESSAGE_CHARS = 2000;
   const AT_TOP_PX = 8;
@@ -74,12 +77,17 @@
   let atTop = true;
   let centeredFor: string | null = null;
 
-  const rowHeight = $derived($isMobile ? ($isNarrow ? NARROW_ROW_HEIGHT : MOBILE_ROW_HEIGHT) : ROW_HEIGHT[density]);
+  const emptyHost = $derived(logs.length > 0 && logs.every((log) => !logHostname(log)));
+  const fit = $derived(fitColumns(columns, customColumns.length, viewportWidth / 16, emptyHost));
+  /** The table does not fit its box. */
+  const tooNarrow = $derived(viewportWidth > 0 && viewportWidth / 16 < fit.minRem);
+  // Phone rows below 900px, and where even the tightest table would not fit (the details panel
+  // beside it). With columns of the person's own the table stays, and scrolls.
+  const stacked = $derived($isMobile || (customColumns.length === 0 && ($belowTable || tooNarrow)));
+  const rowHeight = $derived(stacked ? ($isNarrow ? NARROW_ROW_HEIGHT : MOBILE_ROW_HEIGHT) : ROW_HEIGHT[density]);
   const win = $derived(computeWindow({ scrollTop, viewportHeight, rowHeight, count: logs.length }));
   const keys = $derived(uniqueKeys(logs));
   const visible = $derived(logs.slice(win.start, win.end));
-  const emptyHost = $derived(logs.length > 0 && logs.every((log) => !logHostname(log)));
-  const fit = $derived(fitColumns(columns, customColumns.length, viewportWidth / 16, emptyHost));
   const colCount = $derived(fit.columns.length + customColumns.length);
   const projectNames = $derived(new Map(projects.map((p) => [p.id, p.name])));
   // Reading the store re-renders the header when the zone preference changes.
@@ -109,6 +117,13 @@
     const today = formatTimestamp(new Date(), { dateOnly: true });
     const day = formatTimestamp(time, { dateOnly: true });
     return formatTimestamp(time, { precision: 'second', withDate: day !== today });
+  }
+
+  /** The narrowest table: the day of an older row above its time. */
+  function timeLines(time: string, _prefs: DisplayPreferences): string[] {
+    const day = formatTimestamp(time, { dateOnly: true });
+    const clock = formatTimestamp(time, { precision: 'second', withDate: false });
+    return day === formatTimestamp(new Date(), { dateOnly: true }) ? [clock] : [day, clock];
   }
 
   function relativeText(time: string, _prefs: DisplayPreferences): string {
@@ -247,6 +262,11 @@
   >
 {/snippet}
 
+{#if !stacked && tooNarrow}
+  <p class="pb-1 text-right text-xs text-muted-foreground" data-testid="scroll-hint">
+    Scroll sideways to see all columns
+  </p>
+{/if}
 <div class="overflow-hidden md:rounded-md md:border">
   <div
     bind:this={scroller}
@@ -255,7 +275,7 @@
     style="height: {$isMobile ? 'max(420px, calc(100dvh - 12rem))' : 'max(420px, calc(100dvh - 22rem))'};"
     onscroll={handleScroll}
   >
-    {#if $isMobile}
+    {#if stacked}
       <div data-testid="log-results-list">
         {#if win.padTop > 0}
           <div aria-hidden="true" style="height: {win.padTop}px;"></div>
@@ -357,11 +377,15 @@
             {#each fit.columns as col (col)}
               {#if col === "time"}
                 <td class="px-3 py-0 align-middle truncate font-mono text-xs">
-                  <span title={relativeText(log.time, $displayPreferences)}
-                    >{fit.shortTime
-                      ? phoneTimeText(log.time, $displayPreferences)
-                      : timeText(log.time, $displayPreferences)}</span
-                  >
+                  <span title={relativeText(log.time, $displayPreferences)}>
+                    {#if fit.stackedTime}
+                      {#each timeLines(log.time, $displayPreferences) as line}
+                        <span class="block truncate leading-[13px]">{line}</span>
+                      {/each}
+                    {:else}
+                      {fit.shortTime ? phoneTimeText(log.time, $displayPreferences) : timeText(log.time, $displayPreferences)}
+                    {/if}
+                  </span>
                 </td>
               {:else if col === "project"}
                 {@const name = projectNames.get(log.projectId) ?? "Unknown"}

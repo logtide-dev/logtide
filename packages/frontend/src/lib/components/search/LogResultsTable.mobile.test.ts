@@ -118,3 +118,37 @@ describe('phone row time and meta', () => {
     expect(meta.className).toContain('line-clamp-2');
   });
 });
+
+describe('LogResultsTable in a narrow window that is not a phone', () => {
+  const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+  let box = 800;
+
+  beforeEach(() => {
+    box = 800;
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => box });
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('899'),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+  });
+
+  afterEach(() => {
+    if (width) Object.defineProperty(HTMLElement.prototype, 'clientWidth', width);
+    else delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+  });
+
+  it('shows the phone rows below 900px', async () => {
+    render(LogResultsTable, { props: props() });
+    expect(await screen.findByTestId('log-results-list')).toBeInTheDocument();
+    expect(screen.queryByRole('table')).toBeNull();
+  });
+
+  it('keeps the table, with a hint, when there are columns of the person', async () => {
+    box = 400;
+    render(LogResultsTable, { props: props({ customColumns: ['region', 'order', 'user'] }) });
+    expect(await screen.findByTestId('scroll-hint')).toBeInTheDocument();
+    expect(screen.getByRole('table')).toBeInTheDocument();
+  });
+});

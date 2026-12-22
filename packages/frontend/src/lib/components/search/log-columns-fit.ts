@@ -15,6 +15,8 @@ export interface FittedColumns {
   merged: BuiltinColumn[];
   /** Time without milliseconds, and without the date when it is today. */
   shortTime: boolean;
+  /** The date, when there is one, goes above the time. */
+  stackedTime: boolean;
 }
 
 export const CUSTOM_WIDTH_REM = 8;
@@ -31,6 +33,7 @@ interface Step {
   /** Width of the one column that replaces project, service and host; 0 keeps them apart. */
   source: number;
   shortTime: boolean;
+  stackedTime?: boolean;
 }
 
 /** From the roomiest to the tightest. */
@@ -39,6 +42,8 @@ const STEPS: Step[] = [
   { time: 11, project: 6.5, service: 6.5, host: 6.5, level: 6, message: 20, source: 0, shortTime: false },
   { time: 11, project: 6.5, service: 6.5, host: 6.5, level: 6, message: 20, source: 9, shortTime: false },
   { time: 9, project: 6.5, service: 6.5, host: 6.5, level: 5.5, message: 18, source: 7, shortTime: true },
+  // Beside the facets on a small window: the message gives up too and is cut, nothing scrolls.
+  { time: 6, project: 6.5, service: 6.5, host: 6.5, level: 5.5, message: 6, source: 7, shortTime: true, stackedTime: true },
 ];
 
 /** A host column with no host in it needs no more than its heading. */
@@ -62,7 +67,7 @@ function apply(step: Step, visible: BuiltinColumn[], customCount: number, emptyH
   };
   const minRem =
     columns.reduce((sum, c) => sum + (c === 'message' ? step.message : widths[c]), 0) + customCount * CUSTOM_WIDTH_REM;
-  return { columns, widths, minRem, merged, shortTime: step.shortTime };
+  return { columns, widths, minRem, merged, shortTime: step.shortTime, stackedTime: step.stackedTime === true };
 }
 
 /** `availableRem` 0 means not measured yet: the roomy layout. */

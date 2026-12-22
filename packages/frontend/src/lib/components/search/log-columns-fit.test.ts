@@ -46,6 +46,15 @@ describe('fitColumns', () => {
     expect(message(all, 67)).toBeLessThan(67 - (fit.widths.time + fit.widths.project + fit.widths.service + 4 + fit.widths.level));
   });
 
+  it('fits the default columns beside the facets from a 900px window up', () => {
+    // 26rem is the box at 1024, with the sidebar and the facets beside it.
+    for (const available of [26, 29, 40]) {
+      expect(fitColumns(all, 0, available).minRem).toBeLessThanOrEqual(available);
+    }
+    expect(fitColumns(all, 0, 29).stackedTime).toBe(true);
+    expect(fitColumns(all, 0, AT.facets1280).stackedTime).toBe(false);
+  });
+
   it('does not merge a single column', () => {
     expect(fitColumns(['time', 'service', 'message'], 0, 20).columns).toEqual(['time', 'service', 'message']);
   });
