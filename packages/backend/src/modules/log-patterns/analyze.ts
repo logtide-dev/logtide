@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import type { LogLevel } from '@logtide/shared';
 import { Drain, type Cluster } from './drain.js';
 import { normalizeMessage, type NormalizedLine } from './normalize.js';
+import { engineRegexProblem } from '@logtide/reservoir';
 import { buildPatternSearch, templateOf } from './search.js';
 import type {
   LogPattern,
@@ -19,6 +20,8 @@ import type {
 export const PATTERN_BUDGET_MS = 5_000;
 export const MAX_PATTERNS = 500;
 export const TREND_BUCKETS = 24;
+/** Time for checking searches against the engine; patterns past it, the smallest, get a text search. */
+const SEARCH_BUDGET_MS = 3_000;
 const EXAMPLES = 3;
 
 // A comparison is only shown when the data can carry it: enough logs in both
@@ -148,6 +151,9 @@ export function analyzePatterns(input: PatternsInput, options: PatternsOptions =
   }
 
   const bucketMs = Math.max(1, (current.to - current.from + 1) / TREND_BUCKETS);
+  const searchDeadline = performance.now() + SEARCH_BUDGET_MS;
+  const problemOf: typeof engineRegexProblem = (of, regexes) =>
+    performance.now() < searchDeadline ? engineRegexProblem(of, regexes) : 'no time left to check';
   const patterns = kept.map(([id, tally]): LogPattern => {
     const { cluster } = tally;
     const members = cluster.members.map((member) => lines[member]);
@@ -170,7 +176,7 @@ export function analyzePatterns(input: PatternsInput, options: PatternsOptions =
       complete: members.every((m) => m.line.complete),
       others,
       engine,
-    });
+    }, problemOf);
     const change = status === 'ok' ? changeOf(tally.current.length, tally.previous, sides) : undefined;
     return {
       id,

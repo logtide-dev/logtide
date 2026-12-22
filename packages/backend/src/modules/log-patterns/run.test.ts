@@ -25,7 +25,7 @@ describe('runPatterns', () => {
     const result = await runPatterns({ current: period, engine: 'timescale' });
     const ms = performance.now() - started;
     clearInterval(interval);
-    console.log(`[patterns] 20,000 logs in ${Math.round(ms)} ms, ${ticks} ticks`);
+    process.stdout.write(`[patterns] 20,000 logs in ${Math.round(ms)} ms, ${ticks} ticks\n`);
     expect(result.truncated).toBe(false);
     expect(result.patterns).toHaveLength(5);
     expect(ms).toBeLessThan(5_000);
@@ -47,9 +47,10 @@ describe('runPatterns', () => {
       const started = performance.now();
       const result = await runPatterns({ current: { ...period, logs }, engine });
       const ms = Math.round(performance.now() - started);
-      console.log(`[patterns] 500 searches on ${engine} in ${ms} ms`);
       expect(result.patterns).toHaveLength(500);
-      expect(result.patterns.every((p) => p.query !== null)).toBe(true);
+      // Every one checked as a regex, none left to a text search for lack of time.
+      expect(result.patterns.every((p) => p.regex !== '')).toBe(true);
+      process.stdout.write(`[patterns] 500 searches on ${engine}: ${ms} ms\n`);
       expect(ms).toBeLessThan(5_000);
     },
     60_000,

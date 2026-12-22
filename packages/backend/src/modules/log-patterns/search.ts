@@ -7,8 +7,8 @@ import { engineRegexProblem, toJs, type EngineType } from '@logtide/reservoir';
 import { PLACEHOLDERS, renderParts } from './normalize.js';
 
 /** Characters of one fixed part and of the whole regex: short patterns are cheap on every engine. */
-const PART_CHARS = 60;
-const REGEX_CHARS = 200;
+const PART_CHARS = 40;
+const REGEX_CHARS = 120;
 
 export interface PatternSearchInput {
   service: string;
