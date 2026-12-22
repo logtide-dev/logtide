@@ -364,7 +364,8 @@ describe('risk score beside rule grouping', () => {
       // No share left: the recovery job keeps them.
       await sweepRisk(new Date(Date.now() + 1_000));
       expect(await riskIncidents(s.orgId)).toEqual([]);
-      limits.sharePerMinuteMs = 600_000;
+      // Enough to pay off what the job spent, however soon the next pass comes.
+      limits.sharePerMinuteMs = 1e12;
       await sweepRisk(new Date(Date.now() + 2_000));
       expect((await riskIncidents(s.orgId)).map((i) => i.title).sort()).toEqual(
         times(5, (i) => `High risk host: h${i}`)
