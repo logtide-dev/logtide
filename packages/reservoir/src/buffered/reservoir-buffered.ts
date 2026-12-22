@@ -1,3 +1,4 @@
+import type { LogRegex } from '@logtide/shared';
 import type { Reservoir } from '../client.js';
 import type { StorageEngine } from '../core/storage-engine.js';
 import type { IReservoir } from '../core/reservoir-interface.js';
@@ -178,6 +179,10 @@ export class ReservoirBuffered implements IReservoir {
       payload: payload as BufferRecord['payload'],
       enqueuedAt: Date.now(),
     };
+  }
+
+  regexProblem(regexes: readonly LogRegex[]): Promise<string | null> {
+    return this.inner.regexProblem(regexes);
   }
 
   private countEnqueued(kind: BufferRecordKind, records: BufferRecord[]): void {

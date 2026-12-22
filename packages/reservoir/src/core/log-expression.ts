@@ -66,7 +66,7 @@ export async function guardRegexRead<T>(
 }
 
 /** Postgres 2201B invalid_regular_expression, ClickHouse 427 CANNOT_COMPILE_REGEXP, MongoDB 51091. */
-function isRegexCompileError(err: unknown): boolean {
+export function isRegexCompileError(err: unknown): boolean {
   const code = (err as { code?: unknown } | null)?.code;
   return code === '2201B' || code === '427' || code === 51091;
 }
@@ -77,7 +77,7 @@ function isRegexCompileError(err: unknown): boolean {
  * profile that forbids the setting (164, 452), or a pattern or a text Hyperscan
  * gives up on (36 BAD_ARGUMENTS, HYPERSCAN_CANNOT_SCAN_TEXT).
  */
-function isHyperscanUnavailable(err: unknown): boolean {
+export function isHyperscanUnavailable(err: unknown): boolean {
   const { code, type } = (err ?? {}) as { code?: unknown; type?: unknown };
   return ['446', '48', '344', '164', '452', '36'].includes(String(code)) || type === 'HYPERSCAN_CANNOT_SCAN_TEXT';
 }
