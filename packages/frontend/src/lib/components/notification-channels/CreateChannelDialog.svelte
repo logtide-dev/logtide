@@ -458,6 +458,12 @@
 	const failedTone = stateTone('failed');
 </script>
 
+{#snippet fieldError(id: string)}
+	{#if attempted && fieldErrors[id]}
+		<p id="{id}-error" class="text-xs {failedTone.text}">{fieldErrors[id]}</p>
+	{/if}
+{/snippet}
+
 <Dialog.Root
 	{open}
 	onOpenChange={(o) => {
@@ -475,12 +481,6 @@
 			</Dialog.Title>
 			<Dialog.Description>{dialogDescription}</Dialog.Description>
 		</Dialog.Header>
-
-		{#snippet fieldError(id: string)}
-			{#if attempted && fieldErrors[id]}
-				<p id="{id}-error" class="text-xs {failedTone.text}">{fieldErrors[id]}</p>
-			{/if}
-		{/snippet}
 
 		{#if !destType}
 			<DestinationTypePicker onSelect={(id) => (destType = id)} />

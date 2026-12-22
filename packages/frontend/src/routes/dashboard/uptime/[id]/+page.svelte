@@ -315,10 +315,10 @@
       {/if}
 
       <div id="response-time" class="scroll-mt-20 rounded-lg border bg-card p-4">
-        {#if responseTimesFailed}
-          <LoadError message="Could not load response times" onRetry={() => changeRange(responseRange)} />
-        {:else}
+        {#if !responseTimesFailed}
           <ResponseTimeChart points={responseTimes} range={responseRange} onRangeChange={changeRange} />
+        {:else}
+          <LoadError message="Could not load response times" onRetry={() => changeRange(responseRange)} />
         {/if}
       </div>
 
