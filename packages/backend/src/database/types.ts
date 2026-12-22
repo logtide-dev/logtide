@@ -24,6 +24,8 @@ import type {
   DashboardVariable,
   MetadataFilter,
   DigestSections,
+  IncidentPriority,
+  Tlp,
 } from '@logtide/shared';
 
 // Re-export types for backward compatibility (modules importing from database/types)
@@ -701,6 +703,10 @@ export interface IncidentsTable {
   // --- end F4 ---
   /** Host behind a `hardware` incident (migration 079); null for every other source or after the host was deleted. */
   hardware_host_id: string | null;
+  // Migration 108: case fields
+  priority: Generated<IncidentPriority | null>;
+  tlp: Generated<Tlp | null>;
+  case_reference: Generated<string | null>;
   // Migration 107
   previous_incident_id: Generated<string | null>;
   merged_into_incident_id: Generated<string | null>;

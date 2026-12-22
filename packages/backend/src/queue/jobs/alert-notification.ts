@@ -33,6 +33,8 @@ import type {
   AlertNotificationJobData,
   AlertResolvedNotificationData,
 } from '../../modules/alerts/types.js';
+import { restrictedIncident, restrictedNotice, type IncidentRefs } from '../../modules/incidents/outgoing.js';
+import { generateRestrictedIncidentEmail } from '../../lib/email-templates.js';
 
 export type {
   AlertNotificationData,
@@ -225,7 +227,7 @@ function alertDedupKey(data: Record<string, unknown>, ruleId: string): string {
 export async function dispatchAlertEnvelope(
   envelope: WebhookEnvelope,
   channels: NotificationChannel[],
-  ids: { ruleId: string; eventIdPrefix: string; sigmaLevel?: Severity }
+  ids: { ruleId: string; eventIdPrefix: string; about: IncidentRefs; sigmaLevel?: Severity }
 ): Promise<string[]> {
   const errors: string[] = [];
   const ruleName = String((envelope.data as { alert_name?: unknown }).alert_name ?? ids.ruleId);
@@ -243,6 +245,7 @@ export async function dispatchAlertEnvelope(
     const data = envelope.data as Record<string, unknown>;
     await notifyOnCallTargets(targets.onCall, {
       organizationId: envelope.organizationId,
+      about: ids.about,
       action: resolved ? 'resolve' : 'trigger',
       // One PagerDuty incident per metric instance, so groups resolve independently.
       dedupKey: alertDedupKey(data, alertRuleId),
@@ -270,6 +273,7 @@ export async function dispatchAlertEnvelope(
       eventKey: ids.eventIdPrefix,
       ruleId: ids.ruleId,
       metadata: { ruleName },
+      about: ids.about,
       message: alertMessage(envelope, ids),
     });
   }
@@ -289,6 +293,7 @@ export async function dispatchAlertEnvelope(
         headers: target.headers,
         ruleId: ids.ruleId,
         metadata: { ruleName },
+        about: ids.about,
         payload: envelope,
       });
       console.log(`Webhook notification sent: ${ruleName} -> ${hostOf(url)}`);
@@ -304,6 +309,15 @@ export async function dispatchAlertEnvelope(
   }
 
   return errors;
+}
+
+/** The incidents a notice of a rule is about, for the TLP label. */
+function incidentsBehind(data: AlertNotificationJobData): IncidentRefs {
+  const known = data.kind === 'resolved' ? (data.about_incident_id ?? data.incident_id) : data.incident_id;
+  if (data.kind !== 'resolved' && data.event_type === 'sigma') {
+    return { detectionIds: data.detection_ids ?? [], ...(known && { incidentIds: [known] }) };
+  }
+  return { alertRuleId: data.rule_id, ...(known && { incidentIds: [known] }) };
 }
 
 async function processFiringNotification(data: AlertNotificationData) {
@@ -381,6 +395,7 @@ async function processFiringNotification(data: AlertNotificationData) {
         ruleId: data.rule_id,
         sigmaLevel: ruleLevel(data.rule_level),
         eventIdPrefix: data.historyId || data.rule_id,
+        about: incidentsBehind(data),
       }))
     );
 
@@ -452,6 +467,7 @@ async function processResolvedNotification(data: AlertResolvedNotificationData) 
   const errors = await dispatchAlertEnvelope(envelope, channels, {
     ruleId: data.rule_id,
     eventIdPrefix: `${data.rule_id}:${data.firing_since}${groupSuffix}:resolved`,
+    about: incidentsBehind(data),
   });
   if (errors.length > 0) {
     console.error(`Alert resolution partially failed: ${data.rule_name}: ${errors.join('; ')}`);
@@ -512,6 +528,21 @@ async function sendEmailNotification(data: AlertNotificationData & { organizatio
 
   if (!transporter) {
     throw new Error('Email transporter not configured');
+  }
+
+  const held = await restrictedIncident(data.organization_id, incidentsBehind(data));
+  if (held) {
+    const notice = restrictedNotice(held.incidentId);
+    await transporter.sendMail({
+      from: `"LogTide" <${config.SMTP_FROM || config.SMTP_USER}>`,
+      to: data.email_recipients.join(', '),
+      ...generateRestrictedIncidentEmail({
+        organizationName: data.organizationName ?? 'your organization',
+        message: notice.message,
+        url: notice.link,
+      }),
+    });
+    return;
   }
 
   if (data.event_type === 'sigma') {

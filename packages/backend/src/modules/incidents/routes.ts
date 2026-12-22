@@ -8,6 +8,9 @@ import { z } from 'zod';
 import {
   INCIDENT_BULK_ACTIONS,
   INCIDENT_BULK_MAX_IDS,
+  INCIDENT_EXTERNAL_REF_MAX,
+  INCIDENT_PRIORITIES,
+  TLP_LEVELS,
   INCIDENT_SORT_KEYS,
   INCIDENT_SOURCES,
   INCIDENT_STATUSES,
@@ -30,6 +33,7 @@ import { PROPOSED_RULES, proposeExceptions, withExceptions } from '../siem/excep
 import { flushNotices } from '../siem/grouping/notify.js';
 import { addDetections, createFromDetections, mergeIncidents } from '../siem/incident-actions.js';
 import { incidentsService } from './service.js';
+import { CSV_MAX_ROWS, incidentsCsv } from './csv.js';
 import { metricIncidentDetail } from '../alerts/incident-detail.js';
 import { listParam } from './query-params.js';
 import { IncidentError, type IncidentListFilters } from './types.js';
@@ -55,6 +59,11 @@ const listQuerySchema = z.object({
   ruleId: z.string().guid().optional(),
   service: z.string().min(1).max(255).optional(),
   technique: z.string().min(1).max(255).optional(),
+  priority: listParam(z.enum(INCIDENT_PRIORITIES)),
+  tlp: listParam(z.enum([...TLP_LEVELS, 'none'])),
+  q: z.string().trim().max(200).optional(),
+  from: z.string().datetime({ offset: true }).optional(),
+  to: z.string().datetime({ offset: true }).optional(),
   sort: z.enum(INCIDENT_SORT_KEYS).optional(),
   order: z.enum(['asc', 'desc']).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
@@ -71,6 +80,9 @@ const patchBodySchema = z.object({
   severity: z.enum(SEVERITIES).optional(),
   title: z.string().min(1).max(500).optional(),
   description: z.string().max(10000).optional(),
+  priority: z.enum(INCIDENT_PRIORITIES).nullable().optional(),
+  tlp: z.enum(TLP_LEVELS).nullable().optional(),
+  caseReference: z.string().max(INCIDENT_EXTERNAL_REF_MAX).nullable().optional(),
 });
 
 const bulkBodySchema = z
@@ -79,6 +91,11 @@ const bulkBodySchema = z
     ids: z.array(z.string().guid()).min(1).max(INCIDENT_BULK_MAX_IDS),
     action: z.enum(INCIDENT_BULK_ACTIONS),
     assigneeId: z.string().guid().nullable().optional(),
+    severity: z.enum(SEVERITIES).optional(),
+  })
+  .refine((b) => b.action !== 'severity' || b.severity !== undefined, {
+    message: 'severity is required for the severity action',
+    path: ['severity'],
   })
   .refine((b) => b.action !== 'assign' || b.assigneeId !== undefined, {
     message: 'assigneeId is required for the assign action',
@@ -202,6 +219,46 @@ function auditActor(request: FastifyRequest) {
   return { type: 'user' as const, id: user.id, label: user.email };
 }
 
+async function listFilters(
+  request: FastifyRequest,
+  query: z.infer<typeof listQuerySchema>,
+  defaultSort: IncidentSortKey
+): Promise<IncidentListFilters> {
+  let assigneeId: string | null | undefined;
+  const assignee = query.assignee ?? query.assigneeId;
+  if (assignee === 'me') {
+    assigneeId = currentUser(request).id;
+  } else if (assignee === 'unassigned') {
+    assigneeId = null;
+  } else if (assignee === 'anyone' || assignee === undefined) {
+    assigneeId = undefined;
+  } else {
+    await incidentsService.assertAssignableUser(query.organizationId, assignee);
+    assigneeId = assignee;
+  }
+
+  return {
+    organizationId: query.organizationId,
+    projectIds: query.projectId,
+    status: query.status,
+    source: query.source,
+    severity: query.severity,
+    priority: query.priority,
+    tlp: query.tlp,
+    search: query.q || undefined,
+    createdFrom: query.from ? new Date(query.from) : undefined,
+    createdTo: query.to ? new Date(query.to) : undefined,
+    assigneeId,
+    service: query.service,
+    technique: query.technique,
+    ruleId: query.ruleId,
+    sort: query.sort ?? defaultSort,
+    order: query.order ?? 'desc',
+    limit: query.limit,
+    offset: query.offset,
+  };
+}
+
 /** Registers the incident handlers under `opts.basePath` (absolute paths, no hooks added). */
 export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentRouteOptions): void {
   const base = opts.basePath;
@@ -211,37 +268,35 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
       const query = listQuerySchema.parse(request.query);
       if (!(await requireMember(request, reply, query.organizationId))) return reply;
 
-      let assigneeId: string | null | undefined;
-      const assignee = query.assignee ?? query.assigneeId;
-      if (assignee === 'me') {
-        assigneeId = currentUser(request).id;
-      } else if (assignee === 'unassigned') {
-        assigneeId = null;
-      } else if (assignee === 'anyone' || assignee === undefined) {
-        assigneeId = undefined;
-      } else {
-        await incidentsService.assertAssignableUser(query.organizationId, assignee);
-        assigneeId = assignee;
-      }
-
-      const filters: IncidentListFilters = {
-        organizationId: query.organizationId,
-        projectIds: query.projectId,
-        status: query.status,
-        source: query.source,
-        severity: query.severity,
-        assigneeId,
-        service: query.service,
-        technique: query.technique,
-        ruleId: query.ruleId,
-        sort: query.sort ?? opts.defaultSort,
-        order: query.order ?? 'desc',
-        limit: query.limit,
-        offset: query.offset,
-      };
-      return reply.send(await incidentsService.list(filters));
+      return reply.send(await incidentsService.list(await listFilters(request, query, opts.defaultSort)));
     } catch (error) {
       return handleError(error, request, reply, 'Failed to list incidents');
+    }
+  });
+
+  // The whole filtered list, not only the page on screen.
+  fastify.get(`${base}/export`, { config: BULK_LIMIT }, async (request, reply) => {
+    try {
+      const query = listQuerySchema.parse(request.query);
+      const { organizationId } = query;
+      if (!(await requireMember(request, reply, organizationId))) return reply;
+
+      const filters = await listFilters(request, query, opts.defaultSort);
+      const { incidents, total } = await incidentsService.list({ ...filters, limit: CSV_MAX_ROWS, offset: 0 });
+      await auditLogService.record({
+        action: 'data.exported',
+        target: { type: 'incident', id: null },
+        organizationId,
+        actor: auditActor(request),
+        metadata: { format: 'csv', rows: incidents.length, total },
+      });
+      return reply
+        .header('content-type', 'text/csv; charset=utf-8')
+        .header('content-disposition', `attachment; filename="incidents-${new Date().toISOString().slice(0, 10)}.csv"`)
+        .header('x-total-count', String(total))
+        .send(incidentsCsv(incidents));
+    } catch (error) {
+      return handleError(error, request, reply, 'Failed to export incidents');
     }
   });
 
@@ -452,17 +507,19 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
         ids: body.ids,
         action: body.action,
         assigneeId: body.assigneeId,
+        severity: body.severity,
         actorId: currentUser(request).id,
       });
 
-      const action: AuditAction = body.action === 'assign' ? 'incident.updated' : 'incident.status_changed';
+      const action: AuditAction =
+        body.action === 'assign' || body.action === 'severity' ? 'incident.updated' : 'incident.status_changed';
       for (const id of changedIds) {
         await auditLogService.record({
           action,
           target: { type: 'incident', id },
           organizationId: body.organizationId,
           actor: auditActor(request),
-          metadata: { bulk: true, action: body.action },
+          metadata: { bulk: true, action: body.action, ...(body.severity && { severity: body.severity }) },
         });
       }
 
@@ -532,6 +589,9 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
           severity: body.severity,
           title: body.title,
           description: body.description,
+          priority: body.priority,
+          tlp: body.tlp,
+          caseReference: body.caseReference,
         },
         currentUser(request).id
       );
@@ -544,7 +604,13 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
         target: { type: 'incident', id },
         organizationId: body.organizationId,
         actor: auditActor(request),
-        metadata: { status: body.status, severity: body.severity, assigneeId: body.assigneeId },
+        metadata: {
+          status: body.status,
+          severity: body.severity,
+          assigneeId: body.assigneeId,
+          priority: body.priority,
+          tlp: body.tlp,
+        },
       });
 
       return reply.send(incident);

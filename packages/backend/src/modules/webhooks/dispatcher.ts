@@ -14,6 +14,7 @@ import { buildSignatureHeaders } from './signing.js';
 import { formatOutbound } from './formatters/index.js';
 import { createQueue } from '../../queue/connection.js';
 import { webhookDeliveryService } from './service.js';
+import { deliveryRefs, restrictDelivery } from '../incidents/outgoing.js';
 import { WEBHOOK_DELIVERY_QUEUE, WEBHOOK_RENDERED_QUEUE } from './queues.js';
 import type {
   DeliverOnceParams,
@@ -291,6 +292,14 @@ export const webhookDispatcher = {
     });
     if (inFlight) return { deliveryId: inFlight.id };
 
+    // With a RED incident nothing more than the label and the link is even stored.
+    const about = deliveryRefs(params.about, params.payload);
+    const out = await restrictDelivery(
+      params.organizationId,
+      { url: params.url, payload: params.payload, render: params.render },
+      about
+    );
+
     const delivery = await webhookDeliveryService.createDelivery({
       organizationId: params.organizationId,
       eventType: params.eventType,
@@ -301,9 +310,9 @@ export const webhookDispatcher = {
       maxAttempts: params.maxAttempts ?? config.WEBHOOK_MAX_ATTEMPTS,
       metadata: {
         ...(params.render
-          ? { render: { kind: params.render.kind, message: params.render.message } }
+          ? { render: { kind: out.render!.kind, message: out.render!.message } }
           : {
-              payload: params.payload as Record<string, unknown>,
+              payload: out.payload as Record<string, unknown>,
               signingSecret: params.signingSecret ?? null,
               headers: params.headers ?? null,
               method: params.method ?? null,
@@ -311,6 +320,9 @@ export const webhookDispatcher = {
         channelId: params.channelId ?? null,
         ruleId: params.ruleId ?? null,
         ...(params.metadata ?? {}),
+        // Looked at again when it is sent: the label can be raised meanwhile.
+        ...(about ? { incidentRefs: about } : {}),
+        ...(out.restricted ? { restricted: true } : {}),
       },
     });
     await (params.render ? renderedQueue : webhookQueue).add('deliver', { deliveryId: delivery.id }, {

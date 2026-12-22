@@ -34,6 +34,8 @@ export interface AlertNotificationData {
   kind?: AlertNotificationKind;
   /** Which routing applies: Sigma detections carry 'sigma'; absent means 'alert'. */
   event_type?: 'alert' | 'sigma';
+  /** Sigma jobs only: the detections of this notice, to find their incidents. */
+  detection_ids?: string[];
   /** Sigma jobs only: rule level, used by the detection email. */
   rule_level?: string;
   /** Sigma jobs only: service of the first matching log. */
@@ -60,6 +62,8 @@ export interface AlertResolvedNotificationData {
   firing_since: string;
   resolved_at: string;
   incident_id: string | null;
+  /** The rule's newest incident when it was disabled or deleted, for its TLP label. */
+  about_incident_id?: string;
   /**
    * Channels the rule had when the resolve was queued. Set when a rule is
    * disabled or deleted while firing: the rule's channel links may be gone by
