@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { notificationsService } from './service.js';
+import { notificationsService, NOTIFICATION_TYPES } from './service.js';
 import { authenticate } from '../auth/middleware.js';
 
 const notificationIdSchema = z.object({
@@ -14,7 +14,12 @@ const parsePositiveInt = (val: string | undefined, fallback: number, max: number
   return Math.min(n, max);
 };
 
-const getNotificationsQuerySchema = z.object({
+const filterSchema = z.object({
+  organizationId: z.string().guid().optional(),
+  type: z.enum(NOTIFICATION_TYPES).optional(),
+});
+
+const getNotificationsQuerySchema = filterSchema.extend({
   unreadOnly: z
     .string()
     .optional()
@@ -39,6 +44,8 @@ export async function notificationsRoutes(fastify: FastifyInstance) {
       const query = getNotificationsQuerySchema.parse(request.query);
 
       const result = await notificationsService.getUserNotifications(request.user.id, {
+        organizationId: query.organizationId,
+        type: query.type,
         unreadOnly: query.unreadOnly,
         limit: query.limit,
         offset: query.offset,
@@ -55,6 +62,11 @@ export async function notificationsRoutes(fastify: FastifyInstance) {
 
       throw error;
     }
+  });
+
+  // Polled by the bell of every visible tab
+  fastify.get('/summary', async (request: any, reply) => {
+    return reply.send(await notificationsService.getSummary(request.user.id));
   });
 
   // Mark notification as read
@@ -83,9 +95,13 @@ export async function notificationsRoutes(fastify: FastifyInstance) {
     return reply.send({ success: true });
   });
 
-  // Delete all notifications
+  // Delete all notifications, or those matching the filters
   fastify.delete('/all', async (request: any, reply) => {
-    await notificationsService.deleteAllNotifications(request.user.id);
+    const filters = filterSchema.safeParse(request.query);
+    if (!filters.success) {
+      return reply.status(400).send({ error: 'Validation error', details: filters.error.issues });
+    }
+    await notificationsService.deleteAllNotifications(request.user.id, filters.data);
 
     return reply.status(204).send();
   });

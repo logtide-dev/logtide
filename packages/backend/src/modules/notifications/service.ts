@@ -23,7 +23,47 @@ export interface CreateNotificationInput {
   metadata?: any;
 }
 
+export const NOTIFICATION_TYPES = [
+  'alert',
+  'system',
+  'organization_invite',
+  'project_update',
+  'monitoring',
+  'project_health',
+  'hardware',
+] as const;
+
+export interface NotificationFilters {
+  organizationId?: string;
+  type?: Notification['type'];
+}
+
+/** The bell stops counting here: it only shows "99+" beyond. */
+const UNREAD_COUNT_CAP = 100;
+
 export class NotificationsService {
+  /**
+   * What the bell of an open tab asks for, cheaply: how many are unread and
+   * which is the newest, so the list is reloaded only when something changed.
+   */
+  async getSummary(userId: string): Promise<{ unreadCount: number; latestUnreadId: string | null }> {
+    const unread = db
+      .selectFrom('notifications')
+      .where('user_id', '=', userId)
+      .where('read', '=', false)
+      .orderBy('created_at', 'desc');
+
+    const [count, latest] = await Promise.all([
+      db
+        .selectFrom(unread.select('id').limit(UNREAD_COUNT_CAP).as('unread'))
+        .select(({ fn }) => fn.countAll<number>().as('count'))
+        .executeTakeFirst(),
+      unread.select('id').limit(1).executeTakeFirst(),
+    ]);
+
+    return { unreadCount: Number(count?.count ?? 0), latestUnreadId: latest?.id ?? null };
+  }
+
   /**
    * Create a new notification
    */
@@ -61,7 +101,7 @@ export class NotificationsService {
    */
   async getUserNotifications(
     userId: string,
-    options?: {
+    options?: NotificationFilters & {
       unreadOnly?: boolean;
       limit?: number;
       offset?: number;
@@ -93,11 +133,20 @@ export class NotificationsService {
       query = query.where('notifications.read', '=', false);
     }
 
-    // Get total count
-    const countQuery = db
+    // Total of what the filters match; the unread count stays the bell's.
+    let countQuery = db
       .selectFrom('notifications')
       .select(({ fn }) => fn.count<number>('id').as('count'))
       .where('user_id', '=', userId);
+
+    if (options?.organizationId) {
+      query = query.where('notifications.organization_id', '=', options.organizationId);
+      countQuery = countQuery.where('organization_id', '=', options.organizationId);
+    }
+    if (options?.type) {
+      query = query.where('notifications.type', '=', options.type);
+      countQuery = countQuery.where('type', '=', options.type);
+    }
 
     const unreadCountQuery = db
       .selectFrom('notifications')
@@ -157,13 +206,13 @@ export class NotificationsService {
   }
 
   /**
-   * Delete all notifications for a user
+   * Delete a user's notifications: all of them, or those the filters match
    */
-  async deleteAllNotifications(userId: string): Promise<number> {
-    const result = await db
-      .deleteFrom('notifications')
-      .where('user_id', '=', userId)
-      .executeTakeFirst();
+  async deleteAllNotifications(userId: string, filters: NotificationFilters = {}): Promise<number> {
+    let query = db.deleteFrom('notifications').where('user_id', '=', userId);
+    if (filters.organizationId) query = query.where('organization_id', '=', filters.organizationId);
+    if (filters.type) query = query.where('type', '=', filters.type);
+    const result = await query.executeTakeFirst();
 
     return Number(result.numDeletedRows || 0);
   }
