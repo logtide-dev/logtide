@@ -21,6 +21,9 @@
   import MitreTechniqueBadge from '$lib/components/siem/shared/MitreTechniqueBadge.svelte';
   import RuleYamlPanel from '$lib/components/siem/rules/RuleYamlPanel.svelte';
   import RulePreviewPanel from '$lib/components/siem/rules/RulePreviewPanel.svelte';
+  import RuleTuningPanel from '$lib/components/siem/rules/RuleTuningPanel.svelte';
+  import ReadinessDetails from '$lib/components/siem/rules/ReadinessDetails.svelte';
+  import { formatDateTime } from '$lib/utils/datetime';
   import RuleExceptionsPanel from '$lib/components/siem/rules/RuleExceptionsPanel.svelte';
   import WillNotify from '$lib/components/notification-channels/WillNotify.svelte';
   import EditSigmaChannelsDialog from '$lib/components/EditSigmaChannelsDialog.svelte';
@@ -60,6 +63,8 @@
   $effect(() => layoutStore.containerPadding.subscribe((v) => (containerPadding = v)));
 
   const ruleId = $derived(page.params.id ?? '');
+  const synced = $derived(rule?.source === 'sigmahq' || rule?.source === 'pack');
+  const quiet = $derived(!!rule?.quietUntil && new Date(rule.quietUntil).getTime() > Date.now());
   const references = $derived(rule ? extractReferences(rule.yaml) : []);
 
   let loadSequence = 0;
@@ -250,8 +255,10 @@
         {/if}
         <Switch
           checked={rule!.enabled}
-          disabled={toggling || !canManage}
-          aria-label="Enable {rule!.title}"
+          disabled={toggling || !canManage || (rule!.supported === false && !rule!.enabled)}
+          aria-label={rule!.supported === false
+            ? `Enable ${rule!.title} (not supported, stays off)`
+            : `Enable ${rule!.title}`}
           onCheckedChange={toggleEnabled}
         />
       {/snippet}
@@ -267,6 +274,21 @@
     </PageHeader>
 
     <div class="space-y-10">
+      {#if quiet}
+        <p role="status" class="rounded-md border border-border bg-muted/50 px-3 py-2 text-sm">
+          Quiet until {formatDateTime(rule.quietUntil!)}. Matches are recorded, but open no incident and notify nobody.
+          This follows a change to log sources, field names or the way rules are read.
+          <a href="/dashboard/security/log-sources" class="underline underline-offset-2">Log sources</a>
+        </p>
+      {/if}
+
+      <section aria-labelledby="rule-readiness" class="space-y-3">
+        <h2 id="rule-readiness" class="text-lg font-semibold">Can it match your logs</h2>
+        <div class="max-w-3xl">
+          <ReadinessDetails {rule} />
+        </div>
+      </section>
+
       <section aria-labelledby="rule-overview" class="space-y-4">
         <h2 id="rule-overview" class="text-lg font-semibold">Overview</h2>
         {#if rule.description}
@@ -327,6 +349,18 @@
         {/if}
       </section>
 
+      {#if synced}
+        <section aria-labelledby="rule-tuning" class="space-y-3">
+          <h2 id="rule-tuning" class="text-lg font-semibold">Your changes</h2>
+          <RuleTuningPanel
+            {rule}
+            organizationId={loadedRuleOrgId!}
+            {canManage}
+            onChanged={(next) => (rule = next)}
+          />
+        </section>
+      {/if}
+
       <section id="rule-yaml" aria-labelledby="rule-yaml-title" class="space-y-3">
         <h2 id="rule-yaml-title" class="text-lg font-semibold">YAML</h2>
         <RuleYamlPanel
@@ -371,8 +405,8 @@
 
       <section aria-labelledby="rule-destinations" class="space-y-3">
         <h2 id="rule-destinations" class="text-lg font-semibold">Destinations</h2>
-        <WillNotify eventType="sigma" projectId={rule.projectId} {channelIds} />
-        {#if canManage}
+        <WillNotify eventType="sigma" projectId={rule.projectId} channelIds={rule.override?.channelIds ?? channelIds} />
+        {#if canManage && !rule.override?.channelIds}
           <Button variant="outline" onclick={() => (showChannels = true)}>Edit destinations</Button>
         {/if}
       </section>
