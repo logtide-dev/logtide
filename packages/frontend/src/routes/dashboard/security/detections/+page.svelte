@@ -2,7 +2,7 @@
 	import { tick, untrack, onDestroy, type Snippet } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { DETECTION_RETENTION_DAYS, type DetectionGroup, type IncidentListItem } from '@logtide/shared';
+	import type { DetectionGroup, IncidentListItem } from '@logtide/shared';
 	import { currentOrganization } from '$lib/stores/organization';
 	import { scopeStore, readScopeFromUrl } from '$lib/stores/scope';
 	import { siemStore, lastSseEvent } from '$lib/stores/siem';
@@ -31,7 +31,6 @@
 		ENTITY_LABEL,
 		entityText,
 		groupKey,
-		groupOf,
 		groupRef,
 		hasFilters,
 		MAX_SELECTED_ROWS,
@@ -44,6 +43,8 @@
 		withDetection,
 		type DetectionFilterState,
 	} from '$lib/components/siem/detections/detections-model';
+	import { findRow } from '$lib/components/siem/detections/detection-lookup';
+	import { rememberTrail } from '$lib/components/siem/detections/detection-trail';
 
 	const PRESETS = ['24h', '7d', '30d'] as const;
 
@@ -214,19 +215,9 @@
 		const org = orgId;
 		if (!org) return;
 		const mine = ++linkSeq;
-		const query = {
-			organizationId: org,
-			like: id,
-			test: filters.test,
-			from: new Date(Date.now() - DETECTION_RETENTION_DAYS * 86_400_000).toISOString(),
-			limit: 1,
-		};
 		try {
-			const newest = await detectionsAPI.list({ ...query, offset: 0 });
-			const oldest = newest.total > 1 ? await detectionsAPI.list({ ...query, offset: newest.total - 1 }) : newest;
-			if (mine !== linkSeq) return;
-			const [last] = newest.detections;
-			linked = { id, failed: false, group: last ? groupOf(last, oldest.detections[0] ?? last, newest.total) : null };
+			const group = await findRow(org, id, filters.test);
+			if (mine === linkSeq) linked = { id, failed: false, group };
 		} catch {
 			if (mine === linkSeq) linked = { id, failed: true, group: null };
 		}
@@ -264,6 +255,12 @@
 
 	function closePanel() {
 		if (openId) void goto(withDetection(page.url, null), { replaceState: true, keepFocus: true, noScroll: true });
+	}
+
+	/** The page of a detection goes on through this list, and back to it. */
+	function keepTrail() {
+		if (!orgId || openIndex < 0) return;
+		rememberTrail({ organizationId: orgId, rows: $state.snapshot(rows) as DetectionGroup[], test: filters.test, back: withDetection(page.url, null) });
 	}
 
 	/** After an action the row has another incident: the linked one is read again too. */
@@ -582,6 +579,7 @@
 			onAction={(a, g) => start(a, [g])}
 			onMarked={marked}
 			{focusRow}
+			onOpenPage={keepTrail}
 		/>
 		<SelectionActions
 			bind:action

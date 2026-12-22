@@ -430,6 +430,20 @@ describe('detections page, the side panel', () => {
     expect(await screen.findByText('Could not load the detection')).toBeTruthy();
   });
 
+  it('opens the full page, which knows the list it came from', async () => {
+    (page as { url: URL }).url = new URL('http://localhost/dashboard/security/detections?severity=high');
+    const panel = await openFirst();
+    const link = within(panel).getByRole('link', { name: 'Open full page' });
+    expect(link).toHaveAttribute('href', '/dashboard/security/detections/d1');
+    link.addEventListener('click', (e) => e.preventDefault());
+    await fireEvent.click(link);
+    const trail = JSON.parse(sessionStorage.getItem('logtide:detection-trail')!);
+    expect(trail).toMatchObject({ organizationId: 'org-1', test: false });
+    expect(trail.back).toContain('severity=high');
+    expect(trail.back).not.toContain('detection=');
+    expect(trail.rows.map((r: { latestDetectionId: string }) => r.latestDetectionId)).toEqual(['d1', 'd2']);
+  });
+
   it('creates an incident from the panel', async () => {
     h.createIncident.mockResolvedValue({ id: 'i9' });
     const panel = await openFirst();
