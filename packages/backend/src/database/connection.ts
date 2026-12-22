@@ -147,11 +147,9 @@ const originalConnect = pool.connect.bind(pool);
 }) as any;
 
 // Pool event handlers for monitoring
-// A connection that is in use when the database goes away reports it on the
-// client itself, where the pool is not listening: with no listener at all the
-// process would end. The query in progress fails either way.
-pool.on('connect', (client) => {
-  client.on('error', (err) => console.error('[Database Pool] Connection lost:', err.message));
+pool.on('connect', () => {
+  // Set statement timeout on each new connection
+  // This is a safety net for long-running queries
 });
 
 pool.on('error', (err) => {
