@@ -257,7 +257,7 @@
         {#if truncated}
           <div class="flex flex-wrap items-center gap-3 rounded-md border border-warning/30 bg-warning/15 px-3 py-2 text-sm text-warning-text">
             <p role="status">
-              Showing {events.length.toLocaleString('en-US')} of {stats.eventCount.toLocaleString('en-US')} events. The filters below look at these only.
+              Showing {events.length.toLocaleString('en-US')} of {(summary?.eventCount ?? events.length).toLocaleString('en-US')} events. The filters below look at these only.
             </p>
             <Button variant="outline" size="sm" class="text-foreground max-md:h-11" disabled={loadingMore || loading} onclick={loadMore}>
               {loadingMore ? 'Loading' : `Load next ${EVENT_LIMIT.toLocaleString('en-US')}`}

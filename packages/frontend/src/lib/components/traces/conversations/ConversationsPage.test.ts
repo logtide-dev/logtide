@@ -5,6 +5,7 @@ const h = vi.hoisted(() => ({
   getProjects: vi.fn(),
   getConversations: vi.fn(),
   getConversationTurns: vi.fn(),
+  getConversationFilters: vi.fn(async () => ({ services: [], models: [] })),
 }));
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));

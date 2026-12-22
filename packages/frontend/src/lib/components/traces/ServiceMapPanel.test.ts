@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('$app/environment', () => ({ browser: true }));
-const api = vi.hoisted(() => ({ aggregateSpans: vi.fn(async () => ({ groups: [] as unknown[] })) }));
+const api = vi.hoisted(() => ({ aggregateSpans: vi.fn(async (_query: { groupBy: string[] }) => ({ groups: [] as unknown[] })) }));
 vi.mock('$lib/api/traces', () => ({ tracesAPI: api }));
 
 vi.stubGlobal(
