@@ -180,7 +180,11 @@ export function entitiesOf(
     const address = values && addressOf(values, proxies);
     if (address) add({ type: 'ip', value: address.value, isPublicIp: address.isPublic });
   }
-  if (![...found.values()].some((e) => e.isPublicIp)) {
+  // A message quotes what clients send. It only names somebody when no field does.
+  const named = [...KNOWN_FIELDS].some((name) =>
+    fields.get(name)?.some((v) => !NO_VALUE.has(String(v).trim().toLowerCase()))
+  );
+  if (!named) {
     const written = addressesInText(log.message ?? '').filter(
       (a) => addressKind(a) === 'public' && !proxies.has(a)
     );

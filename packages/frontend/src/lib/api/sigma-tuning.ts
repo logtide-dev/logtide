@@ -2,6 +2,7 @@
 import { getApiUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
 import type {
+  ProxySuggestion,
   SigmaExceptionListItem,
   SigmaLevel,
   SigmaRuleDetail,
@@ -202,6 +203,15 @@ export const sigmaTuningAPI = {
     runId: string,
     query: { organizationId: string; status?: SyncEntryStatus; search?: string },
   ): Promise<Blob> => (await send(withQuery(`/sync/runs/${runId}/export`, query))).blob(),
+};
+
+/** Addresses that identify nobody, because many clients come through them. */
+export const proxyAPI = {
+  get: async (organizationId: string): Promise<{ proxyIps: string[]; suggestedProxies?: ProxySuggestion[] }> =>
+    (await send(withQuery('/settings', { organizationId }), 'GET', undefined, '/api/v1/siem')).json(),
+
+  save: async (organizationId: string, proxyIps: string[]): Promise<{ proxyIps: string[] }> =>
+    (await send('/settings', 'PUT', { organizationId, proxyIps }, '/api/v1/siem')).json(),
 };
 
 /** The exceptions of every rule. Creating and deleting one stays with its rule. */

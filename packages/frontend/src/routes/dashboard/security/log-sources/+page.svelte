@@ -9,6 +9,7 @@
   import * as Tabs from '$lib/components/ui/tabs';
   import ServiceMappings from '$lib/components/siem/log-sources/ServiceMappings.svelte';
   import FieldNames from '$lib/components/siem/log-sources/FieldNames.svelte';
+  import ProxyAddresses from '$lib/components/siem/log-sources/ProxyAddresses.svelte';
 
   let projects = $state<Array<{ id: string; name: string }>>([]);
   let maxWidthClass = $state('max-w-7xl');
@@ -20,7 +21,8 @@
   const canManage = $derived(
     $currentOrganization?.role === 'owner' || $currentOrganization?.role === 'admin'
   );
-  const tab = $derived(page.url.searchParams.get('tab') === 'fields' ? 'fields' : 'services');
+  const asked = $derived(page.url.searchParams.get('tab'));
+  const tab = $derived(asked === 'fields' || asked === 'proxies' ? asked : 'services');
 
   $effect(() => {
     const org = $currentOrganization;
@@ -32,7 +34,7 @@
   });
 
   function choose(value: string) {
-    goto(value === 'fields' ? '?tab=fields' : page.url.pathname, {
+    goto(value === 'services' ? page.url.pathname : `?tab=${value}`, {
       replaceState: true,
       keepFocus: true,
       noScroll: true,
@@ -59,6 +61,7 @@
       <Tabs.List>
         <Tabs.Trigger value="services">Services</Tabs.Trigger>
         <Tabs.Trigger value="fields">Field names</Tabs.Trigger>
+        <Tabs.Trigger value="proxies">Proxies</Tabs.Trigger>
       </Tabs.List>
       <Tabs.Content value="services" class="pt-4">
         {#if tab === 'services'}
@@ -68,6 +71,11 @@
       <Tabs.Content value="fields" class="pt-4">
         {#if tab === 'fields'}
           <FieldNames organizationId={$currentOrganization.id} {projects} {canManage} />
+        {/if}
+      </Tabs.Content>
+      <Tabs.Content value="proxies" class="pt-4">
+        {#if tab === 'proxies'}
+          <ProxyAddresses organizationId={$currentOrganization.id} {canManage} />
         {/if}
       </Tabs.Content>
     </Tabs.Root>
