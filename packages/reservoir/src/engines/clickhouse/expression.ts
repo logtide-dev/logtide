@@ -2,7 +2,7 @@
 // OR keep NULL meaning "no match"; only NOT has to turn it into false first.
 
 import { REGEX_NUMBER_RANGE } from '@logtide/shared';
-import { toRe2 } from '../../core/regex-dialect.js';
+import { toRe2, usesHyperscan } from '../../core/regex-dialect.js';
 import type { CompiledNode } from '../../core/types.js';
 import { bindJsonKey, chJsonRawExpr, chJsonScalarExpr, compileJsonFilters } from './json-path.js';
 import { compileTerm, phraseLikePattern } from './text-query.js';
@@ -69,7 +69,10 @@ export function compileExpression(expression: CompiledNode, queryParams: Record<
           field === 'message'
             ? regex.literals.map((l) => `lowerUTF8(message) LIKE ${param(phraseLikePattern(l))}`)
             : [];
-        const match = `ifNull(match(${subject}, ${param(toRe2(regex))}), 0)`;
+        const pattern = param(toRe2(regex));
+        const match = usesHyperscan(regex)
+          ? `(isNotNull(${subject}) AND multiMatchAny(ifNull(${subject}, ''), [${pattern}]))`
+          : `ifNull(match(${subject}, ${pattern}), 0)`;
         return prefilter.length === 0 ? match : `(${[...prefilter, match].join(' AND ')})`;
       }
     }

@@ -1,6 +1,6 @@
 import { parseLogRegex, type LogRegex } from '@logtide/shared';
 import { describe, expect, it } from 'vitest';
-import { engineRegexProblem, mongoRegexProblem, toJs, toPcre, toPostgres, toRe2 } from './regex-dialect.js';
+import { engineRegexProblem, mongoRegexProblem, toJs, toPcre, toPostgres, toRe2, usesHyperscan } from './regex-dialect.js';
 
 const regex = (source: string, ignoreCase = false): LogRegex => {
   const r = parseLogRegex(source, ignoreCase);
@@ -157,14 +157,26 @@ describe('engineRegexProblem', () => {
     expect(engineRegexProblem('clickhouse', [regex(source)])).toBeNull();
   });
 
-  it.each(['a[ab]{255}c', '[ab]*a[ab]{200}c', 'a.{0,100}b', '!.{0,200}c', '(?:a|b)*a(?:a|b){20}c'])(
-    'ClickHouse refuses %j, whose automaton explodes',
+  it.each(['a[ab]{255}c', '[ab]*a[ab]{200}c', 'a.{0,100}b', 'error.{0,50}timeout', '(?:a|b)*a(?:a|b){20}c'])(
+    'ClickHouse gives %j, whose automaton explodes, to Hyperscan',
     (source) => {
       const start = performance.now();
-      expect(engineRegexProblem('clickhouse', [regex(source)])).toMatch(/ClickHouse/);
+      expect(usesHyperscan(regex(source))).toBe(true);
+      expect(engineRegexProblem('clickhouse', [regex(source)])).toBeNull();
       expect(performance.now() - start).toBeLessThan(1000);
     },
   );
+
+  it.each(['^.*a.{0,100}b', 'a.{0,100}b$', '\\ba.{0,100}b', '(?:^x|a).{0,100}b'])(
+    'ClickHouse refuses %j: it explodes and Hyperscan cannot take its anchor',
+    (source) => {
+      expect(engineRegexProblem('clickhouse', [regex(source)])).toMatch(/ClickHouse/);
+    },
+  );
+
+  it('leaves to RE2 what RE2 runs well', () => {
+    expect(usesHyperscan(regex('error.*timeout'))).toBe(false);
+  });
 
   it('leaves the other engines to their own rules', () => {
     expect(engineRegexProblem('timescale', [regex('x(a+)+$'), regex('a[ab]{255}c')])).toBeNull();

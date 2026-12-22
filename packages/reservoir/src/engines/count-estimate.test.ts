@@ -106,3 +106,28 @@ describe('ClickHouse countEstimate', () => {
     expect(settings[1]).toBeUndefined();
   });
 });
+
+describe('ClickHouse without Hyperscan', () => {
+  it.each([
+    ['446', 'FUNCTION_NOT_ALLOWED'],
+    ['48', 'NOT_IMPLEMENTED'],
+  ])('refuses the pattern as before (code %s)', async (code, type) => {
+    const { engine } = clickhouse(Object.assign(new Error('no hyperscan'), { code, type }));
+    await engine.connect();
+    await expect(engine.count(search('~("error.{0,50}timeout")'))).rejects.toMatchObject({
+      name: 'RegexNotSupportedError',
+      message: expect.stringMatching(/ClickHouse/),
+    });
+    // A pattern that never needed it keeps the error it got.
+    await expect(engine.count(search('~("boom")'))).rejects.toThrow('no hyperscan');
+  });
+
+  it('lifts the size guard of Hyperscan only for a query that uses it', async () => {
+    const { engine, settings } = clickhouse();
+    await engine.connect();
+    await engine.count(search('~("error.{0,50}timeout")'));
+    await engine.count(search('~("boom")'));
+    expect(settings[0]).toEqual({ max_execution_time: 30, reject_expensive_hyperscan_regexps: 0 });
+    expect(settings[1]).toEqual({ max_execution_time: 30 });
+  });
+});

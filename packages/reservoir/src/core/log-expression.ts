@@ -3,7 +3,7 @@
 import type { LogRegex } from '@logtide/shared';
 import { ANALYTICS_TIMEOUT_MS } from './constants.js';
 import { asQueryTimeout, RegexNotSupportedError } from './errors.js';
-import { engineRegexProblem } from './regex-dialect.js';
+import { CLICKHOUSE_REFUSED, engineRegexProblem, usesHyperscan } from './regex-dialect.js';
 import type { CompiledNode, EngineType } from './types.js';
 
 /** Every regex of an expression, in tree order. */
@@ -55,6 +55,9 @@ export async function guardRegexRead<T>(
   } catch (err) {
     const timeout = asQueryTimeout(err, timeoutMs, engine);
     if (timeout) throw timeout;
+    if (engine === 'clickhouse' && regexes.some(usesHyperscan) && isHyperscanUnavailable(err)) {
+      throw new RegexNotSupportedError(CLICKHOUSE_REFUSED, err);
+    }
     if (isRegexCompileError(err)) {
       throw new RegexNotSupportedError('The database could not compile this regex, simplify it', err);
     }
@@ -66,4 +69,15 @@ export async function guardRegexRead<T>(
 function isRegexCompileError(err: unknown): boolean {
   const code = (err as { code?: unknown } | null)?.code;
   return code === '2201B' || code === '427' || code === 51091;
+}
+
+/**
+ * A server that will not run multiMatchAny for this: Hyperscan disabled by
+ * `allow_hyperscan` (446), a build without it (48 NOT_IMPLEMENTED, 344), a
+ * profile that forbids the setting (164, 452), or a pattern or a text Hyperscan
+ * gives up on (36 BAD_ARGUMENTS, HYPERSCAN_CANNOT_SCAN_TEXT).
+ */
+function isHyperscanUnavailable(err: unknown): boolean {
+  const { code, type } = (err ?? {}) as { code?: unknown; type?: unknown };
+  return ['446', '48', '344', '164', '452', '36'].includes(String(code)) || type === 'HYPERSCAN_CANNOT_SCAN_TEXT';
 }

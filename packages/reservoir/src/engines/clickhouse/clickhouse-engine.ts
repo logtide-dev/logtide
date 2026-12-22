@@ -125,7 +125,8 @@ import type {
 } from '../../core/types.js';
 import { ANALYTICS_TIMEOUT_MS, FACETS_DEFAULT_LIMIT, LATENCY_HISTOGRAM_BOUNDS_MS, TRACE_FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
 import { asQueryTimeout } from '../../core/errors.js';
-import { guardRegexRead, readLimitMs } from '../../core/log-expression.js';
+import { expressionRegexes, guardRegexRead, readLimitMs } from '../../core/log-expression.js';
+import { usesHyperscan } from '../../core/regex-dialect.js';
 import {
   assertTimeRange,
   normalizeDiscoverParams,
@@ -1463,10 +1464,14 @@ export class ClickHouseEngine extends StorageEngine {
    * `max_execution_time` (TIMEOUT_EXCEEDED) instead of finishing a scan the
    * client has already timed out on.
    */
-  private analyticsSettings(params?: LogFilterParams): { clickhouse_settings?: { max_execution_time: number } } {
+  private analyticsSettings(params?: LogFilterParams): { clickhouse_settings?: ClickHouseSettings } {
     const ms = readLimitMs(this.options.analyticsTimeoutMs, params?.expression);
-    if (!(ms > 0)) return {};
-    return { clickhouse_settings: { max_execution_time: Math.ceil(ms / 1000) } };
+    const settings: ClickHouseSettings = {
+      ...(ms > 0 ? { max_execution_time: Math.ceil(ms / 1000) } : {}),
+      // Hyperscan refuses counted repeats of any size unless told otherwise; its state stays bounded.
+      ...(expressionRegexes(params?.expression).some(usesHyperscan) ? { reject_expensive_hyperscan_regexps: 0 } : {}),
+    };
+    return Object.keys(settings).length > 0 ? { clickhouse_settings: settings } : {};
   }
 
   /**

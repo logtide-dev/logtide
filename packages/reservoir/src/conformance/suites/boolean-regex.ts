@@ -4,11 +4,18 @@
 // query uses a word TimescaleDB would stem into another.
 
 import { describe, expect, it } from 'vitest';
-import { logQueryRegexes, matchesLogSearch, parseLogQuery, regexSubject, type MatchableLog } from '@logtide/shared';
+import {
+  logQueryRegexes,
+  matchesLogSearch,
+  parseLogQuery,
+  parseLogRegex,
+  regexSubject,
+  type MatchableLog,
+} from '@logtide/shared';
 import type { ConformanceContext, ConformanceEngine } from '../harness.js';
 import { QueryTimeoutError, RegexNotSupportedError } from '../../core/errors.js';
 import { compileLogSearch, mergeCompiledSearch } from '../../core/log-search.js';
-import { toJs } from '../../core/regex-dialect.js';
+import { engineRegexProblem, toJs } from '../../core/regex-dialect.js';
 import { openConformanceReservoir } from '../targets.js';
 import type { CountParams, LogRecord, QueryParams } from '../../core/types.js';
 
@@ -154,7 +161,8 @@ const CASES: Case[] = [
   { q: '~("x(o+)+b")', expected: [], refusedOn: ['mongodb'] },
   { q: '~("o[^z]*o[^z]*z")', expected: [], refusedOn: ['mongodb'] },
   { q: '~("[ab]{200}[cd]{100}")', expected: [] },
-  { q: '~("q[^z]{0,100}qz")', expected: [], refusedOn: ['clickhouse'] },
+  { q: '~("q[^z]{0,100}qz")', expected: [] },
+  { q: '~("^q[^z]{0,100}qz")', expected: [], refusedOn: ['clickhouse'] },
 ];
 
 // ----------------------------------------------------------------------------
@@ -307,6 +315,34 @@ const EDGE_CASES: Case[] = [
   { q: '-num:~(".")', expected: [1, 2, 3, 4] },
 ];
 
+// Near misses around a counted gap, with characters of one to four bytes and newlines.
+const GAP_PROJECT = '00000000-0000-4000-8000-00000000fe06';
+const GAP_PATTERNS = [
+  { source: 'error[^\\n]{0,50}timeout', ignoreCase: false },
+  { source: 'error.{0,100}timeout', ignoreCase: false },
+  { source: 'error.{20,60}timeout', ignoreCase: false },
+  { source: 'ERROR.{0,30}(?:Time|fail)', ignoreCase: true },
+  { source: 'é[^a]{0,40}東', ignoreCase: false },
+  { source: '😀.{5,45}timeout', ignoreCase: false },
+];
+const GAP_RECORDS = (() => {
+  let at = 0;
+  const noisy = noise(40_000, 99, 'abcdefgh');
+  const parts = ['a', 'é', '東', '😀', ' ', 'b', 'c', 'd', 'z'];
+  return Array.from({ length: 200 }, (_, i) => {
+    const gap = Array.from({ length: (i * 7) % 130 }, () => parts[noisy.charCodeAt(at++ % noisy.length) % parts.length]).join('');
+    const line = i % 7 === 0 ? gap.replace('b', '\n') : gap;
+    const tail = i % 11 === 0 ? 'fail' : 'timeout';
+    return record({ message: `${i % 13 === 0 ? 'Error' : 'error'}${line}${tail}${i % 5 === 0 ? '\n' : ''}` }, i, GAP_PROJECT);
+  });
+})();
+
+const regexOf = (source: string, ignoreCase: boolean) => {
+  const parsed = parseLogRegex(source.replace(/\\\\/g, '\\'), ignoreCase);
+  if (!parsed.ok) throw new Error(parsed.message);
+  return parsed.regex;
+};
+
 const matchable = (log: LogRecord): MatchableLog => ({
   message: log.message,
   level: log.level,
@@ -403,7 +439,7 @@ export function describeBooleanRegexConformance(ctx: ConformanceContext): void {
     let seeded: Promise<void> | undefined;
     const seed = () =>
       (seeded ??= (async () => {
-        const logs = await ctx.subject().ingest(structuredClone([...RECORDS, ...random, ...EDGE_RECORDS]));
+        const logs = await ctx.subject().ingest(structuredClone([...RECORDS, ...random, ...EDGE_RECORDS, ...GAP_RECORDS]));
         expect(logs.failed).toBe(0);
       })());
 
@@ -421,6 +457,18 @@ export function describeBooleanRegexConformance(ctx: ConformanceContext): void {
       await seed();
       expect(inMemory(q, EDGE_RECORDS), 'in memory').toEqual(expected);
       expect(await search(ctx, EDGE_PROJECT, q), ctx.engine).toEqual(expected);
+    });
+
+    it('counted gaps read alike, on whichever engine ClickHouse gives them to', { timeout: 120_000 }, async () => {
+      await seed();
+      for (const { source, ignoreCase } of GAP_PATTERNS) {
+        const q = `~${ignoreCase ? 'i' : ''}("${source}")`;
+        const expected = inMemory(q, GAP_RECORDS);
+        if (ctx.engine !== 'reference' && engineRegexProblem(ctx.engine, [regexOf(source, ignoreCase)])) continue;
+        expect(await search(ctx, GAP_PROJECT, q), q).toEqual(expected);
+        expect(expected.length, q).toBeGreaterThan(0);
+        expect(expected.length, q).toBeLessThan(GAP_RECORDS.length);
+      }
     });
 
     it('random nested queries return what the matcher returns', { timeout: 240_000 }, async () => {

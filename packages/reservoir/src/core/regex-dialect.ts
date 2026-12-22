@@ -692,7 +692,34 @@ function automaton(r: LogRegex): Verdict {
 
 const automata = new Map<string, Verdict>();
 
-const CLICKHOUSE_REFUSED =
+// A pattern whose automaton explodes can still run on Hyperscan (multiMatchAny),
+// which holds a bounded state. It has no dependable `^ $ \b` there.
+
+const anchorFree = (node: RegexNode): boolean => {
+  switch (node.type) {
+    case 'start':
+    case 'end':
+    case 'boundary':
+      return false;
+    case 'seq':
+      return node.nodes.every(anchorFree);
+    case 'alt':
+      return node.options.every(anchorFree);
+    case 'repeat':
+      return anchorFree(node.node);
+    default:
+      return true;
+  }
+};
+
+const clickhouseAutomaton = (r: LogRegex): Verdict => remembered(automata, r, () => automaton(r));
+
+/** Whether ClickHouse runs this regex on Hyperscan rather than RE2. */
+export function usesHyperscan(r: LogRegex): boolean {
+  return !clickhouseAutomaton(r).small && anchorFree(r.ast);
+}
+
+export const CLICKHOUSE_REFUSED =
   'This regex is too expensive for ClickHouse, which cannot stop it inside a long value. ' +
   'Replace a counted repeat like .{0,100} with .* or use a smaller bound.';
 
@@ -748,10 +775,10 @@ export function engineRegexProblem(engine: EngineType, regexes: readonly LogRege
       if (problem !== null) return problem;
     }
     if (engine === 'clickhouse') {
-      const verdict = remembered(automata, regex, () => automaton(regex));
+      const verdict = clickhouseAutomaton(regex);
       work += verdict.work;
       // Remembered work counts too: the answer does not depend on what was asked before.
-      if (!verdict.small || work > MAX_QUERY_DFA_WORK) return CLICKHOUSE_REFUSED;
+      if ((!verdict.small && !anchorFree(regex.ast)) || work > MAX_QUERY_DFA_WORK) return CLICKHOUSE_REFUSED;
     }
   }
   return null;
