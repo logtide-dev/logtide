@@ -130,6 +130,26 @@ function owe(organizationId: string, name: string, wanted: Wanted): void {
   }
 }
 
+/** Past this an entry is of no use: the recovery job reaches no further back. */
+const REMEMBERED_MS = 24 * 3_600_000;
+/** Names come from whoever writes the logs: no map grows past this. */
+const MAX_REMEMBERED = 10_000;
+
+/** Forgets the slow entities nothing has been heard of for a long time. */
+function forgetOld(now: number): void {
+  for (const map of [seenUntil, pausedUntil]) {
+    for (const [name, at] of map) if (at < now - REMEMBERED_MS) map.delete(name);
+    // In the order they were first added: the oldest go.
+    for (const name of map.keys()) {
+      if (map.size <= MAX_REMEMBERED) break;
+      map.delete(name);
+    }
+  }
+  for (const mine of owed.values()) {
+    for (const [name, wanted] of mine) if (wanted.since < now - REMEMBERED_MS) mine.delete(name);
+  }
+}
+
 /** The oldest detection still waiting for a computation, if any. */
 const oldestOwed = (organizationId: string) =>
   Math.min(Infinity, ...[...(owed.get(organizationId)?.values() ?? [])].map((w) => w.since));
@@ -844,6 +864,7 @@ export async function sweepRisk(
     JOIN organizations o ON o.id = s.organization_id AND o.deleted_at IS NULL
     WHERE s.entity_risk_enabled_at IS NOT NULL OR s.user_risk_enabled
   `.execute(db);
+  forgetOld(before.getTime());
   const outcomes: { organizationId: string; outcome: RiskOutcome }[] = [];
   for (const { organization_id: organizationId } of orgs.rows) {
     try {
@@ -863,8 +884,15 @@ async function payOwed(organizationId: string, outcomes: { organizationId: strin
   const queue = [...mine.values()].sort((a, b) => b.rank - a.rank || a.since - b.since);
   for (const wanted of queue) {
     if (shareLeft(organizationId) <= 0) return;
-    // One at a time: evaluateRisk would order them again, and what was paid leaves the queue there.
+    // One at a time: evaluateRisk would order them again. Taken off first, so that one which is
+    // not looked at any more (excluded, switched off) does not hold the recovery job back for ever.
+    const name = [...mine].find(([, w]) => w === wanted)?.[0];
+    if (!name) continue;
+    mine.delete(name);
     outcomes.push({ organizationId, outcome: await evaluateRisk(organizationId, wanted.ids, { sweep: true }) });
+    // Still owed: it keeps how far back it goes.
+    const again = mine.get(name);
+    if (again) again.since = Math.min(again.since, wanted.since);
   }
 }
 
