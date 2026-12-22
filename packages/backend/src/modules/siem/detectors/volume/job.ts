@@ -1,0 +1,642 @@
+/**
+ * The pass of the volume detectors: reads the counts of the windows just
+ * closed, judges them, and tells what started and what is over.
+ *
+ * One worker at a time does the pass. It can be run again at any moment: what
+ * was judged and told is stored, and a window is judged once.
+ */
+import { sql } from 'kysely';
+import type { Severity } from '@logtide/shared';
+import { db } from '../../../../database/connection.js';
+import { bufferBacklogMs } from '../../../../database/reservoir.js';
+import { backtest } from '../../../anomaly/backtest.js';
+import { addWindow, baselineAt, emptyHistory, MIN_HISTORY_MS, type History } from '../../../anomaly/baseline.js';
+import { arrivalDelay, evaluatePair, LIMITS, REARM_WINDOWS } from '../../../anomaly/evaluate.js';
+import { readableUntil, readLogWindows, sinceFirstSeen, type LogWindowsSource } from '../../../anomaly/log-windows.js';
+import { WINDOW_MS, type AnomalyKind } from '../../../anomaly/types.js';
+import { recordDetections } from '../../grouping/record.js';
+import { serviceKey, volumeConfigSchema, type VolumeConfig, type WatchedService } from './config.js';
+import { HISTORY_DAYS, readableFrom } from './history.js';
+import { notifyVolume, type Notify, type VolumeNotice } from './notify.js';
+import {
+  emptyState,
+  forgetServices,
+  loadStates,
+  loadWindows,
+  pruneWindows,
+  saveRuntime,
+  saveState,
+  saveWindows,
+  type Hold,
+  type Runtime,
+  type StateRow,
+  type StoredWindow,
+} from './store.js';
+
+const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+/** Windows read again each pass, for logs that arrived late. */
+const RECHECK = 8;
+/** A pass after a stop judges what it missed, but tells only what still holds. */
+const CATCH_UP_MS = HOUR_MS;
+/** Services falling silent together are one thing gone wrong, not many. */
+const TOGETHER = 3;
+/** The same across organizations: then it is this installation. */
+const TOGETHER_EVERYWHERE = 5;
+const TROUBLE_LOOKBACK_MS = 30 * 60_000;
+const BACKLOG_MS = 5 * 60_000;
+const UNREADABLE_AFTER_MS = HOUR_MS;
+/** A silence with no log for this long is now taken as usual. */
+const SILENT_GIVES_UP_MS = DAY_MS;
+const NO_LOG_ID = '00000000-0000-0000-0000-000000000000';
+
+export interface PassOptions {
+  now?: Date;
+  notify?: Notify;
+  source?: LogWindowsSource;
+  /** Tests of one detector need not judge the others. */
+  organizationIds?: string[];
+}
+
+export interface PassResult {
+  /** False when another worker holds the pass. */
+  ran: boolean;
+  detectors: number;
+}
+
+interface DetectorRow {
+  id: string;
+  organization_id: string;
+  state: 'test' | 'production';
+  severity: Severity;
+  config: Record<string, unknown>;
+  channel_ids: string[] | null;
+  runtime: unknown;
+  retention_days: number;
+}
+
+interface Judged {
+  row: StateRow;
+  projectName: string;
+  anomalies: { kind: AnomalyKind; at: Date }[];
+  /** End of the last window judged. */
+  end: Date;
+  /** The last two windows judged both hold logs. */
+  writing: boolean;
+  /** Silent in the last window. */
+  silentNow: boolean;
+}
+
+interface Evaluated {
+  detector: DetectorRow;
+  config: VolumeConfig;
+  runtime: Runtime;
+  services: Judged[];
+  unreadable: boolean;
+}
+
+export async function runVolumePass(options: PassOptions = {}): Promise<PassResult> {
+  // A session lock: a worker that dies loses it with its connection.
+  return db.connection().execute(async (connection) => {
+    const lock = await sql<{ got: boolean }>`
+      SELECT pg_try_advisory_lock(hashtext('logtide:volume-detectors')) AS got`.execute(connection);
+    if (!lock.rows[0]?.got) return { ran: false, detectors: 0 };
+    try {
+      return { ran: true, detectors: await pass(options) };
+    } finally {
+      await sql`SELECT pg_advisory_unlock(hashtext('logtide:volume-detectors'))`.execute(connection);
+    }
+  });
+}
+
+async function pass({ now = new Date(), notify = notifyVolume, source, organizationIds }: PassOptions): Promise<number> {
+  const target = readableUntil(now);
+  let query = db
+    .selectFrom('detectors as d')
+    .innerJoin('organizations as o', 'o.id', 'd.organization_id')
+    .select([
+      'd.id',
+      'd.organization_id',
+      'd.state',
+      'd.severity',
+      'd.config',
+      'd.channel_ids',
+      'd.runtime',
+      'o.retention_days',
+    ])
+    // tenant-scope-ok: system job over the detectors of every organization
+    .where('d.type', '=', 'log_volume')
+    .where('d.state', 'in', ['test', 'production'])
+    .where('o.deleted_at', 'is', null)
+    .orderBy('d.created_at');
+  if (organizationIds) query = query.where('d.organization_id', 'in', organizationIds);
+  const due = ((await query.execute()) as DetectorRow[]).filter((d) => {
+    const until = ((d.runtime ?? {}) as Runtime).judgedUntil;
+    return !until || new Date(until) < target;
+  });
+  if (due.length === 0) return 0;
+
+  const evaluated: Evaluated[] = [];
+  for (const detector of due) {
+    try {
+      const result = await evaluate(detector, now, target, source);
+      if (result) evaluated.push(result);
+    } catch (error) {
+      console.error(`[VolumeDetector] detector ${detector.id} failed:`, error instanceof Error ? error.message : error);
+    }
+  }
+
+  const holds = await decideHolds(evaluated, now);
+  for (const item of evaluated) {
+    try {
+      await tell(item, holds.get(item.detector.organization_id) ?? null, now, notify);
+    } catch (error) {
+      console.error(`[VolumeDetector] detector ${item.detector.id} failed:`, error instanceof Error ? error.message : error);
+    }
+  }
+  await tellHolds(evaluated, holds, now, notify);
+
+  await pruneWindows(new Date(now.getTime() - HISTORY_DAYS * DAY_MS));
+  return evaluated.length;
+}
+
+/** The services of the configuration whose project is still there. */
+async function watched(detector: DetectorRow, config: VolumeConfig) {
+  const projects = await db
+    .selectFrom('projects')
+    .select(['id', 'name'])
+    .where('organization_id', '=', detector.organization_id)
+    .where('deleted_at', 'is', null)
+    .execute();
+  const names = new Map(projects.map((p) => [p.id, p.name]));
+  return { names, services: config.services.filter((s) => names.has(s.projectId)) };
+}
+
+async function evaluate(
+  detector: DetectorRow,
+  now: Date,
+  target: Date,
+  source?: LogWindowsSource,
+): Promise<Evaluated | null> {
+  const parsed = volumeConfigSchema.safeParse(detector.config);
+  if (!parsed.success) return null;
+  const config = parsed.data;
+  const organizationId = detector.organization_id;
+  const { names, services } = await watched(detector, config);
+
+  const states = await loadStates(organizationId, detector.id);
+  const wanted = new Set(services.map(serviceKey));
+  const gone = [...states.values()].filter((s) => !wanted.has(serviceKey(s)));
+  if (gone.length) await forgetServices(organizationId, detector.id, gone);
+  const stored = await loadWindows(organizationId, detector.id, new Date(now.getTime() - HISTORY_DAYS * DAY_MS));
+  const incidents = await openIncidents(organizationId, services);
+  const earliest = readableFrom(now, detector.retention_days);
+
+  const rows = services.map(
+    (s): StateRow =>
+      states.get(serviceKey(s)) ?? {
+        ...s,
+        watchedSince: now,
+        judgedUntil: null,
+        delayWindows: 0,
+        state: emptyState(),
+      },
+  );
+
+  const result: Evaluated = {
+    detector,
+    config,
+    runtime: (detector.runtime ?? {}) as Runtime,
+    services: [],
+    unreadable: false,
+  };
+
+  // One read for the services of a project judged before, one for the new ones.
+  const reads = new Map<string, StateRow[]>();
+  for (const row of rows) {
+    const key = `${row.projectId} ${row.judgedUntil ? 'known' : 'new'}`;
+    reads.set(key, [...(reads.get(key) ?? []), row]);
+  }
+  for (const group of reads.values()) {
+    const from = group[0].judgedUntil
+      ? new Date(
+          Math.max(
+            earliest.getTime(),
+            Math.min(...group.map((r) => r.judgedUntil!.getTime())) - RECHECK * WINDOW_MS,
+          ),
+        )
+      : earliest;
+    let read;
+    try {
+      read = await readLogWindows(
+        { projectId: group[0].projectId, services: group.map((r) => r.service), from, to: target },
+        source,
+      );
+    } catch (error) {
+      console.error(`[VolumeDetector] counts of project ${group[0].projectId} not read:`, error instanceof Error ? error.message : error);
+      result.unreadable = true;
+      continue;
+    }
+    for (const row of group) {
+      const judged = await judgeService(
+        detector,
+        config,
+        row,
+        stored.get(serviceKey(row)) ?? [],
+        read.get(row.service)!,
+        incidents,
+        target,
+      );
+      result.services.push({ ...judged, projectName: names.get(row.projectId)! });
+    }
+  }
+  return result;
+}
+
+interface OpenIncident {
+  services: string[];
+  from: Date;
+}
+
+async function openIncidents(organizationId: string, services: WatchedService[]): Promise<OpenIncident[]> {
+  if (services.length === 0) return [];
+  const rows = await db
+    .selectFrom('incidents')
+    .select(['affected_services', 'created_at'])
+    .where('organization_id', '=', organizationId)
+    .where('status', 'not in', ['resolved', 'false_positive'])
+    .where(sql<boolean>`affected_services && ${[...new Set(services.map((s) => s.service))]}::text[]`)
+    .execute();
+  return rows.map((r) => ({ services: r.affected_services ?? [], from: new Date(r.created_at) }));
+}
+
+/** Brings the stored windows of a service up to date and judges the new ones. */
+async function judgeService(
+  detector: DetectorRow,
+  config: VolumeConfig,
+  row: StateRow,
+  before: StoredWindow[],
+  read: { start: Date; total: number; errors: number }[],
+  incidents: OpenIncident[],
+  target: Date,
+): Promise<Omit<Judged, 'projectName'>> {
+  const windows = new Map(before.map((w) => [w.start.getTime(), w]));
+  const changed = new Set<StoredWindow>();
+  // Before its first log a service is not silent: there is nothing to store.
+  for (const window of before.length ? read : sinceFirstSeen(read)) {
+    const known = windows.get(window.start.getTime());
+    if (!known) {
+      const added = { ...window, firstTotal: window.total };
+      windows.set(window.start.getTime(), added);
+      changed.add(added);
+    } else if (known.total !== window.total || known.errors !== window.errors) {
+      known.total = window.total;
+      known.errors = window.errors;
+      changed.add(known);
+    }
+  }
+  const all = [...windows.values()].sort((a, b) => a.start.getTime() - b.start.getTime());
+  const mine = incidents.filter((i) => i.services.includes(row.service));
+  for (const window of all) {
+    if (!window.incident && mine.some((i) => window.start.getTime() + WINDOW_MS > i.from.getTime())) {
+      window.incident = true;
+      changed.add(window);
+    }
+  }
+
+  const history = emptyHistory(config.timezone);
+  for (const window of all) addWindow(history, window);
+  const anomalies: Judged['anomalies'] = [];
+  let end = target;
+
+  if (!row.judgedUntil) {
+    // The first look only marks what was unusual, so it stays out of the reference. Nothing is told.
+    const trial = backtest(all, config.sensitivity, config.timezone);
+    const flagged = new Set(trial.anomalous.map((d) => d.getTime()));
+    // Already going on at the switch on: it began before, so it is never told.
+    const ongoing = trial.episodes.at(-1);
+    if (ongoing && (flagged.has(target.getTime() - WINDOW_MS) || flagged.has(target.getTime() - 2 * WINDOW_MS))) {
+      row.state.open[ongoing.kind] = {
+        startedAt: ongoing.at.toISOString(),
+        lastAt: new Date(target.getTime() - WINDOW_MS).toISOString(),
+        announced: true,
+        told: false,
+      };
+    }
+    for (const window of all) {
+      const anomalous = flagged.has(window.start.getTime());
+      if (!!window.anomalous !== anomalous) {
+        window.anomalous = anomalous;
+        changed.add(window);
+      }
+    }
+    row.judgedUntil = target;
+  } else {
+    const recent = all.slice(-RECHECK);
+    row.delayWindows = Math.min(
+      RECHECK,
+      arrivalDelay(recent.map((w) => ({ ...w, total: w.firstTotal })), recent),
+    );
+    end = new Date(target.getTime() - row.delayWindows * WINDOW_MS);
+    for (let at = row.judgedUntil.getTime(); at < end.getTime(); at += WINDOW_MS) {
+      const previous = windows.get(at - WINDOW_MS);
+      const window = windows.get(at);
+      if (!previous || !window) continue;
+      const { kind } = evaluatePair(history, [previous, window], config.sensitivity);
+      if (!kind) continue;
+      for (const w of [previous, window]) {
+        if (!w.anomalous) {
+          w.anomalous = true;
+          changed.add(w);
+        }
+      }
+      // Both windows after the switch on: the past is never told.
+      if (previous.start >= row.watchedSince) anomalies.push({ kind, at: window.start });
+    }
+    if (end > row.judgedUntil) row.judgedUntil = end;
+  }
+
+  await saveWindows(
+    detector.organization_id,
+    detector.id,
+    [...changed].map((w) => ({ ...w, projectId: row.projectId, service: row.service })),
+  );
+
+  const last = windows.get(end.getTime() - WINDOW_MS);
+  const earlier = windows.get(end.getTime() - 2 * WINDOW_MS);
+  Object.assign(row.state, readiness(history, all, end, config));
+  return {
+    row,
+    anomalies,
+    end,
+    writing: !!last && !!earlier && last.total > 0 && earlier.total > 0,
+    silentNow: anomalies.some((a) => a.kind === 'silent' && a.at.getTime() === end.getTime() - WINDOW_MS),
+  };
+}
+
+/** Whether the service can be judged now, and its silence noticed. */
+function readiness(history: History, all: StoredWindow[], end: Date, config: VolumeConfig) {
+  const baseline = baselineAt(history, new Date(end.getTime() - WINDOW_MS));
+  return {
+    ready: !!baseline,
+    silence:
+      !!baseline &&
+      baseline.silenceTellable &&
+      baseline.silenceMedian >= LIMITS[config.sensitivity].minSilenceMedian,
+    readyAt: baseline || !all.length ? null : new Date(all[0].start.getTime() + MIN_HISTORY_MS).toISOString(),
+  };
+}
+
+/** Which organizations have their silences held, and why. */
+async function decideHolds(evaluated: Evaluated[], now: Date): Promise<Map<string, Omit<Hold, 'told' | 'since'>>> {
+  const byOrganization = new Map<string, Judged[]>();
+  for (const item of evaluated) {
+    const id = item.detector.organization_id;
+    byOrganization.set(id, [...(byOrganization.get(id) ?? []), ...item.services]);
+  }
+  const counts = [...byOrganization].map(([id, services]) => ({
+    id,
+    silent: services.filter((s) => s.silentNow).map((s) => s.row.service),
+    tellable: services.filter((s) => s.silentNow || s.row.state.silence).length,
+  }));
+  const silentOnes = counts.filter((c) => c.silent.length > 0);
+  const holds = new Map<string, Omit<Hold, 'told' | 'since'>>();
+  if (silentOnes.length === 0) return holds;
+
+  const silent = silentOnes.reduce((n, c) => n + c.silent.length, 0);
+  const tellable = counts.reduce((n, c) => n + c.tellable, 0);
+  const everywhere =
+    silentOnes.length > 1 && silent >= TOGETHER_EVERYWHERE && silent * 2 >= tellable;
+  const behind = everywhere || (await bufferBacklogMs().catch(() => 0)) > BACKLOG_MS;
+
+  const refused = new Set(
+    (
+      await db
+        .selectFrom('metering_events')
+        .select('organization_id')
+        .distinct()
+        .where('organization_id', 'in', silentOnes.map((c) => c.id))
+        .where('type', '=', 'ingestion.storage_failed')
+        .where('time', '>=', new Date(now.getTime() - TROUBLE_LOOKBACK_MS))
+        .where(sql<boolean>`metadata->>'reason' = 'unavailable'`)
+        .execute()
+    ).map((r) => r.organization_id),
+  );
+
+  for (const { id, silent: services, tellable: of } of silentOnes) {
+    if (behind || refused.has(id)) holds.set(id, { reason: 'ingestion', services });
+    else if (services.length >= TOGETHER && services.length * 2 >= of) holds.set(id, { reason: 'together', services });
+  }
+  return holds;
+}
+
+const clock = (date: Date | string, zone: string) =>
+  new Intl.DateTimeFormat('en-GB', { timeZone: zone, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(
+    new Date(date),
+  );
+
+const TITLES: Record<AnomalyKind, string> = {
+  high: 'Unusually many logs',
+  errors: 'Unusually many errors',
+  silent: 'No logs',
+};
+
+function notice(item: Evaluated, service: Judged, kind: AnomalyKind, startedAt: string, over: boolean): VolumeNotice {
+  const name = `${service.row.service} (${service.projectName})`;
+  // The windows start a quarter before the one that confirms.
+  const since = clock(new Date(new Date(startedAt).getTime() - WINDOW_MS), item.config.timezone);
+  const what: Record<AnomalyKind, string> = {
+    high: `${name} is writing far more logs than usual for this hour, since ${since} (${item.config.timezone}).`,
+    errors: `${name} is logging far more errors than usual for this hour, since ${since} (${item.config.timezone}).`,
+    silent: `${name} has written no logs since ${since} (${item.config.timezone}), when it usually does.`,
+  };
+  return {
+    organizationId: item.detector.organization_id,
+    detectorId: item.detector.id,
+    projectId: service.row.projectId,
+    severity: item.detector.severity,
+    channelIds: item.detector.channel_ids ?? [],
+    action: over ? 'resolve' : 'trigger',
+    key: `${item.detector.id}:${service.row.projectId}:${service.row.service}:${kind}:${startedAt}`,
+    title: over ? `Over: ${TITLES[kind].toLowerCase()} for ${name}` : `${TITLES[kind]}: ${name}`,
+    message: over ? `${name} is no longer unusual. The anomaly began ${since} (${item.config.timezone}).` : what[kind],
+  };
+}
+
+/** Stores the detection of a new episode. False when an exception takes it. */
+async function record(item: Evaluated, service: Judged, kind: AnomalyKind, message: string): Promise<boolean> {
+  const { detector } = item;
+  const entity = { type: 'service' as const, value: service.row.service, isPublicIp: false };
+  const outcome = await recordDetections({
+    organizationId: detector.organization_id,
+    projectId: service.row.projectId,
+    logs: [
+      {
+        id: NO_LOG_ID,
+        service: service.row.service,
+        level: kind === 'errors' ? 'error' : 'warn',
+        message,
+        time: new Date(),
+      } as never,
+    ],
+    matches: [
+      {
+        source: { kind: 'detector', detectorId: detector.id },
+        logIndex: 0,
+        ruleTitle: `${TITLES[kind]}: ${service.row.service}`,
+        ruleLevel: detector.severity,
+        matchedFields: { kind, service: service.row.service },
+      },
+    ],
+    entities: () => ({ primary: entity, all: [entity] }),
+  });
+  return outcome.ids[0] !== null;
+}
+
+/** Opens and closes the episodes of each service and tells the channels. */
+async function tell(
+  item: Evaluated,
+  hold: Omit<Hold, 'told' | 'since'> | null,
+  now: Date,
+  notify: Notify,
+): Promise<void> {
+  const { detector } = item;
+  const production = detector.state === 'production';
+  let fired = false;
+
+  for (const service of item.services) {
+    const { row, end } = service;
+    const open = row.state.open;
+    const lastWindow = end.getTime() - WINDOW_MS;
+    const close = async (kind: AnomalyKind) => {
+      const episode = open[kind]!;
+      delete open[kind];
+      if (episode.told && production) await notify(notice(item, service, kind, episode.startedAt, true));
+    };
+
+    for (const { kind, at } of service.anomalies) {
+      if (kind === 'silent' && hold) continue;
+      const episode = open[kind];
+      if (episode && at.getTime() - new Date(episode.lastAt).getTime() <= (REARM_WINDOWS + 1) * WINDOW_MS) {
+        episode.lastAt = at.toISOString();
+        continue;
+      }
+      if (episode) await close(kind);
+      open[kind] = { startedAt: at.toISOString(), lastAt: at.toISOString(), announced: false, told: false };
+    }
+
+    for (const kind of Object.keys(open) as AnomalyKind[]) {
+      const episode = open[kind]!;
+      const quiet = lastWindow - new Date(episode.lastAt).getTime();
+      const over =
+        kind === 'silent'
+          ? (service.writing && quiet > 0) || quiet > SILENT_GIVES_UP_MS
+          : quiet > REARM_WINDOWS * WINDOW_MS;
+      // What started while nothing was judging, and still holds, is told. What is past is not.
+      if (!episode.announced && end.getTime() - new Date(episode.lastAt).getTime() <= CATCH_UP_MS && !over) {
+        const message = notice(item, service, kind, episode.startedAt, false);
+        const kept = await record(item, service, kind, message.message);
+        if (kept && production) await notify(message);
+        episode.announced = true;
+        episode.told = kept && production;
+        fired ||= kept;
+      }
+      if (over) await close(kind);
+    }
+
+    await saveState(detector.organization_id, detector.id, row);
+  }
+
+  if (fired) {
+    await db
+      .updateTable('detectors')
+      .set({ last_fired_at: now })
+      .where('organization_id', '=', detector.organization_id)
+      .where('id', '=', detector.id)
+      .execute();
+  }
+}
+
+/** One notice per organization when silences are held, one when they no longer are. */
+async function tellHolds(
+  evaluated: Evaluated[],
+  holds: Map<string, Omit<Hold, 'told' | 'since'>>,
+  now: Date,
+  notify: Notify,
+): Promise<void> {
+  const organizations = new Set(evaluated.map((e) => e.detector.organization_id));
+  for (const organizationId of organizations) {
+    const items = evaluated.filter((e) => e.detector.organization_id === organizationId);
+    const primary = items.find((i) => i.detector.state === 'production');
+    const hold = holds.get(organizationId);
+    const before = items.find((i) => i.runtime.hold?.told)?.runtime.hold;
+    const since = before?.since ?? now.toISOString();
+    let told = !!before;
+
+    const send = async (action: 'trigger' | 'resolve', title: string, message: string) => {
+      if (!primary) return false;
+      try {
+        await notify({
+          organizationId,
+          detectorId: primary.detector.id,
+          projectId: null,
+          severity: primary.detector.severity,
+          channelIds: primary.detector.channel_ids ?? [],
+          action,
+          key: `hold:${organizationId}:${since}`,
+          title,
+          message,
+        });
+        return true;
+      } catch (error) {
+        console.error('[VolumeDetector] hold notice failed:', error instanceof Error ? error.message : error);
+        return false;
+      }
+    };
+
+    if (hold && !before) {
+      const names = [...new Set(hold.services)];
+      const list = names.slice(0, 10).join(', ') + (names.length > 10 ? ` and ${names.length - 10} more` : '');
+      told = await send(
+        'trigger',
+        hold.reason === 'ingestion' ? 'Log ingestion had trouble' : `${names.length} services stopped writing together`,
+        hold.reason === 'ingestion'
+          ? `LogTide had trouble receiving logs, so silences are not reported per service for now. Affected: ${list}.`
+          : `These services stopped writing logs at about the same time: ${list}. This usually has one cause, so they are reported once.`,
+      );
+    } else if (!hold && before) {
+      await send('resolve', 'Over: services silent together', 'Silences are reported per service again.');
+      told = false;
+    }
+
+    for (const item of items) {
+      const runtime: Runtime = { ...item.runtime };
+      runtime.hold = hold && item === (primary ?? items[0]) ? { ...hold, since, told } : null;
+      if (item.unreadable) {
+        const unreadable = runtime.unreadable ?? { since: now.toISOString(), told: false };
+        if (!unreadable.told && now.getTime() - new Date(unreadable.since).getTime() >= UNREADABLE_AFTER_MS) {
+          if (item.detector.state === 'production') {
+            await notify({
+              organizationId,
+              detectorId: item.detector.id,
+              projectId: null,
+              severity: item.detector.severity,
+              channelIds: item.detector.channel_ids ?? [],
+              action: 'trigger',
+              key: `unreadable:${item.detector.id}:${unreadable.since}`,
+              title: 'Log volume cannot be checked',
+              message: 'LogTide has not been able to count logs for an hour. Volume anomalies are not being checked.',
+            });
+          }
+          unreadable.told = true;
+        }
+        runtime.unreadable = unreadable;
+      } else {
+        runtime.unreadable = null;
+      }
+      // Left alone while a count could not be read, so that the next pass comes back.
+      if (!item.unreadable) runtime.judgedUntil = readableUntil(now).toISOString();
+      await saveRuntime(organizationId, item.detector.id, runtime);
+    }
+  }
+}

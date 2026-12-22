@@ -9,6 +9,7 @@ import { processAlertNotification, type AlertNotificationJobData } from './queue
 import { logAlertCheckFailure, queueAlertResults, singleFlight } from './queue/jobs/alert-pass.js';
 import { createSignInWorker } from './queue/jobs/signin-detection.js';
 import { cleanTravelData } from './modules/siem/detectors/travel/retention.js';
+import { runVolumePass } from './modules/siem/detectors/volume/job.js';
 import { processSigmaDetection, type SigmaDetectionData } from './queue/jobs/sigma-detection.js';
 import { processIncidentAutoGrouping } from './queue/jobs/incident-autogrouping.js';
 import { processInvitationEmail, type InvitationEmailData } from './queue/jobs/invitation-email.js';
@@ -1064,6 +1065,22 @@ async function runHardware() {
 
 setInterval(runHardware, HARDWARE_EVALUATION_INTERVAL_MS);
 setTimeout(runHardware, 45 * 1000);
+
+// ============================================================================
+// Log volume detectors (every minute; a pass works once per 15 minute window)
+// ============================================================================
+
+const runVolumeDetectors = singleFlight('Volume detector pass', () =>
+  context.runAsSystem('cron:volume-detectors', async () => {
+    try {
+      await runVolumePass();
+    } catch (error) {
+      console.error('[Worker] Volume detector pass failed:', error);
+    }
+  })
+);
+setInterval(runVolumeDetectors, 60 * 1000);
+setTimeout(runVolumeDetectors, 75 * 1000);
 
 // ============================================================================
 // Log volume aggregate refresh (every minute)
