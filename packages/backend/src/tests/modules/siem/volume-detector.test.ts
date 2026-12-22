@@ -33,7 +33,18 @@ async function logs(projectId: string, service: string, from: number, to: number
     FROM generate_series(0, ${sql.lit(count - 1)}) i`.execute(db);
 }
 
-const settle = () => sql`CALL refresh_continuous_aggregate('logs_minute_stats', NULL, NULL)`.execute(db);
+/** The aggregate has its own refresh job: two at once are refused, so wait and ask again. */
+async function settle(): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await sql`CALL refresh_continuous_aggregate('logs_minute_stats', NULL, NULL)`.execute(db);
+      return;
+    } catch (error) {
+      if (attempt >= 20 || !String(error).includes('concurrent refresh')) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+}
 
 async function detector(s: Setup, services: string[], overrides: Record<string, unknown> = {}) {
   return db

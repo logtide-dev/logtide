@@ -736,23 +736,38 @@ describe('first notice of an incident that goes on from a labelled one', () => {
     await expectRestricted(id, { hosts: ALL_HOSTS });
   });
 
-  it('the risk score of a host the labelled one was about', async () => {
-    await db
+  const scoreOn = () =>
+    db
       .insertInto('organization_detection_settings')
       .values({ organization_id: orgId, entity_risk_enabled_at: new Date(Date.now() - 86_400_000) })
       .execute();
+
+  it('the risk score of a host the labelled one was about', async () => {
+    await scoreOn();
     const host = `${CANARY}-host`;
     const { opened } = await detect('critical', { client_ip: ADDRESS, host });
     await close(opened[0]);
-    // From elsewhere, and too weak to open anything but the score.
+    // Too weak to open anything but the score of the host.
     const found: string[] = [];
-    for (let i = 0; i < 20; i++) found.push(...(await detect('low', { client_ip: '203.0.113.78', host })).opened);
+    for (let i = 0; i < 20; i++) found.push(...(await detect('low', { host })).opened);
     const mine = await Promise.all(found.map(row));
-    const risk = mine.find((i) => i.title === `High risk host: ${host}`)!;
+    expect(mine.map((i) => i.title)).toEqual([`High risk host: ${host}`]);
+    const [risk] = mine;
     expect(risk).toMatchObject({ tlp: 'RED' });
     expect(await labelNotes(risk.id)).toMatchObject([{ new_value: 'RED', metadata: { reason: 'inherited' } }]);
     await firstNotice(risk.id);
     await expectRestricted(risk.id, { hosts: ALL_HOSTS });
+  });
+
+  it('when another address reaches the threshold with the host, the incident is about that address', async () => {
+    await scoreOn();
+    const host = `${CANARY}-host`;
+    const { opened } = await detect('critical', { client_ip: ADDRESS, host });
+    await close(opened[0]);
+    const found: string[] = [];
+    for (let i = 0; i < 20; i++) found.push(...(await detect('low', { client_ip: '203.0.113.78', host })).opened);
+    const mine = await Promise.all(found.map(row));
+    expect(mine.map((i) => i.title)).toEqual(['High risk address: 203.0.113.78']);
   });
 
   it('a monitor that goes down again', async () => {
