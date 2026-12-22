@@ -17,6 +17,8 @@ import { requireAdmin } from './middleware.js';
 import { auditLogService } from '../audit-log/index.js';
 import { db } from '../../database/connection.js';
 import { assertStrongPassword, WeakPasswordError } from '../../lib/password-policy.js';
+import { sendTestEmail } from '../../lib/mailer.js';
+import { getEmailStatus, scrubEmailError } from '../../lib/email-status.js';
 
 const userLimitOverrideSchema = z.union([
     z.literal('default'),
@@ -57,6 +59,32 @@ export async function adminRoutes(fastify: FastifyInstance) {
         max: 100,
         timeWindow: '1 minute',
     };
+
+    // GET /api/v1/admin/email/status - SMTP settings and outcome of the latest sends
+    fastify.get('/email/status', { config: { rateLimit: rateLimitConfig } }, async (_request, reply) => {
+        return reply.send(await getEmailStatus());
+    });
+
+    // POST /api/v1/admin/email/test - Send a test email to the calling admin, never elsewhere
+    fastify.post(
+        '/email/test',
+        { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } },
+        async (request: any, reply) => {
+            const to: string | undefined = request.user?.email;
+            if (!to) {
+                return reply.status(400).send({ error: 'Sign in as a user with an email address to send a test' });
+            }
+            if (!(await getEmailStatus()).configured) {
+                return reply.status(409).send({ error: 'SMTP is not configured on this server' });
+            }
+            try {
+                await sendTestEmail(to);
+                return reply.send({ success: true, to });
+            } catch (error) {
+                return reply.status(502).send({ error: scrubEmailError(error) });
+            }
+        }
+    );
 
     // GET /api/v1/admin/stats/system - System-wide statistics
     fastify.get(

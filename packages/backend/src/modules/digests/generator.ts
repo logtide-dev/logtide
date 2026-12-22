@@ -7,6 +7,7 @@
  */
 
 import nodemailer, { type Transporter, type TransportOptions } from 'nodemailer';
+import { instrumentTransport } from '../../lib/email-status.js';
 import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
 import { reservoir } from '../../database/reservoir.js';
@@ -174,7 +175,7 @@ function getEmailTransporter(): Transporter | null {
       };
     }
 
-    emailTransporter = nodemailer.createTransport(transportOpts as TransportOptions);
+    emailTransporter = instrumentTransport(nodemailer.createTransport(transportOpts as TransportOptions));
     hub.captureLog('info', `[DigestGenerator] Email transporter configured: ${config.SMTP_HOST}:${config.SMTP_PORT}`);
   }
 

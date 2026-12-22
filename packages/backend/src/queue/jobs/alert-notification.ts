@@ -10,6 +10,7 @@ import {
 import { notifyOnCallTargets, notifyMessagingTargets, hostOf } from '../../modules/notification-channels/dispatch.js';
 import { db } from '../../database/connection.js';
 import nodemailer, { type Transporter, type TransportOptions } from 'nodemailer';
+import { instrumentTransport } from '../../lib/email-status.js';
 import { config } from '../../config/index.js';
 import {
   generateAlertEmail,
@@ -78,7 +79,7 @@ function getEmailTransporter() {
       };
     }
 
-    emailTransporter = nodemailer.createTransport(transportOpts as TransportOptions);
+    emailTransporter = instrumentTransport(nodemailer.createTransport(transportOpts as TransportOptions));
 
     console.log(`Email transporter configured: ${config.SMTP_HOST}:${config.SMTP_PORT}`);
   }
