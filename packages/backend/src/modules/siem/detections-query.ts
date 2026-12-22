@@ -25,6 +25,19 @@ export interface DetectionFilters {
   withoutIncident?: boolean;
   from?: Date;
   to?: Date;
+  /** Only the detections of the grouped row this detection belongs to. */
+  like?: LikeRow;
+}
+
+/** The columns a row of the grouped list is made of, besides the period. */
+export interface LikeRow {
+  sigma_rule_id: string;
+  project_id: string | null;
+  service: string;
+  severity: Severity;
+  primary_entity_type: DetectionEntityType | null;
+  primary_entity_value: string | null;
+  incident_id: string | null;
 }
 
 const TOP = 50;
@@ -49,7 +62,29 @@ function filtered(filters: DetectionFilters) {
   if (filters.withoutIncident) query = query.where('incident_id', 'is', null);
   if (filters.from) query = query.where('time', '>=', filters.from);
   if (filters.to) query = query.where('time', '<=', filters.to);
+  const like = filters.like;
+  if (like) {
+    query = query
+      .where('sigma_rule_id', '=', like.sigma_rule_id)
+      .where('service', '=', like.service)
+      .where('severity', '=', like.severity)
+      .where('project_id', like.project_id === null ? 'is' : '=', like.project_id)
+      .where('incident_id', like.incident_id === null ? 'is' : '=', like.incident_id)
+      .where('primary_entity_type', like.primary_entity_type === null ? 'is' : '=', like.primary_entity_type)
+      .where('primary_entity_value', like.primary_entity_value === null ? 'is' : '=', like.primary_entity_value);
+  }
   return query;
+}
+
+/** The row of the grouped list a detection belongs to, within the organization and the period. */
+export async function rowOf(filters: DetectionFilters, detectionId: string): Promise<LikeRow | null> {
+  const row = await filtered({ organizationId: filters.organizationId, from: filters.from, to: filters.to })
+    .select([
+      'sigma_rule_id', 'project_id', 'service', 'severity', 'primary_entity_type', 'primary_entity_value', 'incident_id',
+    ])
+    .where('id', '=', detectionId)
+    .executeTakeFirst();
+  return row ?? null;
 }
 
 export async function listDetections(

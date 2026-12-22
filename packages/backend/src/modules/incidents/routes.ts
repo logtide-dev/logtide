@@ -142,6 +142,8 @@ const mergeBodySchema = z.object({ organizationId: z.string().guid(), otherIncid
 
 const incidentDetectionsQuerySchema = orgQuerySchema.extend({
   ruleId: listParam(z.string().guid()),
+  /** Nothing newer, so that pages do not shift while detections arrive. */
+  to: z.coerce.date().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(DETECTIONS_PER_PAGE),
   offset: z.coerce.number().int().min(0).default(0),
 });
@@ -315,7 +317,7 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
       }
       return reply.send(
         await listDetections(
-          { organizationId, incidentId: id, ruleIds: query.ruleId },
+          { organizationId, incidentId: id, ruleIds: query.ruleId, to: query.to },
           { limit: query.limit, offset: query.offset }
         )
       );
