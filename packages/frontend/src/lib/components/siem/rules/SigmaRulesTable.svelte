@@ -167,7 +167,7 @@
     {#if rule.description}
       <p class="max-w-md truncate text-xs text-muted-foreground">{rule.description}</p>
     {/if}
-    {#if rule.override || rule.quietUntil || ignoresCount(rule)}
+    {#if rule.override || rule.quietUntil || rule.evaluationErrors > 0 || ignoresCount(rule)}
       <div class="mt-1 flex flex-wrap gap-1">{@render marks(rule)}</div>
     {/if}
   </div>

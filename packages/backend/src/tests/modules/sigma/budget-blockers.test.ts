@@ -46,6 +46,8 @@ const addresses = (n: number) => Array.from({ length: n }, (_, i) => `10.${i >> 
 const fields = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`field${i}`, `value ${i}`]));
 const AGENTS = [...Array.from({ length: 1000 }, (_, i) => `agent-${i}-z`), 'evil-tool'];
 const PADDING = 'x'.repeat(600_000);
+/** Long enough that a thousand values cannot be searched in it in time on a fast server either. */
+const HUGE = 'x'.repeat(4_000_000);
 const npm = (n: number) => Array.from({ length: n }, (_, i) => `zz${i}`);
 
 describe('detections 1.9.3 found are found', () => {
@@ -111,7 +113,7 @@ describe('giving up', () => {
   it('keeps the detection when a "not" filter cannot be checked, and says so', () => {
     const result = run(
       { sel: { x: 'evil' }, filter: costly, condition: 'sel and not filter' },
-      { x: 'evil', ua: PADDING }
+      { x: 'evil', ua: HUGE }
     );
     expect(result.matched).toBe(true);
     expect(result.note).toContain('filter could not be checked');
@@ -121,13 +123,13 @@ describe('giving up', () => {
 
   it('takes a later "or" that holds, whatever could not be run before it', () => {
     for (const condition of ['big or cheap', '1 of *']) {
-      const result = run({ big: costly, cheap: { x: 'evil' }, condition }, { x: 'evil', ua: PADDING });
+      const result = run({ big: costly, cheap: { x: 'evil' }, condition }, { x: 'evil', ua: HUGE });
       expect(result.matched).toBe(true);
     }
   });
 
   it('needs no costly selection when another "and" part already fails', () => {
-    const result = run({ cheap: { x: 'no' }, big: costly, condition: 'cheap and big' }, { x: 'evil', ua: PADDING });
+    const result = run({ cheap: { x: 'no' }, big: costly, condition: 'cheap and big' }, { x: 'evil', ua: HUGE });
     expect(result).toMatchObject({ matched: false, errors: [] });
   });
 });
@@ -178,7 +180,7 @@ describe('one organization cannot keep the worker', () => {
   afterEach(() => Object.assign(organizationLimit, limit));
 
   it('holds back its costly rules after their share, never the cheap ones', async () => {
-    const log = { message: 'm', metadata: { x: '1', ua: PADDING } };
+    const log = { message: 'm', metadata: { x: '1', ua: HUGE } };
     const errors = new Map<string, RuleErrorSummary>();
     const started = performance.now();
     const results = await SigmaDetectionEngine.evaluateBatch(Array(20).fill(log), 'greedy', undefined, errors);
