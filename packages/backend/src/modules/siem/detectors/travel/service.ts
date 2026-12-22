@@ -14,7 +14,7 @@ import { restrictedContext, restrictedIncident } from '../../../incidents/outgoi
 import { notificationChannelsService } from '../../../notification-channels/service.js';
 import { notificationsService } from '../../../notifications/service.js';
 import { afterGrouping } from '../../grouping/after.js';
-import { groupDetections } from '../../grouping/group.js';
+import { groupDetections, keepsDescription } from '../../grouping/group.js';
 import { recordDetections, type RecordedMatch } from '../../grouping/record.js';
 import { lockIncidents, RetryTransaction, withRetries } from '../../grouping/store.js';
 import type { DetectionEntity } from '../../grouping/entity.js';
@@ -1189,45 +1189,59 @@ async function manyAddresses(detector: ActiveDetector, alerts: TravelAlert[]) {
 
 /**
  * Says on the incident of a user with many addresses how many there are and
- * which, and tells once an hour that it grew.
+ * which, and tells once an hour that there are more than last told. A text
+ * somebody else owns, or one naming other rules too, stays.
  */
-async function describeMany(organizationId: string, incidentIds: string[], opened: Set<string>): Promise<void> {
+async function describeMany(
+  detector: ActiveDetector,
+  organizationId: string,
+  incidentIds: string[],
+  opened: Set<string>,
+): Promise<void> {
   for (const incidentId of incidentIds) {
-    const rows = await db
-      .selectFrom('detection_events')
-      .select(sql<string>`matched_fields->>'about_ip'`.as('ip'))
-      .distinct()
-      .where('organization_id', '=', organizationId)
-      .where('incident_id', '=', incidentId)
-      .where(sql<boolean>`matched_fields->>'travel_many' IS NOT NULL`)
-      .execute();
-    if (rows.length === 0) continue;
-    const listed = rows.slice(0, LISTED_ADDRESSES).map((r) => r.ip);
-    const more = rows.length - listed.length;
-    const addresses = `${rows.length} ${rows.length === 1 ? 'address' : 'addresses'}`;
-    const description = `Rule: ${RULE_TITLE}. Sign-ins from ${addresses}: ${listed.join(', ')}${more > 0 ? ` and ${more} more` : ''}. All of them are in the detections of this incident.`;
     await withRetries(() =>
       db.transaction().execute(async (trx) => {
         const incident = (await lockIncidents(trx, organizationId, [incidentId])).get(incidentId);
         if (!incident) return;
-        const byHand = await trx
-          .selectFrom('incident_history')
-          .select('id')
+        const rows = await trx
+          .selectFrom('detection_events')
+          .select([sql<string>`matched_fields->>'about_ip'`.as('ip'), sql<Date>`min(time)`.as('first')])
+          .where('organization_id', '=', organizationId)
           .where('incident_id', '=', incidentId)
-          .where('action', '=', 'description_change')
-          .where('user_id', 'is not', null)
+          .where('detector_id', '=', detector.id)
+          .where(sql<boolean>`matched_fields->>'travel_many' IS NOT NULL`)
+          .groupBy(sql`1`)
+          .orderBy(sql`2`)
+          .execute();
+        if (rows.length === 0) return;
+        const listed = rows.slice(0, LISTED_ADDRESSES).map((r) => r.ip);
+        const more = rows.length - listed.length;
+        const addresses = `${rows.length} ${rows.length === 1 ? 'address' : 'addresses'}`;
+        const others = await trx
+          .selectFrom('detection_events')
+          .select('id')
+          .where('organization_id', '=', organizationId)
+          .where('incident_id', '=', incidentId)
+          .where((eb) => eb.or([eb('detector_id', 'is', null), eb('detector_id', '!=', detector.id)]))
           .limit(1)
           .executeTakeFirst();
+        const keep = others !== undefined || (await keepsDescription(trx, incidentId));
+        // By the number of addresses, not by the text: those seen when somebody was last told.
+        const told = incident.notified_at ? new Date(incident.notified_at).getTime() : null;
+        const before = told === null ? 0 : rows.filter((r) => new Date(r.first).getTime() <= told).length;
         // Opening notifies by itself.
         const grown =
           !opened.has(incidentId) &&
           !incident.pending_notice &&
-          incident.description !== description &&
-          (!incident.notified_at || Date.now() - new Date(incident.notified_at).getTime() >= HOUR);
+          rows.length > before &&
+          (told === null || Date.now() - told >= HOUR);
+        if (keep && !grown) return;
         await trx
           .updateTable('incidents')
           .set({
-            ...(!byHand && { description }),
+            ...(!keep && {
+              description: `Rule: ${RULE_TITLE}. Sign-ins from ${addresses}: ${listed.join(', ')}${more > 0 ? ` and ${more} more` : ''}. All of them are in the detections of this incident.`,
+            }),
             ...(grown && {
               pending_notice: JSON.stringify({
                 id: crypto.randomUUID(),
@@ -1289,7 +1303,7 @@ async function follow(detector: ActiveDetector, organizationId: string, raised: 
     }
   }
   await followAddresses(detector, organizationId, loud, new Set(outcome.opened));
-  await describeMany(organizationId, incidents, new Set(outcome.opened));
+  await describeMany(detector, organizationId, incidents, new Set(outcome.opened));
   // Also the incidents an earlier run opened and could not notify.
   await afterGrouping(organizationId, { ...outcome, updated: [...new Set([...outcome.updated, ...incidents])] });
   for (const { id, toTell } of loud) if (toTell) await stillToTell(organizationId, id, false);

@@ -8,6 +8,7 @@ import * as queues from '../../../queue/connection.js';
 import { processSignInJob } from '../../../queue/jobs/signin-detection.js';
 import { notificationChannelsService } from '../../../modules/notification-channels/service.js';
 import { incidentsService } from '../../../modules/incidents/service.js';
+import { mergeIncidents } from '../../../modules/siem/incident-actions.js';
 import { updateDetector } from '../../../modules/siem/detectors/service.js';
 import { geoLite2Service } from '../../../modules/siem/geolite2-service.js';
 import { reservoir } from '../../../database/reservoir.js';
@@ -481,6 +482,74 @@ describe('one user from many addresses', () => {
     await go(s, login('mario', MILAN, 30));
     for (const n of range(8)) await go(s, login('mario', address(n), 20 - n));
     expect(await shape(s)).toEqual([...Array(5).fill('address 1 open'), 'user 3 open']);
+  });
+
+  const manyOf = async (s: Setup) =>
+    (await incidentsOf(s.orgId)).find((i) => i.title === 'Impossible travel: user mario')!;
+
+  it.each([
+    ['a person', { user: true, metadata: {} }],
+    ['the risk score', { user: false, metadata: { reason: 'risk_score' } }],
+  ])('leaves the text of an incident opened by %s that it was merged into', async (_who, opened) => {
+    const s = await setup();
+    await detector(s);
+    await go(s, ...from(range(6)));
+    const many = await manyOf(s);
+    const older = await db
+      .insertInto('incidents')
+      .values({
+        organization_id: s.orgId,
+        project_id: s.projectId,
+        title: 'Older',
+        description: 'What we know so far',
+        severity: 'high',
+        status: 'open',
+        source: 'sigma',
+        created_at: new Date(Date.now() - 3_600_000),
+      } as never)
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto('incident_history')
+      .values({
+        incident_id: older.id,
+        user_id: opened.user ? s.user.id : null,
+        action: 'created',
+        field_name: null,
+        old_value: null,
+        new_value: null,
+        metadata: opened.metadata,
+      })
+      .execute();
+    const merged = await mergeIncidents(s.orgId, [older.id, many.id], { userId: s.user.id });
+    expect(merged!.targetId).toBe(older.id);
+
+    await go(s, login('mario', MILAN, 5), login('mario', address(7), 4));
+    const kept = (await incidentsOf(s.orgId)).find((i) => i.id === older.id)!;
+    expect(kept.detection_count).toBeGreaterThan(1);
+    expect(kept.description).toBe('What we know so far');
+  });
+
+  it('tells no growth for an address already counted, also under a text written by hand', async () => {
+    const s = await setup();
+    await detector(s);
+    await go(s, ...from(range(6)));
+    const many = await manyOf(s);
+    await incidentsService.update(many.id, s.orgId, { description: 'Looked at it' }, s.user.id);
+    const told = new Date();
+    await db.updateTable('incidents').set({ notified_at: told, pending_notice: null }).where('id', '=', many.id).execute();
+
+    // Two hours later the same address, from another town.
+    const real = Date.now.bind(Date);
+    vi.spyOn(Date, 'now').mockImplementation(() => real() + 2 * 3_600_000);
+    towns.set(address(6), 600);
+    await go(s, login('mario', MILAN, 5), login('mario', address(6), 4));
+    const after = await manyOf(s);
+    towns.clear();
+    expect(after.detection_count).toBe(2);
+    expect(after.description).toBe('Looked at it');
+    expect(after.pending_notice).toBeNull();
+    expect(new Date(after.notified_at!).getTime()).toBe(told.getTime());
   });
 
   it('silences after a false positive only the addresses that were in it', async () => {
