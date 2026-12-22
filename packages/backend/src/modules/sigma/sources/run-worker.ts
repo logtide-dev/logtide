@@ -3,6 +3,7 @@
 import { Worker } from 'node:worker_threads';
 import { SourceError } from './errors.js';
 import { SOURCE_LIMITS, WORKER_HEAP_MB, WORKER_YOUNG_HEAP_MB } from './limits.js';
+import type { CompareWith } from './reading.js';
 import type { SourceAnswer, SourceContent, SourceTask } from './source-worker.js';
 
 /** Compiled, it is a file next to this one. From TypeScript (development, tests) tsx has to load it. */
@@ -22,15 +23,21 @@ function startWorker(task: SourceTask): Worker {
   });
 }
 
-export async function readSource(task: SourceTask, options: { timeoutMs?: number } = {}): Promise<SourceContent> {
+export async function readSource(
+  task: SourceTask,
+  options: { timeoutMs?: number; compareWith?: CompareWith } = {}
+): Promise<SourceContent> {
   const worker = startWorker(task);
   let timer: NodeJS.Timeout | undefined;
   try {
     return await new Promise<SourceContent>((resolve, reject) => {
       timer = setTimeout(() => reject(new SourceError('TIMEOUT')), options.timeoutMs ?? SOURCE_LIMITS.totalMs);
-      worker.once('message', (answer: SourceAnswer) =>
-        answer.ok ? resolve(answer.content) : reject(new SourceError(answer.code))
-      );
+      worker.on('message', (answer: SourceAnswer) => {
+        if (answer.step === 'done') resolve(answer.content);
+        else if (answer.step === 'failed') reject(new SourceError(answer.code));
+        else if (options.compareWith) options.compareWith(answer.sigmaIds).then((input) => worker.postMessage(input), reject);
+        else reject(new SourceError('INTERNAL'));
+      });
       worker.once('error', (error: NodeJS.ErrnoException) =>
         reject(new SourceError(error.code === 'ERR_WORKER_OUT_OF_MEMORY' ? 'REPOSITORY_TOO_LARGE' : 'INTERNAL'))
       );

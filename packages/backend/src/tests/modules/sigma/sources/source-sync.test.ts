@@ -7,9 +7,12 @@ import { Claim, claimNext, claimSource, nextNight, STALE_CLAIM_MS } from '../../
 import { SourceError, type SourceErrorCode } from '../../../../modules/sigma/sources/errors.js';
 import type { SourceReader } from '../../../../modules/sigma/sources/reading.js';
 import { repositoryService } from '../../../../modules/sigma/sources/repository-service.js';
-import { readRuleFiles } from '../../../../modules/sigma/sources/rule-files.js';
+import { applyChanges, emptyResult } from '../../../../modules/sigma/sources/apply.js';
+import { diffSource } from '../../../../modules/sigma/sources/diff.js';
+import { loadStoredRules } from '../../../../modules/sigma/sources/stored-rules.js';
+import { readRuleFiles, textHash } from '../../../../modules/sigma/sources/rule-files.js';
 import { decideRun } from '../../../../modules/sigma/sources/runs.js';
-import { runDueSources } from '../../../../modules/sigma/sources/sync.js';
+import { letGoOfSources, runDueSources, startTakingSources } from '../../../../modules/sigma/sources/sync.js';
 import { createTestAlertRule, createTestContext, createTestSigmaRule } from '../../../helpers/factories.js';
 
 const text = (word: string, id: string | null = null, extra = '') =>
@@ -103,18 +106,14 @@ describe('synchronization of a source', () => {
     expect(now.find((r) => r.sigma_id === 'id-1')).toMatchObject({ state: 'off', id: ids['id-1'] });
   });
 
-  it('turns off a rule that is gone, tells the admins, and never deletes it', async () => {
+  it('turns off a rule in test that is gone, tells the admins, and never deletes it', async () => {
     await sync(at('c1', many(8)));
     const one = (await rules())[0];
-    const alert = await createTestAlertRule({ organizationId: orgId, enabled: true });
-    await db.updateTable('sigma_rules').set({ alert_rule_id: alert.id }).where('id', '=', one.id).where('organization_id', '=', orgId).execute();
-    await setRuleState([one.id], 'production', { organizationId: orgId, userId });
     const { [one.repository_path!]: _gone, ...rest } = many(8);
     await sync(at('c2', rest));
     const gone = (await rules()).find((r) => r.id === one.id)!;
     expect(gone.state).toBe('off');
     expect(gone.source_removed_at).not.toBeNull();
-    expect((await db.selectFrom('alert_rules').select('enabled').where('id', '=', alert.id).executeTakeFirstOrThrow()).enabled).toBe(false);
     expect((await repo()).rules).toEqual({ total: 8, running: 7, removed: 1 });
     const [notice] = await notices();
     expect(notice.title).toBe('1 rule was turned off');
@@ -125,6 +124,101 @@ describe('synchronization of a source', () => {
     const back = (await rules()).find((r) => r.id === one.id)!;
     expect(back).toMatchObject({ state: 'off', source_removed_at: null, repository_path: one.repository_path, repository_position: 0 });
     expect(await rules()).toHaveLength(8);
+  });
+
+  it('never stops a rule in production without asking, not even one', async () => {
+    await sync(at('c1', many(8)));
+    const one = (await rules())[0];
+    const alert = await createTestAlertRule({ organizationId: orgId, enabled: true });
+    await db.updateTable('sigma_rules').set({ alert_rule_id: alert.id }).where('id', '=', one.id).where('organization_id', '=', orgId).execute();
+    await setRuleState([one.id], 'production', { organizationId: orgId, userId });
+    const { [one.repository_path!]: _gone, ...rest } = many(8);
+    await sync(at('c2', rest));
+    expect((await rules()).find((r) => r.id === one.id)!.state).toBe('production');
+    const [run] = await runs();
+    expect(run).toMatchObject({ state: 'waiting', removed: 1 });
+    await decideRun(orgId, run.id, userId, true);
+    await sync(at('c2', rest));
+    expect((await rules()).find((r) => r.id === one.id)!.state).toBe('off');
+    expect((await db.selectFrom('alert_rules').select('enabled').where('id', '=', alert.id).executeTakeFirstOrThrow()).enabled).toBe(false);
+  });
+
+  it('gives a rule added above others a state of its own, and leaves them theirs', async () => {
+    await sync(at('c1', { 'a.yml': `${text('one')}---\n${text('two')}` }));
+    await setRuleState((await rules()).filter((r) => r.title === 'Finds one').map((r) => r.id), 'production', { organizationId: orgId, userId });
+    await setRuleState((await rules()).filter((r) => r.title === 'Finds two').map((r) => r.id), 'off', { organizationId: orgId, userId });
+    await sync(at('c2', { 'a.yml': `${text('zero')}---\n${text('one')}---\n${text('two')}` }));
+    expect(await states()).toEqual({ zero: 'test', one: 'production', two: 'off' });
+    expect((await rules()).map((r) => [r.title, r.repository_position])).toEqual([['Finds zero', 0], ['Finds one', 1], ['Finds two', 2]]);
+  });
+
+  it.each([0, 1, 2, 3])('loses no rule and no state when it is cut short, at check %i', async (checks) => {
+    const files = (edited: string) => ({ ...many(150), 'a.yml': `${text('one')}${edited}---\n${text('two')}${edited}` });
+    await sync(at('c1', files('')));
+    const before = await rules();
+    const ids = before.filter((r) => /one|two/.test(r.title)).map((r) => r.id);
+    await setRuleState(ids, 'production', { organizationId: orgId, userId });
+    const next = Object.fromEntries(Object.entries(files('# edited\n')).map(([path, content]) => [path, `${content}# again\n`]));
+    const origin = { organizationId: orgId, repositoryId: repoId };
+    const read = readRuleFiles(Object.entries(next).map(([path, content]) => ({ path, content: Buffer.from(content) })));
+    const { stored } = await loadStoredRules(origin);
+    const diff = diffSource(stored, read, { addNew: true });
+    let left = checks;
+    const stop = async () => { if (left-- <= 0) throw new SourceError('INTERRUPTED'); };
+    await applyChanges({ ...origin, projectId: null, commit: 'c2', initialState: 'test', userId: null, stillInCharge: stop }, diff.changes, emptyResult()).catch(() => {});
+    expect((await rules()).every((r) => r.repository_position >= 0)).toBe(true);
+    await sync(at('c2', next));
+    const after = await rules();
+    expect(after.map((r) => r.id).sort()).toEqual(before.map((r) => r.id).sort());
+    expect(after.filter((r) => ids.includes(r.id)).map((r) => r.state)).toEqual(['production', 'production']);
+    expect(after.every((r) => r.raw_yaml!.endsWith('# again\n') || r.repository_position === 0)).toBe(true);
+  });
+
+  it('keeps detecting with the old text when the engine cannot run the new one, and says so once', async () => {
+    const files = (tail: string, mark = '') => Object.fromEntries(Object.entries(many(10)).map(([path, content]) => [path, content.replace('condition: selection', `condition: selection${tail}`) + mark]));
+    await sync(at('c1', files('')));
+    const all = await rules();
+    await setRuleState(all.slice(0, 9).map((r) => r.id), 'production', { organizationId: orgId, userId });
+    await setRuleState([all[9].id], 'off', { organizationId: orgId, userId });
+
+    await sync(at('c2', files(' | count() > 5')));
+    const now = await rules();
+    expect(now.map((r) => r.state)).toEqual([...Array(9).fill('production'), 'off']);
+    expect(now.slice(0, 9).every((r) => !r.raw_yaml!.includes('count()') && r.support_problems === null)).toBe(true);
+    expect(now[9].raw_yaml).toContain('count()');
+    const [run] = await runs();
+    expect(run).toMatchObject({ state: 'applied', invalid: 9, changed: 1, unsupported: 10 });
+    const { changes } = await listSyncChanges({ organizationId: orgId, runId: run.id, kind: 'invalid', limit: 1, offset: 0 });
+    expect(changes[0].message).toMatch(/cannot run its new text.*goes on with the text it had/);
+    expect((await notices()).map((n) => n.title)).toEqual(['9 rules run with an older text']);
+
+    await sync(at('c3', files(' | count() > 5', '# touched\n')));
+    expect(await notices()).toHaveLength(1);
+    await sync(at('c4', files('', '# fixed\n')));
+    expect((await rules()).slice(0, 9).every((r) => r.state === 'production' && r.raw_yaml!.endsWith('# fixed\n'))).toBe(true);
+  });
+
+  it('survives a file of tens of thousands of broken documents', async () => {
+    await sync(at('c1', { 'a.yml': text('alpha', 'A') }));
+    const broken = '[\n---\n'.repeat(80_000);
+    await sync(at('c2', { 'a.yml': broken, ...Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`x${i}.yml`, 'title: ['])) }));
+    expect(await states()).toEqual({ alpha: 'test' });
+    const [run] = await runs();
+    const { total, changes } = await listSyncChanges({ organizationId: orgId, runId: run.id, limit: 200, offset: 200 });
+    expect(total).toBe(301);
+    expect(changes.at(-1)!.path).toBe('and 201 more');
+    expect((await listSyncEntries({ organizationId: orgId, runId: run.id, limit: 1, offset: 0 })).total).toBe(301);
+  });
+
+  it('refuses rules that would weigh too much together with those of the organization', async () => {
+    const heavy = `title: T\nx: &a "${'q'.repeat(800)}"\nlogsource:\n  product: linux\ndetection:\n  s:\n    f|contains: [${Array(300).fill('*a').join(',')}]\n  condition: s\n`;
+    const { rules: read } = readRuleFiles(Array.from({ length: 60 }, (_, i) => ({ path: `r${i}.yml`, content: Buffer.from(heavy) })));
+    await db.insertInto('sigma_rules').values(Array.from({ length: 90 }, (_, i) => ({
+      organization_id: orgId, title: `Heavy ${i}`, logsource: {}, detection: { s: { f: 'q'.repeat(250_000) }, condition: 's' }, state: 'off', email_recipients: [],
+    })) as any).execute();
+    await sync(at('c1', Object.fromEntries(read.map((r) => [r.path, r.yaml]))));
+    expect((await repo()).problem).toMatchObject({ code: 'TOO_MUCH_FOR_ORGANIZATION' });
+    expect(await rules()).toHaveLength(90);
   });
 
   it('waits for a person before turning off many rules, also when it updates by itself', async () => {
@@ -204,11 +298,35 @@ describe('synchronization of a source', () => {
       await decideRun(orgId, run.id, userId, true);
       await db.insertInto('sigma_rules').values({
         organization_id: orgId, title: 'Finds alpha', sigma_id: 'A', logsource: {}, detection: {}, state: 'test', email_recipients: [],
-        repository_id: repoId, repository_path: 'a.yml', repository_position: 0,
+        repository_id: repoId, repository_path: 'a.yml', repository_position: 0, repository_commit: 'c1', source_hash: textHash(text('alpha', 'A')),
       } as any).execute();
       await sync(at('c1', {}));
       expect(await states()).toEqual({ alpha: 'test', beta: 'test' });
       expect((await runs())[0]).toMatchObject({ state: 'applied', failed: 0 });
+    });
+
+    it('applies nothing accepted for an address the repository has left', async () => {
+      await sync(at('c1', { 'a.yml': text('old', 'A') }));
+      const [run] = await runs();
+      await decideRun(orgId, run.id, userId, true);
+      await repositoryService.update(orgId, repoId, { url: 'https://git.example.com/other/rules.git' });
+      await sync(at('n1', { 'b.yml': text('new', 'B') }));
+      expect(await rules()).toEqual([]);
+      expect((await runs()).map((x) => [x.commitHash, x.state])).toEqual([['n1', 'waiting'], ['c1', 'replaced']]);
+    });
+
+    it('leaves alone a rule that is no longer as it was shown', async () => {
+      await repositoryService.update(orgId, repoId, { updateMode: 'auto' });
+      await sync(at('c1', { 'a.yml': text('alpha', 'A'), 'b.yml': text('beta', 'B') }));
+      await repositoryService.update(orgId, repoId, { updateMode: 'review' });
+      await sync(at('c2', { 'a.yml': text('alpha two', 'A'), 'b.yml': text('beta two', 'B') }));
+      const [run] = await runs();
+      await db.updateTable('sigma_rules').set({ raw_yaml: text('alpha newer', 'A'), title: 'Finds alpha newer' }).where('organization_id', '=', orgId).where('sigma_id', '=', 'A').execute();
+      await decideRun(orgId, run.id, userId, true);
+      await sync(at('c2', {}));
+      expect(Object.keys(await states()).sort()).toEqual(['alpha newer', 'beta two']);
+      const { entries } = await listSyncEntries({ organizationId: orgId, runId: run.id, status: 'warning', limit: 10, offset: 0 });
+      expect(entries.map((e) => e.message)).toEqual(['The rule has changed since these changes were shown, so it was left as it is']);
     });
 
     it('does not propose again what was dismissed, until asked or until it moves', async () => {
@@ -252,7 +370,8 @@ describe('synchronization of a source', () => {
     await sync(at('c1', many(3)));
     expect(Object.values(await states())).toEqual(['off', 'off', 'off']);
     const [run] = await runs();
-    expect((await listSyncEntries({ organizationId: orgId, runId: run.id, status: 'warning', limit: 10, offset: 0 })).total).toBe(3);
+    const { entries } = await listSyncEntries({ organizationId: orgId, runId: run.id, status: 'warning', limit: 10, offset: 0 });
+    expect(entries.map((e) => e.message)).toEqual(['3 new rules were added turned off: the plan has no room for more active rules']);
   });
 
   it('takes a rule whose date or author make no sense', async () => {
@@ -298,6 +417,20 @@ describe('synchronization of a source', () => {
       await runDueSources('git', { reader: failing('AUTH'), shouldStop: () => true });
       expect(await repo()).toMatchObject({ syncing: false, enabled: false });
       expect((await notices()).map((n) => n.title)).toEqual(['"Rules" was paused']);
+    });
+
+    it('takes nothing more once the worker is stopping, and leaves no trace of a crash', async () => {
+      let reads = 0;
+      try {
+        await sync(async () => { reads++; await letGoOfSources(); return { commit: 'c1', rules: readRuleFiles([]) }; });
+        expect(await runDueSources('git', { reader: at('c1', {}) })).toBe(0);
+      } finally {
+        startTakingSources();
+      }
+      expect(reads).toBe(1);
+      expect(await repo()).toMatchObject({ syncing: false, enabled: true, problem: null });
+      expect(await runDueSources('git', { reader: at('c1', { 'a.yml': text('alpha', 'A') }) })).toBe(1);
+      expect(await states()).toEqual({ alpha: 'test' });
     });
 
     it('refuses to change or remove a repository while it is read', async () => {

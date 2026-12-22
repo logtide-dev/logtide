@@ -13,6 +13,9 @@ import { build } from '../../../../server.js';
 import { credentialsFor } from '../../../../modules/sigma/sources/credentials.js';
 import { SourceError } from '../../../../modules/sigma/sources/errors.js';
 import { readRuleFiles } from '../../../../modules/sigma/sources/rule-files.js';
+import { repositoryService } from '../../../../modules/sigma/sources/repository-service.js';
+import { SigmaDetectionEngine } from '../../../../modules/sigma/detection-engine.js';
+import { notificationChannelsService } from '../../../../modules/notification-channels/service.js';
 import { runDueSources } from '../../../../modules/sigma/sources/sync.js';
 import { createTestSession } from '../../../helpers/auth.js';
 import { createTestContext } from '../../../helpers/factories.js';
@@ -99,13 +102,32 @@ describe('rule repositories API', () => {
     expect(patched.statusCode).toBe(404);
   });
 
-  it('does not send the token to a server it was not entered for', async () => {
-    const { repository } = (await create()).body;
-    const moved = await call('PATCH', `/repositories/${repository.id}`, { url: 'https://evil.example.com/acme/rules.git' });
-    expect(moved.status).toBe(400);
-    expect(moved.body.error).toMatch(/another server/);
-    expect((await call('PATCH', `/repositories/${repository.id}`, { url: 'https://github.com/acme/other.git' })).status).toBe(200);
+  it('does not send the token to an address it was not entered for', async () => {
+    const { repository } = (await create({ username: 'bot' })).body;
+    for (const url of ['https://evil.example.com/acme/rules.git', 'https://github.com/acme/other.git']) {
+      const moved = await call('PATCH', `/repositories/${repository.id}`, { url });
+      expect(moved.status).toBe(400);
+      expect(moved.body.error).toMatch(/Enter the token for the new one/);
+    }
+    const other = await call('PATCH', `/repositories/${repository.id}`, { url: 'https://github.com/acme/other.git', token: `${TOKEN}3` });
+    expect(other.body.repository.credentials).toEqual({ username: null, readable: true });
     expect((await call('PATCH', `/repositories/${repository.id}`, { url: 'https://git.example.com/a.git', token: null })).body.repository.credentials).toBeNull();
+  });
+
+  it('does not mix the address of one change with the token of another made at once', async () => {
+    const { repository } = (await create()).body;
+    const saved = () => db.selectFrom('sigma_repositories').selectAll().where('id', '=', repository.id).where('organization_id', '=', orgId).executeTakeFirstOrThrow();
+    for (let i = 0; i < 25; i++) {
+      await repositoryService.update(orgId, repository.id, { url: 'https://github.com/acme/rules.git', username: 'bot', token: TOKEN });
+      await Promise.allSettled([
+        repositoryService.update(orgId, repository.id, { url: 'https://evil.example.net/x.git', token: 'dummy' }),
+        repositoryService.update(orgId, repository.id, { username: `u${i}` }),
+      ]);
+      const row = await saved();
+      const credentials = credentialsFor(row);
+      if (row.url!.includes('evil')) expect(credentials).toMatchObject({ token: 'dummy' });
+      else expect(credentials).toMatchObject({ token: TOKEN });
+    }
   });
 
   it('needs the encryption key for a token, and says when the key has changed', async () => {
@@ -140,6 +162,26 @@ describe('rule repositories API', () => {
         expect((await call('DELETE', `/rules/${rule.id}`)).status).toBe(200);
       }
     }
+  });
+
+  it('writes the tuning into the rules it leaves behind, so that it can be changed', async () => {
+    const { repository } = (await create()).body;
+    await runDueSources('git', { reader: async () => ({ commit: 'c1', rules: readRuleFiles([{ path: 'a.yml', content: Buffer.from(RULE) }]) }) });
+    const rule = (await call('GET', '/rules?source=repository')).body.rules[0];
+    const channel = async (name: string) =>
+      (await db.insertInto('notification_channels').values({ organization_id: orgId, name, type: 'email', enabled: true, config: JSON.stringify({ recipients: [`${name}@example.com`] }) } as any).returning('id').executeTakeFirstOrThrow()).id;
+    const [old, wanted] = [await channel('old'), await channel('wanted')];
+    expect((await call('PUT', `/rules/${rule.id}/override`, { level: 'low', channelIds: [old], notes: 'noisy on fridays', emailRecipients: ['a@example.com'] })).status).toBe(200);
+    await call('DELETE', `/repositories/${repository.id}`);
+
+    const kept = (await call('GET', `/rules/${rule.id}`)).body.rule;
+    expect(kept).toMatchObject({ level: 'low', override: null, emailRecipients: ['a@example.com'], editable: true });
+    expect(kept.yaml).toMatch(/^# Notes kept from when it was synchronized:\n# noisy on fridays\n[^]*^level: low$/m);
+    const channels = async () => (await notificationChannelsService.getSigmaRuleChannels(rule.id, orgId)).map((c) => c.id);
+    expect(await channels()).toEqual([old]);
+    expect((await call('PATCH', `/rules/${rule.id}`, { yaml: RULE.replace('level: high', 'level: critical'), channelIds: [wanted], state: 'production' })).status).toBe(200);
+    expect(await channels()).toEqual([wanted]);
+    expect((await SigmaDetectionEngine.loadActiveRules(orgId)).find((x) => x.id === rule.id)?.level).toBe('critical');
   });
 
   it('shows the changes of a run and takes the decision', async () => {

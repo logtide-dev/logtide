@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { SigmaParser } from '../../../../modules/sigma/parser.js';
 import { decodeText, readRuleFiles, splitDocuments, textHash } from '../../../../modules/sigma/sources/rule-files.js';
 
 const rule = (title: string, extra = '') =>
@@ -11,7 +12,7 @@ describe('rule files', () => {
     const text = `---\n# note\n${rule('One', 'id: abc\ntags: [attack.t1059]\nlevel: high\n')}`;
     const { rules, invalid } = read(file('a.yml', text));
     expect(invalid).toEqual([]);
-    expect(rules).toEqual([{ path: 'a.yml', position: 0, sigmaId: 'abc', title: 'One', hash: textHash(text), yaml: text, level: 'high', tags: ['attack.t1059'], description: null }]);
+    expect(rules).toEqual([{ path: 'a.yml', position: 0, sigmaId: 'abc', title: 'One', hash: textHash(text), yaml: text, level: 'high', tags: ['attack.t1059'], description: null, bytes: expect.any(Number) }]);
     // git hash-object of "title: a\n"
     expect(textHash('title: a\n')).toBe(textHash(Buffer.from('title: a\n').toString()));
     expect(textHash('')).toBe('e69de29bb2d1d6434b8b29ae775ad8c2e48c5391');
@@ -72,9 +73,29 @@ describe('rule files', () => {
     expect(read(file('many.yml', withRegexes(501))).invalid[0].message).toMatch(/too many selections, values or regular expressions/);
   });
 
+  it('lists the first broken files, counts the others and remembers all of them', () => {
+    const files = Array.from({ length: 500 }, (_, i) => file(`f${i}.yml`, 'title: ['));
+    const found = readRuleFiles([...files, file('many.yml', `${'detection:\n---\n'.repeat(900)}${rule('Good')}`)]);
+    expect(found.invalid).toHaveLength(300);
+    expect(found.invalidMore).toBe(500 + 900 - 300);
+    expect(found.unreadable).toHaveLength(501);
+    expect(found.rules.map((r) => r.title)).toEqual(['Good']);
+  });
+
+  it('measures a rule written out, one by one and all together', () => {
+    const aliased = (n: number) => `title: T\nx: &a "${'q'.repeat(800)}"\nlogsource:\n  product: linux\ndetection:\n  s:\n    f|contains: [${Array(n).fill('*a').join(',')}]\n  condition: s\n`;
+    expect(read(file('big.yml', aliased(4900))).invalid[0].message).toMatch(/too large once its YAML aliases are written out/);
+    expect(read(file('ok.yml', aliased(300))).rules[0].bytes).toBeGreaterThan(240_000);
+    const many = Array.from({ length: 80 }, (_, i) => file(`r${i}.yml`, aliased(300)));
+    expect(readRuleFiles(many).tooMuch).toBe('bytes');
+    // The editor and the API give the same answer.
+    expect(SigmaParser.parse(aliased(4900)).errors.join()).toMatch(/too large once its YAML aliases are written out/);
+    expect(SigmaParser.parse(aliased(300)).errors).toEqual([]);
+  });
+
   it('refuses names an index cannot hold, and passes on the problems found before', () => {
     expect(read(file(`${'x'.repeat(1100)}.yml`, rule('A'))).invalid[0].message).toMatch(/name of the file/);
     expect(readRuleFiles([{ path: 'l.yml', problem: 'a link' }]).invalid).toEqual([{ path: 'l.yml', position: null, sigmaId: null, title: null, message: 'a link' }]);
-    expect(readRuleFiles([file('a.yml', rule('A')), file('b.yml', rule('B'))], 1).tooMany).toBe(true);
+    expect(readRuleFiles([file('a.yml', rule('A')), file('b.yml', rule('B'))], 1).tooMuch).toBe('rules');
   });
 });

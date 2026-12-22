@@ -68,12 +68,22 @@ export function tellStopped(source: NoticeSource, rules: { id: string; title: st
   );
 }
 
+export function tellKept(source: NoticeSource, rules: { id: string; title: string }[], runId: string): Promise<void> {
+  const one = rules.length === 1;
+  return tellAdmins(
+    source,
+    `${rules.length} ${one ? 'rule runs' : 'rules run'} with an older text`,
+    `The new text ${source.name} has for ${one ? 'it' : 'them'} cannot be run by the engine, so ${one ? 'it goes' : 'they go'} on detecting with the one ${one ? 'it' : 'they'} had: ${listTitles(rules.map((r) => r.title))}. The synchronization says what is not supported.`,
+    { event: 'kept', runId, ruleIds: rules.slice(0, 200).map((r) => r.id) }
+  );
+}
+
 export function tellWaiting(source: NoticeSource, removed: number, runId: string, becauseOfRemovals: boolean): Promise<void> {
   return tellAdmins(
     source,
     `Rule changes from ${source.name} wait for you`,
     becauseOfRemovals
-      ? `The last synchronization would turn off ${removed} ${removed === 1 ? 'rule' : 'rules'} that ${source.name} no longer has. Nothing has changed yet: check that this is what you want, then accept or dismiss the changes.`
+      ? `The last synchronization would turn off ${removed} ${removed === 1 ? 'rule' : 'rules'} that ${source.name} no longer has, in production or many at once. Nothing has changed yet: check that this is what you want, then accept or dismiss the changes.`
       : `Nothing has changed yet: review the changes, then accept or dismiss them.`,
     { event: 'waiting', runId }
   );

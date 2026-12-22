@@ -5,8 +5,8 @@
  */
 
 export const SOURCE_ERRORS = {
-  NETWORK: 'The server could not be reached. The next synchronization tries again.',
-  BLOCKED: 'The address leads to a private or reserved network. Self-hosted installations can allow it with SIGMA_REPOSITORIES_ALLOW_PRIVATE.',
+  // One text for a name that does not resolve and for a private address: telling them apart would tell which internal names exist.
+  NETWORK: 'The server could not be reached. It has to be on the public internet: self-hosted installations can allow their own network with SIGMA_REPOSITORIES_ALLOW_PRIVATE. The next synchronization tries again.',
   REDIRECT: 'The address redirects to another one. Use the final address, which on many servers ends with .git.',
   AUTH: 'The server refused the credentials. Check that the token is still valid and can read the repository.',
   NOT_FOUND: 'The repository was not found. Check the address. For a private repository, add a token that can read it.',
@@ -19,6 +19,8 @@ export const SOURCE_ERRORS = {
   REPOSITORY_TOO_LARGE: 'The repository is too large to read. Keep the rules in a repository of their own.',
   NOT_ENOUGH_MEMORY: 'The worker has too little free memory to read a repository of this size. Keep the rules in a smaller repository, or give the worker more memory: 1.5 GB is enough for any repository within the limits.',
   TOO_MANY_FILES: 'The folder holds more than 5,000 rules. Choose a folder with fewer, or connect several.',
+  RULES_TOO_LARGE: 'The rules of the folder are too large: more than 16 MB once written out. Choose a folder with fewer, or connect several.',
+  TOO_MUCH_FOR_ORGANIZATION: 'With these rules, all the rules of the organization would take more than 32 MB. Delete some of the largest, or choose a smaller folder.',
   TOO_SLOW: 'The server sent the repository too slowly.',
   TIMEOUT: 'The synchronization took longer than 5 minutes.',
   BAD_REPOSITORY: 'The address did not answer with a valid git repository. Check that it is the one used to clone it.',

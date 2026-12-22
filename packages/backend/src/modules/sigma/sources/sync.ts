@@ -8,17 +8,20 @@
 import { sql } from 'kysely';
 import { db } from '../../../database/connection.js';
 import { auditLogService } from '../../audit-log/service.js';
+import { detectionBytes } from '../organization-size.js';
+import { MAX_ORGANIZATION_BYTES } from '../rule-size.js';
 import { countChanges, saveEntries, saveSyncRun } from '../sync-results.js';
 import { applyChanges, emptyResult, type AppliedChanges, type ApplyTarget } from './apply.js';
 import { Claim, claimNext, releaseAbandoned, RETRY_MS, type SourceRow } from './claims.js';
-import { diffSource, needsConfirmation, type SourceChange } from './diff.js';
-import { codeOf, isTransient, SOURCE_ERRORS, type SourceErrorCode } from './errors.js';
-import { tellFailure, tellPaused, tellStopped, tellWaiting, type NoticeSource } from './notices.js';
+import { diffSource, isKept, type SourceChange, type SourceDiff } from './diff.js';
+import { codeOf, isTransient, SOURCE_ERRORS, SourceError, type SourceErrorCode } from './errors.js';
+import { tellFailure, tellKept, tellPaused, tellStopped, tellWaiting, type NoticeSource } from './notices.js';
 import { readRepository } from './repository-reader.js';
-import type { SourceReader } from './reading.js';
+import type { CompareWith, SourceReader } from './reading.js';
 import { originOf, replaceWaiting, runsOf } from './runs.js';
 import { readSigmaHQ } from './sigmahq-source.js';
-import { confirmUnchanged, loadStoredRules, titlesElsewhere } from './stored-rules.js';
+import { confirmUnchanged, loadStoredRules, titlesElsewhere, withTextBefore } from './stored-rules.js';
+import { whyItWouldStop } from './would-stop.js';
 
 /** A passing failure is told to the admins only when it lasts. */
 const TELL_AFTER_MS = 3 * 60 * 60_000;
@@ -33,8 +36,11 @@ const auditTarget = (row: SourceRow) => ({ type: 'rule_source', id: row.id });
 const running = new Set<SourceRow['kind']>();
 const held = new Set<Claim>();
 
-/** The worker is about to stop: another one can start over at once what it leaves. */
+let stopping = false;
+
+/** The worker is about to stop: it takes no more sources, and another one can start over at once what it leaves. */
 export async function letGoOfSources(): Promise<void> {
+  stopping = true;
   await Promise.all([...held].map((claim) => claim.release({ next_check_at: new Date() }).catch(() => false)));
 }
 
@@ -43,12 +49,12 @@ export async function runDueSources(
   kind: SourceRow['kind'],
   options: { reader?: SourceReader; shouldStop?: () => boolean } = {}
 ): Promise<number> {
-  if (running.has(kind)) return 0;
+  if (stopping || running.has(kind)) return 0;
   running.add(kind);
   try {
     for (const { row, paused } of await releaseAbandoned()) await recordAbandoned(row, paused);
     let done = 0;
-    while (!options.shouldStop?.()) {
+    while (!stopping && !options.shouldStop?.()) {
       const row = await claimNext(kind);
       if (!row) break;
       const claim = new Claim(row);
@@ -103,25 +109,40 @@ async function takeChanges(claim: Claim, reader: SourceReader): Promise<string |
   const settled = last && last.state !== 'applied' ? last : null;
   const known = [row.current_commit, settled?.commit_hash ?? null].filter((c): c is string => c !== null);
 
-  const reading = await reader(row, known);
+  let texts = new Map<string, string>();
+  let releasedAt: Date | null = null;
+  const compareWith: CompareWith = async (sigmaIds) => {
+    const loaded = await loadStoredRules(origin, releasedAt);
+    texts = loaded.texts;
+    const isRepository = row.kind === 'git';
+    return {
+      stored: loaded.stored,
+      options: { addNew: isRepository, elsewhere: isRepository ? await titlesElsewhere(origin, sigmaIds) : undefined },
+    };
+  };
+
+  const reading = await reader(row, known, compareWith);
   await claim.renew();
   if (!reading) return null;
-  if (!reading.rules) {
-    // Back where the rules are: what was proposed meanwhile no longer applies.
-    if (reading.commit === row.current_commit && settled?.commit_hash !== reading.commit) await replaceWaiting(row);
-    return null;
+  let diff: SourceDiff;
+  if ('diff' in reading) {
+    diff = reading.diff;
+  } else {
+    if (!reading.rules) {
+      // Back where the rules are: what was proposed meanwhile no longer applies.
+      if (reading.commit === row.current_commit && settled?.commit_hash !== reading.commit) await replaceWaiting(row);
+      return null;
+    }
+    releasedAt = reading.publishedAt ?? null;
+    const { rules } = reading.rules;
+    const { stored, options } = await compareWith(rules.flatMap((rule) => rule.sigmaId ?? []));
+    diff = diffSource(stored, reading.rules, options, whyItWouldStop);
   }
-
-  const stored = await loadStoredRules(origin, reading.publishedAt ?? null);
-  const ids = reading.rules.rules.map((rule) => rule.sigmaId).filter((id): id is string => id !== null);
-  const isRepository = row.kind === 'git';
-  const diff = diffSource(stored, reading.rules, {
-    addNew: isRepository,
-    elsewhere: isRepository ? await titlesElsewhere(origin, ids) : undefined,
-  });
-  const { changes } = diff;
+  if (row.kind === 'git' && diff.bytes + (await detectionBytes(row.organization_id, row.id)) > MAX_ORGANIZATION_BYTES) {
+    throw new SourceError('TOO_MUCH_FOR_ORGANIZATION');
+  }
+  const changes = withTextBefore(diff.changes, texts);
   const something = changes.some((change) => change.kind !== 'invalid');
-  const manyRemovals = needsConfirmation(diff, stored);
   const base = {
     organizationId: row.organization_id, projectId: row.project_id, repositoryId: origin.repositoryId,
     commitHash: reading.commit, previousCommit: row.current_commit, startedAt, skipped: diff.unchanged.length,
@@ -134,14 +155,14 @@ async function takeChanges(claim: Claim, reader: SourceReader): Promise<string |
     return null;
   }
 
-  if (something && (row.update_mode === 'review' || manyRemovals)) {
+  if (something && (row.update_mode === 'review' || diff.needsConfirmation)) {
     const counts = countChanges(changes);
     const runId = await saveSyncRun({
       ...base, state: 'waiting', success: true, imported: 0, failed: counts.invalid,
       entries: entriesOfInvalid(changes), changes,
     });
-    if (!replaced || (manyRemovals && settled?.removed === 0)) {
-      await tellWaiting(noticeOf(row), counts.removed, runId, manyRemovals);
+    if (!replaced || (diff.needsConfirmation && settled?.removed === 0)) {
+      await tellWaiting(noticeOf(row), counts.removed, runId, diff.needsConfirmation);
     }
     return null;
   }
@@ -155,7 +176,9 @@ async function takeChanges(claim: Claim, reader: SourceReader): Promise<string |
     throw error;
   }
   if (changes.length > 0 || row.current_commit === null) {
+    const kept = await newlyKept(row, last?.id ?? null, result);
     const runId = await saveSyncRun({ ...base, ...outcomeOf(result), success: true });
+    if (kept.length > 0) await tellKept(noticeOf(row), kept, runId);
     await recordSynced(row, reading.commit, runId, result);
     if (result.stopped.length > 0) await tellStopped(noticeOf(row), result.stopped, runId);
   }
@@ -181,7 +204,7 @@ async function applyAccepted(claim: Claim): Promise<string | null> {
   // Those are already among the entries of the run.
   const toApply = changes.filter((change) => change.kind !== 'invalid');
   const result = emptyResult();
-  await applyChanges(targetOf(claim, run.commit_hash!, run.decided_by), toApply, result);
+  await applyChanges({ ...targetOf(claim, run.commit_hash!, run.decided_by), reviewed: true }, toApply, result);
 
   const refused = result.done.filter((change) => change.kind === 'invalid').length;
   const { imported, unsupported } = outcomeOf(result);
@@ -248,6 +271,30 @@ const entriesOfInvalid = (changes: SourceChange[]) =>
       status: 'error' as const, rule: change.path, title: change.title, sigmaRuleId: change.ruleId, message: change.message ?? '',
     }));
 
+/** Rules in production that go on with an older text, and did not already after the last run. */
+async function newlyKept(row: SourceRow, lastRunId: string | null, result: AppliedChanges): Promise<{ id: string; title: string }[]> {
+  const kept = result.done.filter(isKept).map((change) => change.ruleId!);
+  if (kept.length === 0) return [];
+  const before = lastRunId
+    ? await db
+        .selectFrom('sigma_sync_changes')
+        .select(['sigma_rule_id as ruleId', 'message'])
+        .where('organization_id', '=', row.organization_id)
+        .where('run_id', '=', lastRunId)
+        .where('sigma_rule_id', 'is not', null)
+        .execute()
+    : [];
+  const known = new Set(before.filter(isKept).map((change) => change.ruleId));
+  return db
+    .selectFrom('sigma_rules')
+    .select(['id', 'title'])
+    .where('organization_id', '=', row.organization_id)
+    .where('state', '=', 'production')
+    .where('id', '=', sql<string>`ANY(${kept.filter((id) => !known.has(id))}::uuid[])`)
+    .orderBy('title')
+    .execute();
+}
+
 async function recordSynced(row: SourceRow, commit: string, runId: string, result: AppliedChanges): Promise<void> {
   await auditLogService.record({
     action: 'rulesource.synced',
@@ -258,6 +305,11 @@ async function recordSynced(row: SourceRow, commit: string, runId: string, resul
       turnedOff: result.stopped.slice(0, 50).map((rule) => rule.id),
     },
   });
+}
+
+/** @internal for tests: as in a process that has just started. */
+export function startTakingSources(): void {
+  stopping = false;
 }
 
 async function recordAbandoned(row: SourceRow, paused: boolean): Promise<void> {

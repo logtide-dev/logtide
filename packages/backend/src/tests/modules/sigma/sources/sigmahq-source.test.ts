@@ -7,6 +7,7 @@ import { sigmaSyncService } from '../../../../modules/sigma/sync-service.js';
 import { listSyncChanges, listSyncRuns } from '../../../../modules/sigma/sync-results.js';
 import { currentRelease, forgetReleases, latestRelease, namedRelease, openPackage, storedReleases } from '../../../../modules/sigma/sources/sigmahq-releases.js';
 import { addMissingSigmaHQRows, claimSigmaHQ, sigmahqView, updateSigmaHQ } from '../../../../modules/sigma/sources/sigmahq-source.js';
+import { decideRun } from '../../../../modules/sigma/sources/runs.js';
 import { runDueSources } from '../../../../modules/sigma/sources/sync.js';
 import { createTestContext, createTestSigmaRule } from '../../../helpers/factories.js';
 
@@ -202,6 +203,22 @@ describe('SigmaHQ as a source', () => {
     await updateSigmaHQ(orgId, { enabled: true });
     await runDueSources('sigmahq');
     expect((await rules())[0].title).toBe('Finds alpha two');
+  });
+
+  it('does not go back to an older proposal after a newer import', async () => {
+    github(JULY);
+    await take('a');
+    await updateSigmaHQ(orgId, { updateMode: 'review' });
+    github(OCTOBER, JULY);
+    await night();
+    const [run] = await runs();
+    expect(run.state).toBe('waiting');
+    github({ ...OCTOBER, tag: 'r2026-11-01', at: '2026-11-09T00:00:00Z', files: { ...OCTOBER.files, 'rules/linux/a.yml': text('alpha three', 'A') } }, OCTOBER, JULY);
+    await latestRelease();
+    expect(await take('a')).toMatchObject({ imported: 1 });
+    await decideRun(orgId, run.id, (await db.selectFrom('users').select('id').limit(1).executeTakeFirstOrThrow()).id, true);
+    await night();
+    expect((await rules())[0].title).toBe('Finds alpha three');
   });
 
   it('does not import while the nightly update writes', async () => {

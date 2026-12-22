@@ -1,5 +1,6 @@
 import yaml from 'js-yaml';
 import { randomUUID } from 'crypto';
+import { MAX_RULE_BYTES, writtenOutBytes } from './rule-size.js';
 import type { SigmaRule, ParsedSigmaRule } from './types.js';
 
 /**
@@ -10,22 +11,6 @@ export const RESERVED_PACK_SIGMA_ID_PREFIX = 'pack-';
 
 export function isReservedPackSigmaId(id: string | null | undefined): boolean {
   return typeof id === 'string' && id.toLowerCase().startsWith(RESERVED_PACK_SIGMA_ID_PREFIX);
-}
-
-/** Nodes a rule may have once its YAML aliases are written out, and how deep. */
-const MAX_RULE_NODES = 50_000;
-const MAX_RULE_DEPTH = 32;
-
-/** Aliases let a few lines stand for millions of values: count them all. */
-function expandsTooFar(value: unknown): boolean {
-  let nodes = 0;
-  const walk = (node: unknown, depth: number): boolean => {
-    if (++nodes > MAX_RULE_NODES || depth > MAX_RULE_DEPTH) return true;
-    if (node === null || typeof node !== 'object' || node instanceof Date) return false;
-    for (const child of Object.values(node)) if (walk(child, depth + 1)) return true;
-    return false;
-  };
-  return walk(value, 0);
 }
 
 export class SigmaParser {
@@ -39,8 +24,8 @@ export class SigmaParser {
       if (!parsed || typeof parsed !== 'object') {
         throw new Error('Invalid YAML: expected object');
       }
-      if (expandsTooFar(parsed)) {
-        throw new Error('The rule is too large once its YAML aliases are written out');
+      if (writtenOutBytes(parsed) > MAX_RULE_BYTES) {
+        throw new Error('The rule is too large once its YAML aliases are written out: more than 256 KB, or nested too deeply');
       }
 
       return parsed;

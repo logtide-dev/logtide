@@ -3,8 +3,7 @@
 import { sql } from 'kysely';
 import { db } from '../../../database/connection.js';
 import { yamlOf } from '../rule-versions.js';
-import { isRunning } from '../types.js';
-import type { StoredRule } from './diff.js';
+import type { SourceChange, StoredRule } from './diff.js';
 import { textHash } from './rule-files.js';
 
 const COMMIT = /^[0-9a-f]{40}$/;
@@ -44,27 +43,43 @@ export async function countFromLaterCommit(organizationId: string, publishedAt: 
 }
 
 /** `publishedAt`: when the SigmaHQ release being read came out. */
-export async function loadStoredRules(origin: RuleOrigin, publishedAt: Date | null = null): Promise<StoredRule[]> {
+export async function loadStoredRules(
+  origin: RuleOrigin,
+  publishedAt: Date | null = null
+): Promise<{ stored: StoredRule[]; texts: Map<string, string> }> {
   let query = db.selectFrom('sigma_rules').selectAll().where('organization_id', '=', origin.organizationId);
   query = origin.repositoryId
     ? query.where('repository_id', '=', origin.repositoryId)
     : query.where('sigmahq_path', 'is not', null).where('repository_id', 'is', null);
   const rows = await query.orderBy('created_at').orderBy('id').execute();
-  return rows.map((row) => {
-    const yaml = yamlOf(row);
+  const texts = new Map(rows.map((row) => [row.id, yamlOf(row)]));
+  const stored = rows.map((row): StoredRule => {
     return {
       id: row.id,
       title: row.title,
       sigmaId: row.sigma_id,
       path: (origin.repositoryId ? row.repository_path : row.sigmahq_path) ?? '',
       position: origin.repositoryId ? row.repository_position : 0,
-      hash: row.source_hash ?? textHash(yaml),
-      yaml,
+      hash: row.source_hash ?? textHash(texts.get(row.id)!),
       removed: row.source_removed_at !== null,
-      running: isRunning(row.state),
+      state: row.state,
+      check: {
+        support_version: row.support_version, support_problems: row.support_problems,
+        conversion_status: row.conversion_status, sigmahq_path: row.sigmahq_path, repository_id: row.repository_id,
+      },
       newerThanSource: !origin.repositoryId && isFromLaterCommit(row, publishedAt),
     };
   });
+  return { stored, texts };
+}
+
+/** The text each rule has now, for the changes that replace it. */
+export function withTextBefore(changes: SourceChange[], texts: Map<string, string>): SourceChange[] {
+  return changes.map((change) =>
+    change.ruleId && (change.afterYaml !== null || change.kind === 'removed')
+      ? { ...change, beforeYaml: texts.get(change.ruleId) ?? null }
+      : change
+  );
 }
 
 /** Titles of the organization's other rules that have one of these Sigma ids. */

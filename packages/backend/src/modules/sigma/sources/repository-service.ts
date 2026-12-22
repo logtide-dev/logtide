@@ -1,15 +1,19 @@
 /** Git repositories of rules: what owners and admins connect, change and remove. */
 
 import { randomUUID } from 'node:crypto';
+import type { Transaction } from 'kysely';
 import type { SigmaRepository, SigmaRuleState, SourceUpdateMode } from '@logtide/shared';
 import { assertWithinLimit, withLimitLock } from '../../../capabilities/index.js';
 import { context } from '@logtide/shared/context';
 import { db } from '../../../database/connection.js';
+import type { Database } from '../../../database/types.js';
+import { requestReadiness } from '../logsource/readiness-queue.js';
+import { writeOverridesIntoRules } from '../override-service.js';
 import { ruleManagementService } from '../rule-management-service.js';
-import { isClaimed, staleBefore, type SourceRow } from './claims.js';
+import { isClaimed, type SourceRow } from './claims.js';
 import { encryptionAvailable, openCredentials, sealCredentials } from './credentials.js';
 import { SourceRequestError } from './request-error.js';
-import { lookAgain, requestCheck } from './runs.js';
+import { lookAgain, requestCheck, startOver } from './runs.js';
 import { statusOf } from './status.js';
 
 const NO_KEY =
@@ -143,8 +147,30 @@ export class RepositoryService {
   }
 
   async update(organizationId: string, id: string, input: RepositoryChanges): Promise<SigmaRepository> {
-    const row = await findRow(organizationId, id);
     if (input.projectId !== undefined) await assertProject(organizationId, input.projectId);
+    try {
+      // Read and written with the row locked: two changes at once must not mix the address of one with the token of the other.
+      const updated = await db.transaction().execute((trx) => this.updateLocked(trx, organizationId, id, input));
+      return toView(updated);
+    } catch (error) {
+      if (isDuplicate(error)) throw new SourceRequestError(409, DUPLICATE);
+      throw error;
+    }
+  }
+
+  private async updateLocked(
+    trx: Transaction<Database>, organizationId: string, id: string, input: RepositoryChanges
+  ): Promise<SourceRow> {
+    const row = await trx
+      .selectFrom('sigma_repositories')
+      .selectAll()
+      .where('id', '=', id)
+      .where('organization_id', '=', organizationId)
+      .where('kind', '=', 'git')
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row) throw new SourceRequestError(404, 'Repository not found');
+    if (isClaimed(row)) throw new SourceRequestError(409, BUSY);
 
     const moved = input.url !== undefined && input.url !== row.url;
     const elsewhere =
@@ -154,68 +180,61 @@ export class RepositoryService {
       (input.pinnedCommit !== undefined && input.pinnedCommit !== row.pinned_commit);
     const resumed = input.enabled === true && !row.enabled;
     const newMode = input.updateMode !== undefined && input.updateMode !== row.update_mode;
-    const token = this.tokenAfter(row, input);
+    const token = this.tokenAfter(row, input, moved);
 
-    const changes = {
-      updated_at: new Date(),
-      ...(input.name !== undefined ? { name: input.name } : {}),
-      ...(input.url !== undefined ? { url: input.url } : {}),
-      ...(input.branch !== undefined ? { branch: input.branch } : {}),
-      ...(input.folder !== undefined ? { folder: input.folder } : {}),
-      ...(input.projectId !== undefined ? { project_id: input.projectId } : {}),
-      ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
-      ...(input.updateMode !== undefined ? { update_mode: input.updateMode } : {}),
-      ...(input.initialState !== undefined ? { initial_state: input.initialState } : {}),
-      ...(token !== undefined ? { token } : {}),
-      // A commit of the old address means nothing at the new one.
-      ...(input.pinnedCommit !== undefined ? { pinned_commit: input.pinnedCommit } : moved ? { pinned_commit: null } : {}),
-      // Read again from the start: the commit is the same, what is taken from it is not.
-      ...(elsewhere ? { current_commit: null } : {}),
-      ...(elsewhere || resumed || newMode || token !== undefined ? { next_check_at: new Date() } : {}),
-    };
-    let updated: SourceRow | undefined;
-    try {
-      updated = await db
-        .updateTable('sigma_repositories')
-        .set(changes)
-        .where('id', '=', id)
-        .where('organization_id', '=', organizationId)
-        .where((eb) => eb.or([eb('claimed_at', 'is', null), eb('claimed_at', '<=', staleBefore(new Date()))]))
-        .returningAll()
-        .executeTakeFirst();
-    } catch (error) {
-      if (isDuplicate(error)) throw new SourceRequestError(409, DUPLICATE);
-      throw error;
-    }
-    if (!updated) throw new SourceRequestError(409, BUSY);
-    if (elsewhere || newMode) await lookAgain(updated);
+    const updated = await trx
+      .updateTable('sigma_repositories')
+      .set({
+        updated_at: new Date(),
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.url !== undefined ? { url: input.url } : {}),
+        ...(input.branch !== undefined ? { branch: input.branch } : {}),
+        ...(input.folder !== undefined ? { folder: input.folder } : {}),
+        ...(input.projectId !== undefined ? { project_id: input.projectId } : {}),
+        ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+        ...(input.updateMode !== undefined ? { update_mode: input.updateMode } : {}),
+        ...(input.initialState !== undefined ? { initial_state: input.initialState } : {}),
+        ...(token !== undefined ? { token } : {}),
+        // A commit of the old address means nothing at the new one.
+        ...(input.pinnedCommit !== undefined ? { pinned_commit: input.pinnedCommit } : moved ? { pinned_commit: null } : {}),
+        // Read again from the start: the commit is the same, what is taken from it is not.
+        ...(elsewhere ? { current_commit: null } : {}),
+        ...(elsewhere || resumed || newMode || token !== undefined ? { next_check_at: new Date() } : {}),
+      })
+      .where('id', '=', id)
+      .where('organization_id', '=', organizationId)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    if (elsewhere) await startOver(updated, trx);
+    else if (newMode) await lookAgain(updated, trx);
     if (input.projectId !== undefined && input.projectId !== row.project_id) {
-      await db
+      await trx
         .updateTable('sigma_rules')
         .set({ project_id: input.projectId, updated_at: new Date() })
         .where('organization_id', '=', organizationId)
         .where('repository_id', '=', id)
         .execute();
     }
-    return toView(updated);
+    return updated;
   }
 
   /** The sealed token after a change, undefined when it stays as it is. */
-  private tokenAfter(row: SourceRow, input: RepositoryChanges): string | null | undefined {
+  private tokenAfter(row: SourceRow, input: RepositoryChanges, moved: boolean): string | null | undefined {
     if (input.token === null) return null;
     if (input.token) {
       if (!encryptionAvailable()) throw new SourceRequestError(400, NO_KEY);
       const saved = openCredentials(row);
-      const username = input.username !== undefined ? input.username : saved && saved !== 'unreadable' ? saved.username : null;
+      const username =
+        input.username !== undefined ? input.username : !moved && saved && saved !== 'unreadable' ? saved.username : null;
       return sealCredentials(row.organization_id, row.id, { username, token: input.token });
     }
     if (!row.token) {
       if (input.username) throw new SourceRequestError(400, 'A user name needs a token');
       return undefined;
     }
-    // Never to a server it was not entered for: whoever can change the address could read it there.
-    if (input.url !== undefined && new URL(input.url).origin !== new URL(row.url!).origin) {
-      throw new SourceRequestError(400, 'The address is on another server. Enter the token for it, or remove the saved one.');
+    // Never to an address it was not entered for: whoever can change the address could read it there.
+    if (moved) {
+      throw new SourceRequestError(400, 'The address has changed. Enter the token for the new one, or remove the saved one.');
     }
     if (input.username === undefined) return undefined;
     const saved = openCredentials(row);
@@ -235,7 +254,9 @@ export class RepositoryService {
    * Its rules stay, as rules of the organization that can be edited, or are
    * deleted with it when that is what was asked.
    */
-  async remove(organizationId: string, id: string, rules: 'keep' | 'delete'): Promise<{ name: string; rules: number }> {
+  async remove(
+    organizationId: string, id: string, rules: 'keep' | 'delete', userId: string | null = null
+  ): Promise<{ name: string; rules: number }> {
     const row = await findRow(organizationId, id);
     if (isClaimed(row)) throw new SourceRequestError(409, BUSY);
     const own = await db
@@ -249,6 +270,7 @@ export class RepositoryService {
       if (ids.length > 0) await ruleManagementService.deleteMany(organizationId, ids, { withRepository: true });
     }
     await db.transaction().execute(async (trx) => {
+      if (rules === 'keep') await writeOverridesIntoRules(trx, organizationId, own.map((rule) => rule.id), userId);
       await trx
         .updateTable('sigma_rules')
         .set({
@@ -260,6 +282,7 @@ export class RepositoryService {
         .execute();
       await trx.deleteFrom('sigma_repositories').where('id', '=', id).where('organization_id', '=', organizationId).execute();
     });
+    if (rules === 'keep') await requestReadiness(organizationId);
     return { name: row.name, rules: own.length };
   }
 }
