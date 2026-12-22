@@ -14,8 +14,10 @@ export type IssueRow = Selectable<ErrorGroupIssuesTable>;
 export const isStale = (row: IssueRow) => Date.now() - new Date(row.updated_at).getTime() > STALE_CREATING_MS;
 
 export function toIssue(row: IssueRow): ErrorGroupIssue {
+  const state = row.state === 'creating' && isStale(row) ? 'needs_check' : row.state;
   return {
-    state: row.state === 'creating' && isStale(row) ? 'needs_check' : row.state,
+    state,
+    ...(state === 'needs_check' ? { attempt: row.claim } : {}),
     provider: row.provider,
     destinationName: row.destination_name,
     key: row.issue_key,
@@ -39,7 +41,19 @@ export async function issuesOfGroups(
   return new Map(rows.map((row) => [row.error_group_id, toIssue(row)]));
 }
 
-/** For a merge: the surviving group keeps its issue, or takes one of the merged ones. */
+/** A merge now would lose an issue that is on its way. */
+export class IssueBusyError extends Error {
+  constructor() {
+    super('An issue is being created for one of these errors. Merge them in a moment.');
+    this.name = 'IssueBusyError';
+  }
+}
+
+/**
+ * For a merge, with the groups locked. The surviving group keeps a linked issue;
+ * otherwise a linked one of the merged groups takes its place, and otherwise it
+ * takes whatever one of them has.
+ */
 export async function moveIssueToGroup(
   trx: Transaction<Database>,
   organizationId: string,
@@ -48,13 +62,20 @@ export async function moveIssueToGroup(
 ): Promise<void> {
   const rows = await trx
     .selectFrom('error_group_issues')
-    .select(['id', 'error_group_id', 'state'])
+    .selectAll()
     .where('organization_id', '=', organizationId)
     .where('error_group_id', 'in', [...sourceIds, targetId])
     .execute();
-  if (rows.some((r) => r.error_group_id === targetId)) return;
-  const kept = rows.find((r) => r.state === 'linked') ?? rows[0];
+  if (rows.some((r) => r.state === 'creating' && !isStale(r))) throw new IssueBusyError();
+
+  const target = rows.find((r) => r.error_group_id === targetId);
+  if (target?.state === 'linked') return;
+  const linked = rows.find((r) => r.error_group_id !== targetId && r.state === 'linked');
+  const kept = linked ?? (target ? undefined : rows[0]);
   if (!kept) return;
+  if (target) {
+    await trx.deleteFrom('error_group_issues').where('id', '=', target.id).where('organization_id', '=', organizationId).execute();
+  }
   await trx
     .updateTable('error_group_issues')
     .set({ error_group_id: targetId })

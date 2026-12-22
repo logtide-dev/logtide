@@ -1674,6 +1674,7 @@ export interface ErrorGroupIssuesTable {
   issue_key: string | null;
   issue_url: string | null;
   issue_scope: string | null;
+  issue_external_id: ColumnType<string | null, string | null | undefined, string | null>;
   issue_state: 'open' | 'closed' | null;
   state_checked_at: Timestamp | null;
   created_by: string | null;
@@ -1691,6 +1692,7 @@ export interface IssueIntegrationsTable {
   /** Sealed token, see utils/secret-box. */
   secret: string;
   status: Generated<'ok' | 'reconnect'>;
+  paused_until: ColumnType<Date | null, Date | null | undefined, Date | null>;
   created_by: string | null;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;

@@ -6,7 +6,7 @@
  * https://developer.atlassian.com/cloud/jira/platform/rest/v3/
  */
 import { TrackerError, type Credentials, type IssueRef, type IssueTracker } from '../types.js';
-import { asTrackerError, cleanDetail, NotSentError, trackerRequest, type TrackerResponse } from './http.js';
+import { asTrackerError, cleanDetail, NotSentError, retryAfterMs, trackerRequest, type TrackerResponse } from './http.js';
 
 type JiraCredentials = Extract<Credentials, { provider: 'jira' }>;
 
@@ -32,7 +32,7 @@ export function jiraSiteOf(input: string): string | null {
 
 const basic = (c: JiraCredentials) => Buffer.from(`${c.email}:${c.token}`).toString('base64');
 
-function call(c: JiraCredentials, path: string, body?: unknown): Promise<TrackerResponse> {
+function call(c: JiraCredentials, path: string, body?: unknown, signal?: AbortSignal): Promise<TrackerResponse> {
   if (!SITE.test(c.site)) return Promise.reject(new NotSentError('Not a Jira Cloud site'));
   let base = `https://${c.site}`;
   let host = c.site;
@@ -45,6 +45,7 @@ function call(c: JiraCredentials, path: string, body?: unknown): Promise<Tracker
     method: body === undefined ? 'GET' : 'POST',
     headers: { Authorization: `Basic ${basic(c)}`, Accept: 'application/json' },
     body,
+    signal,
   });
 }
 
@@ -72,7 +73,9 @@ async function readError(c: JiraCredentials, res: TrackerResponse): Promise<Trac
     return new TrackerError('unauthorized', 'Jira rejected the token');
   }
   if (res.status === 401 || res.status === 403) return new TrackerError('missing_permission', NEEDS_SCOPES);
-  if (res.status === 429) return new TrackerError('rate_limited', 'Jira is limiting requests, try again later');
+  if (res.status === 429) {
+    return new TrackerError('rate_limited', 'Jira is limiting requests, try again later', retryAfterMs(res.headers));
+  }
   return new TrackerError('unreachable', `Jira answered ${res.status}`);
 }
 
@@ -239,21 +242,20 @@ export const jiraTracker: IssueTracker<JiraCredentials> = {
     }
   },
 
-  async createIssue(c, destination, issue) {
+  async createIssue(c, destination, issue, options) {
     if (!PROJECT_KEY.test(destination.id) || !destination.issueTypeId) {
       return { ok: false, kind: 'rejected', detail: 'Set the Jira project and issue type again' };
     }
     let res: TrackerResponse;
     try {
-      res = await call(c, '/issue', {
-        fields: {
-          project: { key: destination.id },
-          issuetype: { id: destination.issueTypeId },
-          summary: issue.title,
-          description: textToAdf(issue.body),
-          ...(issue.labels.length > 0 ? { labels: issue.labels } : {}),
-        },
-      });
+      const fields = {
+        project: { key: destination.id },
+        issuetype: { id: destination.issueTypeId },
+        summary: issue.title,
+        description: textToAdf(issue.body),
+        ...(issue.labels.length > 0 ? { labels: issue.labels } : {}),
+      };
+      res = await call(c, '/issue', { fields }, options?.signal);
     } catch (error) {
       return error instanceof NotSentError
         ? { ok: false, kind: 'rejected', detail: error.message }
@@ -269,7 +271,8 @@ export const jiraTracker: IssueTracker<JiraCredentials> = {
           : res.status === 429
             ? 'Jira is limiting requests, try again later'
             : `Jira refused the issue: ${messageOf(res, c)}`;
-      return { ok: false, kind: 'rejected', detail, unauthorized };
+      const wait = res.status === 429 ? retryAfterMs(res.headers) : undefined;
+      return { ok: false, kind: 'rejected', detail, unauthorized, ...(wait ? { retryAfterMs: wait } : {}) };
     }
 
     const key = (res.data as { key?: unknown } | undefined)?.key;

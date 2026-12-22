@@ -11,6 +11,7 @@ export interface IssueDraft {
     provider: TrackerProvider;
     destinationId: string;
     name: string;
+    issueTypeId: string | null;
     issueTypeName: string | null;
     labels: string[];
     isPublic: boolean | null;
@@ -26,12 +27,17 @@ export interface CreateIssueInput {
   integrationId: string;
   destinationId: string;
   labels: string[];
-  retry: boolean;
+  issueTypeId: string | null;
+  isPublic: boolean | null;
+  /** The unclear attempt being tried again. */
+  attempt?: string;
 }
 
 export type CreateIssueResult =
   | { kind: 'created'; issue: ErrorGroupIssue }
   | { kind: 'unknown'; issue: ErrorGroupIssue; error: string }
+  /** Created, but LogTide could not save it: the key and link are only here. */
+  | { kind: 'unsaved'; issue: ErrorGroupIssue; error: string }
   /** 409: something changed since the draft was shown. */
   | { kind: 'conflict'; error: string; issue?: ErrorGroupIssue; destinationChanged?: boolean }
   | { kind: 'rejected'; error: string };
@@ -65,7 +71,10 @@ export async function getIssueDraft(groupId: string, organizationId: string): Pr
   return response.json();
 }
 
-/** Sent once: the caller never repeats it by itself. */
+/**
+ * Sent once: the caller never repeats it by itself. It throws when it is not
+ * known whether the issue was created.
+ */
 export async function createErrorGroupIssue(
   groupId: string,
   organizationId: string,
@@ -74,11 +83,16 @@ export async function createErrorGroupIssue(
   const response = await send(groupId, 'issue', organizationId, { method: 'POST', body: input });
   const body = await response.json().catch(() => ({}));
   if (response.status === 201) return { kind: 'created', issue: body.issue };
-  if (response.status === 202) return { kind: 'unknown', issue: body.issue, error: body.error };
+  if (response.status === 202) {
+    return { kind: body.issue?.key ? 'unsaved' : 'unknown', issue: body.issue, error: body.error };
+  }
   if (response.status === 409) {
     return { kind: 'conflict', error: body.error, issue: body.issue, destinationChanged: body.destinationChanged };
   }
-  if (response.status === 422) return { kind: 'rejected', error: body.error };
+  // Refused before anything was sent to the tracker.
+  if ([400, 403, 404, 422, 429].includes(response.status)) {
+    return { kind: 'rejected', error: body.error ?? `Failed to create the issue (HTTP ${response.status})` };
+  }
   throw apiErrorWithCode(body, `Failed to create the issue (HTTP ${response.status})`, response.status);
 }
 

@@ -150,3 +150,28 @@ describe('github issues', () => {
     await expect(githubTracker.getIssue(creds, ref)).rejects.toMatchObject({ kind: 'unauthorized' });
   });
 });
+
+describe('github limits and accounts', () => {
+  it.each([
+    ['a secondary limit', { 'retry-after': '60', 'x-ratelimit-remaining': '4000' }, 'You have exceeded a secondary rate limit', 60_000],
+    ['retry-after alone', { 'retry-after': '90' }, 'slow down', 90_000],
+    ['no header', {}, 'You have exceeded a secondary rate limit', 60_000],
+  ])('takes a 403 for %s as a rate limit, not a missing permission', async (_name, headers, message, wait) => {
+    const ref = githubTracker.parseUrl('https://github.com/acme/shop/issues/1')!;
+    fakeNetwork(() => json(403, { message }, headers as Record<string, string>));
+    await expect(githubTracker.getIssue(creds, ref)).rejects.toMatchObject({ kind: 'rate_limited', retryAfterMs: wait });
+    const res = await githubTracker.createIssue(creds, repo, issue);
+    expect(res).toMatchObject({ ok: false, kind: 'rejected', retryAfterMs: wait });
+    expect((res as { detail: string }).detail).toContain('limiting');
+  });
+
+  it('accepts owners with an underscore', async () => {
+    fakeNetwork((r) => {
+      if (r.url.endsWith('/user')) return json(200, { login: 'mona_acme' });
+      if (r.url.includes('/user/repos')) return json(200, [repoJson({ full_name: 'mona_acme/app' })]);
+      return json(200, []);
+    });
+    expect(await githubTracker.verify(creds)).toEqual({ ok: true, account: 'mona_acme' });
+    expect(githubTracker.parseUrl('https://github.com/mona_acme/repo/issues/1')?.scope).toBe('mona_acme/repo');
+  });
+});

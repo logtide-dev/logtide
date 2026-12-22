@@ -6,7 +6,9 @@
  * only a person can try again.
  */
 import { randomUUID } from 'node:crypto';
+import type { Transaction } from 'kysely';
 import { db } from '../../database/index.js';
+import type { Database } from '../../database/types.js';
 import { config } from '../../config/index.js';
 import type { ErrorGroupIssue } from '@logtide/shared';
 import { auditLogService } from '../audit-log/service.js';
@@ -17,6 +19,8 @@ import { PROVIDER_NAMES, TRACKERS } from './trackers/index.js';
 import type { CreateResult, IssueRef, Provider } from './types.js';
 
 export const STATE_REFRESH_MS = 5 * 60_000;
+/** For everything one attempt asks the tracker, well under STALE_CREATING_MS. */
+export const ATTEMPT_DEADLINE_MS = 45_000;
 
 export interface IssueDraft {
   /** null when the project has no destination. */
@@ -26,6 +30,7 @@ export interface IssueDraft {
     provider: Provider;
     destinationId: string;
     name: string;
+    issueTypeId: string | null;
     issueTypeName: string | null;
     labels: string[];
     /** null when the tracker cannot tell, or did not. */
@@ -43,16 +48,36 @@ export interface CreateIssueInput {
   integrationId: string;
   destinationId: string;
   labels: string[];
-  /** Asked by a person after an unclear outcome. */
-  retry: boolean;
+  issueTypeId: string | null;
+  isPublic: boolean | null;
+  /** The unclear attempt a person is trying again. */
+  attempt?: string;
 }
 
 export type CreateOutcome =
   | { kind: 'created'; issue: ErrorGroupIssue }
   | { kind: 'rejected'; error: string }
-  | { kind: 'unknown'; error: string; issue: ErrorGroupIssue };
+  | { kind: 'unknown'; error: string; issue: ErrorGroupIssue }
+  /** Created, but LogTide could not write it down. */
+  | { kind: 'unsaved'; error: string; issue: ErrorGroupIssue };
 
 const EXISTS = 'This error already has an issue, or one is being created';
+const STALE_RETRY = 'Someone acted on this issue since you opened it. Check it again before trying.';
+
+/**
+ * Lock the group: a merge takes the same lock, so an issue row is never written
+ * on a group that is being merged away.
+ */
+async function lockGroup(trx: Transaction<Database>, organizationId: string, groupId: string): Promise<void> {
+  const group = await trx
+    .selectFrom('error_groups')
+    .select('id')
+    .where('id', '=', groupId)
+    .where('organization_id', '=', organizationId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!group) throw new IntegrationError(404, 'Error group not found');
+}
 
 export class ErrorIssuesService {
   private async group(organizationId: string, groupId: string) {
@@ -128,6 +153,19 @@ export class ErrorIssuesService {
     });
   }
 
+  /** Whether the destination is public now, null when that cannot be told. */
+  private async visibility(connection: Connection, destinationId: string): Promise<boolean | null> {
+    try {
+      const now = await integrationsService.read(connection, () =>
+        connection.tracker.getDestination(connection.credentials, destinationId)
+      );
+      return now?.isPublic ?? null;
+    } catch (error) {
+      if (!(error instanceof IntegrationError) || error.details?.reconnect) throw error;
+      return null;
+    }
+  }
+
   async draft(organizationId: string, groupId: string): Promise<IssueDraft> {
     const group = await this.group(organizationId, groupId);
     const target = await this.destination(organizationId, group.project_id);
@@ -139,10 +177,7 @@ export class ErrorIssuesService {
       if (!needsReconnect) {
         try {
           const connection = await integrationsService.connect(organizationId, target.integration_id);
-          const now = await integrationsService.read(connection, () =>
-            connection.tracker.getDestination(connection.credentials, target.destination_id)
-          );
-          isPublic = now?.isPublic ?? null;
+          isPublic = await this.visibility(connection, target.destination_id);
         } catch (error) {
           if (!(error instanceof IntegrationError)) throw error;
           needsReconnect = error.details?.reconnect === true;
@@ -154,6 +189,7 @@ export class ErrorIssuesService {
         provider: target.provider,
         destinationId: target.destination_id,
         name: target.destination_name,
+        issueTypeId: target.issue_type_id,
         issueTypeName: target.issue_type_name,
         labels: target.labels,
         isPublic,
@@ -175,30 +211,35 @@ export class ErrorIssuesService {
     return { destination, ...text };
   }
 
-  /** Take the row. Only the request that gets a claim may call the tracker. */
+  /**
+   * Take the row. Only the request that gets a claim may call the tracker. A
+   * retry takes over the very attempt the person saw, and no other.
+   */
   private async claim(
     organizationId: string,
     groupId: string,
     userId: string,
     values: { integration_id: string; provider: Provider; destination_name: string },
-    retry: boolean
+    attempt: string | undefined
   ): Promise<{ id: string; claim: string }> {
     const claim = randomUUID();
     const fresh = { ...values, state: 'creating' as const, claim, created_by: userId, updated_at: new Date() };
-    const inserted = await db
-      .insertInto('error_group_issues')
-      .values({ organization_id: organizationId, error_group_id: groupId, ...fresh })
-      .onConflict((oc) => oc.columns(['organization_id', 'error_group_id']).doNothing())
-      .returning('id')
-      .executeTakeFirst();
-    if (inserted) return { id: inserted.id, claim };
-
-    if (retry) {
-      const taken = await db
+    const taken = await db.transaction().execute(async (trx) => {
+      await lockGroup(trx, organizationId, groupId);
+      if (!attempt) {
+        return trx
+          .insertInto('error_group_issues')
+          .values({ organization_id: organizationId, error_group_id: groupId, ...fresh })
+          .onConflict((oc) => oc.columns(['organization_id', 'error_group_id']).doNothing())
+          .returning('id')
+          .executeTakeFirst();
+      }
+      return trx
         .updateTable('error_group_issues')
         .set(fresh)
         .where('organization_id', '=', organizationId)
         .where('error_group_id', '=', groupId)
+        .where('claim', '=', attempt)
         .where((eb) =>
           eb.or([
             eb('state', '=', 'needs_check'),
@@ -207,25 +248,42 @@ export class ErrorIssuesService {
         )
         .returning('id')
         .executeTakeFirst();
-      if (taken) return { id: taken.id, claim };
-    }
+    });
+    if (taken) return { id: taken.id, claim };
+
     const existing = await this.row(organizationId, groupId);
-    throw new IntegrationError(409, EXISTS, existing ? { issue: toIssue(existing) } : undefined);
+    throw new IntegrationError(409, attempt ? STALE_RETRY : EXISTS, existing ? { issue: toIssue(existing) } : undefined);
+  }
+
+  /** Whether the row is still this attempt's, and counted from now. */
+  private async stillOurs(organizationId: string, taken: { id: string; claim: string }): Promise<boolean> {
+    const row = await db
+      .updateTable('error_group_issues')
+      .set({ updated_at: new Date() })
+      .where('id', '=', taken.id)
+      .where('organization_id', '=', organizationId)
+      .where('claim', '=', taken.claim)
+      .where('state', '=', 'creating')
+      .returning('id')
+      .executeTakeFirst();
+    return !!row;
   }
 
   async create(organizationId: string, userId: string, groupId: string, input: CreateIssueInput): Promise<CreateOutcome> {
     const group = await this.group(organizationId, groupId);
     const target = await this.destination(organizationId, group.project_id);
     if (!target) throw new IntegrationError(409, 'This project has no issue destination');
+    const changed = () =>
+      new IntegrationError(409, 'The destination of this project changed. Review the issue again.', {
+        destinationChanged: true,
+      });
     const unchanged =
       target.integration_id === input.integrationId &&
       target.destination_id === input.destinationId &&
+      target.issue_type_id === input.issueTypeId &&
       JSON.stringify(target.labels) === JSON.stringify(input.labels);
-    if (!unchanged) {
-      throw new IntegrationError(409, 'The destination of this project changed. Review the issue again.', {
-        destinationChanged: true,
-      });
-    }
+    if (!unchanged) throw changed();
+
     // Everything that can fail on our side is read before the row is taken.
     const connection = await integrationsService.connect(organizationId, target.integration_id);
     if (connection.row.status === 'reconnect') {
@@ -233,30 +291,49 @@ export class ErrorIssuesService {
         reconnect: true,
       });
     }
-    const retried = input.retry && !!(await this.row(organizationId, groupId));
+    // Only GitHub has public destinations. A repository can be opened at any time.
+    if (target.provider === 'github' && (await this.visibility(connection, target.destination_id)) !== input.isPublic) {
+      throw changed();
+    }
+
+    const signal = AbortSignal.timeout(ATTEMPT_DEADLINE_MS);
+    const destination = {
+      id: target.destination_id,
+      name: target.destination_name,
+      issueTypeId: target.issue_type_id ?? undefined,
+    };
+    const prepared = connection.tracker.prepare
+      ? await connection.tracker.prepare(connection.credentials, destination, input.labels, { signal })
+      : { ok: true as const, labelIds: [] };
+    if (!prepared.ok) {
+      if (prepared.unauthorized) await integrationsService.markReconnect(connection);
+      if (prepared.retryAfterMs) await integrationsService.pause(connection, prepared.retryAfterMs);
+      return { kind: 'rejected', error: prepared.detail };
+    }
+
     const taken = await this.claim(
       organizationId,
       groupId,
       userId,
       { integration_id: target.integration_id, provider: target.provider, destination_name: target.destination_name },
-      input.retry
+      input.attempt
     );
 
     let result: CreateResult;
     try {
+      // Last look before the one request that creates.
+      if (!(await this.stillOurs(organizationId, taken))) throw new IntegrationError(409, STALE_RETRY);
       result = await connection.tracker.createIssue(
         connection.credentials,
-        {
-          id: target.destination_id,
-          name: target.destination_name,
-          issueTypeId: target.issue_type_id ?? undefined,
-        },
-        { title: input.title, body: input.body, labels: input.labels }
+        destination,
+        { title: input.title, body: input.body, labels: input.labels },
+        { signal, labelIds: prepared.labelIds }
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof IntegrationError) throw error;
       result = { ok: false, kind: 'unknown', detail: 'The request to the tracker failed' };
     }
-    return this.settle(organizationId, groupId, connection, taken, result, retried);
+    return this.settle(organizationId, groupId, connection, taken, result, !!input.attempt);
   }
 
   private async settle(
@@ -275,7 +352,11 @@ export class ErrorIssuesService {
         organizationId,
         metadata: { integrationId: connection.row.id, provider: connection.row.provider, ...metadata },
       });
-    const update = (changes: Partial<Pick<IssueRow, 'state' | 'issue_key' | 'issue_url' | 'issue_scope' | 'issue_state'>>) =>
+    const update = (
+      changes: Partial<
+        Pick<IssueRow, 'state' | 'issue_key' | 'issue_url' | 'issue_scope' | 'issue_external_id' | 'issue_state'>
+      >
+    ) =>
       db
         .updateTable('error_group_issues')
         .set({ ...changes, updated_at: new Date() })
@@ -286,25 +367,38 @@ export class ErrorIssuesService {
         .executeTakeFirst();
 
     if (result.ok) {
-      const row = await update({
+      const created: ErrorGroupIssue = {
         state: 'linked',
-        issue_key: result.ref.key,
-        issue_url: result.ref.url,
-        issue_scope: result.ref.scope,
-        issue_state: 'open',
-      });
+        provider: connection.row.provider,
+        destinationName: null,
+        key: result.ref.key,
+        url: result.ref.url,
+        issueState: 'open',
+      };
+      const save = async () =>
+        update({
+          state: 'linked',
+          issue_key: created.key,
+          issue_url: created.url,
+          issue_scope: (result as { ref: IssueRef }).ref.scope,
+          issue_external_id: (result as { ref: IssueRef }).ref.id ?? null,
+          issue_state: 'open',
+        });
+      let row: IssueRow | undefined;
+      try {
+        row = await save().catch(save);
+      } catch (error) {
+        // The issue exists: its key and link must reach the person.
+        console.error('Could not save a created issue:', error instanceof Error ? error.message : 'unknown error');
+        await audit(true, { issue: result.ref.key, saved: false });
+        return {
+          kind: 'unsaved',
+          error: `The issue ${result.ref.key} was created but LogTide could not save it. Link it by pasting ${result.ref.url}`,
+          issue: { ...created, state: 'needs_check' },
+        };
+      }
       await audit(true, { issue: result.ref.key });
-      const issue: ErrorGroupIssue = row
-        ? toIssue(row)
-        : {
-            state: 'linked',
-            provider: connection.row.provider,
-            destinationName: null,
-            key: result.ref.key,
-            url: result.ref.url,
-            issueState: 'open',
-          };
-      return { kind: 'created', issue };
+      return { kind: 'created', issue: row ? toIssue(row) : created };
     }
 
     // The row first: nothing else that can fail may leave it `creating`.
@@ -322,6 +416,7 @@ export class ErrorIssuesService {
     }
     await audit(false, { outcome: result.kind });
     if (result.unauthorized) await integrationsService.markReconnect(connection);
+    if (result.retryAfterMs) await integrationsService.pause(connection, result.retryAfterMs);
     if (result.kind === 'rejected') return { kind: 'rejected', error: result.detail };
     return {
       kind: 'unknown',
@@ -358,16 +453,30 @@ export class ErrorIssuesService {
     try {
       const connection = await integrationsService.connect(organizationId, row.integration_id);
       if (connection.row.status === 'reconnect') return toIssue(row);
-      const ref: IssueRef = { key: row.issue_key!, url: row.issue_url!, scope: row.issue_scope! };
+      if (connection.row.paused_until && connection.row.paused_until.getTime() > Date.now()) return toIssue(row);
+      const ref: IssueRef = {
+        key: row.issue_key!,
+        url: row.issue_url!,
+        scope: row.issue_scope!,
+        id: row.issue_external_id ?? undefined,
+      };
       const found = await integrationsService.read(connection, () => connection.tracker.getIssue(connection.credentials, ref));
       if (!found) return toIssue(row);
+      // A moved issue comes back with its new key.
+      const now = {
+        issue_state: found.state,
+        issue_key: found.ref?.key ?? row.issue_key,
+        issue_url: found.ref?.url ?? row.issue_url,
+        issue_scope: found.ref?.scope ?? row.issue_scope,
+        issue_external_id: found.ref?.id ?? row.issue_external_id,
+      };
       await db
         .updateTable('error_group_issues')
-        .set({ issue_state: found.state })
+        .set(now)
         .where('id', '=', row.id)
         .where('organization_id', '=', organizationId)
         .execute();
-      return toIssue({ ...row, issue_state: found.state });
+      return toIssue({ ...row, ...now });
     } catch (error) {
       // The last known state is better than a page that does not open.
       console.warn('Could not read an issue state:', error instanceof Error ? error.message : 'unknown error');
@@ -390,7 +499,9 @@ export class ErrorIssuesService {
       try {
         const connection = await integrationsService.connect(organizationId, integration.id);
         const found = await integrationsService.read(connection, () => connection.tracker.getIssue(connection.credentials, ref));
-        if (found) return { integrationId: integration.id, provider: integration.provider, ref, state: found.state };
+        if (found) {
+          return { integrationId: integration.id, provider: integration.provider, ref: found.ref ?? ref, state: found.state };
+        }
       } catch (error) {
         if (!(error instanceof IntegrationError)) throw error;
       }
@@ -415,29 +526,33 @@ export class ErrorIssuesService {
       issue_key: found.ref.key,
       issue_url: found.ref.url,
       issue_scope: found.ref.scope,
+      issue_external_id: found.ref.id ?? null,
       issue_state: found.state,
       state_checked_at: new Date(),
       updated_at: new Date(),
     };
-    const row = await db
-      .insertInto('error_group_issues')
-      .values({ organization_id: organizationId, error_group_id: groupId, created_by: userId, ...values })
-      .onConflict((oc) =>
-        oc
-          .columns(['organization_id', 'error_group_id'])
-          .doUpdateSet(values)
-          .where((eb) =>
-            eb.or([
-              eb('error_group_issues.state', '=', 'needs_check'),
-              eb.and([
-                eb('error_group_issues.state', '=', 'creating'),
-                eb('error_group_issues.updated_at', '<', new Date(Date.now() - STALE_CREATING_MS)),
-              ]),
-            ])
-          )
-      )
-      .returningAll()
-      .executeTakeFirst();
+    const row = await db.transaction().execute(async (trx) => {
+      await lockGroup(trx, organizationId, groupId);
+      return trx
+        .insertInto('error_group_issues')
+        .values({ organization_id: organizationId, error_group_id: groupId, created_by: userId, ...values })
+        .onConflict((oc) =>
+          oc
+            .columns(['organization_id', 'error_group_id'])
+            .doUpdateSet(values)
+            .where((eb) =>
+              eb.or([
+                eb('error_group_issues.state', '=', 'needs_check'),
+                eb.and([
+                  eb('error_group_issues.state', '=', 'creating'),
+                  eb('error_group_issues.updated_at', '<', new Date(Date.now() - STALE_CREATING_MS)),
+                ]),
+              ])
+            )
+        )
+        .returningAll()
+        .executeTakeFirst();
+    });
     if (!row) throw new IntegrationError(409, EXISTS);
     await auditLogService.record({
       action: 'errorgroup.issue_linked',

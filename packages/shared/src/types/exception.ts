@@ -77,6 +77,8 @@ export interface ErrorGroupIssue {
   key: string | null;
   url: string | null;
   issueState: 'open' | 'closed' | null;
+  /** With `needs_check`: names the attempt, a retry has to give it back. */
+  attempt?: string;
 }
 
 export interface ErrorGroup {

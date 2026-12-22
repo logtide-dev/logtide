@@ -66,6 +66,7 @@ interface IntegrationRow {
   config: Record<string, unknown>;
   secret: string;
   status: 'ok' | 'reconnect';
+  paused_until: Date | null;
   created_at: Date;
 }
 
@@ -325,12 +326,23 @@ export class IntegrationsService {
     }
   }
 
+  /** The tracker asked to be left alone: nothing refreshes by itself until then. */
+  async pause(connection: Connection, waitMs: number): Promise<void> {
+    await db
+      .updateTable('issue_integrations')
+      .set({ paused_until: new Date(Date.now() + waitMs) })
+      .where('id', '=', connection.row.id)
+      .where('organization_id', '=', connection.row.organization_id)
+      .execute();
+  }
+
   /** Run a read against a tracker, turning its failures into answers. */
   async read<T>(connection: Connection, work: () => Promise<T>): Promise<T> {
     try {
       return await work();
     } catch (error) {
       if (!(error instanceof TrackerError)) throw error;
+      if (error.kind === 'rate_limited' && error.retryAfterMs) await this.pause(connection, error.retryAfterMs);
       if (error.kind === 'unauthorized') {
         await this.markReconnect(connection);
         throw new IntegrationError(409, RECONNECT(connection.row.provider), { reconnect: true });

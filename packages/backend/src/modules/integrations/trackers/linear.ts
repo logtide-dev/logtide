@@ -3,8 +3,15 @@
  * errors with status 200 as often as with 4xx, so the errors array decides.
  * https://linear.app/developers/graphql
  */
-import { TrackerError, type Credentials, type IssueRef, type IssueTracker, type TrackerErrorKind } from '../types.js';
-import { asTrackerError, cleanDetail, NotSentError, trackerRequest, type TrackerResponse } from './http.js';
+import {
+  TrackerError,
+  type CreateOptions,
+  type Credentials,
+  type IssueRef,
+  type IssueTracker,
+  type TrackerErrorKind,
+} from '../types.js';
+import { asTrackerError, cleanDetail, NotSentError, retryAfterMs, trackerRequest, type TrackerResponse } from './http.js';
 
 type LinearCredentials = Extract<Credentials, { provider: 'linear' }>;
 
@@ -12,7 +19,10 @@ const HOSTS = ['api.linear.app'] as const;
 const ENDPOINT = 'https://api.linear.app/graphql';
 const ISSUE_PATH = /^\/([A-Za-z0-9_-]+)\/issue\/([A-Za-z][A-Za-z0-9]{0,9})-([1-9][0-9]{0,9})(?:\/[^/]*)?\/?$/;
 
-/** Errors that say the operation was not carried out. */
+/**
+ * Errors that say the operation was not carried out. A generic GraphQL error is
+ * not one of them: it can come from after the issue was saved.
+ */
 const NOT_EXECUTED = new Set([
   'authentication error',
   'forbidden',
@@ -20,7 +30,6 @@ const NOT_EXECUTED = new Set([
   'invalid input',
   'graphql validation failed',
   'graphql parse failed',
-  'graphql error',
   'bad user input',
   'feature not accessible',
   'usage limit exceeded',
@@ -30,6 +39,8 @@ interface Answer {
   status: number;
   data: Record<string, any> | null;
   errors: { code: string; message: string }[];
+  /** How long to wait, meaningful when limited. */
+  retryAfterMs: number;
 }
 
 function read(res: TrackerResponse, c: LinearCredentials): Answer {
@@ -37,6 +48,7 @@ function read(res: TrackerResponse, c: LinearCredentials): Answer {
   const errors = Array.isArray(body?.errors) ? body.errors : [];
   return {
     status: res.status,
+    retryAfterMs: retryAfterMs(res.headers),
     data: body?.data && typeof body.data === 'object' ? (body.data as Record<string, any>) : null,
     errors: errors.map((e: any) => ({
       code: String(e?.extensions?.code ?? e?.extensions?.type ?? '').toLowerCase().replaceAll('_', ' '),
@@ -45,11 +57,17 @@ function read(res: TrackerResponse, c: LinearCredentials): Answer {
   };
 }
 
-async function query(c: LinearCredentials, text: string, variables: Record<string, unknown> = {}): Promise<Answer> {
+async function query(
+  c: LinearCredentials,
+  text: string,
+  variables: Record<string, unknown> = {},
+  signal?: AbortSignal
+): Promise<Answer> {
   const res = await trackerRequest(HOSTS, ENDPOINT, {
     method: 'POST',
     headers: { Authorization: c.apiKey },
     body: { query: text, variables },
+    signal,
   });
   return read(res, c);
 }
@@ -63,13 +81,13 @@ function failure(answer: Answer): TrackerError {
     [answer.status === 403 || has(answer, 'forbidden'), 'missing_permission', 'The API key is not allowed to do this. It needs the Read and Create issues permissions on the teams you want to use.'],
   ];
   const match = kinds.find(([applies]) => applies);
-  if (match) return new TrackerError(match[1], match[2]);
+  if (match) return new TrackerError(match[1], match[2], match[1] === 'rate_limited' ? answer.retryAfterMs : undefined);
   return new TrackerError('unreachable', answer.errors[0]?.message || `Linear answered ${answer.status}`);
 }
 
 /** The data of a read, or why there is none. */
-async function fetchData(c: LinearCredentials, text: string, variables?: Record<string, unknown>) {
-  const answer = await query(c, text, variables);
+async function fetchData(c: LinearCredentials, text: string, variables?: Record<string, unknown>, options?: CreateOptions) {
+  const answer = await query(c, text, variables, options?.signal);
   if (answer.status !== 200 || answer.errors.length > 0 || !answer.data) throw failure(answer);
   return answer.data;
 }
@@ -133,30 +151,57 @@ export const linearTracker: IssueTracker<LinearCredentials> = {
     }
   },
 
-  async createIssue(c, destination, issue) {
-    const labelIds: string[] = [];
+  /** One query for all the labels, whatever their number. */
+  async prepare(c, destination, labels, options) {
+    if (labels.length === 0) return { ok: true, labelIds: [] };
     try {
-      for (const label of issue.labels) {
-        const data = await fetchData(
-          c,
-          'query($filter: IssueLabelFilter) { issueLabels(first: 50, filter: $filter) { nodes { id team { id } } } }',
-          { filter: { name: { eqIgnoreCase: label } } }
+      const data = await fetchData(
+        c,
+        'query($filter: IssueLabelFilter) { issueLabels(first: 250, filter: $filter) { nodes { id name team { id } } } }',
+        {
+          filter: {
+            and: [
+              { or: labels.map((name) => ({ name: { eqIgnoreCase: name } })) },
+              // The team's own labels and the workspace ones.
+              { or: [{ team: { id: { eq: destination.id } } }, { team: { null: true } }] },
+            ],
+          },
+        },
+        options
+      );
+      const found: { id: string; name: string; team: { id: string } | null }[] = data.issueLabels?.nodes ?? [];
+      const labelIds: string[] = [];
+      for (const label of labels) {
+        const named = found.filter(
+          (l) => l.name?.toLowerCase() === label.toLowerCase() && (!l.team || l.team.id === destination.id)
         );
-        const found = (data.issueLabels?.nodes ?? []).find((l: any) => !l.team || l.team.id === destination.id);
-        if (!found) return { ok: false, kind: 'rejected', detail: `The label "${label}" does not exist in this Linear team` };
-        labelIds.push(found.id);
+        const match = named.find((l) => l.team) ?? named[0];
+        if (!match) return { ok: false, detail: `The label "${label}" does not exist in this Linear team` };
+        labelIds.push(match.id);
       }
+      return { ok: true, labelIds };
     } catch (error) {
-      // Nothing was created yet.
       const failed = asTrackerError(error);
-      return { ok: false, kind: 'rejected', detail: failed.message, unauthorized: failed.kind === 'unauthorized' };
+      return {
+        ok: false,
+        detail: failed.message,
+        unauthorized: failed.kind === 'unauthorized',
+        retryAfterMs: failed.retryAfterMs,
+      };
+    }
+  },
+
+  async createIssue(c, destination, issue, options) {
+    const labelIds = options?.labelIds ?? [];
+    if (labelIds.length !== issue.labels.length) {
+      return { ok: false, kind: 'rejected', detail: 'The labels were not looked up' };
     }
 
     let answer: Answer;
     try {
       answer = await query(
         c,
-        'mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { identifier url } } }',
+        'mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { id identifier url } } }',
         {
           input: {
             teamId: destination.id,
@@ -164,7 +209,8 @@ export const linearTracker: IssueTracker<LinearCredentials> = {
             description: issue.body,
             ...(labelIds.length > 0 ? { labelIds } : {}),
           },
-        }
+        },
+        options?.signal
       );
     } catch (error) {
       return error instanceof NotSentError
@@ -174,31 +220,50 @@ export const linearTracker: IssueTracker<LinearCredentials> = {
 
     const payload = answer.data?.issueCreate;
     if (!payload) {
-      const refusedStatus = [400, 401, 403, 429].includes(answer.status);
-      const refusedErrors = answer.errors.length > 0 && answer.errors.every((e) => NOT_EXECUTED.has(e.code));
-      if (refusedStatus || refusedErrors) {
+      // The errors decide when there are any: a status alone does not say what ran.
+      const refused =
+        answer.errors.length > 0
+          ? answer.errors.every((e) => NOT_EXECUTED.has(e.code))
+          : [401, 403, 429].includes(answer.status);
+      if (refused) {
         const failed = failure(answer);
-        return { ok: false, kind: 'rejected', detail: failed.message, unauthorized: failed.kind === 'unauthorized' };
+        return {
+          ok: false,
+          kind: 'rejected',
+          detail: failed.message,
+          unauthorized: failed.kind === 'unauthorized',
+          retryAfterMs: failed.retryAfterMs,
+        };
       }
     }
     const ref = payload?.success && typeof payload.issue?.url === 'string' ? parseUrl(payload.issue.url) : null;
     if (answer.errors.length > 0 || !ref || ref.key !== payload.issue.identifier) {
       return { ok: false, kind: 'unknown', detail: 'Linear did not confirm the issue' };
     }
-    return { ok: true, ref: { ...ref, url: payload.issue.url } };
+    const id = typeof payload.issue.id === 'string' ? payload.issue.id : undefined;
+    return { ok: true, ref: { ...ref, url: payload.issue.url, id } };
   },
 
   async getIssue(c, ref) {
     try {
-      const answer = await query(c, 'query($id: String!) { issue(id: $id) { title url state { type } } }', { id: ref.key });
+      const answer = await query(c, 'query($id: String!) { issue(id: $id) { id title url state { type } } }', {
+        id: ref.id ?? ref.key,
+      });
       if (answer.errors.some((e) => /not found/i.test(e.message))) return null;
       if (answer.status !== 200 || answer.errors.length > 0 || !answer.data) throw failure(answer);
       const issue = answer.data.issue;
-      // The same identifier can exist in another workspace than the one of the link.
       const found = typeof issue?.url === 'string' ? parseUrl(issue.url) : null;
-      if (!found || found.url !== ref.url.replace(/(\/issue\/[^/]+)\/.*$/, '$1')) return null;
+      if (!found) return null;
+      // By key, the same identifier can exist in another workspace than the one
+      // of the link. The id is unique, and survives a move to another team.
+      if (!ref.id && found.url !== ref.url.replace(/(\/issue\/[^/]+)\/.*$/, '$1')) return null;
       const closed = ['completed', 'canceled', 'duplicate'].includes(issue.state?.type);
-      return { state: closed ? 'closed' : 'open', title: String(issue.title) };
+      const id = typeof issue.id === 'string' ? issue.id : ref.id;
+      return {
+        state: closed ? 'closed' : 'open',
+        title: String(issue.title),
+        ref: { ...found, url: issue.url, id },
+      };
     } catch (error) {
       throw asTrackerError(error);
     }

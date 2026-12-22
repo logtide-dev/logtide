@@ -131,7 +131,7 @@
   bind:open={dialogOpen}
   {groupId}
   {organizationId}
-  retry={issue?.state === 'needs_check'}
+  attempt={issue?.state === 'needs_check' ? issue.attempt : undefined}
   onChanged={changed}
 />
 

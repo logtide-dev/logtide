@@ -11,7 +11,7 @@ const creds = { provider: 'linear', apiKey: KEY } as const;
 const team = { id: 'team-1', name: 'ENG (Engineering)' };
 const issue = { title: 'Boom', body: 'text', labels: [] as string[] };
 const url = 'https://linear.app/acme/issue/ENG-12/boom';
-const created = { data: { issueCreate: { success: true, issue: { identifier: 'ENG-12', url } } } };
+const created = { data: { issueCreate: { success: true, issue: { id: 'uuid-12', identifier: 'ENG-12', url } } } };
 const gqlError = (code: string, key: 'code' | 'type' = 'code') => ({
   errors: [{ message: `nope ${KEY}`, extensions: { [key]: code } }],
 });
@@ -57,28 +57,83 @@ describe('linear', () => {
     const sent = fakeNetwork(() => json(200, created));
     expect(await linearTracker.createIssue(creds, team, issue)).toEqual({
       ok: true,
-      ref: { key: 'ENG-12', url, scope: 'ENG' },
+      ref: { key: 'ENG-12', url, scope: 'ENG', id: 'uuid-12' },
     });
     expect(sent).toHaveLength(1);
     expect(sent[0].body.variables).toEqual({ input: { teamId: 'team-1', title: 'Boom', description: 'text' } });
     expect(sent[0].body.query).not.toContain('Boom');
   });
 
-  it('turns label names into the team or workspace label ids', async () => {
-    const sent = fakeNetwork((r) =>
-      r.body.query.includes('issueLabels')
-        ? json(200, { data: { issueLabels: { nodes: [{ id: 'other', team: { id: 'team-2' } }, { id: 'l1', team: null }] } } })
-        : json(200, created)
+  it('looks every label up in one query, team labels before workspace ones', async () => {
+    const sent = fakeNetwork(() =>
+      json(200, {
+        data: {
+          issueLabels: {
+            nodes: [
+              { id: 'ws-bug', name: 'Bug', team: null },
+              { id: 'team-bug', name: 'bug', team: { id: 'team-1' } },
+              { id: 'ws-ops', name: 'ops', team: null },
+              { id: 'other', name: 'ops', team: { id: 'team-2' } },
+            ],
+          },
+        },
+      })
     );
-    await linearTracker.createIssue(creds, team, { ...issue, labels: ['bug'] });
-    expect(sent[1].body.variables.input.labelIds).toEqual(['l1']);
+    expect(await linearTracker.prepare!(creds, team, ['bug', 'OPS'])).toEqual({ ok: true, labelIds: ['team-bug', 'ws-ops'] });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].body.variables.filter.and[0]).toEqual({
+      or: [{ name: { eqIgnoreCase: 'bug' } }, { name: { eqIgnoreCase: 'OPS' } }],
+    });
   });
 
-  it('refuses to create when a label does not exist, rather than dropping it', async () => {
-    const sent = fakeNetwork(() => json(200, { data: { issueLabels: { nodes: [] } } }));
-    const res = await linearTracker.createIssue(creds, team, { ...issue, labels: ['bug'] });
-    expect(res).toMatchObject({ ok: false, kind: 'rejected' });
+  it('refuses a label that does not exist, rather than dropping it', async () => {
+    fakeNetwork(() => json(200, { data: { issueLabels: { nodes: [] } } }));
+    expect(await linearTracker.prepare!(creds, team, ['bug'])).toMatchObject({ ok: false });
+  });
+
+  it('only sends the mutation when creating, with the ids found before', async () => {
+    const sent = fakeNetwork(() => json(200, created));
+    await linearTracker.createIssue(creds, team, { ...issue, labels: ['bug'] }, { labelIds: ['l1'] });
     expect(sent).toHaveLength(1);
+    expect(sent[0].body.variables.input.labelIds).toEqual(['l1']);
+    expect(await linearTracker.createIssue(creds, team, { ...issue, labels: ['bug'] })).toMatchObject({ kind: 'rejected' });
+    expect(sent).toHaveLength(1);
+  });
+
+  it('sends nothing once the time for the attempt is over', async () => {
+    const sent = fakeNetwork(() => json(200, created));
+    const res = await linearTracker.createIssue(creds, team, issue, { signal: AbortSignal.abort() });
+    expect(res).toMatchObject({ ok: false, kind: 'rejected' });
+    expect(sent).toHaveLength(0);
+  });
+
+  it.each([
+    ['a generic error', 200, 'GRAPHQL_ERROR'],
+    ['an internal error with status 400', 400, 'INTERNAL_SERVER_ERROR'],
+    ['an unknown error with status 429', 429, 'SOMETHING_ELSE'],
+  ])('%s does not say the issue was not created', async (_name, status, code) => {
+    fakeNetwork(() => json(status, gqlError(code)));
+    expect(await linearTracker.createIssue(creds, team, issue)).toMatchObject({ kind: 'unknown' });
+  });
+
+  it('follows an issue moved to another team by its id', async () => {
+    const moved = 'https://linear.app/acme/issue/OPS-9/boom';
+    const sent = fakeNetwork(() => json(200, { data: { issue: { id: 'uuid-12', title: 'T', url: moved, state: { type: 'completed' } } } }));
+    const ref = { key: 'ENG-12', url, scope: 'ENG', id: 'uuid-12' };
+    expect(await linearTracker.getIssue(creds, ref)).toEqual({
+      state: 'closed',
+      title: 'T',
+      ref: { key: 'OPS-9', url: moved, scope: 'OPS', id: 'uuid-12' },
+    });
+    expect(sent[0].body.variables).toEqual({ id: 'uuid-12' });
+  });
+
+  it('tells how long to wait when limited', async () => {
+    fakeNetwork(() => json(429, gqlError('RATELIMITED'), { 'retry-after': '30' }));
+    await expect(linearTracker.getIssue(creds, linearTracker.parseUrl(url)!)).rejects.toMatchObject({
+      kind: 'rate_limited',
+      retryAfterMs: 30_000,
+    });
   });
 
   it.each([
@@ -129,7 +184,7 @@ describe('linear', () => {
     const answer = (type: string, link = url) => json(200, { data: { issue: { title: 'T', url: link, state: { type } } } });
     for (const [type, state] of [['completed', 'closed'], ['canceled', 'closed'], ['duplicate', 'closed'], ['started', 'open']]) {
       fakeNetwork(() => answer(type));
-      expect(await linearTracker.getIssue(creds, ref)).toEqual({ state, title: 'T' });
+      expect(await linearTracker.getIssue(creds, ref)).toMatchObject({ state, title: 'T' });
     }
     fakeNetwork(() => answer('started', 'https://linear.app/other/issue/ENG-12/x'));
     expect(await linearTracker.getIssue(creds, ref)).toBeNull();

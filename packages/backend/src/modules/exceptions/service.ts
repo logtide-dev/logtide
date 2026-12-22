@@ -473,6 +473,17 @@ export class ExceptionService {
     organizationId: string
   ): Promise<ErrorGroup | null> {
     await this.db.transaction().execute(async (trx) => {
+      // Held until the end: an issue cannot be taken on a group while it is
+      // being merged away. Always in id order, so two merges cannot deadlock.
+      await trx
+        .selectFrom('error_groups')
+        .select('id')
+        .where('organization_id', '=', organizationId)
+        .where('id', 'in', [targetId, ...sourceIds])
+        .orderBy('id')
+        .forUpdate()
+        .execute();
+
       const target = await trx
         .selectFrom('error_groups')
         .select([
