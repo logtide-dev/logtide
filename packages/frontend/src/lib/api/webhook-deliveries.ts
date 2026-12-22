@@ -79,11 +79,13 @@ function toAttempt(row: AttemptRow): WebhookDeliveryAttempt {
 export async function listWebhookDeliveries(params: {
   organizationId: string;
   status?: WebhookDeliveryStatus;
+  channelId?: string;
   limit?: number;
   offset?: number;
 }): Promise<WebhookDelivery[]> {
   const qs = new URLSearchParams({ organizationId: params.organizationId });
   if (params.status) qs.set('status', params.status);
+  if (params.channelId) qs.set('channelId', params.channelId);
   if (params.limit !== undefined) qs.set('limit', String(params.limit));
   if (params.offset !== undefined) qs.set('offset', String(params.offset));
 
@@ -122,7 +124,7 @@ export async function replayWebhookDelivery(id: string): Promise<WebhookDelivery
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({ error: 'Failed to replay delivery' }));
-    throw new Error((error as { error?: string }).error || 'Failed to replay delivery');
+    throw new Error((error as { error?: string }).error || 'Failed to send the delivery again');
   }
 
   const data = await response.json();
