@@ -8,7 +8,12 @@ import { createSecureContext } from 'node:tls';
 import { config } from '../../../config/index.js';
 import type { RateLimitStore } from '../../../utils/rate-limit-store.js';
 import { createAuthenticator, type SignalStores } from './auth.js';
-import { startOtlpGrpcServer, DEFAULT_MAX_CONCURRENT_REQUESTS, DEFAULT_MAX_CONNECTIONS } from './server.js';
+import {
+  startOtlpGrpcServer,
+  DEFAULT_MAX_CONCURRENT_REQUESTS,
+  DEFAULT_MAX_CONNECTIONS,
+  type OtlpGrpcServer,
+} from './server.js';
 import { otlpGrpcHandlers } from './services.js';
 import { setOtlpGrpcState } from './state.js';
 
@@ -42,10 +47,43 @@ async function certificate(settings: OtlpGrpcSettings) {
   return tls;
 }
 
+const TLS_CHECK_MS = 60_000;
+
+/**
+ * Takes a renewed certificate without a restart. The files are read and
+ * compared, which also follows the symlinks certbot and Kubernetes move.
+ */
+function watchCertificate(
+  settings: OtlpGrpcSettings,
+  server: OtlpGrpcServer,
+  current: { cert: Buffer; key: Buffer },
+  everyMs: number
+): NodeJS.Timeout {
+  let problem: string | null = null;
+  const timer = setInterval(async () => {
+    try {
+      const next = (await certificate(settings))!;
+      problem = null;
+      if (next.cert.equals(current.cert) && next.key.equals(current.key)) return;
+      current = next;
+      server.reloadTls(next);
+      console.log('[OTLP gRPC] Certificate reloaded');
+    } catch (error) {
+      // Half renewed, or wrong: the one in use stays, and it is said once.
+      const reason = (error as Error).message;
+      if (reason !== problem) console.error(`[OTLP gRPC] Certificate not reloaded: ${reason}`);
+      problem = reason;
+    }
+  }, everyMs);
+  timer.unref();
+  return timer;
+}
+
 /** Returns what stops the server; it does nothing when it did not start. */
 export async function startOtlpGrpc(
   routeStore: RouteStore,
-  settings: OtlpGrpcSettings = config
+  settings: OtlpGrpcSettings = config,
+  tlsCheckMs = TLS_CHECK_MS
 ): Promise<() => Promise<void>> {
   const nothing = async () => {};
   if (!settings.OTLP_GRPC_ENABLED) {
@@ -82,7 +120,9 @@ export async function startOtlpGrpc(
     );
     setOtlpGrpcState({ status: 'listening', port: server.port, tls: Boolean(tls) });
     console.log(`[OTLP gRPC] Listening on ${settings.HOST}:${server.port}${tls ? ' with TLS' : ''}`);
+    const watching = tls && watchCertificate(settings, server, tls, tlsCheckMs);
     return async () => {
+      clearInterval(watching);
       await server.close();
       setOtlpGrpcState({ status: 'stopped' });
     };

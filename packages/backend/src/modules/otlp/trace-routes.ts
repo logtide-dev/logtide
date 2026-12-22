@@ -12,7 +12,7 @@
 
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { parseOtlpTracesJson, parseOtlpTracesProtobuf } from './trace-transformer.js';
-import { detectContentType, isGzipCompressed, decompressGzip } from './parser.js';
+import { detectContentType, isGzipCompressed, decompressGzip, PayloadTooLargeError } from './parser.js';
 import { answerProtobufClients } from './replies.js';
 import { ingestOtlpTraces } from './ingest-traces.js';
 import { config } from '../../config/index.js';
@@ -20,19 +20,6 @@ import { getIngestProject } from '../projects/trace-sampling.js';
 import { CapabilityError } from '../../capabilities/index.js';
 import { asIngestError, StorageUnavailableError } from '../ingestion/storage-write.js';
 import { upgradeHintFor } from '../organizations/upgrade-handoff.js';
-
-/**
- * Helper to collect chunks from a stream into a buffer.
- * This handles both Content-Length and chunked transfer encoding.
- */
-const collectStreamToBuffer = (stream: NodeJS.ReadableStream): Promise<Buffer> => {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    stream.on('data', (chunk: Buffer) => chunks.push(chunk));
-    stream.on('end', () => resolve(Buffer.concat(chunks)));
-    stream.on('error', reject);
-  });
-};
 
 // Kept importable from here.
 export { buildPartialSuccess } from './ingest-traces.js';
@@ -45,9 +32,10 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
   // Custom JSON parser with gzip decompression support
   fastify.addContentTypeParser(
     'application/json',
-    async (request: FastifyRequest) => {
+    { parseAs: 'buffer' },
+    async (request: FastifyRequest, body: Buffer) => {
       const contentEncoding = request.headers['content-encoding'] as string | undefined;
-      let buffer = await collectStreamToBuffer(request.raw);
+      let buffer = body;
 
       // Handle gzip decompression - check header OR magic bytes
       const needsDecompression = contentEncoding?.toLowerCase() === 'gzip' || isGzipCompressed(buffer);
@@ -55,6 +43,7 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
         try {
           buffer = await decompressGzip(buffer);
         } catch (error) {
+          if (error instanceof PayloadTooLargeError) throw error;
           const errMsg = error instanceof Error ? error.message : 'Unknown error';
           console.error('[OTLP Traces] Gzip JSON decompression failed:', errMsg);
           const decompressError = new Error(`Failed to decompress gzip JSON data: ${errMsg}`) as Error & { statusCode: number };
@@ -76,21 +65,12 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
     }
   );
 
-  // Register content type parser for protobuf
-  fastify.addContentTypeParser(
-    'application/x-protobuf',
-    async (request: FastifyRequest) => {
-      return collectStreamToBuffer(request.raw);
-    }
-  );
+  // Protobuf, as it came. parseAs has Fastify enforce bodyLimit: a parser
+  // that reads the stream itself has no limit at all.
+  for (const type of ['application/x-protobuf', 'application/protobuf']) {
+    fastify.addContentTypeParser(type, { parseAs: 'buffer' }, async (_request: FastifyRequest, body: Buffer) => body);
+  }
 
-  // Also handle application/protobuf (alternative)
-  fastify.addContentTypeParser(
-    'application/protobuf',
-    async (request: FastifyRequest) => {
-      return collectStreamToBuffer(request.raw);
-    }
-  );
   /**
    * POST /v1/otlp/traces
    *
@@ -98,7 +78,7 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
    * Accepts both JSON and Protobuf content types.
    */
   fastify.post('/v1/otlp/traces', {
-    bodyLimit: 50 * 1024 * 1024, // 50MB for OTLP batches
+    bodyLimit: config.OTLP_MAX_BODY_BYTES,
     config: {
       rateLimit: {
         max: config.RATE_LIMIT_MAX,
@@ -202,6 +182,7 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
               try {
                 body = await decompressGzip(body);
               } catch (decompressError) {
+                if (decompressError instanceof PayloadTooLargeError) throw decompressError;
                 const errMsg = decompressError instanceof Error ? decompressError.message : 'Unknown error';
                 console.error('[OTLP Traces] Gzip decompression failed:', errMsg);
                 throw new Error(`Failed to decompress gzip data: ${errMsg}`);
@@ -218,6 +199,9 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
         return await ingestOtlpTraces(otlpRequest, projectId, project);
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+        if (error instanceof PayloadTooLargeError) {
+          return (reply as any).code(413).send({ partialSuccess: { rejectedSpans: -1, errorMessage } });
+        }
 
         // Over-quota span batches return 429 (retry later / upgrade), not 400.
         if (error && (error as any).statusCode === 429) {

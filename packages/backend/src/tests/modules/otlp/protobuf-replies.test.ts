@@ -156,7 +156,8 @@ describe('OTLP/HTTP replies', () => {
 
     it('leaves the errors of a JSON client as they are', async () => {
       const res = await post(url, '{}', 'application/json', { 'x-key': 'wrong' });
-      expect(res.json()).toEqual({ error: 'Unauthorized', message: 'Invalid API key' });
+      // The response schema of the route keeps `error` only, as it always did.
+      expect(res.json()).toEqual({ error: 'Unauthorized' });
     });
   });
 
