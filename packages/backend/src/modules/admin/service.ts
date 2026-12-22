@@ -1327,9 +1327,11 @@ export class AdminService {
             .where('time', '>=', since)
             .where('type', 'in', [
                 'ingestion.pii_rejected',
+                'ingestion.storage_failed',
                 'ingestion.detection_enqueue_failed',
                 'ingestion.exception_enqueue_failed',
                 'ingestion.identifier_failed',
+                'ingestion.pipeline_failed',
                 'ingestion.timestamp_skew',
                 'ingestion.span_timestamp_skew',
                 'ingestion.metric_timestamp_skew',
@@ -1345,9 +1347,11 @@ export class AdminService {
         return {
             counters24h: {
                 piiRejected: byType['ingestion.pii_rejected'] ?? 0,
+                storageFailed: byType['ingestion.storage_failed'] ?? 0,
                 detectionEnqueueFailed: byType['ingestion.detection_enqueue_failed'] ?? 0,
                 exceptionEnqueueFailed: byType['ingestion.exception_enqueue_failed'] ?? 0,
                 identifierFailed: byType['ingestion.identifier_failed'] ?? 0,
+                pipelineFailed: byType['ingestion.pipeline_failed'] ?? 0,
                 timestampSkew: byType['ingestion.timestamp_skew'] ?? 0,
                 spanTimestampSkew: byType['ingestion.span_timestamp_skew'] ?? 0,
                 metricTimestampSkew: byType['ingestion.metric_timestamp_skew'] ?? 0,

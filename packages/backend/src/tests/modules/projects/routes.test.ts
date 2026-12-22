@@ -789,7 +789,7 @@ describe('Projects Routes', () => {
                 testProject.id,
                 testOrganization.id,
             );
-            expect(ingested).toBe(1);
+            expect(ingested.stored).toBe(1);
 
             await meteringRecorder.flush();
 

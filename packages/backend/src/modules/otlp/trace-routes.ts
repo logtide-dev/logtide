@@ -18,6 +18,7 @@ import { config } from '../../config/index.js';
 import { getIngestProject } from '../projects/trace-sampling.js';
 import { context } from '@logtide/shared/context';
 import { assertOrganizationActive, assertWithinUsageQuota, CapabilityError } from '../../capabilities/index.js';
+import { asIngestError, StorageUnavailableError } from '../ingestion/storage-write.js';
 import { upgradeHintFor } from '../organizations/upgrade-handoff.js';
 
 /**
@@ -35,19 +36,24 @@ const collectStreamToBuffer = (stream: NodeJS.ReadableStream): Promise<Buffer> =
 
 /**
  * Success body of an export: spans dropped for invalid ids plus spans dropped
- * because PII masking failed. errorMessage is present only when something was
+ * because PII masking failed and spans the storage did not take. errorMessage is present only when something was
  * rejected, built from the non-zero parts.
  */
 export function buildPartialSuccess(
   invalidIds: number,
-  maskingDropped: number
+  maskingDropped: number,
+  storageRejected = 0,
+  /** How many of storageRejected are for an id that is taken. */
+  idTaken = 0
 ): { partialSuccess: { rejectedSpans: number; errorMessage?: string } } {
-  const rejectedSpans = invalidIds + maskingDropped;
+  const rejectedSpans = invalidIds + maskingDropped + storageRejected;
   if (rejectedSpans === 0) return { partialSuccess: { rejectedSpans: 0 } };
   const parts: string[] = [];
   const spans = (n: number) => `${n} ${n === 1 ? 'span' : 'spans'}`;
   if (invalidIds > 0) parts.push(`${spans(invalidIds)} with invalid ids`);
   if (maskingDropped > 0) parts.push(`${spans(maskingDropped)} failed PII masking`);
+  if (idTaken > 0) parts.push(`${spans(idTaken)} with the id and start time of a span of another project`);
+  if (storageRejected > idTaken) parts.push(`${spans(storageRejected - idTaken)} not stored`);
   return { partialSuccess: { rejectedSpans, errorMessage: parts.join(', ') } };
 }
 
@@ -180,7 +186,11 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       // Organization and trace sampling rate of the project (cached for a few seconds)
-      const project = await getIngestProject(projectId, Date.now(), request.organizationId);
+      const project = await getIngestProject(projectId, Date.now(), request.organizationId).catch(
+        (err: unknown) => {
+          throw asIngestError(err);
+        }
+      );
 
       if (!project) {
         return reply.code(401).send({
@@ -248,9 +258,11 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
               },
             });
           });
+        }).catch((err: unknown) => {
+          throw asIngestError(err);
         });
 
-        return buildPartialSuccess(skipped, outcome.maskingDropped);
+        return buildPartialSuccess(skipped, outcome.maskingDropped, outcome.storageRejected, outcome.idTaken);
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error';
 
@@ -278,6 +290,16 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
         }
 
         console.error('[OTLP Traces] Ingestion error:', errorMessage);
+
+        // Ours to fix, and retryable: a 400 makes OTLP exporters drop the batch.
+        if (error instanceof StorageUnavailableError) {
+          return (reply as any).code(503).header('Retry-After', String(error.retryAfterSeconds)).send({
+            partialSuccess: {
+              rejectedSpans: -1,
+              errorMessage: 'temporary ingestion failure',
+            },
+          });
+        }
 
         return reply.code(400).send({
           partialSuccess: {

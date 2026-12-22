@@ -18,6 +18,7 @@ import { config } from '../../config/index.js';
 import { db } from '../../database/index.js';
 import { context } from '@logtide/shared/context';
 import { assertOrganizationActive, assertWithinUsageQuota, CapabilityError } from '../../capabilities/index.js';
+import { asIngestError, StorageUnavailableError } from '../ingestion/storage-write.js';
 import { upgradeHintFor } from '../organizations/upgrade-handoff.js';
 
 const collectStreamToBuffer = (stream: NodeJS.ReadableStream): Promise<Buffer> =>
@@ -152,7 +153,10 @@ const otlpMetricRoutes: FastifyPluginAsync = async (fastify) => {
         .selectFrom('projects')
         .select(['organization_id'])
         .where('id', '=', projectId)
-        .executeTakeFirst();
+        .executeTakeFirst()
+        .catch((err: unknown) => {
+          throw asIngestError(err);
+        });
 
       if (!project) {
         return reply.code(401).send({
@@ -203,19 +207,21 @@ const otlpMetricRoutes: FastifyPluginAsync = async (fastify) => {
         // Capability: hard-block metrics ingestion when over the datapoint quota
         // (metrics only; logs and spans have their own quotas) or over the
         // combined telemetry byte quota (shared by logs, traces and metrics).
-        await context.runAsSystem('otlp:metric-ingest', async () => {
-          await context.with({ organizationId: project.organization_id }, async () => {
+        const { rejected } = await context.runAsSystem('otlp:metric-ingest', async () => {
+          return context.with({ organizationId: project.organization_id }, async () => {
             await assertOrganizationActive(project.organization_id);
             await assertWithinUsageQuota('metrics.max_datapoints_monthly');
             await assertWithinUsageQuota('telemetry.max_bytes_monthly');
-            await metricsService.ingestMetrics(records, projectId, project.organization_id);
+            return metricsService.ingestMetrics(records, projectId, project.organization_id);
           });
+        }).catch((err: unknown) => {
+          throw asIngestError(err);
         });
 
         return {
           partialSuccess: {
-            rejectedDataPoints: 0,
-            errorMessage: '',
+            rejectedDataPoints: rejected,
+            errorMessage: rejected > 0 ? `${rejected} data ${rejected === 1 ? 'point' : 'points'} not stored` : '',
           },
         };
       } catch (error) {
@@ -244,6 +250,16 @@ const otlpMetricRoutes: FastifyPluginAsync = async (fastify) => {
         }
 
         console.error('[OTLP Metrics] Ingestion error:', errorMessage);
+
+        // Ours to fix, and retryable: a 400 makes OTLP exporters drop the batch.
+        if (error instanceof StorageUnavailableError) {
+          return (reply as any).code(503).header('Retry-After', String(error.retryAfterSeconds)).send({
+            partialSuccess: {
+              rejectedDataPoints: -1,
+              errorMessage: 'temporary ingestion failure',
+            },
+          });
+        }
 
         return reply.code(400).send({
           partialSuccess: {

@@ -33,6 +33,7 @@ import type {
   TraceQueryResult,
   TraceQueryResultWithoutTotal,
   IngestSpansResult,
+  UpsertTracesResult,
   ServiceDependencyResult,
   ServiceHealthStat,
   SpanTimeseriesParams,
@@ -331,9 +332,9 @@ export class Reservoir implements IReservoir {
     return this.engine.refreshSpanTotals();
   }
 
-  async upsertTraces(traces: TraceRecord[]): Promise<void> {
+  async upsertTraces(traces: TraceRecord[]): Promise<UpsertTracesResult> {
     this.ensureInitialized();
-    if (traces.length === 0) return;
+    if (traces.length === 0) return { refused: 0 };
     return this.engine.upsertTraces(traces);
   }
 

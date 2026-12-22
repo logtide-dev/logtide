@@ -1,5 +1,5 @@
 import type { LogInput, LogLevel } from '@logtide/shared';
-import type { ReceiverAdapter } from './types.js';
+import { receivedTime, type ReceiverAdapter } from './types.js';
 
 function conclusionLevel(conclusion: string | null): LogLevel {
   switch (conclusion) {
@@ -19,12 +19,12 @@ function conclusionLevel(conclusion: string | null): LogLevel {
   }
 }
 
-function isoOrNow(value: unknown): string {
+function isoOr(value: unknown, fallback: string): string {
   if (typeof value === 'string') {
     const parsed = new Date(value);
     if (!Number.isNaN(parsed.getTime())) return parsed.toISOString();
   }
-  return new Date().toISOString();
+  return fallback;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -56,7 +56,7 @@ export const githubAdapter: ReceiverAdapter = (payload, receiver) => {
     const conclusion = typeof run.conclusion === 'string' ? run.conclusion : null;
     const workflowName = typeof run.name === 'string' ? run.name : 'workflow';
     const log: LogInput = {
-      time: isoOrNow(run.updated_at),
+      time: isoOr(run.updated_at, receivedTime(receiver)),
       service,
       level: conclusionLevel(conclusion),
       message: `Workflow ${workflowName} completed: ${conclusion ?? 'unknown'}`,
@@ -89,7 +89,7 @@ export const githubAdapter: ReceiverAdapter = (payload, receiver) => {
     const level: LogLevel =
       state === 'success' ? 'info' : state === 'failure' || state === 'error' ? 'error' : 'info';
     const log: LogInput = {
-      time: isoOrNow(status.updated_at),
+      time: isoOr(status.updated_at, receivedTime(receiver)),
       service,
       level,
       message: `Deployment to ${environment}: ${state}`,

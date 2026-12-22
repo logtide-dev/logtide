@@ -1,5 +1,5 @@
 import type { StorageEngine } from '../core/storage-engine.js';
-import type { BufferTransport, FlushConfig, FlushLogger, RetryConfig } from './types.js';
+import type { BufferTransport, FlushConfig, FlushLogger, LostRecords, RetryConfig } from './types.js';
 import { defaultFlushLogger } from './types.js';
 import type { CircuitBreaker } from './circuit-breaker.js';
 import type { BufferMetrics } from './metrics.js';
@@ -19,6 +19,7 @@ export class FlushConsumerPool {
     private readonly metrics: BufferMetrics,
     private readonly breaker: CircuitBreaker,
     logger?: FlushLogger,
+    private readonly onLost?: (lost: LostRecords) => void,
   ) {
     this.logger = logger ?? defaultFlushLogger;
   }
@@ -39,6 +40,7 @@ export class FlushConsumerPool {
         this.metrics,
         this.breaker,
         this.logger,
+        this.onLost,
       );
       this.tasks.push(consumer.run(ac.signal));
     }

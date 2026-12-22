@@ -53,7 +53,7 @@ function setApi(overrides: Record<string, unknown> = {}) {
     getActiveIssues: ok({ openIncidents: 2, criticalDetections24h: 1, failedNotifications24h: 0, openErrorGroups: 5 }),
     getVersionCheck: ok({ currentVersion: '1.6.0', channel: 'stable', latestStable: null, latestBeta: null, updateAvailable: false, checkedAt: '2026-10-28T00:00:00Z' }),
     getIngestionHealth: ok({
-      counters24h: { piiRejected: 0, detectionEnqueueFailed: 0, exceptionEnqueueFailed: 0, identifierFailed: 0, timestampSkew: 0, spanTimestampSkew: 0, metricTimestampSkew: 0 },
+      counters24h: { piiRejected: 0, storageFailed: 0, detectionEnqueueFailed: 0, exceptionEnqueueFailed: 0, identifierFailed: 0, pipelineFailed: 0, timestampSkew: 0, spanTimestampSkew: 0, metricTimestampSkew: 0 },
       enrichment: { ipReputation: { configured: true, ready: true, lastUpdate: null, source: 'x', totalIps: 0 }, geoIp: { configured: true, ready: true, lastUpdate: null, source: 'x' } },
     }),
     getIngestionStats: ok(volumeStats),

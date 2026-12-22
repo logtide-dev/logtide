@@ -175,8 +175,9 @@ export class InMemoryTransport implements BufferTransport {
       }
       return true;
     });
+    const kept = new Set(batch.records);
     for (const e of moved) {
-      shard.dlq.push({ record: e.record, reason, attempts });
+      if (kept.has(e.record)) shard.dlq.push({ record: e.record, reason, attempts });
     }
   }
 

@@ -13,10 +13,11 @@
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { parseOtlpRequest, detectContentType, decompressGzip, isGzipCompressed } from './parser.js';
 import { transformOtlpToLogTide } from './transformer.js';
-import { ingestionService } from '../ingestion/service.js';
+import { ingestionService, type IngestResult } from '../ingestion/service.js';
 import { config } from '../../config/index.js';
 import { db } from '../../database/index.js';
 import { context } from '@logtide/shared/context';
+import { asIngestError, RETRY_AFTER_SECONDS } from '../ingestion/storage-write.js';
 import { upgradeHintFor } from '../organizations/upgrade-handoff.js';
 import { CapabilityError } from '../../capabilities/index.js';
 
@@ -171,7 +172,10 @@ const otlpRoutes: FastifyPluginAsync = async (fastify) => {
         .selectFrom('projects')
         .select(['organization_id'])
         .where('id', '=', projectId)
-        .executeTakeFirst();
+        .executeTakeFirst()
+        .catch((err: unknown) => {
+          throw asIngestError(err);
+        });
 
       if (!project) {
         return reply.code(401).send({
@@ -237,17 +241,18 @@ const otlpRoutes: FastifyPluginAsync = async (fastify) => {
           span_id: log.span_id,
         }));
 
-        let ingestResult = { received: 0, rejected: [] as Array<{ index: number; reason: string }> };
+        let ingestResult: IngestResult = { received: 0, rejected: [] };
         await context.runAsSystem('otlp:log-ingest', async () => {
           await context.with({ organizationId: project.organization_id }, async () => {
             ingestResult = await ingestionService.ingestLogs(logInputs, projectId);
           });
         });
+        const reasons = [...new Set(ingestResult.rejected.map((r) => r.reason))];
 
         return {
           partialSuccess: {
             rejectedLogRecords: ingestResult.rejected.length,
-            errorMessage: ingestResult.rejected.length > 0 ? 'pii_masking_failed' : '',
+            errorMessage: reasons.join(', '),
           },
         };
       } catch (error) {
@@ -276,7 +281,7 @@ const otlpRoutes: FastifyPluginAsync = async (fastify) => {
         // Server-side failures (e.g. a broken hook failing closed) are
         // retryable: 503, not 400 (400 makes OTLP exporters drop the batch).
         if (statusCode && statusCode >= 500) {
-          return (reply as any).code(503).send({
+          return (reply as any).code(503).header('Retry-After', String(RETRY_AFTER_SECONDS)).send({
             partialSuccess: {
               rejectedLogRecords: -1,
               errorMessage: 'temporary ingestion failure',

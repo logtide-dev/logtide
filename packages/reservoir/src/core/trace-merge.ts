@@ -18,6 +18,7 @@ export function mergeTraceSummary(prev: TraceRecord, next: TraceRecord): TraceRe
     durationMs: endTime.getTime() - startTime.getTime(),
     spanCount: prev.spanCount + next.spanCount,
     error: prev.error || next.error,
+    ...(prev.recount || next.recount ? { recount: true } : {}),
   };
 }
 

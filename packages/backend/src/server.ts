@@ -14,6 +14,7 @@ import { detectionPacksRoutes } from './modules/detection-packs/index.js';
 import { usersRoutes } from './modules/users/routes.js';
 import { projectsRoutes } from './modules/projects/routes.js';
 import { organizationsRoutes } from './modules/organizations/routes.js';
+import { StorageUnavailableError } from './modules/ingestion/storage-write.js';
 import { upgradeHintFor } from './modules/organizations/upgrade-handoff.js';
 import { invitationsRoutes } from './modules/invitations/routes.js';
 import { notificationsRoutes } from './modules/notifications/routes.js';
@@ -162,6 +163,13 @@ export async function build(opts: BuildOptions = {}) {
 
     // Server errors (5xx) or unknown - never expose internal details to clients
     request.log.error(error);
+    if (error instanceof StorageUnavailableError) {
+      reply
+        .code(error.statusCode)
+        .header('Retry-After', String(error.retryAfterSeconds))
+        .send({ statusCode: error.statusCode, error: error.message, code: error.code });
+      return;
+    }
     reply.code(statusCode || 500).send({
       statusCode: statusCode || 500,
       error: 'Internal Server Error',

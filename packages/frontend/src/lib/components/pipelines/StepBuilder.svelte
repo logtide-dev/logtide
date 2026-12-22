@@ -11,8 +11,10 @@
   interface Props {
     steps: PipelineStep[];
     onChange: (steps: PipelineStep[]) => void;
+    /** For members: the steps can be read, not changed. */
+    readonly?: boolean;
   }
-  let { steps, onChange }: Props = $props();
+  let { steps, onChange, readonly = false }: Props = $props();
 
   let newStepType = $state<PipelineStep['type']>('parser');
 
@@ -56,7 +58,7 @@
 
 <div class="space-y-3">
   {#if steps.length === 0}
-    <p class="text-sm text-muted-foreground py-4 text-center">No steps yet. Add a step below.</p>
+    <p class="text-sm text-muted-foreground py-4 text-center">{readonly ? 'This pipeline has no steps.' : 'No steps yet. Add a step below.'}</p>
   {:else}
     {#each steps as step, i}
       <div class="border rounded-lg p-4 space-y-3 bg-muted/20">
@@ -64,65 +66,69 @@
           <span class="text-sm font-medium">
             Step {i + 1} - {stepTypeLabels[step.type]}
           </span>
-          <div class="flex items-center gap-1">
-            <Button
-              variant="ghost"
-              size="icon"
-              class="h-7 w-7"
-              onclick={() => moveUp(i)}
-              disabled={i === 0}
-              title="Move up"
-              aria-label="Move step up"
-            >
-              <ChevronUp class="w-3.5 h-3.5" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              class="h-7 w-7"
-              onclick={() => moveDown(i)}
-              disabled={i === steps.length - 1}
-              title="Move down"
-              aria-label="Move step down"
-            >
-              <ChevronDown class="w-3.5 h-3.5" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              class="h-7 w-7 text-destructive hover:text-destructive"
-              onclick={() => removeStep(i)}
-              title="Remove step"
-              aria-label="Remove step"
-            >
-              <Trash2 class="w-3.5 h-3.5" />
-            </Button>
-          </div>
+          {#if !readonly}
+            <div class="flex items-center gap-1">
+              <Button
+                variant="ghost"
+                size="icon"
+                class="h-7 w-7"
+                onclick={() => moveUp(i)}
+                disabled={i === 0}
+                title="Move up"
+                aria-label="Move step up"
+              >
+                <ChevronUp class="w-3.5 h-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                class="h-7 w-7"
+                onclick={() => moveDown(i)}
+                disabled={i === steps.length - 1}
+                title="Move down"
+                aria-label="Move step down"
+              >
+                <ChevronDown class="w-3.5 h-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                class="h-7 w-7 text-destructive hover:text-destructive"
+                onclick={() => removeStep(i)}
+                title="Remove step"
+                aria-label="Remove step"
+              >
+                <Trash2 class="w-3.5 h-3.5" />
+              </Button>
+            </div>
+          {/if}
         </div>
-        <StepConfig {step} onUpdate={(updated) => updateStep(i, updated)} />
+        <StepConfig {step} {readonly} onUpdate={(updated) => updateStep(i, updated)} />
       </div>
     {/each}
   {/if}
 
   <!-- Add step row -->
-  <div class="flex items-center gap-2 pt-2">
-    <Select
-      type="single"
-      value={newStepType}
-      onValueChange={(v) => { if (v) newStepType = v as PipelineStep['type']; }}
-    >
-      <SelectTrigger class="w-[140px]">
-        <SelectValue>{stepTypeLabels[newStepType]}</SelectValue>
-      </SelectTrigger>
-      <SelectContent>
-        <SelectItem value="parser">Parser</SelectItem>
-        <SelectItem value="grok">Grok</SelectItem>
-        <SelectItem value="geoip">GeoIP</SelectItem>
-      </SelectContent>
-    </Select>
-    <Button variant="outline" class="gap-2" onclick={() => addStep(newStepType)}>
-      <Plus class="w-4 h-4" />
-      Add step
-    </Button>
-  </div>
+  {#if !readonly}
+    <div class="flex items-center gap-2 pt-2">
+      <Select
+        type="single"
+        value={newStepType}
+        onValueChange={(v) => { if (v) newStepType = v as PipelineStep['type']; }}
+      >
+        <SelectTrigger class="w-[140px]">
+          <SelectValue>{stepTypeLabels[newStepType]}</SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="parser">Parser</SelectItem>
+          <SelectItem value="grok">Grok</SelectItem>
+          <SelectItem value="geoip">GeoIP</SelectItem>
+        </SelectContent>
+      </Select>
+      <Button variant="outline" class="gap-2" onclick={() => addStep(newStepType)}>
+        <Plus class="w-4 h-4" />
+        Add step
+      </Button>
+    </div>
+  {/if}
 </div>

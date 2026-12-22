@@ -9,6 +9,7 @@ export type {
   CircuitBreakerConfig,
   RetryConfig,
   FlushLogger,
+  LostRecords,
 } from './types.js';
 
 export { DEFAULT_FLUSH, DEFAULT_BREAKER, DEFAULT_RETRY, defaultFlushLogger } from './types.js';

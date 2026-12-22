@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LogInput } from '@logtide/shared';
-import { CorrelationService, identifierText } from '../../../modules/correlation/service.js';
+import { CorrelationService } from '../../../modules/correlation/service.js';
 import { piiMaskingService } from '../../../modules/pii-masking/service.js';
 
 const state = vi.hoisted(() => ({ rules: [] as Array<Record<string, unknown>> }));
@@ -29,8 +29,7 @@ async function stored(message: string, metadata?: Record<string, unknown>) {
   const raw = { message, metadata, service: 's', level: 'info', time: new Date(0) } as unknown as LogInput;
   const masked = structuredClone(raw);
   await piiMaskingService.maskLogBatch([masked], 'org', 'project');
-  const ids = await service.extractIdentifiersAsync(raw, 'org', 'project');
-  return service.filterMaskedIdentifiers(ids, identifierText(raw), identifierText(masked), (v) =>
+  return service.extractStorableIdentifiers(raw, masked, 'org', 'project', (v) =>
     piiMaskingService.hashToken(v, 'org', 'project')
   );
 }
@@ -74,9 +73,24 @@ describe('filterMaskedIdentifiers', () => {
     expect(other.value).not.toBe(first.value);
   });
 
-  it('drops a value hidden in one place even if another shows it', async () => {
+  it('drops a value hidden in one place unless the masked log gives the same identifier', async () => {
     useRules(userRule('redact'));
-    expect(await stored('userId=bob', { user: 'bob' })).toEqual([]);
+    expect(await stored('hello bob', { user: 'bob' })).toEqual([]);
+    expect(await stored('userId=bob', { user: 'bob' })).toEqual([{ type: 'user_id', value: 'bob', sourceField: 'message' }]);
+  });
+
+  it('keeps an identifier whose characters are also in a hidden value', async () => {
+    useRules(rule({ name: 'ip_address', pattern_type: 'builtin', action: 'mask' }));
+    for (const line of ['userId=1 logged in from 192.168.1.10', 'userId=42 logged in from 203.0.42.9']) {
+      expect((await stored(line)).map((id) => id.value)).toEqual([line.slice(7, line.indexOf(' '))]);
+    }
+  });
+
+  it('is linear on a text full of unclosed labels', async () => {
+    useRules(rule({ name: 'ip_address', pattern_type: 'builtin', action: 'mask' }));
+    const started = performance.now();
+    expect((await stored(`userId=bob 1.2.3.4 ${'[REDACTED_'.repeat(20_000)}`)).map((id) => id.value)).toEqual(['bob']);
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 
   it('never stores a label, also one the client sent', async () => {

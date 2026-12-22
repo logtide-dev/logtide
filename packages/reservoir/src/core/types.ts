@@ -159,12 +159,34 @@ export interface AggregateResult {
 /** Result of a batch ingestion */
 export interface IngestResult {
   ingested: number;
+  /** Rows not stored. Read it with isWriteFailed, which tells a failed write from a row nobody can store. */
   failed: number;
   durationMs: number;
+  /** What the database said. The text can quote a row: do not log it or answer with it. */
   errors?: Array<{
     index: number;
     error: string;
+    /** The error code of the engine, when there is one. */
+    code?: string;
   }>;
+  /**
+   * The rows that are not stored, by position, when every other row is known
+   * to be. Without it a write with `failed` rows confirms nothing.
+   */
+  unstored?: UnstoredRow[];
+}
+
+export interface UnstoredRow {
+  /** Position in the batch. */
+  index: number;
+  /** The database refuses the row for what it contains: sending it again cannot help. */
+  refused: boolean;
+  /**
+   * id_taken: a span with the same time and id belongs to another project.
+   * unsearched: the batch had too many refused rows to look at them all; this
+   * one may be fine, and sent without them it is stored.
+   */
+  reason?: 'id_taken' | 'unsearched';
 }
 
 /** Result of a batch ingestion with returned records */
@@ -368,6 +390,18 @@ export interface TraceRecord {
   durationMs: number;
   spanCount: number;
   error: boolean;
+  /**
+   * Some spans of this summary were stored before this batch (see
+   * IngestSpansResult.repeated): an engine that can tells how many the trace
+   * has from the stored spans instead of adding `spanCount`.
+   */
+  recount?: boolean;
+}
+
+/** What became of a batch of trace summaries. */
+export interface UpsertTracesResult {
+  /** Summaries the database cannot hold for what they contain, left out. */
+  refused: number;
 }
 
 /**
@@ -893,11 +927,13 @@ export interface TraceQueryResult {
 export type TraceQueryResultWithoutTotal = Omit<TraceQueryResult, 'total'> & { total?: undefined };
 
 /** Result of a batch span ingestion */
-export interface IngestSpansResult {
-  ingested: number;
-  failed: number;
-  durationMs: number;
-  errors?: Array<{ index: number; error: string }>;
+export interface IngestSpansResult extends IngestResult {
+  /**
+   * Positions of the spans counted in `ingested` that were there already, for
+   * an engine that keeps one of each (TimescaleDB). The others store the span
+   * again and read it once.
+   */
+  repeated?: number[];
 }
 
 /** A service dependency edge */
@@ -1318,12 +1354,7 @@ export interface MetricLabelResult {
 }
 
 /** Result of batch metric ingestion */
-export interface IngestMetricsResult {
-  ingested: number;
-  failed: number;
-  durationMs: number;
-  errors?: Array<{ index: number; error: string }>;
-}
+export type IngestMetricsResult = IngestResult;
 
 /** Parameters for deleting metrics by time range */
 export interface DeleteMetricsByTimeRangeParams {

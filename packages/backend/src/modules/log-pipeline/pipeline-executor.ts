@@ -12,21 +12,20 @@ import type {
   StepFailure,
 } from './types.js';
 import { runBuiltinParser } from './parsers/index.js';
-import { expandGrok, readGrokFields } from './parsers/grok-engine.js';
-import { runGeoIpStep, hitHostField } from './steps/geoip.js';
-import { grokPool, type GrokBatchResult } from './grok-pool.js';
+import { expandGrok, readGrokFields, readGrokNumberTexts, type GrokField } from './parsers/grok-engine.js';
+import { extractGeoFields, hitHostField, loadGeoLookup } from './steps/geoip.js';
+import { grokPool, type GrokBatchRequest, type GrokBatchResult } from './grok-pool.js';
+import { BatchClock } from './batch-clock.js';
+import { storableFields } from './field-values.js';
 import {
-  BATCH_BUDGET_MS,
   MAX_CONSECUTIVE_TIMEOUTS,
   QUEUE_WAIT_MS,
   SUSPEND_MS,
-  YIELD_EVERY_LOGS,
-  YIELD_EVERY_MS,
 } from './limits.js';
 
 export interface ExecuteOptions {
   organizationId: string;
-  /** Without it (preview) expired batches are not counted against a pipeline. */
+  /** Without it this is a preview: nothing it does can suspend a pattern or a pipeline for ingestion. */
   pipelineId?: string;
 }
 
@@ -64,7 +63,6 @@ export class PipelineExecutor {
     steps: PipelineStep[],
     opts: ExecuteOptions
   ): Promise<BatchResult> {
-    if (logs.length === 0) return { logs: [], failures: [] };
     return new BatchRun(logs, structuredClone(steps), opts).run();
   }
 }
@@ -74,11 +72,7 @@ class BatchRun {
   private readonly results: BatchLogResult[];
   private readonly failures: StepFailure[] = [];
 
-  /** Execution time so far: our turns on the event loop plus the grok threads. */
-  private usedMs = 0;
-  private waitedMs = 0;
-  private turnStartedAt = performance.now();
-  private logsThisTurn = 0;
+  private readonly clock = new BatchClock();
 
   private overloaded = false;
   private grokExpired = false;
@@ -112,7 +106,17 @@ class BatchRun {
       if (this.grokExpired) countExpiredBatch(this.opts.pipelineId, patterns);
       else if (this.grokRan && !this.overloaded) countGoodBatch(this.opts.pipelineId);
     }
-    return { logs: this.results, failures: this.failures };
+    return {
+      logs: this.results,
+      failures: this.failures,
+      run: {
+        steps: this.steps,
+        organizationId: this.opts.organizationId,
+        preview: this.isPreview(),
+        usedMs: this.clock.usedMs(),
+        waitedMs: this.clock.waitedMs,
+      },
+    };
   }
 
   // -------------------------------------------------------------------------
@@ -121,13 +125,14 @@ class BatchRun {
 
   /** Parsers and geoip run on this thread, giving way to other work. */
   private async runHere(step: ParserStep | GeoIpStep, stepIndex: number): Promise<void> {
+    // Once per step and not per log: each await would let other batches run on our time.
+    const geoLookup = step.type === 'geoip' ? await this.clock.pause(loadGeoLookup) : null;
     for (let i = 0; i < this.logs.length; i++) {
-      if (this.logsThisTurn >= YIELD_EVERY_LOGS || this.turnMs() >= YIELD_EVERY_MS) await this.giveWay();
-      if (this.leftMs() <= 0) {
+      if (this.clock.isTurnOver()) await this.clock.giveWay();
+      if (this.clock.leftMs() <= 0) {
         for (let rest = i; rest < this.logs.length; rest++) this.fail(rest, stepIndex, 'timeout', NO_TIME);
         return;
       }
-      this.logsThisTurn++;
       try {
         if (step.type === 'parser') {
           const extracted = runBuiltinParser(step, this.logs[i].message);
@@ -135,7 +140,7 @@ class BatchRun {
         } else {
           const { value: ip, from } = this.read(i, step.field);
           if (typeof ip !== 'string' || !ip) continue;
-          const extracted = await runGeoIpStep(step, { ...this.logs[i], metadata: this.geoInput(i, step) });
+          const extracted = extractGeoFields(step, this.geoInput(i, step), geoLookup);
           this.merge(i, extracted, { source: step.field, from, stepIndex });
         }
       } catch (err) {
@@ -146,13 +151,13 @@ class BatchRun {
 
   private async runGrok(step: GrokStep, stepIndex: number): Promise<void> {
     if (this.overloaded) return this.failAll(stepIndex, 'overload', NO_THREAD);
-    if (this.leftMs() <= 0) {
+    if (this.clock.leftMs() <= 0) {
       this.grokExpired = true;
       return this.failAll(stepIndex, 'timeout', NO_TIME);
     }
 
     let result: GrokBatchResult;
-    let fields: ReturnType<typeof expandGrok>['fields'];
+    let fields: GrokField[];
     const inputs: Array<{ logIndex: number; origin: FieldOrigin }> = [];
     try {
       const expanded = expandGrok(step.pattern);
@@ -164,22 +169,15 @@ class BatchRun {
         inputs.push({ logIndex: i, origin: input.origin });
         values.push(input.value);
       }
-      const budgetMs = this.leftMs();
-      this.endTurn();
-      try {
-        result = await grokPool.run({
-          organizationId: this.opts.organizationId,
-          source: expanded.source,
-          // Nothing to extract: only find out whether the pattern is valid.
-          values: fields.length > 0 ? values : [],
-          budgetMs,
-          waitMs: Math.max(0, QUEUE_WAIT_MS - this.waitedMs),
-        });
-      } finally {
-        this.startTurn();
-      }
-      this.usedMs += result.elapsedMs;
-      this.waitedMs += result.waitedMs;
+      const budgetMs = this.clock.leftMs();
+      result = await runOnPool(this.clock, {
+        organizationId: this.opts.organizationId,
+        source: expanded.source,
+        // Nothing to extract: only find out whether the pattern is valid.
+        values: fields.length > 0 ? values : [],
+        budgetMs,
+        scope: this.isPreview() ? 'preview' : 'live',
+      });
       if (result.outcome === 'timeout' && result.elapsedMs >= budgetMs) this.grokExpired = true;
     } catch (err) {
       return this.failAll(stepIndex, 'error', errorText(err));
@@ -197,7 +195,7 @@ class BatchRun {
 
     inputs.forEach(({ logIndex, origin }, k) => {
       const groups = result.groups[k];
-      if (groups) this.merge(logIndex, readGrokFields(fields, groups), origin);
+      if (groups) this.mergeGrok(logIndex, fields, groups, origin);
       else if (groups === undefined) this.fail(logIndex, stepIndex, ...grokFailure(result.outcome));
     });
   }
@@ -233,13 +231,19 @@ class BatchRun {
     return { value: metadata && Object.hasOwn(metadata, key) ? metadata[key] : undefined, from: 'metadata' };
   }
 
+  private mergeGrok(i: number, fields: GrokField[], groups: Record<string, string | undefined>, origin: FieldOrigin): void {
+    this.merge(i, readGrokFields(fields, groups), origin);
+    const { origins, matched = {} } = this.results[i];
+    for (const [key, text] of Object.entries(readGrokNumberTexts(fields, groups))) {
+      if (Object.hasOwn(origins, key) && origins[key] === origin) matched[key] = text;
+    }
+    if (Object.keys(matched).length > 0) this.results[i].matched = matched;
+  }
+
   private merge(i: number, extracted: Record<string, unknown>, origin: FieldOrigin): void {
     const result = this.results[i];
     const own: ExtractedFields = result.steps[origin.stepIndex].extracted;
-    for (const [key, value] of Object.entries(extracted)) {
-      // Assigning __proto__ would replace the prototype instead of adding a
-      // key; an undefined value would erase a received one when stored.
-      if (key === '__proto__' || value === undefined) continue;
+    for (const [key, value] of Object.entries(storableFields(extracted))) {
       own[key] = value;
       if (Object.hasOwn(result.merged, key)) continue;
       result.merged[key] = value;
@@ -262,43 +266,31 @@ class BatchRun {
     for (let i = 0; i < this.logs.length; i++) this.fail(i, stepIndex, reason, message);
   }
 
-  // -------------------------------------------------------------------------
-  // Time
-  // -------------------------------------------------------------------------
-
-  private turnMs(): number {
-    return performance.now() - this.turnStartedAt;
-  }
-
-  private leftMs(): number {
-    return BATCH_BUDGET_MS - this.usedMs - this.turnMs();
-  }
-
-  private endTurn(): void {
-    this.usedMs += this.turnMs();
-  }
-
-  private startTurn(): void {
-    this.turnStartedAt = performance.now();
-    this.logsThisTurn = 0;
-  }
-
-  /** Time other work takes in between is not charged to this batch. */
-  private async giveWay(): Promise<void> {
-    this.endTurn();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    this.startTurn();
+  private isPreview(): boolean {
+    return this.opts.pipelineId === undefined;
   }
 }
 
-function grokFailure(outcome: GrokBatchResult['outcome']): [StepFailure['reason'], string] {
+/** One run on the pool for a batch, on its clock and within the wait it has left. */
+export async function runOnPool(
+  clock: BatchClock,
+  req: Omit<GrokBatchRequest, 'waitMs'>
+): Promise<GrokBatchResult> {
+  const waitMs = Math.max(0, QUEUE_WAIT_MS - clock.waitedMs);
+  const result = await clock.pause(() => grokPool.run({ ...req, waitMs }));
+  clock.charge(result.elapsedMs);
+  clock.waitedMs += result.waitedMs;
+  return result;
+}
+
+export function grokFailure(outcome: GrokBatchResult['outcome']): [StepFailure['reason'], string] {
   if (outcome === 'overload') return ['overload', NO_THREAD];
   if (outcome === 'timeout') return ['timeout', SLOW_PATTERN];
   if (outcome === 'suspended') return ['timeout', SUSPENDED_PATTERN];
   return ['error', 'The pattern could not be run on this value'];
 }
 
-function errorText(err: unknown): string {
+export function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 

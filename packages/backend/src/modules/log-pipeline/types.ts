@@ -103,6 +103,8 @@ export interface BatchLogResult {
   merged: ExtractedFields;
   /** One entry per key of `merged`. */
   origins: Record<string, FieldOrigin>;
+  /** The text a grok number was read from, when it is not how the number is written (1e3, 007). */
+  matched?: Record<string, string>;
   steps: Array<{ extracted: ExtractedFields; error?: string }>;
 }
 
@@ -110,4 +112,16 @@ export interface BatchResult {
   /** Same length and order as the logs of the batch. */
   logs: BatchLogResult[];
   failures: StepFailure[];
+  /** What masking the fields needs to know, see maskExtractedBatch. */
+  run: BatchRunInfo;
+}
+
+export interface BatchRunInfo {
+  /** The steps as they were when the batch started. */
+  steps: PipelineStep[];
+  organizationId: string;
+  preview: boolean;
+  /** Execution time used, and time spent waiting for a grok thread. */
+  usedMs: number;
+  waitedMs: number;
 }

@@ -50,6 +50,7 @@ import type {
   TraceQueryResult,
   TraceQueryResultWithoutTotal,
   IngestSpansResult,
+  UpsertTracesResult,
   ServiceDependencyResult,
   ServiceHealthStat,
   SpanTimeseriesParams,
@@ -130,7 +131,7 @@ export interface IReservoir {
   ingestSpans(spans: SpanRecord[]): Promise<IngestSpansResult>;
   upsertTrace(trace: TraceRecord): Promise<void>;
   /** Merge partial trace summaries in one write (see StorageEngine.upsertTraces). */
-  upsertTraces(traces: TraceRecord[]): Promise<void>;
+  upsertTraces(traces: TraceRecord[]): Promise<UpsertTracesResult>;
   /** See StorageEngine.refreshLogVolume. */
   refreshLogVolume(): Promise<void>;
   /** See StorageEngine.refreshSpanTotals. */

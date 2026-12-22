@@ -21,7 +21,7 @@ import type { DigestJobPayload } from './modules/digests/scheduler.js';
 import { processWebhookDelivery } from './queue/jobs/webhook-delivery.js';
 import { WEBHOOK_DELIVERY_QUEUE, WEBHOOK_RENDERED_QUEUE } from './modules/webhooks/queues.js';
 import type { WebhookDeliveryJobData } from './modules/webhooks/types.js';
-import { processReceiverEvent, type ReceiverEventJobData } from './queue/jobs/receiver-event.js';
+import { processReceiverEvent, sweepReceiverEvents, type ReceiverEventJobData } from './queue/jobs/receiver-event.js';
 import { alertsService } from './modules/alerts/index.js';
 import { monitorService } from './modules/monitoring/index.js';
 import { maintenanceService } from './modules/maintenances/service.js';
@@ -36,6 +36,7 @@ import { initializeWorkerLogging, shutdownInternalLogging, isInternalLoggingEnab
 import { hub } from '@logtide/core';
 import { reservoir, reservoirReady } from './database/reservoir.js';
 import { db } from './database/connection.js';
+import { meteringRecorder } from './modules/metering/index.js';
 import { runProjectHealthPass } from './modules/project-health/index.js';
 import { runHardwarePass } from './modules/hardware/evaluation.js';
 import { hardDeleteProject, purgeDeletedOrganizations } from './modules/organizations/purge.js';
@@ -128,6 +129,9 @@ const renderedDeliveryWorker = createWorker<WebhookDeliveryJobData>(WEBHOOK_REND
 const receiverEventsWorker = createWorker<ReceiverEventJobData>('receiver-events', async (job) => {
   await processReceiverEvent(job);
 });
+
+// Receiver events are ingested here, and the buffer is flushed here too: what they count has to be written.
+meteringRecorder.start();
 
 // Extension jobs and crons, registered before the runner starts.
 const extensionWorkers = await startExtensionJobs(extensions);
@@ -421,6 +425,18 @@ receiverEventsWorker.on('failed', (job, err) => {
     });
   }
 });
+
+// Receiver events whose job was lost or found the storage not available.
+const sweepReceivers = singleFlight('Receiver event sweep', () =>
+  context.runAsSystem('cron:receiver-events', async () => {
+    try {
+      await sweepReceiverEvents();
+    } catch (error) {
+      console.error('[Worker] Receiver event sweep failed:', error);
+    }
+  })
+);
+setInterval(sweepReceivers, 30 * 1000);
 
 // Log and metric alert rules, every minute. singleFlight skips a run while the
 // previous one is still going (race condition protection).
@@ -1195,6 +1211,8 @@ async function gracefulShutdown(signal: string) {
     await renderedDeliveryWorker.close();
     await receiverEventsWorker.close();
     console.log('[Worker] Workers closed');
+
+    await meteringRecorder.stop();
 
     // Close queue system (Redis/PostgreSQL connections)
     await shutdownQueueSystem();
