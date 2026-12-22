@@ -809,7 +809,7 @@ describe('logs page: live tail', () => {
     expect(liveSwitch().getAttribute('aria-checked')).toBe('true');
   });
 
-  it('narrows several projects to the first one and says so', async () => {
+  it('follows the first of several projects without changing the selection', async () => {
     const info = vi.spyOn(toastStore, 'info').mockImplementation(() => {});
     await renderPage();
     await waitFor(() => expect(h.getLogs).toHaveBeenCalledTimes(1));
@@ -1211,5 +1211,18 @@ describe('logs page: auto-refresh ticks', () => {
     slow.resolve(response(logsList(2, 'late')));
     await settle();
     expect(rowMessages()).toEqual(['query-0']);
+  });
+});
+
+describe('logs page: terminal paging', () => {
+  it('loads the next page as the table does', async () => {
+    h.getLogs
+      .mockResolvedValueOnce(response(logsList(50), { total: 60, hasMore: true, nextCursor: 'c1' }))
+      .mockResolvedValueOnce(response(logsList(10, 'older'), { total: 60 }));
+    await renderPage('/dashboard/logs?project=p1&view=terminal');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    await settle();
+    expect(logsCall().cursor).toBe('c1');
+    expect(document.querySelectorAll('.terminal-line')).toHaveLength(60);
   });
 });

@@ -1669,6 +1669,9 @@
                 {selectedId}
                 onSelect={(log) => openDetails(log)}
                 onScrollTopChange={handleScrollTop}
+                {hasMore}
+                {loadingMore}
+                onLoadMore={() => void loadMore()}
               />
             {:else}
               <KeyLegend items={[{ keys: ["J", "K"], text: "move" }, { keys: ["Enter"], text: "details" }]} />
