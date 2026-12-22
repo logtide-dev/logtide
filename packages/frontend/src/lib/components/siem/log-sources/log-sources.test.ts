@@ -110,7 +110,8 @@ describe('log source suggestions', () => {
 describe('field names', () => {
   it('starts your own list from the built-in names', async () => {
     render(FieldNames, props);
-    await fireEvent.click(await screen.findByRole('button', { name: 'Change names of c-ip', hidden: true }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Web server and proxy logs' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Change names of c-ip' }));
     await fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
     await waitFor(() => expect(h.setAlias).toHaveBeenCalled());
     expect(h.setAlias.mock.calls[0][0]).toMatchObject({ field: 'c-ip', aliases: ['client_ip'] });

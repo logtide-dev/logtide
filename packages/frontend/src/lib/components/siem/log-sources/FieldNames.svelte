@@ -8,6 +8,8 @@
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
+  import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '$lib/components/ui/collapsible';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import * as Dialog from '$lib/components/ui/dialog';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
@@ -242,26 +244,29 @@
       <h4 id="built-in-fields" class="text-sm font-medium">Built in</h4>
       <div class="divide-y divide-border rounded-md border">
         {#each sources as source (source)}
-          <details>
-            <summary class="cursor-pointer px-3 py-2 text-sm hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-md:py-3">
+          <Collapsible>
+            <CollapsibleTrigger class="group flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-md:py-3">
+              <ChevronRight class="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-90 motion-reduce:transition-none" aria-hidden="true" />
               {SOURCE_LABELS[source] ?? source}
-            </summary>
-            <ul class="divide-y divide-border border-t">
-              {#each builtIn.filter((b) => b.source === source) as b (b.field)}
-                <li class="flex items-center justify-between gap-3 py-1 pl-7 pr-3 text-sm">
-                  <p class="min-w-0 flex-1">
-                    <span class="break-all font-mono font-medium">{b.field}</span>:
-                    <span class="break-all font-mono text-muted-foreground">{b.aliases.join(', ')}</span>
-                  </p>
-                  {#if canManage}
-                    <Button variant="ghost" size="sm" class="h-8 max-md:h-11" aria-label="Change names of {b.field}" onclick={() => startFromBuiltIn(b)}>
-                      Change
-                    </Button>
-                  {/if}
-                </li>
-              {/each}
-            </ul>
-          </details>
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+              <ul class="divide-y divide-border border-t">
+                {#each builtIn.filter((b) => b.source === source) as b (b.field)}
+                  <li class="flex items-center justify-between gap-3 py-1 pl-7 pr-3 text-sm">
+                    <p class="min-w-0 flex-1">
+                      <span class="break-all font-mono font-medium">{b.field}</span>:
+                      <span class="break-all font-mono text-muted-foreground">{b.aliases.join(', ')}</span>
+                    </p>
+                    {#if canManage}
+                      <Button variant="ghost" size="sm" class="h-8 max-md:h-11" aria-label="Change names of {b.field}" onclick={() => startFromBuiltIn(b)}>
+                        Change
+                      </Button>
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
+            </CollapsibleContent>
+          </Collapsible>
         {/each}
       </div>
     </section>

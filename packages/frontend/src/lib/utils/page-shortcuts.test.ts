@@ -170,8 +170,8 @@ describe('page shortcuts', () => {
     attach(keyboardList(two), q('#two'));
     q('#more').focus();
     await settle();
-    expect(two).toHaveBeenLastCalledWith({ rows: true, move: true, open: true, select: false });
-    expect(one).toHaveBeenLastCalledWith({ rows: true, move: false, open: false, select: false });
+    expect(two).toHaveBeenLastCalledWith({ rows: true, used: true, move: true, open: true, select: false });
+    expect(one).toHaveBeenLastCalledWith({ rows: true, used: true, move: false, open: false, select: false });
     const calls = [one.mock.calls.length, two.mock.calls.length];
     document.body.insertAdjacentHTML('beforeend', '<div role="menu" data-state="open"><button id="item">a</button></div>');
     q('#item').focus();

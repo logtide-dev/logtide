@@ -166,8 +166,9 @@ const drawnList = (list: HTMLElement) => listInUse((l) => layerOf(l) === layerOf
 
 /** What the keys can do in a list; move, open and select are false while another list beside it has them. */
 export interface ListAbilities {
-  /** It has rows: the hints keep their place even while another list shows them. */
   rows: boolean;
+  /** Somebody has used a list of the page: from then on the hints change list and nothing may move for it. */
+  used: boolean;
   move: boolean;
   open: boolean;
   select: boolean;
@@ -254,6 +255,7 @@ export function keyboardList(onChange?: (can: ListAbilities) => void): (list: HT
       const drawn = drawnList(list) === list;
       const can = {
         rows: rows.length > 0,
+        used: lastUsed !== null,
         move: drawn,
         open: drawn && rows.some((r) => opener(r) !== null),
         select: drawn && rows.some((r) => checkbox(r) !== null),
