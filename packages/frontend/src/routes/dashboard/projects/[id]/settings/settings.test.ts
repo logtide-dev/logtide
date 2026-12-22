@@ -8,6 +8,9 @@ const m = vi.hoisted(() => ({
   listKeys: vi.fn(),
   createKey: vi.fn(),
   deleteKey: vi.fn(),
+  updateKey: vi.fn(),
+  listEvents: vi.fn(),
+  testMapping: vi.fn(),
   listReceivers: vi.fn(),
   createReceiver: vi.fn(),
   updateReceiver: vi.fn(),
@@ -45,7 +48,7 @@ vi.mock('$lib/api/projects', () => ({
   },
 }));
 vi.mock('$lib/api/api-keys', () => ({
-  apiKeysAPI: { list: m.listKeys, create: m.createKey, delete: m.deleteKey },
+  apiKeysAPI: { list: m.listKeys, create: m.createKey, delete: m.deleteKey, update: m.updateKey },
 }));
 vi.mock('$lib/api/receivers', () => ({
   receiversAPI: {
@@ -53,6 +56,8 @@ vi.mock('$lib/api/receivers', () => ({
     create: m.createReceiver,
     update: m.updateReceiver,
     delete: m.deleteReceiver,
+    listEvents: m.listEvents,
+    testMapping: m.testMapping,
   },
 }));
 vi.mock('$lib/api/project-health', () => ({
@@ -292,5 +297,65 @@ it('offers the MCP configuration for full-access keys behind a toggle', async ()
     for (const call of m.toastSuccess.mock.calls) {
       expect(String(call[0])).not.toMatch(/successfully|!$/i);
     }
+  });
+});
+
+describe('editing keys and receivers', () => {
+  const generic = { ...receivers[0], id: 'r2', name: 'Builds', adapterType: 'generic', fieldMapping: { message: 'old', levelMap: { fatal: 'critical' } } };
+
+  it('renames a key and changes its origins, never offering its type or the key', async () => {
+    m.updateKey.mockResolvedValue(undefined);
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit API key Old key' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('type cannot be changed');
+    expect(within(dialog).queryByRole('button', { name: /Write-only/ })).toBeNull();
+    await fireEvent.input(within(dialog).getByLabelText('API key name'), { target: { value: 'New name' } });
+    await fireEvent.input(within(dialog).getByLabelText(/Allowed origins/), { target: { value: '' } });
+    expect(dialog.textContent).toContain('any origin or IP');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(m.updateKey).toHaveBeenCalledWith('p1', 'k2', { name: 'New name', allowedOrigins: null }));
+    expect(m.toastSuccess).toHaveBeenCalledWith('API key updated');
+    expect(m.createKey).not.toHaveBeenCalled();
+  });
+
+  it('tries a mapping on a past event before saving it, keeping what the dialog does not show', async () => {
+    m.listReceivers.mockResolvedValue({ receivers: [generic] });
+    m.listEvents.mockResolvedValue({
+      events: [{ id: 'e1', receiverId: 'r2', status: 'processed', rawPayload: { text: 'Build failed' }, normalized: null, error: null, receivedAt: '2026-10-03T10:00:00.000Z' }],
+    });
+    m.testMapping.mockResolvedValue({ log: { message: 'Build failed', level: 'error', service: 'ci', time: '2026-10-03T10:00:00.000Z' }, error: null });
+    m.updateReceiver.mockResolvedValue(undefined);
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit receiver Builds' }));
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.input(within(dialog).getByLabelText('Message path'), { target: { value: 'text' } });
+    const test = within(dialog).getByRole('button', { name: 'Test mapping' });
+    await waitFor(() => expect(test).not.toBeDisabled());
+    await fireEvent.click(test);
+    const mapping = { levelMap: { fatal: 'critical' }, message: 'text' };
+    await waitFor(() => expect(m.testMapping).toHaveBeenCalledWith('p1', 'r2', { eventId: 'e1', fieldMapping: mapping, name: 'Builds' }));
+    await waitFor(() => expect(within(dialog).getByTestId('mapping-result').textContent).toContain('Build failed'));
+    expect(m.updateReceiver).not.toHaveBeenCalled();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(m.updateReceiver).toHaveBeenCalledWith('p1', 'r2', { name: 'Builds', fieldMapping: mapping }));
+  });
+
+  it('only renames a receiver whose adapter has no mapping', async () => {
+    m.updateReceiver.mockResolvedValue(undefined);
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit receiver CI hook' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByLabelText('Message path')).toBeNull();
+    await fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value: 'CI' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(m.updateReceiver).toHaveBeenCalledWith('p1', 'r1', { name: 'CI' }));
+    expect(m.listEvents).not.toHaveBeenCalled();
+  });
+
+  it('offers no edit to a member', async () => {
+    viewer.role = 'member';
+    await renderLoaded();
+    expect(screen.queryByRole('button', { name: /^Edit (API key|receiver)/ })).toBeNull();
   });
 });

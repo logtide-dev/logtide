@@ -16,7 +16,9 @@
   import Spinner from '$lib/components/Spinner.svelte';
   import Switch from '$lib/components/ui/switch/switch.svelte';
   import CreateApiKeyDialog from '$lib/components/CreateApiKeyDialog.svelte';
-  import { CreateReceiverDialog, ReceiverEventsDialog } from '$lib/components/receivers';
+  import { CreateReceiverDialog, EditReceiverDialog, ReceiverEventsDialog } from '$lib/components/receivers';
+  import EditApiKeyDialog from '$lib/components/EditApiKeyDialog.svelte';
+  import Pencil from '@lucide/svelte/icons/pencil';
   import SettingsSection from '$lib/components/app/SettingsSection.svelte';
   import ProjectNotificationSettings from '$lib/components/projects/ProjectNotificationSettings.svelte';
   import ProjectTraceSampling from '$lib/components/projects/ProjectTraceSampling.svelte';
@@ -61,6 +63,8 @@
   let showCreateApiKeyDialog = $state(false);
   let showMcpConfig = $state(false);
   let apiKeyToDelete = $state<ApiKey | null>(null);
+  let apiKeyToEdit = $state<ApiKey | null>(null);
+  let receiverToEdit = $state<Receiver | null>(null);
   let lastLoadedApiKeysKey = $state<string | null>(null);
   // Full key of the key created in this visit. Memory only: the server never
   // returns it again, so it is gone when the page is left.
@@ -249,6 +253,21 @@
     return response;
   }
 
+  async function handleEditApiKey(patch: { name: string; allowedOrigins: string[] | null }) {
+    if (!projectId || !apiKeyToEdit) return;
+    // Errors propagate to the dialog, which shows the message inline.
+    await apiKeysAPI.update(projectId, apiKeyToEdit.id, patch);
+    toastStore.success('API key updated');
+    await loadApiKeys();
+  }
+
+  async function handleEditReceiver(patch: { name: string; fieldMapping?: ReceiverFieldMapping | null }) {
+    if (!projectId || !receiverToEdit) return;
+    await receiversAPI.update(projectId, receiverToEdit.id, patch);
+    toastStore.success('Receiver updated');
+    await loadReceivers();
+  }
+
   async function handleDeleteApiKey() {
     if (!projectId || !apiKeyToDelete) return;
     const target = apiKeyToDelete;
@@ -329,6 +348,7 @@
   function adapterLabel(type: ReceiverAdapterType): string {
     if (type === 'github') return 'GitHub';
     if (type === 'uptime') return 'Uptime';
+    if (type === 'odoo') return 'Odoo';
     return 'Generic JSON';
   }
 
@@ -414,6 +434,16 @@
     <Button
       variant="ghost"
       size="sm"
+      aria-label="Edit API key {k.name}"
+      onclick={() => (apiKeyToEdit = k)}
+      class="gap-2"
+    >
+      <Pencil class="h-4 w-4" aria-hidden="true" />
+      Edit
+    </Button>
+    <Button
+      variant="ghost"
+      size="sm"
       aria-label="Delete API key {k.name}"
       onclick={() => (apiKeyToDelete = k)}
       class="gap-2 text-destructive-text hover:text-destructive-text"
@@ -457,6 +487,16 @@
       Events
     </Button>
     {#if canManage}
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-label="Edit receiver {r.name}"
+        onclick={() => (receiverToEdit = r)}
+        class="gap-2"
+      >
+        <Pencil class="h-4 w-4" aria-hidden="true" />
+        Edit
+      </Button>
       <Button
         variant="ghost"
         size="sm"
@@ -724,4 +764,13 @@
   confirmLabel="Move to trash"
   requireText={project?.name}
   onConfirm={handleTrash}
+/>
+
+<EditApiKeyDialog apiKey={apiKeyToEdit} onSubmit={handleEditApiKey} onClose={() => (apiKeyToEdit = null)} />
+
+<EditReceiverDialog
+  projectId={projectId ?? ''}
+  receiver={receiverToEdit}
+  onSubmit={handleEditReceiver}
+  onClose={() => (receiverToEdit = null)}
 />

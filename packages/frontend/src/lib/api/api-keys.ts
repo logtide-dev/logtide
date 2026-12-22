@@ -82,6 +82,22 @@ export class ApiKeysAPI {
     return response.json();
   }
 
+  /** A key's name and allowed origins can change. Its type and value cannot. */
+  async update(
+    projectId: string,
+    id: string,
+    patch: { name?: string; allowedOrigins?: string[] | null }
+  ): Promise<void> {
+    const response = await this.request(`/projects/${projectId}/api-keys/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.details?.[0]?.message ?? error.error ?? 'Failed to update API key');
+    }
+  }
+
   async delete(projectId: string, id: string): Promise<void> {
     const response = await this.request(
       `/projects/${projectId}/api-keys/${id}`,
