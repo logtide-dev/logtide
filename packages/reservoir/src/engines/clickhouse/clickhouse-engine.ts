@@ -77,6 +77,8 @@ SpanConversationTurnsResult,
   SpanModelsParams,
   SpanTokenUsage,
   SpanTokenUsageParams,
+  SpanConversationOpening,
+  SpanConversationOpeningsParams,
   SpanAggregateParams,
   SpanAggregateResult,
   SpanHeatmapParams,
@@ -206,6 +208,8 @@ import {
 import {
   spanConversationsSql,
   spanTokenUsageSql,
+  spanConversationOpeningsSql,
+  toSpanConversationOpening,
   spanModelsSql,
   toSpanTokenUsage,
   toSpanModel,
@@ -2165,6 +2169,10 @@ export class ClickHouseEngine extends StorageEngine {
       this.runNativeTimed(total, 'span-conversations-total', spill),
     ]);
     return { conversations: rows.map((row) => toSpanConversation(row, scope.projectId)), total: Number(count?.n ?? 0) };
+  }
+
+  async getSpanConversationOpenings(params: SpanConversationOpeningsParams): Promise<SpanConversationOpening[]> {
+    return (await this.runNativeTimed(spanConversationOpeningsSql(params), 'span-conversation-openings')).map(toSpanConversationOpening);
   }
 
   async getSpanTokenUsage(params: SpanTokenUsageParams): Promise<SpanTokenUsage[]> {

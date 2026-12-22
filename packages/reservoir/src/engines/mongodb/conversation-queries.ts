@@ -22,8 +22,9 @@ import {
   SPAN_PROVIDER_KEYS,
   SPAN_TOKEN_USAGE_OPERATIONS,
   SPAN_UNPRICED_TOKEN_KEYS,
+  SPAN_CONVERSATION_OPENING_CALLS,
 } from '../../core/constants.js';
-import type { SpanConversation, SpanConversationSummary, SpanConversationTurn, SpanModel, SpanModelsParams, SpanTokenUsage } from '../../core/types.js';
+import type { SpanConversation, SpanConversationSummary, SpanConversationTurn, SpanModel, SpanModelsParams, SpanTokenUsage, SpanConversationOpening, SpanConversationOpeningsParams } from '../../core/types.js';
 import { buildSpanFilter, sampleWeightExpr } from './apm-queries.js';
 import { toNumber } from './bson-number.js';
 import { escapeRegex } from './text-query.js';
@@ -411,4 +412,49 @@ export function toSpanTokenUsage(doc: Document): SpanTokenUsage {
 export function toSpanModel(doc: Document): SpanModel {
   const id = doc._id as { model: unknown; provider: unknown };
   return { provider: id.provider == null ? null : String(id.provider), model: String(id.model), calls: toNumber(doc.calls) };
+}
+
+/**
+ * getSpanConversationOpenings: the first SPAN_CONVERSATION_OPENING_CALLS model
+ * calls of each (project, conversation) in the named traces.
+ */
+export function spanConversationOpeningsPipeline(params: SpanConversationOpeningsParams): Document[] {
+  return [
+    { $match: buildSpanFilter({ projectId: params.projectId, traceId: params.traceIds, from: params.from, to: params.to }) },
+    {
+      $addFields: {
+        cid: {
+          $let: { vars: { v: attr(SPAN_CONVERSATION_ATTRIBUTE) }, in: { $cond: [{ $eq: [{ $type: '$$v' }, 'string'] }, '$$v', null] } },
+        },
+        op: attr('gen_ai.operation.name'),
+      },
+    },
+    { $match: { cid: { $in: params.conversationIds }, op: { $in: [...SPAN_CONVERSATION_CALL_OPERATIONS] } } },
+    { $sort: { time: 1, span_id: 1 } },
+    {
+      $group: {
+        _id: { p: '$project_id', c: '$cid' },
+        calls: {
+          $firstN: {
+            n: SPAN_CONVERSATION_OPENING_CALLS,
+            input: { at: '$time', span: '$span_id', trace: '$trace_id', attributes: '$attributes', events: '$events' },
+          },
+        },
+      },
+    },
+    { $unwind: '$calls' },
+    { $sort: { 'calls.at': 1, 'calls.span': 1 } },
+  ];
+}
+
+export function toSpanConversationOpening(doc: Document): SpanConversationOpening {
+  const id = doc._id as { p: unknown; c: unknown };
+  const call = doc.calls as { trace: string; attributes?: unknown; events?: unknown };
+  return {
+    conversationId: String(id.c),
+    projectId: String(id.p),
+    traceId: call.trace,
+    attributes: (call.attributes ?? undefined) as SpanConversationOpening['attributes'],
+    events: (call.events ?? undefined) as SpanConversationOpening['events'],
+  };
 }

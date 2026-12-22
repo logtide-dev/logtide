@@ -109,6 +109,8 @@ export const SPAN_CONVERSATIONS_DEFAULT_LIMIT = 50;
 export const SPAN_CONVERSATIONS_MAX_LIMIT = 100;
 /** The most conversations one list read returns: what a search of their first messages looks through. */
 export const SPAN_CONVERSATIONS_MAX_CANDIDATES = 500;
+/** Model calls getSpanConversationOpenings returns of one conversation: enough to find its first message. */
+export const SPAN_CONVERSATION_OPENING_CALLS = 3;
 export const SPAN_CONVERSATIONS_MAX_OFFSET = 10_000;
 /** Longest conversation id and search text. */
 export const SPAN_CONVERSATION_ID_MAX_LENGTH = 500;

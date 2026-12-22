@@ -48,6 +48,8 @@ export interface SessionEventsParams {
   limit?: number;
   /** Events to skip, in time order: the next page of a long session. */
   offset?: number;
+  /** False leaves out the totals that take reads of their own (default true). */
+  totals?: boolean;
 }
 
 export interface SessionEvent {
@@ -72,8 +74,8 @@ export interface SessionTotals {
 }
 
 export interface SessionEventsResult {
-  /** Null when the session has no event. */
-  summary: SessionTotals | null;
+  /** Null when the session has no event or its totals could not be read; absent when not asked for. */
+  summary?: SessionTotals | null;
   events: SessionEvent[];
   window: { from: string; to: string } | null;
   truncated: boolean;
@@ -86,6 +88,17 @@ function firstString(metadata: Record<string, unknown> | undefined, keys: string
     if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   }
   return undefined;
+}
+
+/** The totals of events in time order; null without any. */
+function totalsOf(events: SessionEvent[]): SessionTotals | null {
+  if (events.length === 0) return null;
+  return {
+    eventCount: events.length,
+    errorCount: events.filter((e) => e.level === 'error' || e.level === 'critical').length,
+    firstEvent: events[0].time,
+    lastEvent: events[events.length - 1].time,
+  };
 }
 
 class SessionsService {
@@ -220,9 +233,8 @@ class SessionsService {
    * error group each error event belongs to, and the totals of the session.
    */
   async getSessionEvents(params: SessionEventsParams): Promise<SessionEventsResult> {
-    const { projectId, sessionId, limit = 1000, offset = 0 } = params;
+    const { projectId, sessionId, limit = 1000, offset = 0, totals = true } = params;
 
-    const totals = this.sessionTotals(projectId, sessionId);
     const result = await reservoir.query({
       projectId,
       sessionId,
@@ -246,8 +258,13 @@ class SessionsService {
       sessionId: row.sessionId,
     }));
 
-    const summary = await totals;
-    const window = summary ? { from: summary.firstEvent, to: summary.lastEvent } : null;
+    // A session that fits in the page is counted from it. A longer one takes
+    // reads of its own, and failing them never fails the page.
+    let summary: SessionTotals | null | undefined;
+    if (offset === 0 && result.hasMore !== true) summary = totalsOf(events);
+    else if (totals) summary = await this.sessionTotals(projectId, sessionId).catch(() => null);
+    const range = summary ?? totalsOf(events);
+    const window = range ? { from: range.firstEvent, to: range.lastEvent } : null;
     if (events.length === 0) {
       return { summary, events, window, truncated: false };
     }

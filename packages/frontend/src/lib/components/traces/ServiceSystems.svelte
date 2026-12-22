@@ -19,8 +19,13 @@
   let systems = $state.raw<System[]>([]);
   const guard = createLatest();
 
+  // Attributes are only read over 7 days: the last ones of a longer range.
+  const ATTRIBUTE_RANGE_MS = 7 * 24 * 60 * 60 * 1000;
+  const from = $derived(new Date(Math.max(range.from.getTime(), range.to.getTime() - ATTRIBUTE_RANGE_MS)));
+  const shortened = $derived(from > range.from);
+
   $effect(() => {
-    const query = { projectId, service: [service], from: range.from.toISOString(), to: range.to.toISOString() };
+    const query = { projectId, service: [service], from: from.toISOString(), to: range.to.toISOString() };
     untrack(() => void load(query));
   });
 
@@ -49,6 +54,7 @@
 {#if systems.length > 0}
   <div>
     <p class="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Databases and queues</p>
+    {#if shortened}<p class="mb-2 text-xs text-muted-foreground">From the last 7 days of the range.</p>{/if}
     <ul class="space-y-1.5">
       {#each systems as s (`${s.kind}:${s.value}`)}
         {@const icon = systemIcon(attrText(s.value))}

@@ -146,6 +146,10 @@ describe('MCP session tools', () => {
     expect(r.data.sampleCount).toBe(2);
     expect(r.data.metrics.find((m: { name: string }) => m.name === 'LCP').samples).toBe(2);
     expect(r.data.routes[0].route).toBe('/home');
+
+    for (let i = 0; i < 25; i++) await vitalLog(ctx, 'LCP', 1000, `/page-${String.fromCharCode(97 + i)}`);
+    const many = await call(headers, 'web_vitals_summary', {});
+    expect(many.data.routes).toHaveLength(20);
   });
 
   it('writes the same audit rows as the routes, tagged with via mcp', async () => {

@@ -534,6 +534,29 @@ export function describeSpanConversationsConformance(ctx: ConformanceContext): v
       expect((await list('c9', C9_SPANS, project(9), { limit: 500 })).conversations).toHaveLength(500);
     });
 
+    it('SC27 the first model calls of named conversations in named traces, three at most each', async () => {
+      const many = [1, 2, 3, 4, 5].map((i) => chat(project(12), `op${i}`, 'ot-1', T(10, i), 'busy', i, i));
+      const spans: SpanRecord[] = [
+        // Not a call, and earlier than every call.
+        inConv(project(12), 'op0', 'ot-1', T(10, 0), 'busy', { 'gen_ai.operation.name': 'execute_tool' }),
+        ...many,
+        chat(project(12), 'oq1', 'ot-2', T(10, 0), 'quiet', 1, 1, { events: [{ name: 'gen_ai.user.message', attributes: { content: 'hi' } }] }),
+        chat(project(12), 'oq2', 'ot-3', T(10, 1), 'quiet', 1, 1),
+      ];
+      await seed('openings', spans);
+      const read = (conversationIds: string[], traceIds: string[], projectId: string | string[] = project(12)) =>
+        ctx.subject().getSpanConversationOpenings({ projectId, ...RANGE, conversationIds, traceIds });
+      const busy = await read(['busy'], ['ot-1']);
+      expect(busy.map((o) => [o.conversationId, o.traceId, o.projectId, o.attributes?.['gen_ai.usage.input_tokens']]))
+        .toEqual([1, 2, 3].map((i) => ['busy', 'ot-1', project(12), i]));
+      const [quiet, ...rest] = await read(['quiet', 'nobody'], ['ot-2']);
+      expect(rest).toEqual([]);
+      expect(quiet.events).toEqual([{ name: 'gen_ai.user.message', attributes: { content: 'hi' } }]);
+      expect(await read([], ['ot-1'])).toEqual([]);
+      expect(await read(['busy'], [])).toEqual([]);
+      expect(await read(['busy'], ['ot-1'], project(99))).toEqual([]);
+    });
+
     it('SC13 invalid parameters are refused', async () => {
       await seed('c1', C1_SPANS);
       const subject = ctx.subject();

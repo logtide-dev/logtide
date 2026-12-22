@@ -20,8 +20,9 @@ import {
   SPAN_PROVIDER_KEYS,
   SPAN_TOKEN_USAGE_OPERATIONS,
   SPAN_UNPRICED_TOKEN_KEYS,
+  SPAN_CONVERSATION_OPENING_CALLS,
 } from '../../core/constants.js';
-import type { SpanConversation, SpanConversationSummary, SpanConversationTurn, SpanModel, SpanModelsParams, SpanTokenUsage } from '../../core/types.js';
+import type { SpanConversation, SpanConversationSummary, SpanConversationTurn, SpanModel, SpanModelsParams, SpanTokenUsage, SpanConversationOpening, SpanConversationOpeningsParams } from '../../core/types.js';
 import { sortedProjectIds } from '../../core/aggregation-helpers.js';
 
 /** Binds values in order and hands out their `$n` placeholders. */
@@ -350,5 +351,41 @@ export function toSpanModel(row: Record<string, unknown>): SpanModel {
     provider: row.provider == null || row.provider === '' ? null : String(row.provider),
     model: String(row.model),
     calls: Number(row.calls),
+  };
+}
+
+/**
+ * getSpanConversationOpenings: the first SPAN_CONVERSATION_OPENING_CALLS model
+ * calls of each (project, conversation) in the named traces.
+ */
+export function spanConversationOpeningsSql(schema: string, params: SpanConversationOpeningsParams): NativeQuery {
+  const b = new Binder();
+  const key = b.bind(SPAN_CONVERSATION_ATTRIBUTE, '::text');
+  const cid = `(s.attributes ->> ${key})`;
+  const conditions = [
+    Array.isArray(params.projectId) ? `s.project_id = ANY(${b.bind(params.projectId)})` : `s.project_id = ${b.bind(params.projectId)}`,
+    `s.time >= ${b.bind(params.from)}`,
+    `s.time <= ${b.bind(params.to)}`,
+    `s.trace_id = ANY(${b.bind(params.traceIds, '::text[]')})`,
+    `jsonb_typeof(s.attributes -> ${key}) = 'string'`,
+    `${cid} = ANY(${b.bind(params.conversationIds, '::text[]')})`,
+    `s.attributes ->> 'gen_ai.operation.name' = ANY(${b.bind([...SPAN_CONVERSATION_CALL_OPERATIONS], '::text[]')})`,
+  ];
+  const query =
+    'SELECT cid, pid, trace_id, attributes, events FROM (' +
+    `SELECT ${cid} AS cid, s.project_id::text AS pid, s.trace_id, s.time, s.span_id, s.attributes, s.events,` +
+    ` row_number() OVER (PARTITION BY s.project_id, ${cid} ORDER BY s.time, s.span_id COLLATE "C") AS n` +
+    ` FROM ${schema}.spans s WHERE ${conditions.join(' AND ')}) q` +
+    ` WHERE n <= ${b.bind(SPAN_CONVERSATION_OPENING_CALLS)} ORDER BY time, span_id COLLATE "C"`;
+  return { query, parameters: b.values };
+}
+
+export function toSpanConversationOpening(row: Record<string, unknown>): SpanConversationOpening {
+  return {
+    conversationId: String(row.cid),
+    projectId: String(row.pid),
+    traceId: String(row.trace_id),
+    attributes: (row.attributes ?? undefined) as SpanConversationOpening['attributes'],
+    events: (row.events ?? undefined) as SpanConversationOpening['events'],
   };
 }

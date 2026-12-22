@@ -131,6 +131,15 @@ describe('session detail page', () => {
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
   });
 
+  it('says so when the totals of a long session cannot be read, and a tick does not ask again', async () => {
+    h.getSessionEvents.mockResolvedValue({ summary: null, events: [ev('e1')], window: WINDOW, truncated: true });
+    render(SessionPage);
+    expect(await screen.findByText(/totals of the whole session could not be read/)).toBeInTheDocument();
+    expect(h.getSessionEvents.mock.calls[0][0]).not.toHaveProperty('totals');
+    await fireEvent.click(screen.getByRole('button', { name: 'Load next 1,000' }));
+    await waitFor(() => expect(h.getSessionEvents).toHaveBeenLastCalledWith(expect.objectContaining({ totals: false })));
+  });
+
   it('shows the totals of the whole session and loads the next events', async () => {
     const summary = { eventCount: 4312, errorCount: 7, firstEvent: '2026-01-01T10:00:00.000Z', lastEvent: '2026-01-01T12:00:00.000Z' };
     h.getSessionEvents

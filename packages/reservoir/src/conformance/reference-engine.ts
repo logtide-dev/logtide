@@ -29,6 +29,7 @@ import {
 
   TRACE_FACETS_DEFAULT_LIMIT,
   LOG_SAMPLE_MESSAGE_CHARS,
+  SPAN_CONVERSATION_OPENING_CALLS,
 } from '../core/constants.js';
 import { billedTokens, callTokens, conversationIdOf, isBilledCall, isModelCall, modelOf, providerOf } from '../core/conversation.js';
 import { traceFacetScopes } from '../core/normalize.js';
@@ -125,6 +126,8 @@ import {
   type SpanModelsParams,
   type SpanTokenUsage,
   type SpanTokenUsageParams,
+  type SpanConversationOpening,
+  type SpanConversationOpeningsParams,
   type SpanAggregateGroup,
   type SpanAggregateParams,
   type SpanAggregateResult,
@@ -1012,6 +1015,20 @@ export class ReferenceEngine {
       conversations: kept.slice(offset, offset + (params.limit ?? SPAN_CONVERSATIONS_DEFAULT_LIMIT)),
       total: Math.min(kept.length, SPAN_AGGREGATE_TOTAL_GROUPS_CAP),
     };
+  }
+
+  async getSpanConversationOpenings(params: SpanConversationOpeningsParams): Promise<SpanConversationOpening[]> {
+    const calls = this.conversationSpans(params)
+      .filter(({ id, span }) => params.conversationIds.includes(id) && params.traceIds.includes(span.traceId) && isModelCall(span.attributes))
+      .sort((a, b) => a.span.time.getTime() - b.span.time.getTime() || compareByteOrder(a.span.spanId, b.span.spanId));
+    const taken = new Map<string, number>();
+    return calls.flatMap(({ id, span }) => {
+      const key = JSON.stringify([span.projectId, id]);
+      const n = taken.get(key) ?? 0;
+      if (n >= SPAN_CONVERSATION_OPENING_CALLS) return [];
+      taken.set(key, n + 1);
+      return [{ conversationId: id, projectId: span.projectId, traceId: span.traceId, attributes: span.attributes, events: span.events }];
+    });
   }
 
   async getSpanTokenUsage(params: SpanTokenUsageParams): Promise<SpanTokenUsage[]> {

@@ -104,8 +104,18 @@ describe('ConversationList', () => {
     api.getConversations.mockResolvedValue({ conversations: [], total: 0, totalAtLeast: true, messagesSearched: 500 });
     render(ConversationList, props());
     expect(await screen.findByTestId('search-capped')).toHaveTextContent('500 most recently active conversations');
-    expect(screen.getByText('At least 0 conversations')).toBeInTheDocument();
-    expect(screen.getAllByText('No conversation has "refund" in its first message or id').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('No match in the 500 most recent conversations').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/At least 0/)).toBeNull();
+    expect(screen.queryByText(/No conversation has/)).toBeNull();
+  });
+
+  it('says when id matches are sorted among part of them, and what the filter lists leave out', async () => {
+    visit('?q=conv');
+    api.getConversations.mockResolvedValue({ conversations: [], total: 700, totalAtLeast: true, idMatchesCapped: 500 });
+    api.getConversationFilters.mockResolvedValue({ services: [], models: ['m'], modelsFrom: range.from });
+    render(ConversationList, props());
+    expect(await screen.findByTestId('ids-capped')).toHaveTextContent('sorted among the 500');
+    expect(screen.getByTestId('filters-note')).toHaveTextContent('last 7 days of the range');
   });
 
   it('shows the last activity as a date and time', async () => {

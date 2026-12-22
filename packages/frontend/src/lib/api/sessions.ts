@@ -63,6 +63,8 @@ interface GetSessionEventsParams {
   sessionId: string;
   limit?: number;
   offset?: number;
+  /** False when the totals of a long session are already known, or could not be read. */
+  totals?: boolean;
 }
 
 class SessionsAPI {
@@ -103,6 +105,7 @@ class SessionsAPI {
     qs.append('projectId', params.projectId);
     if (params.limit) qs.append('limit', String(params.limit));
     if (params.offset) qs.append('offset', String(params.offset));
+    if (params.totals === false) qs.append('totals', 'false');
 
     const response = await fetch(
       `${getApiBaseUrl()}/sessions/${encodeURIComponent(params.sessionId)}/events?${qs}`,

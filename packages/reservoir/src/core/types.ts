@@ -673,6 +673,29 @@ export interface SpanConversationsResult {
 }
 
 /**
+ * Parameters of getSpanConversationOpenings: the model calls of the named
+ * conversations inside the named traces, `from` and `to` bounding the span
+ * `time`. At most SPAN_CONVERSATIONS_MAX_LIMIT ids and as many traces; none
+ * of either reads nothing.
+ */
+export interface SpanConversationOpeningsParams {
+  projectId: string | string[];
+  from: Date;
+  to: Date;
+  conversationIds: string[];
+  traceIds: string[];
+}
+
+/** One of those calls, with what its messages are read from and nothing else. */
+export interface SpanConversationOpening {
+  conversationId: string;
+  projectId: string;
+  traceId: string;
+  attributes: Record<string, unknown> | undefined;
+  events: Array<Record<string, unknown>> | undefined;
+}
+
+/**
  * Parameters of getSpanTokenUsage: the billed spans (SPAN_TOKEN_USAGE_OPERATIONS)
  * of the named conversations, over the projects, range and services of the
  * conversation reads.

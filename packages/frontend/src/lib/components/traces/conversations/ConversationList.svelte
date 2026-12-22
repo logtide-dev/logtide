@@ -6,7 +6,7 @@
   import { SelectField } from '$lib/components/ui/select';
   import { readListState, writeListState, type ConversationListState } from './list-url';
   import Search from '@lucide/svelte/icons/search';
-  import { tracesAPI, type ConversationRow, type ConversationSortBy } from '$lib/api/traces';
+  import { tracesAPI, type ConversationFilters, type ConversationRow, type ConversationSortBy } from '$lib/api/traces';
   import { createLatest } from '$lib/utils/latest';
   import { rememberStarts } from './conversation-start';
   import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
@@ -57,6 +57,12 @@
   let total = $state(0);
   let totalAtLeast = $state(false);
   let messagesSearched = $state<number | null>(null);
+  let idMatchesCapped = $state<number | null>(null);
+  // The load under way, so that the refresh control can wait for it.
+  let current: Promise<void> = Promise.resolve();
+  export function pending(): Promise<void> {
+    return current;
+  }
   let error = $state<string | null>(null);
   const guard = createLatest();
 
@@ -67,6 +73,11 @@
   const showProjects = $derived(projectIds.length > 1);
   // One line under the table names what the costs of the page are missing.
   const unpriced = $derived([...new Set(rows.flatMap((r) => r.cost?.missingModels ?? []))]);
+
+  // What to say of a search that found nothing where it could look.
+  const noMatch = $derived(
+    messagesSearched ? `No match in the ${fmt(messagesSearched)} most recent conversations` : 'No match where it could be searched',
+  );
 
   function search() {
     if (draft.trim() === view.q) return;
@@ -84,11 +95,18 @@
   });
 
   // What the list can be filtered by; without it the filters only offer the value already chosen.
-  let choices = $state.raw<{ services: string[]; models: string[] }>({ services: [], models: [] });
+  let choices = $state.raw<ConversationFilters>({ services: [], models: [] });
   const choicesGuard = createLatest();
+  // Read again for other projects or another range, not at every refresh.
+  let choicesFor = '';
   $effect(() => {
+    const key = JSON.stringify([projectIds, $scopeStore.range]);
     const query = { projectId: projectIds, ...range };
-    untrack(() => void loadChoices(query));
+    untrack(() => {
+      if (key === choicesFor) return;
+      choicesFor = key;
+      void loadChoices(query);
+    });
   });
   async function loadChoices(query: { projectId: string[]; from: string; to: string }) {
     const isCurrent = choicesGuard.begin();
@@ -107,7 +125,7 @@
   $effect(() => {
     void stateKey;
     const query = { projectId: projectIds, ...range };
-    untrack(() => void load({
+    untrack(() => (current = load({
       ...query,
       q: view.q || undefined,
       hasService: view.service || undefined,
@@ -117,7 +135,7 @@
       sortOrder: view.sortOrder,
       limit: PAGE_SIZE,
       offset,
-    }));
+    })));
   });
 
   async function load(query: Parameters<typeof tracesAPI.getConversations>[0]) {
@@ -133,6 +151,7 @@
       total = result.total;
       totalAtLeast = result.totalAtLeast === true;
       messagesSearched = result.messagesSearched ?? null;
+      idMatchesCapped = result.idMatchesCapped ?? null;
       // A link to a page past the end shows the last one.
       if (rows.length === 0 && total > 0 && view.page > 1) patch({ page: Math.ceil(total / PAGE_SIZE) });
     } catch (e) {
@@ -141,6 +160,7 @@
       total = 0;
       totalAtLeast = false;
       messagesSearched = null;
+      idMatchesCapped = null;
       error = e instanceof Error ? e.message : 'Could not load the conversations';
     } finally {
       if (isCurrent()) loading = false;
@@ -239,6 +259,12 @@
     onValueChange={(v) => patch({ errorsOnly: v === '1' })}
     options={[{ value: '', label: 'With or without errors' }, { value: '1', label: 'With errors' }]}
   />
+  {#if choices.modelsFrom || choices.servicesCapped}
+    <p class="w-full text-xs text-muted-foreground" data-testid="filters-note">
+      {#if choices.modelsFrom}The models listed are those of the last 7 days of the range.{/if}
+      {#if choices.servicesCapped}Only the busiest services are listed.{/if}
+    </p>
+  {/if}
 </div>
 
 {#if error}
@@ -256,11 +282,26 @@
 {:else}
   <section aria-label="Results" class="rounded-lg border bg-card text-card-foreground">
     <div class="flex min-h-12 items-center gap-3 border-b px-3 py-2 text-sm">
-      <span class="font-medium tabular-nums">{totalAtLeast ? 'At least ' : ''}{fmt(total)} {total === 1 ? 'conversation' : 'conversations'}</span>
+      <span class="font-medium tabular-nums">
+        {#if totalAtLeast && total === 0}
+          {noMatch}
+        {:else}
+          {totalAtLeast ? 'At least ' : ''}{fmt(total)} {total === 1 ? 'conversation' : 'conversations'}
+        {/if}
+      </span>
     </div>
     {#if messagesSearched !== null}
       <p class="border-b px-3 py-2 text-xs text-muted-foreground" data-testid="search-capped">
-        First messages were searched in the {fmt(messagesSearched)} most recently active conversations only. Narrow the time range to search the rest.
+        {#if messagesSearched === 0}
+          First messages could not be searched in time, only ids were. Narrow the time range and search again.
+        {:else}
+          First messages were searched, and matches sorted, among the {fmt(messagesSearched)} most recently active conversations only. Narrow the time range to search the rest.
+        {/if}
+      </p>
+    {/if}
+    {#if idMatchesCapped !== null}
+      <p class="border-b px-3 py-2 text-xs text-muted-foreground" data-testid="ids-capped">
+        More ids match than are read: they are sorted among the {fmt(idMatchesCapped)} most recently active only.
       </p>
     {/if}
     <div class="p-3">
@@ -275,7 +316,7 @@
         dense
         framed
       >
-        {#snippet empty()}{view.q ? `No conversation has "${view.q}" in its first message or id` : 'No conversation matches these filters'}{/snippet}
+        {#snippet empty()}{totalAtLeast ? noMatch : view.q ? `No conversation has "${view.q}" in its first message or id` : 'No conversation matches these filters'}{/snippet}
       </DataTable>
       {#if unpriced.length > 0}
         <p class="mt-2 text-xs text-muted-foreground" data-testid="cost-reason">

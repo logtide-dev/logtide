@@ -59,6 +59,7 @@ import type {
   SpanConversationTurnsParams,
   SpanModelsParams,
   SpanTokenUsageParams,
+  SpanConversationOpeningsParams,
   SpanAggregateParams,
   SpanAttributeKeysParams,
   SpanDurationRankParams,
@@ -688,6 +689,25 @@ export function normalizeSpanConversationTurnsParams(params: SpanConversationTur
     from: params.from,
     to: params.to,
     limit: clampLimit(params.limit, SPAN_CONVERSATION_TURNS_MAX_LIMIT, SPAN_CONVERSATION_TURNS_MAX_LIMIT, 'limit'),
+  };
+}
+
+/** getSpanConversationOpenings: the scope rules of the conversation reads, ids and traces deduplicated. */
+export function normalizeSpanConversationOpeningsParams(params: SpanConversationOpeningsParams): SpanConversationOpeningsParams {
+  const projectId = checkConversationScope(params);
+  const names = (value: unknown, what: string): string[] => {
+    if (!Array.isArray(value) || value.some((v) => typeof v !== 'string' || v === '')) {
+      throw new RangeError(`${what} must be a list of non-empty strings`);
+    }
+    if (value.length > SPAN_CONVERSATIONS_MAX_LIMIT) throw new RangeError(`${what} can be at most ${fmt(SPAN_CONVERSATIONS_MAX_LIMIT)}`);
+    return [...new Set(value as string[])];
+  };
+  return {
+    projectId,
+    from: params.from,
+    to: params.to,
+    conversationIds: names(params.conversationIds, 'conversationIds'),
+    traceIds: names(params.traceIds, 'traceIds'),
   };
 }
 

@@ -27,6 +27,8 @@
     serviceOrder: string[];
     /** Services of any span, for "Touches service": most of them start no trace. */
     touchServices?: string[];
+    /** What the list of those services does not cover. */
+    touchNote?: string | null;
     durationPresets: DurationPreset[];
     /** True means the facets request used limit 100 instead of 20. */
     expanded: { services: boolean; operations: boolean };
@@ -52,6 +54,7 @@
     selected,
     serviceOrder,
     touchServices = [],
+    touchNote = null,
     durationPresets,
     expanded,
     onToggleService,
@@ -299,6 +302,7 @@
       ]}
     />
     <p class="px-2 text-xs text-muted-foreground">Also when the trace starts elsewhere.</p>
+    {#if touchNote}<p class="px-2 text-xs text-muted-foreground">{touchNote}</p>{/if}
   </section>
   {/if}
 

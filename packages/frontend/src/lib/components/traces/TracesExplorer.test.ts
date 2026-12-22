@@ -903,6 +903,20 @@ describe('TracesExplorer live tail', () => {
     expect(document.querySelector('[data-trace-row]')!.getAttribute('data-trace-id')).toBe('live1');
   });
 
+  it('turns off, and says why, when the server gives up on slow filters', async () => {
+    const es = fakeSource();
+    api.createTracesEventSource.mockResolvedValue(es);
+    render(TracesExplorer);
+    await loaded();
+    await fireEvent.click(screen.getByRole('switch', { name: /Live tail/ }));
+    await waitFor(() => expect(es.onmessage).toBeTypeOf('function'));
+    es.onmessage!({ data: JSON.stringify({ type: 'stopped', reason: 'These filters take too long to read.' }) });
+    expect(await screen.findByRole('alert')).toHaveTextContent('take too long');
+    expect(screen.getByRole('switch', { name: /Live tail/ })).not.toBeChecked();
+    expect(es.close).toHaveBeenCalled();
+    expect(api.createTracesEventSource).toHaveBeenCalledTimes(1);
+  });
+
   it('turns the refresh control off while live', async () => {
     api.createTracesEventSource.mockResolvedValue(fakeSource());
     render(TracesExplorer);

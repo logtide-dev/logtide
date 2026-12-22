@@ -36,6 +36,8 @@ import type {
   SpanModelsParams,
   SpanTokenUsage,
   SpanTokenUsageParams,
+  SpanConversationOpening,
+  SpanConversationOpeningsParams,
   SpanConversationTurnsResult,
   SpanAggregateParams,
   SpanAggregateResult,
@@ -340,6 +342,10 @@ export abstract class StorageEngine {
   }
 
   /** Tokens of the billed calls of the named conversations, grouped as they are priced. */
+  async getSpanConversationOpenings(_params: SpanConversationOpeningsParams): Promise<SpanConversationOpening[]> {
+    throw new NotImplementedError('getSpanConversationOpenings', this.constructor.name);
+  }
+
   async getSpanTokenUsage(_params: SpanTokenUsageParams): Promise<SpanTokenUsage[]> {
     throw new NotImplementedError('getSpanTokenUsage', this.constructor.name);
   }

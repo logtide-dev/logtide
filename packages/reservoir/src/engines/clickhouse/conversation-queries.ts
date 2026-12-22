@@ -24,8 +24,9 @@ import {
   SPAN_PROVIDER_KEYS,
   SPAN_TOKEN_USAGE_OPERATIONS,
   SPAN_UNPRICED_TOKEN_KEYS,
+  SPAN_CONVERSATION_OPENING_CALLS,
 } from '../../core/constants.js';
-import type { SpanConversation, SpanConversationSummary, SpanConversationTurn, SpanModel, SpanModelsParams, SpanTokenUsage } from '../../core/types.js';
+import type { SpanConversation, SpanConversationSummary, SpanConversationTurn, SpanModel, SpanModelsParams, SpanTokenUsage, SpanConversationOpening, SpanConversationOpeningsParams } from '../../core/types.js';
 import { toDateTime64 } from './query-translator.js';
 import { sortedProjectIds } from '../../core/aggregation-helpers.js';
 
@@ -360,5 +361,61 @@ export function toSpanModel(row: Record<string, unknown>): SpanModel {
     provider: row.provider == null || row.provider === '' ? null : String(row.provider),
     model: String(row.model),
     calls: Number(row.calls),
+  };
+}
+
+/**
+ * getSpanConversationOpenings: the first SPAN_CONVERSATION_OPENING_CALLS model
+ * calls of each (project, conversation) in the named traces.
+ */
+export function spanConversationOpeningsSql(params: SpanConversationOpeningsParams): NativeQuery {
+  const queryParams: Record<string, unknown> = {
+    p_pid: params.projectId,
+    p_from: toDateTime64(params.from),
+    p_to: toDateTime64(params.to),
+    p_traces: params.traceIds,
+    p_key: SPAN_CONVERSATION_ATTRIBUTE,
+    p_needle: JSON.stringify(SPAN_CONVERSATION_ATTRIBUTE),
+    p_ids: params.conversationIds,
+    p_op: 'gen_ai.operation.name',
+    p_calls: [...SPAN_CONVERSATION_CALL_OPERATIONS],
+    p_each: SPAN_CONVERSATION_OPENING_CALLS,
+  };
+  const where = [
+    Array.isArray(params.projectId) ? 'project_id IN {p_pid:Array(String)}' : 'project_id = {p_pid:String}',
+    'time >= {p_from:DateTime64(3)}',
+    'time <= {p_to:DateTime64(3)}',
+    'trace_id IN {p_traces:Array(String)}',
+    'position(attributes, {p_needle:String}) > 0',
+    'cid IN {p_ids:Array(String)}',
+    'JSONExtractString(attributes, {p_op:String}) IN {p_calls:Array(String)}',
+  ];
+  return {
+    query:
+      `SELECT if(JSONType(attributes, {p_key:String}) = 'String', JSONExtractString(attributes, {p_key:String}), '') AS cid,` +
+      ` toString(project_id) AS pid, trace_id, attributes, events FROM spans WHERE ${where.join(' AND ')}` +
+      ' ORDER BY time, span_id LIMIT {p_each:UInt32} BY pid, cid',
+    parameters: [queryParams],
+  };
+}
+
+/** A JSON column as a value; absent when empty or unreadable. */
+function parsed(value: unknown): unknown {
+  if (typeof value !== 'string') return value ?? undefined;
+  if (value === '' || value === '{}' || value === '[]' || value === 'null') return undefined;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+}
+
+export function toSpanConversationOpening(row: Record<string, unknown>): SpanConversationOpening {
+  return {
+    conversationId: String(row.cid),
+    projectId: String(row.pid),
+    traceId: String(row.trace_id),
+    attributes: parsed(row.attributes) as SpanConversationOpening['attributes'],
+    events: parsed(row.events) as SpanConversationOpening['events'],
   };
 }

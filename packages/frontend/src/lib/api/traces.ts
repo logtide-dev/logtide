@@ -328,6 +328,17 @@ export interface ConversationsResponse {
   totalAtLeast?: boolean;
   /** How many of the most recently active conversations had their first message searched, when not all did. */
   messagesSearched?: number;
+  /** How many id matches the sort was over, when more match. */
+  idMatchesCapped?: number;
+}
+
+export interface ConversationFilters {
+  services: string[];
+  models: string[];
+  /** More services than the list holds. */
+  servicesCapped?: boolean;
+  /** Set when the models are those seen since then, not over the whole range. */
+  modelsFrom?: string;
 }
 
 /** One trace of a conversation. */
@@ -837,7 +848,7 @@ export class TracesAPI {
     return this.getSpanJson('/conversations', params);
   }
 
-  getConversationFilters(p: { projectId: string | string[]; from: string; to: string }): Promise<{ services: string[]; models: string[] }> {
+  getConversationFilters(p: { projectId: string | string[]; from: string; to: string }): Promise<ConversationFilters> {
     const params = new URLSearchParams({ projectId: projectIdsParam(p.projectId), from: p.from, to: p.to });
     return this.getSpanJson('/conversations/filters', params);
   }

@@ -55,10 +55,11 @@
       moreError = null;
     }
     try {
-      const result = await sessionsAPI.getSessionEvents({ projectId, sessionId, limit: EVENT_LIMIT });
+      // A tick does not count a long session again: that takes reads of its own.
+      const result = await sessionsAPI.getSessionEvents({ projectId, sessionId, limit: EVENT_LIMIT, ...(quiet && truncated ? { totals: false } : {}) });
       if (token !== request) return;
       error = null;
-      summary = result.summary ?? null;
+      if (result.summary !== undefined) summary = result.summary;
       windowRange = result.window ?? null;
       // A tick keeps the pages already loaded on screen; the totals still move.
       if (quiet && events.length > EVENT_LIMIT) return;
@@ -84,12 +85,11 @@
     loadingMore = true;
     moreError = null;
     try {
-      const result = await sessionsAPI.getSessionEvents({ projectId, sessionId, limit: EVENT_LIMIT, offset: events.length });
+      const result = await sessionsAPI.getSessionEvents({ projectId, sessionId, limit: EVENT_LIMIT, offset: events.length, totals: false });
       if (token !== request) return;
       const known = new Set(events.map((e) => e.id));
       events = [...events, ...result.events.filter((e) => !known.has(e.id))];
-      summary = result.summary ?? summary;
-      windowRange = result.window ?? windowRange;
+      // With no totals asked for the window is only that of this page.
       truncated = result.truncated && result.events.length > 0;
     } catch (e) {
       if (token === request) moreError = e instanceof Error ? e.message : 'Could not load more events';
@@ -125,7 +125,8 @@
     return {
       firstEvent: new Date(first).toISOString(),
       durationMs: last - first,
-      eventCount: summary?.eventCount ?? events.length,
+      // Never less than what is on the page, should the totals be older than it.
+      eventCount: Math.max(summary?.eventCount ?? 0, events.length),
       errorCount: summary?.errorCount ?? events.filter((e) => e.level === 'error' || e.level === 'critical').length,
       services: [...new Set(events.map((e) => e.service))],
     };
@@ -257,7 +258,11 @@
         {#if truncated}
           <div class="flex flex-wrap items-center gap-3 rounded-md border border-warning/30 bg-warning/15 px-3 py-2 text-sm text-warning-text">
             <p role="status">
-              Showing {events.length.toLocaleString('en-US')} of {(summary?.eventCount ?? events.length).toLocaleString('en-US')} events. The filters below look at these only.
+              {#if summary}
+                Showing {events.length.toLocaleString('en-US')} of {summary.eventCount.toLocaleString('en-US')} events. The filters below look at these only.
+              {:else}
+                Showing {events.length.toLocaleString('en-US')} events. The totals of the whole session could not be read, so the figures above are of these only.
+              {/if}
             </p>
             <Button variant="outline" size="sm" class="text-foreground max-md:h-11" disabled={loadingMore || loading} onclick={loadMore}>
               {loadingMore ? 'Loading' : `Load next ${EVENT_LIMIT.toLocaleString('en-US')}`}

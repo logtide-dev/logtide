@@ -107,7 +107,7 @@ describe('Conversation routes', () => {
 
     it('reads the previews of a whole page in one read, not one per row', async () => {
       for (let i = 0; i < 5; i++) await call(i, `c${i}`, `tc${i}`, { 'gen_ai.input.messages': messages(['user', `question ${i}`]) });
-      const q = vi.spyOn(reservoir, 'querySpans');
+      const q = vi.spyOn(reservoir, 'getSpanConversationOpenings');
       const s = vi.spyOn(tracesService, 'getTraceSpans');
       const res = (await list().expect(200)).body;
       expect(res.conversations.map((c: any) => c.preview).sort()).toEqual(['question 0', 'question 1', 'question 2', 'question 3', 'question 4']);
@@ -118,7 +118,7 @@ describe('Conversation routes', () => {
 
     it('gives null previews, and still the list, when the messages cannot be read', async () => {
       await call(0, 'alpha', 'ta1', { 'gen_ai.input.messages': messages(['user', 'hello']) });
-      vi.spyOn(reservoir, 'querySpans').mockRejectedValueOnce(new QueryTimeoutError(30_000));
+      vi.spyOn(reservoir, 'getSpanConversationOpenings').mockRejectedValueOnce(new QueryTimeoutError(30_000));
       const res = (await list().expect(200)).body;
       expect(res.total).toBe(1);
       expect(res.conversations[0].preview).toBeNull();
@@ -180,6 +180,24 @@ describe('Conversation routes', () => {
       // As many as the read returned: here the one conversation there is.
       expect(res.messagesSearched).toBe(1);
       expect(res.totalAtLeast).toBe(true);
+    });
+
+    it('stops reading messages when a read runs out of time, and says how far it got', async () => {
+      await call(0, 'alpha', 'ta', { 'gen_ai.input.messages': messages(['user', 'hello']) });
+      const read = vi.spyOn(reservoir, 'getSpanConversationOpenings').mockRejectedValue(new QueryTimeoutError(30_000));
+      const res = (await list({ q: 'hello' }).expect(200)).body;
+      expect(res).toMatchObject({ total: 0, totalAtLeast: true, messagesSearched: 0 });
+      expect(read).toHaveBeenCalledTimes(1);
+    });
+
+    it('lists models of the last week of a longer range, and the services of all of it', async () => {
+      await call(0, 'a', 'ta', { 'gen_ai.request.model': 'm1' }, { serviceName: 'web' });
+      const res = await request(app.server)
+        .get('/api/v1/spans/conversations/filters')
+        .query(win({ from: new Date(now - 20 * 24 * HOUR).toISOString() }) as any)
+        .set('x-api-key', key)
+        .expect(200);
+      expect(res.body).toEqual({ services: ['web'], models: ['m1'], modelsFrom: new Date(now + HOUR - 7 * 24 * HOUR).toISOString() });
     });
 
     it('finds the first message of every conversation when the first turns have many calls', async () => {

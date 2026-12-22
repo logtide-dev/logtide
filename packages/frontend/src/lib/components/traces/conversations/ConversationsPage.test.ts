@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => ({
@@ -67,5 +67,43 @@ describe('conversations page refresh', () => {
     await waitFor(() => expect(h.getConversationTurns).toHaveBeenCalledTimes(1));
     await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(h.getConversationTurns).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe('conversations page automatic refresh', () => {
+  const tickOnce = async () => {
+    await vi.advanceTimersByTimeAsync(10_000);
+  };
+  beforeEach(() => {
+    localStorage.setItem('logtide:auto-refresh:conversations', '10000');
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('reloads the plain list on a tick', async () => {
+    render(ConversationsPage);
+    await screen.findByText('Where is it?');
+    await tickOnce();
+    await waitFor(() => expect(h.getConversations).toHaveBeenCalledTimes(2));
+  });
+
+  it('never searches again on a tick', async () => {
+    visit('?q=where');
+    render(ConversationsPage);
+    await screen.findByText('Where is it?');
+    await tickOnce();
+    await tickOnce();
+    expect(h.getConversations).toHaveBeenCalledTimes(1);
+    expect(h.getConversations.mock.calls[0][0].q).toBe('where');
+  });
+
+  it('waits for the load it started before it ticks again', async () => {
+    render(ConversationsPage);
+    await screen.findByText('Where is it?');
+    h.getConversations.mockImplementation(() => new Promise(() => {}));
+    await tickOnce();
+    await tickOnce();
+    await tickOnce();
+    expect(h.getConversations).toHaveBeenCalledTimes(2);
   });
 });

@@ -45,9 +45,19 @@
   const fmt = (n: number) => n.toLocaleString('en-US');
   const message = (e: unknown) => (e instanceof Error ? e.message : 'Could not load the conversation');
 
+  // The load under way, so that the refresh control can wait for it.
+  let current: Promise<void> = Promise.resolve();
+  export function pending(): Promise<void> {
+    return current;
+  }
+  /** A tick would throw away turns loaded beyond the first page, or the load and copy under way. */
+  export function keepsTurns(): boolean {
+    return loadingMore || turns.length > PAGE_SIZE;
+  }
+
   $effect(() => {
     const r = range;
-    untrack(() => void load(r));
+    untrack(() => (current = load(r)));
   });
 
   async function load(r: { from: string; to: string }) {

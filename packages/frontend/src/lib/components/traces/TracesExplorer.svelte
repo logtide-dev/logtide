@@ -671,6 +671,9 @@
 
   // What "Touches service" offers: the services of the spans of the range, the root ones and the rest.
   let touchServices = $state.raw<string[]>([]);
+  let touchNote = $state<string | null>(null);
+  // Spans are grouped over at most 31 days.
+  const TOUCH_RANGE_MS = 31 * 24 * 60 * 60 * 1000;
   const touchGuard = createLatest();
   $effect(() => {
     void `${scopeSig}|${rangeKey}`;
@@ -683,17 +686,25 @@
     if (!pid || !due('touch', `${scopeSig}|${rangeKey}`)) return;
     try {
       const range = currentRange();
-      const { groups } = await tracesAPI.aggregateSpans({
+      const from = new Date(Math.max(range.from.getTime(), range.to.getTime() - TOUCH_RANGE_MS));
+      const { groups, totalGroups } = await tracesAPI.aggregateSpans({
         projectId: pid,
-        from: range.from.toISOString(),
+        from: from.toISOString(),
         to: range.to.toISOString(),
         groupBy: ['service'],
         limit: 100,
       });
-      if (isCurrent()) touchServices = groups.flatMap((g) => (g.values[0] ? [g.values[0]] : []));
+      if (!isCurrent()) return;
+      touchServices = groups.flatMap((g) => (g.values[0] ? [g.values[0]] : []));
+      touchNote =
+        [from > range.from ? 'Services of the last 31 days of the range.' : '', totalGroups > groups.length ? 'Only the busiest are listed.' : '']
+          .filter(Boolean)
+          .join(' ') || null;
     } catch {
       // The select then offers the services the page already knows.
-      if (isCurrent()) touchServices = [];
+      if (!isCurrent()) return;
+      touchServices = [];
+      touchNote = null;
     }
   }
 
@@ -891,6 +902,11 @@
 
   // ─── Live tail ─────────────────────────────────────────────────────────
   let liveTail = $state(false);
+  /** Why the server ended the last tail; null once it is turned on again. */
+  let liveStoppedReason = $state<string | null>(null);
+  $effect(() => {
+    if (liveTail) liveStoppedReason = null;
+  });
   let liveTailLimit = $state(100);
   let liveTailKey = $state<string | null>(null);
   // Rows whose highlight is still playing. One set mutated in place, bounded, and each id leaves it
@@ -998,6 +1014,13 @@
       es.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
+          // The server gave up on filters that are too slow: no reconnect, it would only start again.
+          if (data.type === 'stopped') {
+            liveStoppedReason = String(data.reason);
+            liveTail = false;
+            es.close();
+            return;
+          }
           if (data.type !== 'trace') return;
           const incoming = data.data as TraceRecord;
           const existing = traces.findIndex((t) => t.trace_id === incoming.trace_id);
@@ -1669,6 +1692,7 @@
     }}
     {serviceOrder}
     {touchServices}
+    {touchNote}
     {durationPresets}
     {expanded}
     embedded={$isMobile}
@@ -1762,6 +1786,9 @@
     </div>
     {@render viewsMenu()}
     {@render moreMenu()}
+    {#if liveStoppedReason}
+      <p role="alert" class="w-full text-xs text-destructive-text md:text-right">{liveStoppedReason}</p>
+    {/if}
     {#if liveBlockedReason}
       <p class="w-full text-xs text-muted-foreground md:text-right">
         <span id="traces-live-tail-why">{liveBlockedReason}</span>
