@@ -1,4 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
+import { performance } from 'node:perf_hooks';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { ingestRequestSchema, logSchema, type LogInput } from '@logtide/shared';
 import { ingestionService, type IngestRejection } from './service.js';
 import { config } from '../../config/index.js';
@@ -6,18 +8,81 @@ import { requireFullAccess } from '../auth/guards.js';
 
 const MAX_LINE_BYTES = 1_000_000; // 1MB per NDJSON line
 
+/**
+ * Logs one request may carry. Common shippers send far fewer: their batches are
+ * a few MB, so tens of thousands of short lines at the very most.
+ */
+export const MAX_LOGS_PER_REQUEST = 100_000;
+/** The `{"logs": [...]}` form, as the shared schema has it. */
+const MAX_BATCH_LOGS = 1000;
+/** Rejected logs listed one by one in an answer; the others are only counted. */
+const MAX_LISTED_INVALID = 100;
+/** With this many invalid logs, and nine in ten invalid, the rest of a request is not read. */
+const INVALID_BEFORE_GIVING_UP = 10_000;
+/** Longest stretch a long request keeps the others waiting while its logs are read. */
+const SLICE_MS = 10;
+
+/** Gives way to other requests once the current stretch has lasted long enough. */
+const takingTurns = () => {
+  let since = performance.now();
+  return async () => {
+    if (performance.now() - since < SLICE_MS) return;
+    await nextTurn();
+    since = performance.now();
+  };
+};
+
+const tooManyLogs = () =>
+  Object.assign(
+    new Error(
+      `A request takes at most ${MAX_LOGS_PER_REQUEST} logs. Send them in smaller batches: ` +
+        'in Vector set batch.max_events, in Fluent Bit lower the chunk size or flush more often.'
+    ),
+    { statusCode: 413 }
+  );
+
+function* linesOf(text: string): Generator<string> {
+  for (let from = 0; from < text.length; ) {
+    let to = text.indexOf('\n', from);
+    if (to < 0) to = text.length;
+    yield text.slice(from, to);
+    from = to + 1;
+  }
+}
+
 // Parse NDJSON body into array of log objects
-const parseNdjson = (body: string): object[] => {
-  const lines = body.toString().trim().split('\n').filter(line => line.trim());
-  return lines.map((line, i) => {
+const parseNdjson = async (body: string): Promise<object[]> => {
+  const logs: object[] = [];
+  const turn = takingTurns();
+  let seen = 0;
+  for (const line of linesOf(body)) {
+    if (++seen % 64 === 0) await turn();
+    if (!line.trim()) continue;
+    if (logs.length >= MAX_LOGS_PER_REQUEST) throw tooManyLogs();
     if (Buffer.byteLength(line, 'utf8') > MAX_LINE_BYTES) {
       throw Object.assign(
-        new Error(`NDJSON line ${i + 1} exceeds maximum size of ${MAX_LINE_BYTES} bytes`),
+        new Error(`NDJSON line ${logs.length + 1} exceeds maximum size of ${MAX_LINE_BYTES} bytes`),
         { statusCode: 400 }
       );
     }
-    return JSON.parse(line);
-  });
+    logs.push(JSON.parse(line));
+  }
+  return logs;
+};
+
+/** More than one line, and each of them the start of an object. */
+const looksLikeNdjson = async (body: string): Promise<boolean> => {
+  const turn = takingTurns();
+  let seen = 0;
+  let objects = 0;
+  for (const line of linesOf(body)) {
+    if (++seen % 1024 === 0) await turn();
+    const start = line.trimStart();
+    if (!start) continue;
+    if (!start.startsWith('{')) return false;
+    objects++;
+  }
+  return objects > 1;
 };
 
 // Detect if this is a systemd-journald formatted log. Fluent Bit forwards
@@ -254,22 +319,41 @@ const MAX_DETAIL_ISSUES = 3;
 
 /**
  * The logs of a request that takes each one on its own (an array, NDJSON, a
- * single log): the valid ones with the position they had, and the others as
- * the sender hears about them. `error` is about the first of those.
+ * single log): the valid ones with the position they had, the first of the
+ * others as the sender hears about them, and how many those are in all.
+ * `error` is about the first of them.
+ *
+ * Invalid logs are cheap and leave nothing behind, and a long list is read in
+ * turns with the other requests.
  */
-const readLogs = (rawLogs: unknown[]) => {
+const readLogs = async (rawLogs: unknown[]) => {
   const logs: LogInput[] = [];
   const positions: number[] = [];
   const invalid: SenderRejection[] = [];
+  let invalidCount = 0;
   let error: object | undefined;
-  for (const [index, raw] of rawLogs.entries()) {
+  const turn = takingTurns();
+  for (let index = 0; index < rawLogs.length; index++) {
+    if (index % 64 === 63) await turn();
+    if (invalidCount >= INVALID_BEFORE_GIVING_UP && invalidCount > 9 * logs.length) {
+      invalidCount += rawLogs.length - index;
+      break;
+    }
+    const raw = rawLogs[index] as any;
+    const listed = invalid.length < MAX_LISTED_INVALID;
+    // Without a message a log is invalid whatever else it holds: nothing to find out once no more are listed.
+    if (!listed && !(raw?.message || raw?.log || raw?.MESSAGE)) {
+      invalidCount++;
+      continue;
+    }
     let parsed: ReturnType<typeof logSchema.safeParse>;
     try {
       parsed = logSchema.safeParse(normalizeLogData(raw));
     } catch {
       // Not an object, or a field of a form that cannot be read: it costs itself, not the request.
       const detail = 'not a readable log';
-      invalid.push({ index, reason: 'invalid', detail });
+      invalidCount++;
+      if (listed) invalid.push({ index, reason: 'invalid', detail });
       error ??= { message: detail };
       continue;
     }
@@ -278,6 +362,8 @@ const readLogs = (rawLogs: unknown[]) => {
       positions.push(index);
       continue;
     }
+    invalidCount++;
+    if (!listed) continue;
     const detail = parsed.error.issues
       .slice(0, MAX_DETAIL_ISSUES)
       .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
@@ -285,60 +371,59 @@ const readLogs = (rawLogs: unknown[]) => {
     invalid.push({ index, reason: 'invalid', detail });
     error ??= parsed.error.format();
   }
-  return { logs, positions, invalid, error };
+  return { logs, positions, invalid, invalidCount, error };
 };
 
-/** Stores the logs and answers with every one that was left out, in the order they were sent. */
-const ingestEach = async ({ logs, positions, invalid }: ReturnType<typeof readLogs>, projectId: string) => {
+/**
+ * Stores the logs and answers with the ones left out, in the order they were
+ * sent. `rejectedCount` is there when not all of them are listed.
+ */
+const ingestEach = async (
+  { logs, positions, invalid, invalidCount }: Awaited<ReturnType<typeof readLogs>>,
+  projectId: string
+) => {
   const result = await ingestionService.ingestLogs(logs, projectId);
   const rejected = [...invalid, ...forSender(result.rejected, positions)].sort(
     (a, b) => (a.index ?? Infinity) - (b.index ?? Infinity)
   );
+  const rejectedCount = invalidCount + result.rejected.length;
   return {
     received: result.received,
     ...(rejected.length > 0 && { rejected }),
+    ...(rejectedCount > rejected.length && { rejectedCount }),
     timestamp: new Date().toISOString(),
   };
 };
 
 const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
   // Add parser for Fluent Bit's NDJSON format (application/x-ndjson)
+  const unreadable = (kind: string, err: any): Error & { statusCode?: number } =>
+    err.statusCode === 413 ? err : Object.assign(new Error(`Invalid ${kind}: ${err.message}`), { statusCode: 400 });
+
   fastify.addContentTypeParser('application/x-ndjson', { parseAs: 'string' }, (_req, body, done) => {
-    try {
-      const logs = parseNdjson(body.toString());
-      done(null, { _ndjsonLogs: logs });
-    } catch (err: any) {
-      const error = new Error(`Invalid NDJSON: ${err.message}`);
-      (error as any).statusCode = 400;
-      done(error, undefined);
-    }
+    parseNdjson(body.toString()).then(
+      (logs) => done(null, { _ndjsonLogs: logs }),
+      (err) => done(unreadable('NDJSON', err), undefined)
+    );
   });
 
   // Override default JSON parser to handle NDJSON disguised as application/json
   // Fluent Bit sometimes sends json_lines with application/json content-type
   fastify.removeContentTypeParser('application/json');
   fastify.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
+    const failed = (err: unknown) => done(unreadable('JSON', err), undefined);
     try {
       const bodyStr = body?.toString()?.trim() || '';
-      if (!bodyStr) {
-        // Empty body - return empty object (Fastify 5 compatibility)
-        done(null, {});
-        return;
-      }
-      // Check if it looks like NDJSON (multiple lines, each starting with {)
-      const lines = bodyStr.split('\n').filter(line => line.trim());
-      if (lines.length > 1 && lines.every(line => line.trim().startsWith('{'))) {
-        // It's NDJSON disguised as JSON - use parseNdjson to apply size guard
-        const logs = parseNdjson(bodyStr);
-        done(null, { _ndjsonLogs: logs });
-      } else {
-        // Regular JSON
-        done(null, JSON.parse(bodyStr));
-      }
-    } catch (err: any) {
-      const error = new Error(`Invalid JSON: ${err.message}`);
-      (error as any).statusCode = 400;
-      done(error, undefined);
+      // Empty body - return empty object (Fastify 5 compatibility)
+      if (!bodyStr) return done(null, {});
+      // One line, as serialisers write it: parsed at once.
+      if (!bodyStr.includes('\n')) return done(null, JSON.parse(bodyStr));
+      // NDJSON disguised as JSON: parsed line by line, with the same size guard
+      looksLikeNdjson(bodyStr)
+        .then(async (ndjson) => (ndjson ? { _ndjsonLogs: await parseNdjson(bodyStr) } : JSON.parse(bodyStr)))
+        .then((value) => done(null, value), failed);
+    } catch (err) {
+      failed(err);
     }
   });
 
@@ -384,6 +469,7 @@ const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
                 },
               },
             },
+            rejectedCount: { type: 'number' },
             timestamp: { type: 'string' },
           },
         },
@@ -417,7 +503,7 @@ const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
         ? request.body._ndjsonLogs
         : [request.body];
 
-      const read = readLogs(rawLogs);
+      const read = await readLogs(rawLogs);
       if (read.logs.length === 0 && read.error) {
         return reply.code(400).send({
           error: 'Validation error',
@@ -473,6 +559,7 @@ const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
                 },
               },
             },
+            rejectedCount: { type: 'number' },
             timestamp: { type: 'string' },
           },
         },
@@ -513,6 +600,9 @@ const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
           (item: any) => item && typeof item === 'object' && Array.isArray(item.logs)
         );
 
+        const count = isWrappedArray ? body.reduce((sum: number, item: any) => sum + item.logs.length, 0) : body.length;
+        if (count > MAX_LOGS_PER_REQUEST) throw tooManyLogs();
+
         let rawLogs: any[];
         if (isWrappedArray) {
           // Flatten: [{"logs": [a]}, {"logs": [b]}] → [a, b]
@@ -522,7 +612,7 @@ const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
           rawLogs = body;
         }
 
-        const read = readLogs(rawLogs);
+        const read = await readLogs(rawLogs);
         if (read.logs.length === 0) {
           return reply.code(400).send({
             error: 'Validation error',
@@ -533,6 +623,13 @@ const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       // Standard format: {"logs": [...]}
+      // Refused before the schema, which reads every item before it looks at how many they are.
+      if (Array.isArray(body?.logs) && body.logs.length > MAX_BATCH_LOGS) {
+        return reply.code(400).send({
+          error: 'Validation error',
+          details: { _errors: [], logs: { _errors: [`Too big: expected array to have <=${MAX_BATCH_LOGS} items`] } },
+        });
+      }
       const parseResult = ingestRequestSchema.safeParse(body);
 
       if (!parseResult.success) {
