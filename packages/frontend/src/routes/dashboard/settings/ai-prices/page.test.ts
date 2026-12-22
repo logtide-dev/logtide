@@ -154,4 +154,85 @@ describe('AI prices page', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Remove price' }));
     await waitFor(() => expect(h.remove).toHaveBeenCalledWith('org-1', 'testco', 'own'));
   });
+
+  const openAdd = async () => {
+    render(Page);
+    await waitFor(() => expect(row('gpt-4o')).toBeInTheDocument());
+    await fireEvent.click(screen.getByRole('button', { name: /add model/i }));
+  };
+  const type = (label: string, value: string) => fireEvent.input(screen.getByLabelText(label), { target: { value } });
+  const offered = (label: string) =>
+    [...((screen.getByLabelText(label) as HTMLInputElement).list?.options ?? [])].map((o) => o.value);
+
+  it('offers the providers and models seen, and takes free text', async () => {
+    await openAdd();
+    expect(offered('Provider')).toEqual(['openai', 'testco']);
+    expect(offered('Model')).toEqual(['gpt-4o', 'mine', 'own']);
+    await type('Model', 'gpt-4o');
+    expect(screen.getByLabelText('Provider')).toHaveValue('openai');
+    await type('Provider', 'testco');
+    expect(offered('Model')).toEqual(['own']);
+    await type('Model', 'something-new');
+    await type('Input', '1');
+    await type('Output', '2');
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(h.set).toHaveBeenCalled());
+    expect(h.set.mock.calls[0][0]).toMatchObject({ provider: 'testco', model: 'something-new' });
+  });
+
+  it('explains the fields, with the unit in each price field', async () => {
+    await openAdd();
+    const dialog = screen.getByRole('dialog').textContent!;
+    expect(dialog).toContain('gpt-4o-2024-08-06');
+    expect(dialog).toContain('Calls from this day');
+    expect(dialog).toContain('$ per 1M tokens');
+    expect(screen.getByLabelText('Cache read')).toHaveAccessibleDescription(/empty: costs as input/i);
+    expect(screen.getByRole('group', { name: 'Model' })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Prices' })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: /long context/i })).toBeInTheDocument();
+    const help = screen.getByText('What is a context tier?').closest('details')!;
+    expect(help.open).toBe(false);
+    expect(help.textContent).toContain('200,000');
+  });
+
+  it('shows what a call would cost as the prices are typed', async () => {
+    await openAdd();
+    const example = () => screen.getByTestId('price-example').textContent;
+    expect(example()).not.toContain('$0');
+    await type('Input', '3');
+    await type('Output', '15');
+    expect(example()).toContain('A call with 10,000 input and 1,000 output tokens costs $0.05');
+    await fireEvent.click(screen.getByRole('button', { name: 'Add context tier' }));
+    await type('Above this many input tokens', '5000');
+    expect(example()).not.toContain('costs');
+  });
+
+  it.each([
+    ['gpt-4o', /included with LogTide/],
+    ['own', /yours, from 2026-12-01.*replaces/],
+  ])('says where the price of %s comes from and what saving replaces', async (model, text) => {
+    render(Page);
+    await waitFor(() => expect(row(model)).toBeInTheDocument());
+    await fireEvent.click(screen.getByRole('button', { name: `Edit price of ${model}` }));
+    expect(screen.getByRole('heading', { name: `Price of ${model}` })).toBeInTheDocument();
+    expect(screen.getByTestId('price-current').textContent).toMatch(text);
+  });
+
+  it('marks a context size given twice next to its field', async () => {
+    await openAdd();
+    await type('Model', 'mine');
+    await type('Input', '1');
+    await type('Output', '2');
+    for (const i of [1, 2]) {
+      await fireEvent.click(screen.getByRole('button', { name: 'Add context tier' }));
+      await fireEvent.input(screen.getAllByLabelText('Input')[i], { target: { value: '1' } });
+      await fireEvent.input(screen.getAllByLabelText('Output')[i], { target: { value: '2' } });
+      await fireEvent.input(screen.getAllByLabelText('Above this many input tokens')[i - 1], { target: { value: '1000' } });
+    }
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(h.set).not.toHaveBeenCalled();
+    expect(screen.getAllByLabelText('Above this many input tokens')[1]).toHaveAccessibleDescription(
+      'Another tier already starts at this size',
+    );
+  });
 });

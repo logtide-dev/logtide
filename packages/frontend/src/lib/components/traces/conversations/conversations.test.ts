@@ -148,6 +148,16 @@ describe('ConversationList', () => {
   });
 });
 
+describe('ConversationList filter bar', () => {
+  it('gives the search the free width, so the bar ends where the card does', () => {
+    render(ConversationList, { props: { projectIds: ['p1'], range, onRefresh: vi.fn() } });
+    const form = screen.getByLabelText('Search conversations').closest('form')!;
+    expect(form).toHaveClass('flex-1');
+    expect(form.className).not.toContain('max-w-');
+    expect(screen.getByRole('combobox', { name: 'Filter by errors' })).toHaveTextContent('All conversations');
+  });
+});
+
 describe('ConversationList across projects', () => {
   it('links each row with its own projects and names them', async () => {
     api.getConversations.mockResolvedValue({
