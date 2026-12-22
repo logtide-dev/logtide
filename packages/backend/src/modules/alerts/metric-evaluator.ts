@@ -19,6 +19,7 @@ import { isPartialResultWarning, MAX_INTERNAL_RAW_SERIES, metricQueryService } f
 import { hooks } from '../../hooks/index.js';
 import { decideThreshold, type LifecycleDecision, type LifecycleSnapshot } from './lifecycle.js';
 import { evaluationQuery } from './metric-config.js';
+import { dueWindows } from './minute-windows.js';
 import { RULE_CONNECTIONS, withinReadLimit } from './query-limit.js';
 import { openMetricAlertIncident, resolveAlertIncident, retitleMetricAlertIncident } from './incident-sync.js';
 import type { AlertEvaluationResult, AlertNotificationKind } from './types.js';
@@ -680,6 +681,8 @@ export async function evaluateInstances(
       .forUpdate()
       .executeTakeFirst();
     if (!locked || !sameTime(toDate(locked.last_evaluated_at), readEvaluatedAt)) return null;
+    // One window a minute: this one was applied already.
+    if (dueWindows({ last_evaluated_at: locked.last_evaluated_at }, now).length === 0) return null;
     // Edited or snoozed while the query ran: these values answer the old rule.
     if (!sameTime(toDate(locked.updated_at), toDate(rule.updated_at))) return null;
     if (!(await stillApplies(trx))) return null;

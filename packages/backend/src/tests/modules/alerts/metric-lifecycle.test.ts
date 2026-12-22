@@ -170,6 +170,32 @@ describe('metric rule evaluation (ungrouped)', () => {
     expect((await getRuleRow(rule.id)).state).toBe('ok');
   });
 
+  it('every window is evaluated exactly once, also when a pass crosses a minute', async () => {
+    const rules = [await metricRule(config()), await metricRule(config()), await metricRule(config())];
+    const base = Math.floor(NOW.getTime() / 60_000) * 60_000;
+    const windows = new Map<string, number[]>();
+    vi.useFakeTimers({ toFake: ['Date'], now: base });
+    runSpy.mockImplementation(async (req) => {
+      const { organizationId, to } = req as { organizationId: string; to: string };
+      windows.set(organizationId, [...(windows.get(organizationId) ?? []), (Date.parse(to) - base) / 60_000]);
+      vi.setSystemTime(Date.now() + 8_000);
+      return response(req);
+    });
+    try {
+      for (let minute = 0; minute < 8; minute++) {
+        vi.setSystemTime(base + minute * 60_000 + 50_000);
+        await alertsService.checkAlertRules();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    for (const { organization } of rules) {
+      const seen = windows.get(organization.id)!;
+      expect(seen).toEqual(seen.map((_, i) => seen[0] + i));
+      expect(seen.length).toBeGreaterThanOrEqual(8);
+    }
+  });
+
   it('fires after N breaching runs, stays quiet while firing, resolves once', async () => {
     const { rule, organization } = await metricRule(config({ forEvaluations: 2 }));
     values = { '': 0.95 };
