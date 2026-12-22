@@ -14,6 +14,7 @@ import { CapabilityError } from '../../capabilities/errors.js';
 import { auditLogService } from '../audit-log/service.js';
 import { listDashboardTemplates } from './templates.js';
 import { listPickerOptions, projectBelongsToOrg } from './options-service.js';
+import { DASHBOARD_BODY_BYTES } from '../../utils/input-limits.js';
 
 const organizationsService = new OrganizationsService();
 
@@ -137,7 +138,7 @@ export async function customDashboardsRoutes(fastify: FastifyInstance) {
   });
 
   // ─── Create ─────────────────────────────────────────────────────────────
-  fastify.post('/', async (request: any, reply) => {
+  fastify.post('/', { bodyLimit: DASHBOARD_BODY_BYTES }, async (request: any, reply) => {
     try {
       const body = createSchema.parse(request.body);
       if (!(await checkMembership(request.user.id, body.organizationId))) {
@@ -187,7 +188,7 @@ export async function customDashboardsRoutes(fastify: FastifyInstance) {
   });
 
   // ─── YAML import (must come before /:id routes) ─────────────────────────
-  fastify.post('/import-yaml', async (request: any, reply) => {
+  fastify.post('/import-yaml', { bodyLimit: DASHBOARD_BODY_BYTES }, async (request: any, reply) => {
     try {
       const body = importYamlSchema.parse(request.body);
       if (!(await checkMembership(request.user.id, body.organizationId))) {
@@ -372,7 +373,7 @@ export async function customDashboardsRoutes(fastify: FastifyInstance) {
   });
 
   // ─── Update ─────────────────────────────────────────────────────────────
-  fastify.put('/:id', async (request: any, reply) => {
+  fastify.put('/:id', { bodyLimit: DASHBOARD_BODY_BYTES }, async (request: any, reply) => {
     try {
       const { organizationId } = request.query as { organizationId?: string };
       if (!organizationId) {

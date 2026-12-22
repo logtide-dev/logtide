@@ -22,3 +22,10 @@ export function boundedRecord<T extends z.ZodType>(value: T, maxKeys: number, me
     })
     .pipe(z.record(z.string().max(256), value));
 }
+
+/** Bodies of the JSON routes; a route that needs more says so itself. */
+export const DEFAULT_BODY_BYTES = 1024 * 1024;
+/** Logs and events sent in, apart from the batches and OTLP, which have their own. */
+export const INGEST_BODY_BYTES = 10 * 1024 * 1024;
+/** A whole dashboard: its panels, or the text of its YAML. */
+export const DASHBOARD_BODY_BYTES = 4 * 1024 * 1024;

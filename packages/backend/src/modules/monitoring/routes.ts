@@ -206,7 +206,7 @@ const createMonitorSchema = z.object({
   projectId: z.string().guid(),
   name: z.string().min(1).max(255),
   type: z.enum(MONITOR_TYPES),
-  target: z.string().optional().nullable(),
+  target: z.string().max(2048).optional().nullable(),
   intervalSeconds: z.number().int().min(30).max(86400).optional(),
   timeoutSeconds: z.number().int().min(1).max(60).optional(),
   gracePeriodSeconds: z.number().int().min(60).max(86400).optional().nullable(),
@@ -235,7 +235,7 @@ const createMonitorSchema = z.object({
 
 const updateMonitorSchema = z.object({
   name: z.string().min(1).max(255).optional(),
-  target: z.string().nullable().optional(),
+  target: z.string().max(2048).nullable().optional(),
   intervalSeconds: z.number().int().min(30).max(86400).optional(),
   timeoutSeconds: z.number().int().min(1).max(60).optional(),
   gracePeriodSeconds: z.number().int().min(60).max(86400).optional().nullable(),
