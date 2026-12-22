@@ -9,7 +9,6 @@
   import { scopeStore } from '$lib/stores/scope';
   import { layoutStore } from '$lib/stores/layout';
   import { monitoringStore, monitors, monitorsLoading, monitorsError } from '$lib/stores/monitoring';
-  import { toastStore } from '$lib/stores/toast';
   import { capabilitiesStore } from '$lib/stores/capabilities';
   import { isAtLimit, monitorLimitMessage, monitorUsagePlan } from '$lib/utils/limits';
   import { instanceUpgradeEnabled, loadUpgradeAvailability } from '$lib/utils/upgrade-availability';
@@ -90,6 +89,8 @@
 
   let projects = $state<Project[]>([]);
   let projectsLoaded = $state(false);
+  let projectsError = $state<string | null>(null);
+  let projectsAttempt = $state(0);
   const projectsAPI = new ProjectsAPI(getAuthToken);
 
   // The projects come from the shared scope, empty = every project. Until the
@@ -161,8 +162,10 @@
   $effect(() => {
     const orgId = org?.id;
     if (!orgId) return;
+    void projectsAttempt;
     let cancelled = false;
     projectsLoaded = false;
+    projectsError = null;
     projectsAPI
       .getProjects(orgId)
       .then((res) => {
@@ -172,8 +175,9 @@
       })
       .catch((err) => {
         if (cancelled) return;
+        projects = [];
+        projectsError = err instanceof Error ? err.message : 'Could not load projects';
         projectsLoaded = true;
-        toastStore.error(err instanceof Error ? err.message : 'Could not load projects');
       });
     return () => {
       cancelled = true;
@@ -222,19 +226,27 @@
 </svelte:head>
 
 {#snippet noProject()}
-  <EmptyState
-    variant="setup"
-    title={projectsLoaded && projects.length === 0 ? 'Create a project first' : 'No projects in view'}
-    description={projectsLoaded && projects.length === 0
-      ? 'Monitors, status updates and the status page belong to a project.'
-      : 'Choose projects in the scope bar to see their monitors and status page.'}
-  >
-    {#snippet actions()}
-      {#if projectsLoaded && projects.length === 0}
-        <Button size="sm" href="/dashboard/projects">Go to projects</Button>
-      {/if}
-    {/snippet}
-  </EmptyState>
+  {#if projectsError}
+    <EmptyState variant="error" title="Could not load projects" description={projectsError}>
+      {#snippet actions()}
+        <Button variant="outline" size="sm" onclick={() => projectsAttempt++}>Retry</Button>
+      {/snippet}
+    </EmptyState>
+  {:else}
+    <EmptyState
+      variant="setup"
+      title={projectsLoaded && projects.length === 0 ? 'Create a project first' : 'No projects in view'}
+      description={projectsLoaded && projects.length === 0
+        ? 'Monitors, status updates and the status page belong to a project.'
+        : 'Choose projects in the scope bar to see their monitors and status page.'}
+    >
+      {#snippet actions()}
+        {#if projectsLoaded && projects.length === 0}
+          <Button size="sm" href="/dashboard/projects">Go to projects</Button>
+        {/if}
+      {/snippet}
+    </EmptyState>
+  {/if}
 {/snippet}
 
 <div class="container mx-auto flex flex-col gap-2 {containerPadding} {maxWidthClass}">

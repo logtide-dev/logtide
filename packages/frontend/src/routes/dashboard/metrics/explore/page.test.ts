@@ -300,3 +300,15 @@ describe('explore page auto-refresh ticks', () => {
     expect(screen.queryByText('backend down')).toBeNull();
   });
 });
+
+describe('explore page when the projects cannot be loaded', () => {
+  it('shows the error with a retry and not the onboarding', async () => {
+    h.getProjects.mockRejectedValue(new Error('Internal Server Error'));
+    render(ExplorePage);
+    expect(await screen.findByText('Could not load projects')).toBeInTheDocument();
+    expect(screen.queryByText(/No metrics/i)).toBeNull();
+    h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'One' }] });
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByText('Could not load projects')).toBeNull());
+  });
+});

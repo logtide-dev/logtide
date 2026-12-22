@@ -86,3 +86,15 @@ describe('uptime page when the monitors cannot be loaded', () => {
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
   });
 });
+
+describe('uptime page when the projects cannot be loaded', () => {
+  it('shows the error with a retry and no empty state', async () => {
+    h.getProjects.mockRejectedValue(new Error('Internal Server Error'));
+    render(Page);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load projects');
+    expect(screen.queryByText('Create a project first')).toBeNull();
+    h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'One' }] });
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+});
