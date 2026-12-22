@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { deflateRawSync } from 'node:zlib';
 import { db } from '../../../../database/index.js';
@@ -76,6 +76,12 @@ describe('SigmaHQ as a source', () => {
     await db.deleteFrom('sigmahq_releases').execute();
     orgId = (await createTestContext()).organization.id;
   });
+  // The global cleanup leaves the releases: a made up one would be the catalog of every later test file.
+  afterAll(async () => {
+    forgetReleases();
+    await db.deleteFrom('sigmahq_releases').execute();
+  });
+
   afterEach(() => {
     __setSafeFetchImpl(null);
     forgetReleases();

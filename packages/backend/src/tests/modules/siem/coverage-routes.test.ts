@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import crypto from 'crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { db } from '../../../database/index.js';
+import { sigmahqClient } from '../../../modules/sigma/github-client.js';
 import { siemRoutes } from '../../../modules/siem/routes.js';
 import { createTestContext } from '../../helpers/factories.js';
 
@@ -311,9 +312,16 @@ describe('ATT&CK coverage routes', () => {
       `/api/v1/siem/coverage/sigmahq?organizationId=${organizationId}&technique=${technique}`;
     const get = (path: string, auth = token) =>
       app.inject({ method: 'GET', url: path, headers: { authorization: `Bearer ${auth}` } });
+    // A catalog of its own: what the database or GitHub hold must not decide this.
+    const entry = (name: string, ...tags: string[]) => ({ path: `rules/linux/${name}.yml`, title: name, level: 'high', tags });
+    const listAll = vi.spyOn(sigmahqClient, 'listAll').mockResolvedValue({
+      release: 'r2026-01-01',
+      importable: true,
+      rules: [entry('a', 'attack.t1059'), entry('b', 'attack.t1059'), entry('c', 'attack.t1059.001'), entry('d', 'attack.t1110')],
+    });
 
     const first = (await get(url(mine.organization.id))).json();
-    expect(first.rules.length).toBeGreaterThan(1);
+    expect(first.rules.map((r: { title: string }) => r.title)).toEqual(['a', 'b', 'c']);
     expect(first.rules.every((r: { imported: boolean }) => !r.imported)).toBe(true);
     const [a, b] = first.rules;
     for (const [ctx, path] of [[mine, a.path], [theirs, b.path]] as const) {
@@ -324,11 +332,15 @@ describe('ATT&CK coverage routes', () => {
     expect(after.rules.filter((r: { imported: boolean }) => r.imported).map((r: { path: string }) => r.path)).toEqual([a.path]);
     // Sub-techniques count for their parent.
     const sub = (await get(url(mine.organization.id, 'T1059.001'))).json();
-    expect(sub.rules.length).toBeGreaterThan(0);
-    expect(sub.rules.length).toBeLessThan(first.rules.length);
+    expect(sub.rules.map((r: { title: string }) => r.title)).toEqual(['c']);
 
     expect((await get(url(theirs.organization.id))).statusCode).toBe(403);
     expect((await get(url(mine.organization.id, 'nope'))).statusCode).toBe(400);
     expect((await app.inject({ method: 'GET', url: url(mine.organization.id) })).statusCode).toBe(401);
+    listAll.mockResolvedValue({ release: 'r2026-01-01', importable: false, rules: [] });
+    const unloaded = await get(url(mine.organization.id));
+    expect(unloaded.statusCode).toBe(503);
+    expect(unloaded.json().error).toContain('could not be loaded');
+    listAll.mockRestore();
   });
 });

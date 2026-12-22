@@ -5,10 +5,12 @@ import { sigmahqClient } from '../../sigma/github-client.js';
 import { techniquesOf } from '../../sigma/sources/sigmahq-index.js';
 import { techniqueFilter } from './read.js';
 
-export async function sigmahqRulesFor(organizationId: string, technique: string): Promise<SigmaHQTechniqueRules> {
+/** Null when the catalog holds nothing at all: that is not "no rule covers this". */
+export async function sigmahqRulesFor(organizationId: string, technique: string): Promise<SigmaHQTechniqueRules | null> {
   // The technique, its sub-techniques and their old identifiers.
   const wanted = new Set(techniqueFilter(technique.toUpperCase()));
   const catalog = await sigmahqClient.listAll();
+  if (catalog.rules.length === 0) return null;
   const found = catalog.rules.filter((rule) => techniquesOf(rule.tags).some((id) => wanted.has(id)));
   const imported = found.length
     ? await db
