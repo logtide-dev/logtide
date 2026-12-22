@@ -273,7 +273,10 @@ describe('incidents from external sources', () => {
       projectId: null,
       data: { title: hostile, message: hostile, severity: 'high' },
     };
-    expect(JSON.stringify(slackFormatter.format(envelope))).not.toContain('<!channel>');
+    // Slack reads mentions in `text` and mrkdwn only; a plain_text header is shown as it is.
+    const slack = slackFormatter.format(envelope) as { text: string; blocks: { type: string }[] };
+    expect(slack.text).not.toContain('<!channel>');
+    expect(JSON.stringify(slack.blocks.filter((b) => b.type !== 'header'))).not.toContain('<!channel>');
     const discord = JSON.stringify(discordFormatter.format(envelope));
     expect(discord).not.toContain('](https://evil.example.org)');
   });

@@ -25,7 +25,7 @@ const ALL_TABLES = [
   'issue_integrations', 'project_issue_destinations', 'error_group_issues',
   'incident_grouping_keys', 'sigma_logsource_mappings', 'sigma_field_aliases',
   'sigma_rule_overrides', 'sigma_sync_runs', 'sigma_sync_entries', 'sigma_rule_readiness', 'sigma_readiness_state',
-  'detectors', 'detector_logins', 'detector_known_places', 'detector_addresses', 'service_volume_windows', 'external_rules',
+  'detectors', 'detector_logins', 'detector_known_places', 'detector_addresses', 'service_volume_windows', 'service_volume_states', 'external_rules',
   'entity_groups', 'entity_risk_resets', 'organization_detection_settings', 'external_incidents',
 ];
 

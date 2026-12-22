@@ -1766,6 +1766,7 @@ export interface Database {
   detector_known_places: DetectorKnownPlacesTable;
   detector_addresses: DetectorAddressesTable;
   service_volume_windows: ServiceVolumeWindowsTable;
+  service_volume_states: ServiceVolumeStatesTable;
   external_rules: ExternalRulesTable;
   entity_groups: EntityGroupsTable;
   entity_risk_resets: EntityRiskResetsTable;
@@ -1927,6 +1928,8 @@ export interface DetectorsTable {
   created_by: string | null;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
+  /** State the job of the detector keeps; never returned as configuration. */
+  runtime: ColumnType<Record<string, unknown> | null, string | null | undefined, string | null>;
 }
 
 export interface DetectorLoginsTable {
@@ -1988,6 +1991,19 @@ export interface ServiceVolumeWindowsTable {
   errors: Generated<number>;
   anomalous: Generated<boolean>;
   in_incident: Generated<boolean>;
+  /** bigint: read as a string. */
+  first_total: ColumnType<string | null, number | string | null | undefined, number | string | null>;
+}
+
+export interface ServiceVolumeStatesTable {
+  organization_id: string;
+  project_id: string;
+  detector_id: string;
+  service: string;
+  watched_since: Timestamp;
+  judged_until: Timestamp | null;
+  delay_windows: Generated<number>;
+  episodes: ColumnType<Record<string, unknown>, string | undefined, string>;
 }
 
 export interface ExternalRulesTable {
@@ -2026,6 +2042,7 @@ export interface EntityRiskResetsTable {
   entity_value: string;
   reset_at: Generated<Timestamp>;
   reset_by: string | null;
+  reason: Generated<string | null>;
 }
 
 export interface OrganizationDetectionSettingsTable {
@@ -2034,6 +2051,8 @@ export interface OrganizationDetectionSettingsTable {
   user_risk_enabled_by: string | null;
   user_risk_enabled_at: Timestamp | null;
   trusted_ips: Generated<string[]>;
+  /** NULL: the score of addresses and hosts opens no incident. */
+  entity_risk_enabled_at: Generated<Timestamp | null>;
   updated_at: Generated<Timestamp>;
 }
 
