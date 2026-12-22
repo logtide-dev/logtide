@@ -235,8 +235,11 @@ export const wazuhAdapter = (
   };
 
   const minLevel = Number.isFinite(options.minLevel) ? options.minLevel! : WAZUH_DEFAULT_MIN_LEVEL;
+  // Configuration assessment (SCA) results stay logs: the first scan of one
+  // agent sends over a hundred of them at level 7.
+  const assessment = data.sca !== undefined || (Array.isArray(rule.groups) && rule.groups.includes('sca'));
   const detections: WazuhDetection[] =
-    level < minLevel
+    level < minLevel || assessment
       ? []
       : [
           {

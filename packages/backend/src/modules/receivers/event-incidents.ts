@@ -8,7 +8,7 @@ const GIVE_UP_AFTER_MS = 3 * 24 * 60 * 60_000;
 const PASSING_PG_CODE = /^(08|53|57)|^(40001|40P01|55P03)$/;
 const PASSING_SOCKET = /^E(CONNREFUSED|CONNRESET|TIMEDOUT|PIPE|AI_AGAIN|NOTFOUND|HOSTUNREACH|NETUNREACH)$/;
 
-function passes(err: unknown): boolean {
+export function passingError(err: unknown): boolean {
   const { code, message } = (err ?? {}) as { code?: unknown; message?: unknown };
   if (typeof code === 'string' && (PASSING_PG_CODE.test(code) || PASSING_SOCKET.test(code))) return true;
   return typeof message === 'string' && /connection (terminated|timeout)|timeout exceeded when trying to connect/i.test(message);
@@ -31,7 +31,7 @@ export async function deliverIncidents(
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     console.error('[ReceiverEvent] incidents not updated:', reason);
-    if (passes(err) && Date.now() - event.receivedAt.getTime() < GIVE_UP_AFTER_MS) return 'again';
+    if (passingError(err) && Date.now() - event.receivedAt.getTime() < GIVE_UP_AFTER_MS) return 'again';
     return { error: `incidents not updated: ${reason}` };
   }
 }

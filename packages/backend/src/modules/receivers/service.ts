@@ -9,6 +9,7 @@ export interface Receiver {
   adapterType: ReceiverAdapterType;
   fieldMapping: ReceiverFieldMapping | null;
   incidentSettings: ReceiverIncidentSettings | null;
+  minLevel: number | null;
   enabled: boolean;
   createdAt: Date;
   lastReceivedAt: Date | null;
@@ -22,6 +23,7 @@ export interface IngestReceiver {
   adapterType: ReceiverAdapterType;
   fieldMapping: ReceiverFieldMapping | null;
   incidentSettings: ReceiverIncidentSettings | null;
+  minLevel: number | null;
   enabled: boolean;
   tokenHash: string;
 }
@@ -59,6 +61,7 @@ export interface CreateReceiverInput {
   adapterType: ReceiverAdapterType;
   fieldMapping?: ReceiverFieldMapping | null;
   incidentSettings?: ReceiverIncidentSettings | null;
+  minLevel?: number | null;
 }
 
 export class ReceiversService {
@@ -93,6 +96,7 @@ export class ReceiversService {
         token_hash: this.hashToken(token),
         field_mapping: input.fieldMapping ?? null,
         incident_settings: input.incidentSettings ? JSON.stringify(input.incidentSettings) : null,
+        min_level: input.minLevel ?? null,
       })
       .returning(['id'])
       .executeTakeFirstOrThrow();
@@ -109,6 +113,7 @@ export class ReceiversService {
         'adapter_type',
         'field_mapping',
         'incident_settings',
+        'min_level',
         'enabled',
         'created_at',
         'last_received_at',
@@ -123,6 +128,7 @@ export class ReceiversService {
       adapterType: r.adapter_type as ReceiverAdapterType,
       fieldMapping: (r.field_mapping as ReceiverFieldMapping | null) ?? null,
       incidentSettings: (r.incident_settings as ReceiverIncidentSettings | null) ?? null,
+      minLevel: r.min_level,
       enabled: r.enabled,
       createdAt: new Date(r.created_at),
       lastReceivedAt: r.last_received_at ? new Date(r.last_received_at) : null,
@@ -137,9 +143,11 @@ export class ReceiversService {
       enabled?: boolean;
       fieldMapping?: ReceiverFieldMapping | null;
       incidentSettings?: ReceiverIncidentSettings | null;
+      minLevel?: number | null;
     }
   ): Promise<boolean> {
     const values: Record<string, unknown> = {};
+    if (patch.minLevel !== undefined) values.min_level = patch.minLevel;
     if (patch.name !== undefined) values.name = patch.name;
     if (patch.enabled !== undefined) values.enabled = patch.enabled;
     if (patch.fieldMapping !== undefined) values.field_mapping = patch.fieldMapping;
@@ -188,6 +196,7 @@ export class ReceiversService {
         'receivers.adapter_type',
         'receivers.field_mapping',
         'receivers.incident_settings',
+        'receivers.min_level',
         'receivers.enabled',
         'receivers.token_hash',
         'projects.organization_id',
@@ -204,6 +213,7 @@ export class ReceiversService {
       adapterType: row.adapter_type as ReceiverAdapterType,
       fieldMapping: (row.field_mapping as ReceiverFieldMapping | null) ?? null,
       incidentSettings: (row.incident_settings as ReceiverIncidentSettings | null) ?? null,
+      minLevel: row.min_level,
       enabled: row.enabled,
       tokenHash: row.token_hash,
     };
@@ -274,6 +284,7 @@ export class ReceiversService {
         'receivers.adapter_type',
         'receivers.field_mapping',
         'receivers.incident_settings',
+        'receivers.min_level',
         'receivers.enabled',
         'receivers.token_hash',
         'projects.organization_id',
@@ -295,6 +306,7 @@ export class ReceiversService {
       adapterType: row.adapter_type as ReceiverAdapterType,
       fieldMapping: (row.field_mapping as ReceiverFieldMapping | null) ?? null,
       incidentSettings: (row.incident_settings as ReceiverIncidentSettings | null) ?? null,
+      minLevel: row.min_level,
       enabled: row.enabled,
       tokenHash: row.token_hash,
     };

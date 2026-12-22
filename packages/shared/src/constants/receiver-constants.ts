@@ -1,4 +1,4 @@
-export const RECEIVER_ADAPTER_TYPES = ['github', 'uptime', 'odoo', 'generic', 'grafana', 'alertmanager'] as const;
+export const RECEIVER_ADAPTER_TYPES = ['github', 'uptime', 'odoo', 'generic', 'grafana', 'alertmanager', 'wazuh'] as const;
 export type ReceiverAdapterType = (typeof RECEIVER_ADAPTER_TYPES)[number];
 
 /** Receivers that can open incidents. */

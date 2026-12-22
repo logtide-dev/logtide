@@ -1,7 +1,7 @@
 import { getApiBaseUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
 
-export type ReceiverAdapterType = 'github' | 'uptime' | 'odoo' | 'generic' | 'grafana' | 'alertmanager';
+export type ReceiverAdapterType = 'github' | 'uptime' | 'odoo' | 'generic' | 'grafana' | 'alertmanager' | 'wazuh';
 export type ReceiverOutput = 'logs' | 'incidents' | 'both';
 
 export interface ReceiverIncidentMapping {
@@ -26,6 +26,7 @@ export interface ReceiverTestInput {
   adapterType: ReceiverAdapterType;
   fieldMapping?: ReceiverFieldMapping | null;
   incidentSettings?: ReceiverIncidentSettings | null;
+  minLevel?: number | null;
   payload: Record<string, unknown>;
 }
 
@@ -43,6 +44,8 @@ export interface ReceiverTestResult {
     entity?: { type: string; value: string };
     link?: string;
   }[];
+  /** 'wazuh': what would be a detection. */
+  detections?: { externalRuleId: string; title: string; severity: string }[];
 }
 export type ReceiverEventStatus = 'pending' | 'processed' | 'skipped' | 'failed';
 
@@ -62,6 +65,7 @@ export interface Receiver {
   adapterType: ReceiverAdapterType;
   fieldMapping: ReceiverFieldMapping | null;
   incidentSettings?: ReceiverIncidentSettings | null;
+  minLevel?: number | null;
   enabled: boolean;
   createdAt: string;
   lastReceivedAt: string | null;
@@ -82,6 +86,7 @@ export interface CreateReceiverInput {
   adapterType: ReceiverAdapterType;
   fieldMapping?: ReceiverFieldMapping | null;
   incidentSettings?: ReceiverIncidentSettings | null;
+  minLevel?: number | null;
 }
 
 export interface CreateReceiverResponse {

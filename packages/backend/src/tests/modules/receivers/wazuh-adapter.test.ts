@@ -106,7 +106,7 @@ describe('wazuhAdapter', () => {
   it('takes every captured alert', () => {
     for (const alert of Object.values(alerts)) {
       const { log, detection } = run(alert, { minLevel: 0 });
-      expect(detection.externalRuleId).toBe(alert.rule.id);
+      if (!alert.rule.groups.includes('sca')) expect(detection.externalRuleId).toBe(alert.rule.id);
       expect(log.time).toMatch(/^2026-12-22T/);
     }
   });
@@ -117,6 +117,12 @@ describe('wazuhAdapter', () => {
     expect(run(alerts['31103'], { minLevel: 8 }).detection).toBeUndefined();
     expect(run(alerts['31105'], { minLevel: 6 }).detection).toBeDefined();
     expect(run(alerts['31105'], { minLevel: Number.NaN }).detection).toBeUndefined();
+  });
+
+  it('keeps configuration assessment results as logs only', () => {
+    const { log, detection } = run(alerts['19007'], { minLevel: 0 });
+    expect(log.level).toBe('warn');
+    expect(detection).toBeUndefined();
   });
 
   it('maps levels to severities', () => {

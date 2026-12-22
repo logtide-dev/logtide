@@ -24,16 +24,24 @@ import { OrganizationsService } from '../organizations/service.js';
 const organizationsService = new OrganizationsService();
 const ADMIN_ONLY_ERROR = 'Only organization owners and admins can manage receivers';
 
+/** Wazuh levels go from 0 to 16. */
+const minLevelSchema = z.number().int().min(0).max(16).optional().nullable();
+
 const createReceiverSchema = z
   .object({
     name: z.string().min(1, 'Name is required').max(100, 'Name too long'),
     adapterType: receiverAdapterTypeSchema,
     fieldMapping: receiverFieldMappingSchema.optional().nullable(),
     incidentSettings: receiverIncidentSettingsSchema.optional().nullable(),
+    minLevel: minLevelSchema,
   })
   .refine((v) => v.adapterType === 'generic' || v.fieldMapping == null, {
     message: 'fieldMapping is only supported by the generic adapter',
     path: ['fieldMapping'],
+  })
+  .refine((v) => v.adapterType === 'wazuh' || v.minLevel == null, {
+    message: 'minLevel is only supported by the wazuh adapter',
+    path: ['minLevel'],
   });
 
 /** Null when the settings fit the type of the receiver, else what is wrong. */
@@ -60,6 +68,7 @@ const testReceiverSchema = z.object({
   adapterType: receiverAdapterTypeSchema,
   fieldMapping: receiverFieldMappingSchema.optional().nullable(),
   incidentSettings: receiverIncidentSettingsSchema.optional().nullable(),
+  minLevel: minLevelSchema,
   payload: z.record(z.string(), z.unknown()),
 });
 
@@ -69,10 +78,15 @@ const updateReceiverSchema = z
     enabled: z.boolean().optional(),
     fieldMapping: receiverFieldMappingSchema.optional().nullable(),
     incidentSettings: receiverIncidentSettingsSchema.optional().nullable(),
+    minLevel: minLevelSchema,
   })
   .refine(
     (v) =>
-      v.name !== undefined || v.enabled !== undefined || v.fieldMapping !== undefined || v.incidentSettings !== undefined,
+      v.name !== undefined ||
+      v.enabled !== undefined ||
+      v.fieldMapping !== undefined ||
+      v.incidentSettings !== undefined ||
+      v.minLevel !== undefined,
     { message: 'At least one field must be provided' }
   );
 
@@ -146,6 +160,7 @@ export async function receiversRoutes(fastify: FastifyInstance) {
             adapterType: body.adapterType,
             fieldMapping: body.fieldMapping ?? null,
             incidentSettings: settings,
+            minLevel: body.minLevel,
           });
         } catch (error) {
           return reply.send({
@@ -153,16 +168,18 @@ export async function receiversRoutes(fastify: FastifyInstance) {
             logCount: 0,
             logs: [],
             incidents: [],
+            detections: [],
           });
         }
         if (result.kind === 'skipped') {
-          return reply.send({ skipped: result.reason, logCount: 0, logs: [], incidents: [] });
+          return reply.send({ skipped: result.reason, logCount: 0, logs: [], incidents: [], detections: [] });
         }
         return reply.send({
           skipped: null,
           logCount: result.logs.length,
           logs: result.logs.slice(0, TEST_LOGS_SHOWN),
           incidents: result.incidents ?? [],
+          detections: result.detections ?? [],
         });
       } catch (error) {
         if (error instanceof z.ZodError) {
@@ -214,6 +231,7 @@ export async function receiversRoutes(fastify: FastifyInstance) {
           adapterType: body.adapterType,
           fieldMapping: body.fieldMapping ?? null,
           incidentSettings,
+          minLevel: body.minLevel ?? null,
         });
       });
 
@@ -255,10 +273,13 @@ export async function receiversRoutes(fastify: FastifyInstance) {
         return reply.status(403).send({ error: ADMIN_ONLY_ERROR });
       }
 
-      if (body.incidentSettings) {
+      if (body.incidentSettings || body.minLevel != null) {
         const current = (await receiversService.listReceivers(projectId)).find((r) => r.id === id);
         if (!current) return reply.status(404).send({ error: 'Receiver not found' });
-        const problem = incidentSettingsProblem(current.adapterType, body.incidentSettings);
+        if (body.minLevel != null && current.adapterType !== 'wazuh') {
+          return reply.status(400).send({ error: 'minLevel is only supported by the wazuh adapter' });
+        }
+        const problem = body.incidentSettings && incidentSettingsProblem(current.adapterType, body.incidentSettings);
         if (problem) return reply.status(400).send({ error: problem });
       }
 

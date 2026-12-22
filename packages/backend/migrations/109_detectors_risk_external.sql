@@ -13,7 +13,7 @@
 --   * detectors, logins and known places (impossible travel), volume windows.
 --   * external_rules: the rules of an external tool, one per receiver and id.
 --   * risk score: entity groups, resets, settings of the organization.
---   * receivers: two new types and what they do with incidents.
+--   * receivers: three new types, what they do with incidents, the lowest level.
 --   * incidents: the source 'external', and what an external source says.
 -- ============================================================================
 
@@ -202,9 +202,11 @@ CREATE TABLE IF NOT EXISTS organization_detection_settings (
 -- ----------------------------------------------------------------------------
 ALTER TABLE receivers DROP CONSTRAINT IF EXISTS receivers_adapter_type_check;
 ALTER TABLE receivers ADD CONSTRAINT receivers_adapter_type_check
-  CHECK (adapter_type IN ('github', 'uptime', 'odoo', 'generic', 'grafana', 'alertmanager'));
+  CHECK (adapter_type IN ('github', 'uptime', 'odoo', 'generic', 'grafana', 'alertmanager', 'wazuh'));
 -- NULL = the receiver only produces logs, as before.
 ALTER TABLE receivers ADD COLUMN IF NOT EXISTS incident_settings JSONB NULL;
+-- 'wazuh' only: alerts from this level up are detections too; NULL = 7.
+ALTER TABLE receivers ADD COLUMN IF NOT EXISTS min_level SMALLINT NULL CHECK (min_level BETWEEN 0 AND 16);
 
 ALTER TABLE incidents DROP CONSTRAINT IF EXISTS incidents_source_check;
 ALTER TABLE incidents ADD CONSTRAINT incidents_source_check

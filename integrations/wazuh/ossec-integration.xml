@@ -1,7 +1,8 @@
 <!--
   Add to /var/ossec/etc/ossec.conf on the Wazuh manager (Wazuh 4.x).
-  A first configuration assessment (SCA) of an agent raises well over a hundred
-  level 7 alerts. Raise <level>, or switch SCA off, if you do not want them.
+  Configuration assessment (SCA) results are stored as logs, never as
+  detections. A first assessment of an agent sends well over a hundred of them
+  at level 7: raise <level>, or switch SCA off, if you do not want them.
 -->
 <ossec_config>
   <integration>

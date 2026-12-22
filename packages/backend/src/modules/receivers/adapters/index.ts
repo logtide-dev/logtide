@@ -7,6 +7,7 @@ import { odooAdapter } from './odoo.js';
 import { grafanaAdapter } from './grafana.js';
 import { alertmanagerAdapter } from './alertmanager.js';
 import { genericIncident } from './incident-generic.js';
+import { wazuhAdapter } from './wazuh.js';
 
 /** 'generic' with a mapping for incidents: the same logs, plus the incident the message stands for. */
 const genericWithIncidents: ReceiverAdapter = (payload, receiver) => {
@@ -40,6 +41,7 @@ const ADAPTERS: Record<ReceiverAdapterType, ReceiverAdapter> = {
   odoo: odooAdapter,
   grafana: withOutput(grafanaAdapter),
   alertmanager: withOutput(alertmanagerAdapter),
+  wazuh: (payload, receiver) => wazuhAdapter(payload, receiver, { minLevel: receiver.minLevel ?? undefined }),
 };
 
 export function getAdapter(type: ReceiverAdapterType): ReceiverAdapter {

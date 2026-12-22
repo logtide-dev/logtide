@@ -29,6 +29,7 @@
       adapterType: ReceiverAdapterType;
       fieldMapping?: ReceiverFieldMapping | null;
       incidentSettings?: ReceiverIncidentSettings | null;
+      minLevel?: number | null;
     }) => Promise<CreateReceiverResponse>;
     onTest?: (input: ReceiverTestInput) => Promise<ReceiverTestResult>;
     open?: boolean;
@@ -61,6 +62,11 @@
       value: 'alertmanager',
       label: 'Alertmanager',
       description: 'Alerts from a Prometheus Alertmanager webhook.'
+    },
+    {
+      value: 'wazuh',
+      label: 'Wazuh',
+      description: 'Alerts of Wazuh 4.x as logs and detections.'
     },
     {
       value: 'generic',
@@ -96,6 +102,11 @@
   let testing = $state(false);
   let testError = $state('');
   let testResult = $state<ReceiverTestResult | null>(null);
+  let minLevel = $state('7');
+  let chosenLevel = $derived(
+    adapterType === 'wazuh' && /^\s*(\d|1[0-6])\s*$/.test(String(minLevel)) ? Number(minLevel) : null
+  );
+  let badLevel = $derived(adapterType === 'wazuh' && chosenLevel === null);
 
   let canOpenIncidents = $derived(['grafana', 'alertmanager', 'generic'].includes(adapterType));
   // Monitoring tools are there for incidents; a generic receiver keeps producing logs.
@@ -140,6 +151,7 @@
         adapterType,
         fieldMapping: buildFieldMapping(),
         incidentSettings: buildIncidentSettings(),
+        minLevel: chosenLevel,
         payload: payload as Record<string, unknown>
       });
     } catch (e) {
@@ -181,7 +193,8 @@
         name: name.trim(),
         adapterType,
         fieldMapping: buildFieldMapping(),
-        incidentSettings: buildIncidentSettings()
+        incidentSettings: buildIncidentSettings(),
+        minLevel: chosenLevel
       });
     } catch (e) {
       error = e instanceof Error ? e.message : 'Could not create the receiver';
@@ -218,6 +231,7 @@
     sample = '';
     testError = '';
     testResult = null;
+    minLevel = '7';
     error = '';
     created = null;
     copied = false;
@@ -357,11 +371,21 @@
           </div>
         {/if}
 
-        {#if onTest && canOpenIncidents}
+        {#if adapterType === 'wazuh'}
+          <div class="space-y-1">
+            <Label for="receiver-min-level">Lowest level that is a detection</Label>
+            <Input id="receiver-min-level" type="number" min="0" max="16" bind:value={minLevel} disabled={submitting} />
+            <p class="text-xs text-muted-foreground">
+              From 0 to 16, 7 by default. Lower alerts and configuration assessment results are kept as logs.
+            </p>
+          </div>
+        {/if}
+
+        {#if onTest && (canOpenIncidents || adapterType === 'wazuh')}
           <div class="space-y-2">
             <Label for="receiver-sample">Try a message <span class="text-muted-foreground font-normal">(optional, nothing is saved)</span></Label>
             <Textarea id="receiver-sample" rows={4} class="font-mono text-xs" placeholder={'Paste the JSON the tool sends'} bind:value={sample} />
-            <Button type="button" variant="outline" onclick={handleTest} disabled={testing || !sample.trim() || missingPaths}>
+            <Button type="button" variant="outline" onclick={handleTest} disabled={testing || !sample.trim() || missingPaths || badLevel}>
               {testing ? 'Trying...' : 'Try it'}
             </Button>
             {#if testError}
@@ -373,6 +397,9 @@
                   <p>Nothing would happen: {testResult.skipped}</p>
                 {:else}
                   <p>{testResult.logCount} {testResult.logCount === 1 ? 'log' : 'logs'}, {testResult.incidents.length} {testResult.incidents.length === 1 ? 'incident' : 'incidents'}</p>
+                  {#each testResult.detections ?? [] as detection (detection.externalRuleId)}
+                    <p class="break-words">Detection: {detection.title}, severity {detection.severity}</p>
+                  {/each}
                   {#each testResult.incidents as incident (incident.key)}
                     <div class="space-y-1 break-words">
                       <p class="font-medium">{incident.title}</p>
@@ -404,7 +431,7 @@
           <Button type="button" variant="outline" onclick={handleClose} disabled={submitting}>
             Cancel
           </Button>
-          <Button type="submit" disabled={submitting || !name.trim() || missingPaths} class="gap-2">
+          <Button type="submit" disabled={submitting || !name.trim() || missingPaths || badLevel} class="gap-2">
             {#if submitting}
               <Spinner size="sm" />
               Creating...

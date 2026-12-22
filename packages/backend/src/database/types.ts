@@ -1357,7 +1357,7 @@ export interface ReceiversTable {
   id: Generated<string>;
   project_id: string;
   name: string;
-  adapter_type: string; // 'github' | 'uptime' | 'odoo' | 'generic' | 'grafana' | 'alertmanager'
+  adapter_type: string; // 'github' | 'uptime' | 'odoo' | 'generic' | 'grafana' | 'alertmanager' | 'wazuh'
   token_hash: string;
   field_mapping: ColumnType<
     Record<string, unknown> | null,
@@ -1367,6 +1367,7 @@ export interface ReceiversTable {
   enabled: Generated<boolean>;
   /** Migration 109: ReceiverIncidentSettings; NULL = logs only. */
   incident_settings: ColumnType<Record<string, unknown> | null, string | null | undefined, string | null>;
+  min_level: Generated<number | null>;
   created_at: Generated<Timestamp>;
   last_received_at: ColumnType<Date | null, Date | null, Date | null>;
 }

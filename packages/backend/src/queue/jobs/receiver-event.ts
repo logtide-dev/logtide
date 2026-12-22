@@ -19,6 +19,7 @@ import { getAdapter, type AdapterResult } from '../../modules/receivers/adapters
 import { ingestionService, type IngestResult } from '../../modules/ingestion/service.js';
 import { StorageUnavailableError } from '../../modules/ingestion/storage-write.js';
 import { deliverIncidents } from '../../modules/receivers/event-incidents.js';
+import { deliverDetections } from '../../modules/receivers/event-detections.js';
 
 export const RECEIVER_EVENTS_QUEUE = 'receiver-events';
 
@@ -130,6 +131,7 @@ async function runAttempt(event: EventWithReceiver, attempt: number): Promise<Ou
       adapterType: event.adapterType,
       fieldMapping: event.fieldMapping,
       incidentSettings: event.incidentSettings,
+      minLevel: event.minLevel,
       receivedAt: event.receivedAt,
     });
   } catch (err) {
@@ -170,6 +172,17 @@ async function runAttempt(event: EventWithReceiver, attempt: number): Promise<Ou
     const { received, rejected } = missing.length === 0
       ? { received: 0, rejected: [] }
       : await ingest(event, missing.map((i) => valid[i]), missing.map((i) => ids[i]));
+
+    // After the logs, which masking has changed by now: a second run stores nothing twice.
+    if (result.detections?.length) {
+      const delivered = await deliverDetections(
+        event,
+        result.detections,
+        valid.map((log, i) => ({ ...(stored.get(ids[i]) ?? log), id: ids[i] }))
+      );
+      if (delivered === 'again') return null;
+      if (delivered) return { status: 'failed', normalized: valid, error: delivered.error };
+    }
 
     if (received + stored.size === 0) {
       const reasons = rejected.map((r) => r.reason).join('; ');

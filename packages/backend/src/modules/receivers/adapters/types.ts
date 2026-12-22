@@ -6,6 +6,7 @@ import type {
   ReceiverIncidentSettings,
   Severity,
 } from '@logtide/shared';
+import type { WazuhDetection } from './wazuh.js';
 
 export interface AdapterReceiverInfo {
   id: string;
@@ -13,6 +14,8 @@ export interface AdapterReceiverInfo {
   adapterType: ReceiverAdapterType;
   fieldMapping: ReceiverFieldMapping | null;
   incidentSettings?: ReceiverIncidentSettings | null;
+  /** 'wazuh': alerts from this level up are detections; null = the default. */
+  minLevel?: number | null;
   /** When the payload arrived: it can be processed much later. */
   receivedAt?: Date;
 }
@@ -41,7 +44,7 @@ export interface ExternalIncidentMessage {
 }
 
 export type AdapterResult =
-  | { kind: 'logs'; logs: LogInput[]; incidents?: ExternalIncidentMessage[] }
+  | { kind: 'logs'; logs: LogInput[]; incidents?: ExternalIncidentMessage[]; detections?: WazuhDetection[] }
   | { kind: 'skipped'; reason: string };
 
 /**

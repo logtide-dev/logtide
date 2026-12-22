@@ -287,6 +287,7 @@
     adapterType: ReceiverAdapterType;
     fieldMapping?: ReceiverFieldMapping | null;
     incidentSettings?: ReceiverIncidentSettings | null;
+    minLevel?: number | null;
   }) {
     if (!projectId) throw new Error('No project ID');
 
@@ -335,6 +336,7 @@
     if (type === 'odoo') return 'Odoo';
     if (type === 'grafana') return 'Grafana';
     if (type === 'alertmanager') return 'Alertmanager';
+    if (type === 'wazuh') return 'Wazuh';
     return 'Generic JSON';
   }
 
