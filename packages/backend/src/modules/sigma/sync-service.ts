@@ -16,6 +16,7 @@ import { CapabilityError } from '../../capabilities/errors.js';
 import { withLimitLockWhenCapped } from '../../capabilities/index.js';
 import type { SigmaRuleState } from '@logtide/shared';
 import { startingState } from './service.js';
+import { alertsService } from '../alerts/service.js';
 import { assertRoomForRules, closeStoppedAlerts, switchOffWithin } from './rule-state.js';
 import { assertRoomForRuleBytes } from './organization-size.js';
 import { trySamples } from './rule-samples.js';
@@ -446,14 +447,7 @@ export class SigmaSyncService {
             const insert = (state: SigmaRuleState) => db.transaction().execute(async (trx) => {
               // Added switched off after all: the alert rule made for it does not run either.
               const alertPaused = !!alertRuleId && state !== 'production';
-              if (alertPaused) {
-                await trx
-                  .updateTable('alert_rules')
-                  .set({ enabled: false })
-                  .where('id', '=', alertRuleId!)
-                  .where('organization_id', '=', organizationId)
-                  .execute();
-              }
+              const stopped = alertPaused ? await alertsService.switchWithin(trx, alertRuleId!, organizationId, false) : null;
               const row = await trx
                 .insertInto('sigma_rules')
                 .values({
@@ -495,7 +489,7 @@ export class SigmaSyncService {
                 sourceCommit: result.commitHash,
                 userId,
               });
-              return row;
+              return { id: row.id, stopped };
             });
             // The whole selection was counted before starting. Someone may have
             // turned on other rules since: count again, holding the lock for
@@ -513,6 +507,7 @@ export class SigmaSyncService {
                   return insert(full ? 'off' : state);
                 });
             sigmaRuleId = inserted.id;
+            if (inserted.stopped) await closeStoppedAlerts([inserted.stopped]);
             if (full) {
               const message = "Added switched off: the plan's limit of active rules was reached during this import.";
               result.warnings.push(`${sigmaRule.title}: ${message}`);

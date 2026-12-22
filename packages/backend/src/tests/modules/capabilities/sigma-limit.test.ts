@@ -405,7 +405,7 @@ describe('sigma.max_active_rules enforcement', () => {
       organizationId: orgId,
       selection: { categories: ['linux'] },
       initialState: 'production',
-      autoCreateAlerts: false,
+      autoCreateAlerts: true,
     });
     await atSecond;
     // Two rules go to production while the import runs: they take the room left.
@@ -425,12 +425,29 @@ describe('sigma.max_active_rules enforcement', () => {
     expect(result.warnings.join(' ')).toContain('Added switched off');
     const imported = await db
       .selectFrom('sigma_rules')
-      .select(['sigmahq_path', 'state'])
+      .select(['id', 'sigmahq_path', 'state', 'alert_rule_id', 'linked_alert_paused'])
       .where('organization_id', '=', orgId)
       .where('sigmahq_path', 'in', paths)
       .orderBy('sigmahq_path')
       .execute();
     expect(imported.map((r) => r.state)).toEqual(['production', 'off']);
+    const alertOf = async (rule: (typeof imported)[number]) =>
+      (await db.selectFrom('alert_rules').select('enabled').where('id', '=', rule.alert_rule_id!).executeTakeFirstOrThrow())
+        .enabled;
+    const [first, second] = imported;
+    expect([first.linked_alert_paused, second.linked_alert_paused]).toEqual([false, true]);
+    expect([await alertOf(first), await alertOf(second)]).toEqual([true, false]);
+
+    // With room again, putting the rule in production brings its alert back.
+    await db.updateTable('organization_entitlements').set({ limit_value: 10 }).where('organization_id', '=', orgId).execute();
+    capabilities.invalidate(orgId);
+    await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/sigma/rules/${second.id}`,
+      headers: { Authorization: `Bearer ${token}` },
+      payload: { organizationId: orgId, enabled: true },
+    });
+    expect(await alertOf(second)).toBe(true);
   }, 20_000);
 
   // -------------------------------------------------------------------------
