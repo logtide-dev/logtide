@@ -13,11 +13,8 @@ import { loadLogReader } from '../../modules/siem/grouping/reader.js';
 import { recordDetections } from '../../modules/siem/grouping/record.js';
 import { groupDetections } from '../../modules/siem/grouping/group.js';
 import { afterGrouping } from '../../modules/siem/grouping/after.js';
-import {
-  claimRuleNotice,
-  releaseRuleNotice,
-  toldByIncident,
-} from '../../modules/siem/grouping/notify.js';
+import { toldByIncident } from '../../modules/siem/grouping/notify.js';
+import { claimRuleNotice, inNewCriticalIncident, releaseRuleNotice } from '../../modules/siem/grouping/rule-notice.js';
 
 
 export interface SigmaDetectionData {
@@ -216,11 +213,13 @@ export async function processSigmaDetection(job: any) {
     const detectionIds = recorded.ids.filter((id): id is string => id !== null);
     const silenced = new Set<string>();
     let told = new Set<string>();
+    let urgent = new Set<string>();
     try {
       const outcome = await groupDetections(detectionIds, data.organizationId);
       for (const id of outcome.muted) silenced.add(id);
       await afterGrouping(data.organizationId, outcome);
       told = await toldByIncident(data.organizationId, detectionIds);
+      urgent = await inNewCriticalIncident(data.organizationId, detectionIds, outcome.opened);
     } catch (error) {
       console.error('[SigmaDetection] Error grouping detections, left for the recovery job:', error);
     }
@@ -325,10 +324,14 @@ export async function processSigmaDetection(job: any) {
         // Per-rule cooldown: a busy service can match the same rule in most
         // ingest requests, which would mail the owners once per request.
         // Detection events are still recorded for every match.
+        // A new critical incident is always told.
         const now = new Date(Date.now());
-        if (!(await claimRuleNotice(data.organizationId, sigmaRule.id, now))) {
+        const turn = await claimRuleNotice(data.organizationId, sigmaRule.id, now, {
+          always: matches.some((m) => urgent.has(detectionOf.get(m) ?? '')),
+        });
+        if (!turn.granted) {
           console.log(
-            `[SigmaDetection] Notification for "${firstMatch.ruleTitle}" throttled (cooldown)`
+            `[SigmaDetection] Notification for "${firstMatch.ruleTitle}" held back (cooldown)`
           );
           continue;
         }
@@ -356,11 +359,12 @@ export async function processSigmaDetection(job: any) {
           detection_ids: matches.map((m) => detectionOf.get(m)).filter((id): id is string => !!id),
           service: (data.logs[firstMatch.logIndex] as { service?: string } | undefined)?.service || 'unknown',
           ...(author && { rule_author: author }),
+          ...(turn.held > 0 && { held_notices: turn.held }),
         };
         try {
           await notificationQueue.add('send-notification', notice);
         } catch (error) {
-          await releaseRuleNotice(data.organizationId, sigmaRule.id, now);
+          await releaseRuleNotice(data.organizationId, sigmaRule.id, now, turn);
           throw error;
         }
 

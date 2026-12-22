@@ -217,6 +217,8 @@ export class SigmaAPI {
             enabled?: boolean;
             state?: SigmaRuleState;
             channelIds?: string[];
+            /** Minimum time between two notices of the rule; null for the default. */
+            noticeCooldownSeconds?: number | null;
         }
     ): Promise<{ rule: SigmaRule }> {
         return this.request(`/api/v1/sigma/rules/${id}`, {

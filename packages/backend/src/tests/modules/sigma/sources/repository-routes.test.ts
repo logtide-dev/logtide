@@ -172,16 +172,18 @@ describe('rule repositories API', () => {
     const channel = async (name: string) =>
       (await db.insertInto('notification_channels').values({ organization_id: orgId, name, type: 'email', enabled: true, config: JSON.stringify({ recipients: [`${name}@example.com`] }) } as any).returning('id').executeTakeFirstOrThrow()).id;
     const [old, wanted] = [await channel('old'), await channel('wanted')];
-    expect((await call('PUT', `/rules/${rule.id}/override`, { level: 'low', channelIds: [old], notes: 'noisy on fridays', emailRecipients: ['a@example.com'] })).status).toBe(200);
+    expect((await call('PUT', `/rules/${rule.id}/override`, { level: 'low', channelIds: [old], notes: 'noisy on fridays', emailRecipients: ['a@example.com'], noticeCooldownSeconds: 1800 })).status).toBe(200);
     await call('DELETE', `/repositories/${repository.id}`);
 
     const kept = (await call('GET', `/rules/${rule.id}`)).body.rule;
-    expect(kept).toMatchObject({ level: 'low', override: null, emailRecipients: ['a@example.com'], editable: true });
+    expect(kept).toMatchObject({ level: 'low', override: null, emailRecipients: ['a@example.com'], editable: true, notices: { cooldownSeconds: 1800 } });
     expect(kept.yaml).toMatch(/^# Notes kept from when it was synchronized:\n# noisy on fridays\n[^]*^level: low$/m);
     const channels = async () => (await notificationChannelsService.getSigmaRuleChannels(rule.id, orgId)).map((c) => c.id);
     expect(await channels()).toEqual([old]);
     expect((await call('PATCH', `/rules/${rule.id}`, { yaml: RULE.replace('level: high', 'level: critical'), channelIds: [wanted], state: 'production' })).status).toBe(200);
     expect(await channels()).toEqual([wanted]);
+    expect((await call('PATCH', `/rules/${rule.id}`, { noticeCooldownSeconds: 60 })).status).toBe(200);
+    expect((await call('GET', `/rules/${rule.id}`)).body.rule.notices.cooldownSeconds).toBe(60);
     expect((await SigmaDetectionEngine.loadActiveRules(orgId)).find((x) => x.id === rule.id)?.level).toBe('critical');
   });
 
@@ -194,7 +196,7 @@ describe('rule repositories API', () => {
     const id = (sigmaId: string) => found.find((x) => x.sigmaId === sigmaId)!.id;
     const [one, two, gone] = await Promise.all([1, 2, 3].map(() => createTestProject({ organizationId: orgId })));
     expect((await call('PUT', `/rules/${id('F')}/override`, { level: 'low' })).status).toBe(200);
-    expect((await call('PUT', `/rules/${id('A')}/override`, { projectIds: [one.id, two.id], level: 'medium' })).status).toBe(200);
+    expect((await call('PUT', `/rules/${id('A')}/override`, { projectIds: [one.id, two.id], level: 'medium', noticeCooldownSeconds: 900 })).status).toBe(200);
     expect((await call('PUT', `/rules/${id('C')}/override`, { projectIds: [gone.id] })).status).toBe(200);
     await db.deleteFrom('projects').where('id', '=', gone.id).execute();
 
@@ -204,7 +206,9 @@ describe('rule repositories API', () => {
     expect(SigmaParser.parse((await now('F')).yaml).rule).toMatchObject({ title: 'flow', level: 'low' });
     // It ran nowhere: it does not start to run everywhere.
     expect(await now('C')).toMatchObject({ state: 'off', override: null });
-    expect(await now('A')).toMatchObject({ level: 'medium', override: { level: null, projectIds: [one.id, two.id] } });
+    expect(await now('A')).toMatchObject({
+      level: 'medium', override: { level: null, projectIds: [one.id, two.id], noticeCooldownSeconds: null }, notices: { cooldownSeconds: 900 },
+    });
     expect((await call('PUT', `/rules/${id('A')}/override`, { level: 'low' })).status).toBe(409);
     expect((await call('PUT', `/rules/${id('A')}/override`, { projectIds: [one.id] })).status).toBe(200);
     expect(await now('A')).toMatchObject({ projectId: one.id, override: null });

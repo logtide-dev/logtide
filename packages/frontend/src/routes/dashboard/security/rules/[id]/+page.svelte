@@ -26,6 +26,7 @@
   import { ignoresCount, IGNORES_COUNT_TEXT } from '$lib/components/siem/rules/readiness';
   import { formatDateTime } from '$lib/utils/datetime';
   import RuleExceptionsPanel from '$lib/components/siem/rules/RuleExceptionsPanel.svelte';
+  import RuleNoticeField from '$lib/components/siem/rules/RuleNoticeField.svelte';
   import WillNotify from '$lib/components/notification-channels/WillNotify.svelte';
   import EditSigmaChannelsDialog from '$lib/components/EditSigmaChannelsDialog.svelte';
   import WebhookAddressNotice from '$lib/components/siem/rules/WebhookAddressNotice.svelte';
@@ -201,6 +202,10 @@
   function openYamlEditor() {
     yamlEditing = true;
     document.getElementById('rule-yaml')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  }
+
+  function cooldownSaved(cooldownSeconds: number | null) {
+    if (rule) rule = { ...rule, notices: { ...rule.notices, cooldownSeconds } };
   }
 
   function reloadAfterSave() {
@@ -453,6 +458,10 @@
         <WillNotify eventType="sigma" projectId={rule.projectId} channelIds={rule.override?.channelIds ?? channelIds} />
         {#if canManage && !rule.override?.channelIds}
           <Button variant="outline" onclick={() => (showChannels = true)}>Edit destinations</Button>
+        {/if}
+        <!-- Missing while a server of the version before is still answering. -->
+        {#if rule.notices}
+          <RuleNoticeField ruleId={rule.id} organizationId={loadedRuleOrgId!} notices={rule.notices} {canManage} onSaved={cooldownSaved} />
         {/if}
       </section>
     </div>

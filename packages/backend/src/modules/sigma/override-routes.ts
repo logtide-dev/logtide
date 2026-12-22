@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { SIGMA_LEVELS } from '@logtide/shared';
+import { MAX_NOTICE_COOLDOWN_SECONDS, SIGMA_LEVELS } from '@logtide/shared';
 import { OrganizationsService } from '../organizations/service.js';
 import { auditLogService } from '../audit-log/service.js';
 import { OverrideError, duplicateAsCustom, resetOverride, setOverride } from './override-service.js';
@@ -19,6 +19,7 @@ const putBody = z
     notes: z.string().max(5000).nullish(),
     emailRecipients: z.array(z.string().email()).max(50).nullish(),
     channelIds: z.array(z.string().guid()).max(50).nullish(),
+    noticeCooldownSeconds: z.number().int().min(0).max(MAX_NOTICE_COOLDOWN_SECONDS).nullish(),
   })
   .strict();
 

@@ -17,6 +17,9 @@ export type SigmaRuleState = (typeof SIGMA_RULE_STATES)[number];
 
 /** Logs saved on a rule to try it on, at most. */
 export const MAX_RULE_SAMPLES = 20;
+/** Minimum time between two notices of one rule, unless it says otherwise. */
+export const DEFAULT_NOTICE_COOLDOWN_SECONDS = 300;
+export const MAX_NOTICE_COOLDOWN_SECONDS = 86_400;
 /** Versions kept per rule. */
 export const MAX_RULE_VERSIONS = 50;
 
@@ -66,6 +69,8 @@ export interface SigmaRuleOverride {
   notes: string | null;
   emailRecipients: string[] | null;
   channelIds: string[] | null;
+  /** Minimum time between two notices of the rule. */
+  noticeCooldownSeconds?: number | null;
   /** The source's level when the level was overridden. */
   sourceLevel: SigmaLevel | null;
   /** The source changed its level since: the override still applies. */
@@ -156,6 +161,7 @@ export interface SigmaRuleDetail extends SigmaRuleListItem {
    * when the rule leaves production and resumes when the rule comes back.
    */
   linkedAlert: { id: string; name: string; enabled: boolean; pausedByState: boolean } | null;
+  notices: SigmaRuleNotices;
   samples: SigmaRuleSampleCounts;
   /** Author, source and licence, where the rule has them. */
   attribution?: {
@@ -163,6 +169,16 @@ export interface SigmaRuleDetail extends SigmaRuleListItem {
     sourceUrl: string | null;
     license: { name: string; url: string | null } | null;
   };
+}
+
+/** The brake on the notices of a rule. Notices of incidents do not go through it. */
+export interface SigmaRuleNotices {
+  /** Minimum time between two notices; null = DEFAULT_NOTICE_COOLDOWN_SECONDS. */
+  cooldownSeconds: number | null;
+  /** Notices held back since the last one that went out. */
+  held: number;
+  lastHeldAt: string | null;
+  lastSentAt: string | null;
 }
 
 export interface SigmaRuleSampleCounts {

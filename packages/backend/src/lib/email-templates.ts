@@ -502,6 +502,8 @@ export interface SigmaDetectionEmailData {
   /** Sigma rule id; the call to action falls back to the rule page without an incident. */
   ruleId?: string | null;
   ruleAuthor?: string | null;
+  /** What the cooldown of the rule held back since the last notice, as a sentence. */
+  heldNotices?: string | null;
 }
 
 export function generateSigmaDetectionEmail(data: SigmaDetectionEmailData): { html: string; text: string } {
@@ -532,6 +534,7 @@ export function generateSigmaDetectionEmail(data: SigmaDetectionEmailData): { ht
       (data.matchedFields && Object.keys(data.matchedFields).length > 0
         ? ui.codeBlock(JSON.stringify(data.matchedFields, null, 2))
         : '') +
+      (data.heldNotices ? ui.paragraph(data.heldNotices) : '') +
       (data.ruleAuthor ? ui.paragraph(`Rule by ${data.ruleAuthor}`) : '') +
       ui.button(ctaLabel, detectionUrl),
     footer: { kind: 'notifications' },
@@ -549,7 +552,7 @@ Details
 Service: ${data.service}
 Organization: ${data.organizationName}
 ${data.matchedFields ? `Matched: ${JSON.stringify(data.matchedFields)}` : ''}
-${data.ruleAuthor ? `Rule by ${data.ruleAuthor}` : ''}
+${[data.heldNotices, data.ruleAuthor && `Rule by ${data.ruleAuthor}`].filter(Boolean).join('\n')}
 
 Detected: ${formatEmailDate()}
 

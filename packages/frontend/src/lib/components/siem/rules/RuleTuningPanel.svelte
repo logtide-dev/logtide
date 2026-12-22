@@ -274,7 +274,7 @@
 <ConfirmDialog
   bind:open={resetOpen}
   title="Reset to original"
-  description="Severity, projects, recipients and notes of this rule go back to the values of its source. This cannot be undone."
+  description="Severity, projects, recipients, time between notices and notes of this rule go back to the values of its source. This cannot be undone."
   confirmLabel="Reset rule"
   onConfirm={reset}
 />
