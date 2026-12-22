@@ -95,8 +95,8 @@ const updateReceiverSchema = z
     expected: z
       .strictObject({
         name: z.string().optional(),
-        fieldMapping: z.unknown(),
-        incidentSettings: z.unknown(),
+        fieldMapping: z.unknown().optional(),
+        incidentSettings: z.unknown().optional(),
         minLevel: z.number().nullable().optional(),
       })
       .optional(),
