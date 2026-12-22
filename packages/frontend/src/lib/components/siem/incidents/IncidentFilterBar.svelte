@@ -11,8 +11,10 @@
 	import ListFilters from '$lib/components/app/ListFilters.svelte';
 	import ListSearch from '$lib/components/app/ListSearch.svelte';
 	import type { IncidentSource } from '$lib/api/incidents';
-	import Button from '$lib/components/ui/button/button.svelte';
-	import X from '@lucide/svelte/icons/x';
+	import MoreFilters from '$lib/components/app/MoreFilters.svelte';
+	import FilterChips from '$lib/components/app/FilterChips.svelte';
+	import FilterChoices from '$lib/components/app/FilterChoices.svelte';
+	import type { FilterChip } from '$lib/components/app/filter-chips';
 	import FilterMultiSelect from './FilterMultiSelect.svelte';
 	import {
 		DEFAULT_STATUS_FILTER,
@@ -100,21 +102,10 @@
 		else onChange({ status: next as IncidentStatus[] });
 	}
 
-	const atDefaults = $derived(
+	const statusAtDefault = $derived(
 		status !== 'all' &&
 			status.length === DEFAULT_STATUS_FILTER.length &&
-			DEFAULT_STATUS_FILTER.every((s) => status.includes(s)) &&
-			severity.length === 0 &&
-			source.length === 0 &&
-			assignee === 'anyone' &&
-			!service &&
-			!technique &&
-			!ruleId &&
-			priority.length === 0 &&
-			tlp.length === 0 &&
-			!q &&
-			!from &&
-			!to
+			DEFAULT_STATUS_FILTER.every((s) => status.includes(s))
 	);
 
 	// The address carries the id only: the chip shows the name. The id can be of a
@@ -132,123 +123,133 @@
 			});
 	});
 
-	const chips = $derived(
-		[
-			service ? { key: 'service', label: 'Service', value: service } : null,
-			technique ? { key: 'technique', label: 'Technique', value: technique } : null,
-			ruleId ? { key: 'ruleId', label: 'Rule', value: names[ruleId] ?? 'Loading' } : null,
-		].filter((c): c is { key: 'service' | 'technique' | 'ruleId'; label: string; value: string } => c !== null)
+	const mainCount = $derived((statusAtDefault ? 0 : 1) + severity.length + (assignee === 'anyone' ? 0 : 1));
+	const rareCount = $derived(
+		source.length + priority.length + tlp.length + (from ? 1 : 0) + (to ? 1 : 0) + [service, technique, ruleId].filter(Boolean).length
 	);
+
+	const labelOf = (options: { value: string; label: string }[], value: string) =>
+		options.find((o) => o.value === value)?.label ?? value;
+
+	// Everything that narrows the list, or widens it from how it starts, has its way out here.
+	const chips = $derived.by<FilterChip[]>(() => {
+		const list: FilterChip[] = [];
+		const add = (label: string, patch: Partial<InboxUrlState>) => list.push({ label, onRemove: () => onChange(patch) });
+		if (q) add(`Search: ${q}`, { q: undefined });
+		if (!statusAtDefault) {
+			const value = status === 'all' ? 'All' : status.map((s) => INCIDENT_STATUS_LABEL[s]).join(', ');
+			add(`Status: ${value}`, { status: [...DEFAULT_STATUS_FILTER] });
+		}
+		for (const s of severity) add(`Severity: ${labelOf(severityOptions, s)}`, { severity: severity.filter((x) => x !== s) });
+		if (assignee !== 'anyone') add(`Assignee: ${labelOf(assigneeOptions, assignee)}`, { assignee: 'anyone' });
+		for (const s of source) add(`Source: ${INCIDENT_SOURCE_LABEL[s]}`, { source: source.filter((x) => x !== s) });
+		for (const p of priority) add(`Priority: ${p}`, { priority: priority.filter((x) => x !== p) });
+		for (const t of tlp) add(`TLP: ${t === 'none' ? 'Not set' : t}`, { tlp: tlp.filter((x) => x !== t) });
+		if (from) add(`From: ${from}`, { from: undefined });
+		if (to) add(`To: ${to}`, { to: undefined });
+		if (service) add(`Service: ${service}`, { service: undefined });
+		if (technique) add(`Technique: ${technique}`, { technique: undefined });
+		if (ruleId) add(`Rule: ${names[ruleId] ?? 'Loading'}`, { ruleId: undefined });
+		return list;
+	});
 </script>
 
-<ListFilters data-testid="incident-filter-bar">
-	<form
-		class="flex min-w-56 flex-1 max-md:min-w-0 max-md:basis-full"
-		role="search"
-		onsubmit={(e) => {
-			e.preventDefault();
-			applySearch();
-		}}
-	>
-		<ListSearch
-			label="Search in titles"
-			placeholder="Search in titles"
-			maxlength={200}
-			bind:value={search}
-			onblur={applySearch}
-		/>
-	</form>
-	<div class="grid w-full grid-cols-1 gap-2 min-[480px]:grid-cols-3 md:contents">
-	<FilterMultiSelect
-		label="Status"
-		options={statusOptions}
-		selected={statusSelected}
-		emptyLabel="All"
-		onChange={onStatusChange}
-	/>
-	<FilterMultiSelect
-		label="Source"
-		options={sourceOptions}
-		selected={source}
-		onChange={(next) => onChange({ source: next as IncidentSource[] })}
-	/>
-	<FilterMultiSelect
-		label="Severity"
-		options={severityOptions}
-		selected={severity}
-		onChange={(next) => onChange({ severity: next as Severity[] })}
-	/>
-	<FilterMultiSelect
-		label="Priority"
-		options={priorityOptions}
-		selected={priority}
-		onChange={(next) => onChange({ priority: next as IncidentPriority[] })}
-	/>
-	<FilterMultiSelect
-		label="TLP"
-		options={tlpOptions}
-		selected={tlp}
-		onChange={(next) => onChange({ tlp: next as (Tlp | 'none')[] })}
-	/>
-	</div>
-
-	<div class="flex items-center gap-2 max-md:w-full max-md:flex-col max-md:items-stretch">
-		<label class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground max-md:[&>input]:flex-1">
-			From
-			<Input
-				type="date"
-				aria-label="Created from"
-				class="h-9 w-36 min-w-0 focus-within:ring-2 focus-within:ring-ring max-md:h-11 max-md:w-full"
-				value={from ?? ''}
-				max={to}
-				onchange={(e) => onChange({ from: e.currentTarget.value || undefined })}
+<div class="space-y-2">
+	<ListFilters data-testid="incident-filter-bar">
+		<form
+			class="flex min-w-48 flex-1 max-md:min-w-0"
+			role="search"
+			onsubmit={(e) => {
+				e.preventDefault();
+				applySearch();
+			}}
+		>
+			<ListSearch
+				label="Search in titles"
+				placeholder="Search in titles"
+				maxlength={200}
+				bind:value={search}
+				onblur={applySearch}
 			/>
-		</label>
-		<label class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground max-md:[&>input]:flex-1">
-			To
-			<Input
-				type="date"
-				aria-label="Created until"
-				class="h-9 w-36 min-w-0 focus-within:ring-2 focus-within:ring-ring max-md:h-11 max-md:w-full"
-				value={to ?? ''}
-				min={from}
-				onchange={(e) => onChange({ to: e.currentTarget.value || undefined })}
+		</form>
+		<MoreFilters {mainCount} count={rareCount}>
+			{#snippet main()}
+				<FilterMultiSelect
+					label="Status"
+					options={statusOptions}
+					selected={statusSelected}
+					emptyLabel="All"
+					onChange={onStatusChange}
+				/>
+				<FilterMultiSelect
+					label="Severity"
+					options={severityOptions}
+					selected={severity}
+					onChange={(next) => onChange({ severity: next as Severity[] })}
+				/>
+				<div role="group" aria-label="Assignee" class="inline-flex h-9 items-center rounded-md border border-input bg-background p-0.5 max-md:h-auto max-md:w-full">
+					{#each assigneeOptions as option (option.value)}
+						<button
+							type="button"
+							aria-pressed={assignee === option.value}
+							class="rounded px-2.5 py-1 text-xs font-medium max-md:h-9 max-md:flex-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring {assignee ===
+							option.value
+								? 'bg-primary text-primary-foreground'
+								: 'text-muted-foreground hover:text-foreground'}"
+							onclick={() => onChange({ assignee: option.value })}
+						>
+							{option.label}
+						</button>
+					{/each}
+				</div>
+			{/snippet}
+			<FilterChoices
+				label="Source"
+				heading
+				options={sourceOptions}
+				selected={source}
+				onChange={(next) => onChange({ source: next as IncidentSource[] })}
 			/>
-		</label>
-	</div>
-
-	<div role="group" aria-label="Assignee" class="inline-flex h-9 items-center rounded-md border border-input bg-background p-0.5 max-md:h-auto max-md:w-full">
-		{#each assigneeOptions as option (option.value)}
-			<button
-				type="button"
-				aria-pressed={assignee === option.value}
-				class="rounded px-2.5 py-1 text-xs font-medium max-md:h-9 max-md:flex-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring {assignee ===
-				option.value
-					? 'bg-primary text-primary-foreground'
-					: 'text-muted-foreground hover:text-foreground'}"
-				onclick={() => onChange({ assignee: option.value })}
-			>
-				{option.label}
-			</button>
-		{/each}
-	</div>
-
-	{#each chips as chip (chip.key)}
-		<span class="inline-flex items-center gap-1 rounded-full border bg-muted px-2.5 py-0.5 text-xs">
-			<span class="text-muted-foreground">{chip.label}:</span>
-			<span class="max-w-[12rem] truncate">{chip.value}</span>
-			<button
-				type="button"
-				class="rounded-full p-0.5 hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-				aria-label="Remove {chip.label.toLowerCase()} filter"
-				onclick={() => onChange({ [chip.key]: undefined })}
-			>
-				<X class="size-3" aria-hidden="true" />
-			</button>
-		</span>
-	{/each}
-
-	{#if !atDefaults}
-		<Button variant="ghost" size="sm" onclick={onReset}>Reset filters</Button>
-	{/if}
-</ListFilters>
+			<FilterChoices
+				label="Priority"
+				heading
+				options={priorityOptions}
+				selected={priority}
+				onChange={(next) => onChange({ priority: next as IncidentPriority[] })}
+			/>
+			<FilterChoices
+				label="TLP"
+				heading
+				options={tlpOptions}
+				selected={tlp}
+				onChange={(next) => onChange({ tlp: next as (Tlp | 'none')[] })}
+			/>
+			<div role="group" aria-label="Created" class="space-y-2">
+				<p class="text-xs font-medium text-muted-foreground" aria-hidden="true">Created</p>
+				<label class="flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
+					From
+					<Input
+						type="date"
+						aria-label="Created from"
+						class="h-9 w-44 min-w-0 focus-within:ring-2 focus-within:ring-ring max-md:h-11"
+						value={from ?? ''}
+						max={to}
+						onchange={(e) => onChange({ from: e.currentTarget.value || undefined })}
+					/>
+				</label>
+				<label class="flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
+					To
+					<Input
+						type="date"
+						aria-label="Created until"
+						class="h-9 w-44 min-w-0 focus-within:ring-2 focus-within:ring-ring max-md:h-11"
+						value={to ?? ''}
+						min={from}
+						onchange={(e) => onChange({ to: e.currentTarget.value || undefined })}
+					/>
+				</label>
+			</div>
+		</MoreFilters>
+	</ListFilters>
+	<FilterChips {chips} onClear={onReset} />
+</div>

@@ -87,16 +87,17 @@
 	const asCell = (s: unknown) => s as Snippet<[IncidentListItem]>;
 
 	const columns: DataTableColumn<IncidentListItem>[] = [
-		{ key: 'status', header: 'Status', cell: asCell(statusCell) },
-		{ key: 'severity', header: 'Severity', sortable: true, cell: asCell(severityCell) },
-		{ key: 'priority', header: 'Priority', sortable: true, class: 'hidden md:table-cell', cell: asCell(priorityCell) },
-		{ key: 'tlp', header: 'TLP', sortable: true, class: 'hidden md:table-cell', cell: asCell(tlpCell) },
-		{ key: 'title', header: 'Title', sortable: true, class: 'min-w-[11rem] md:min-w-[16rem]', cell: asCell(titleCell) },
-		{ key: 'source', header: 'Source', class: 'hidden md:table-cell', cell: asCell(sourceCell) },
-		{ key: 'project', header: 'Project', class: 'hidden whitespace-nowrap md:table-cell', cell: asCell(projectCell) },
-		{ key: 'assignee', header: 'Assignee', class: 'hidden md:table-cell', cell: asCell(assigneeCell) },
-		{ key: 'age', header: 'Age', sortable: true, class: 'hidden whitespace-nowrap md:table-cell', cell: asCell(ageCell) },
-		{ key: 'lastEvent', header: 'Last event', sortable: true, class: 'hidden whitespace-nowrap md:table-cell', cell: asCell(lastEventCell) },
+		// Tight cells: at 1440 the title keeps one line and the chevron stays in view.
+		{ key: 'status', header: 'Status', class: 'md:px-2', cell: asCell(statusCell) },
+		{ key: 'severity', header: 'Severity', sortable: true, class: 'md:px-2', cell: asCell(severityCell) },
+		{ key: 'priority', header: 'Priority', sortable: true, class: 'hidden md:table-cell md:px-2', cell: asCell(priorityCell) },
+		{ key: 'tlp', header: 'TLP', sortable: true, class: 'hidden md:table-cell md:px-2', cell: asCell(tlpCell) },
+		{ key: 'title', header: 'Title', sortable: true, class: 'min-w-[11rem] md:px-2', cell: asCell(titleCell) },
+		{ key: 'source', header: 'Source', class: 'hidden md:table-cell md:px-2', cell: asCell(sourceCell) },
+		{ key: 'project', header: 'Project', class: 'hidden whitespace-nowrap md:table-cell md:px-2', cell: asCell(projectCell) },
+		{ key: 'assignee', header: 'Assignee', class: 'hidden md:table-cell md:px-2', cell: asCell(assigneeCell) },
+		{ key: 'age', header: 'Age', sortable: true, class: 'hidden whitespace-nowrap md:px-2 2xl:table-cell', cell: asCell(ageCell) },
+		{ key: 'lastEvent', header: 'Last event', sortable: true, class: 'hidden whitespace-nowrap md:table-cell md:px-2', cell: asCell(lastEventCell) },
 	];
 </script>
 
@@ -140,12 +141,12 @@
 	{#if i.tlp}
 		<TlpBadge tlp={i.tlp} />
 	{:else}
-		<span class="text-muted-foreground">Not set</span>
+		<span class="text-muted-foreground" title="TLP not set"><span aria-hidden="true">-</span><span class="sr-only">Not set</span></span>
 	{/if}
 {/snippet}
 
 {#snippet titleCell(i: IncidentListItem)}
-	<a href={hrefOf(i)} class="font-medium hover:underline">{i.title}</a>
+	<a href={hrefOf(i)} class="block max-w-[20rem] truncate font-medium hover:underline" title={i.title}>{i.title}</a>
 {/snippet}
 
 {#snippet sourceCell(i: IncidentListItem)}
@@ -153,7 +154,7 @@
 {/snippet}
 
 {#snippet projectCell(i: IncidentListItem)}
-	<span class={i.projectId ? '' : 'text-muted-foreground'}>{projectLabel(i)}</span>
+	<span class="block max-w-[9rem] truncate {i.projectId ? '' : 'text-muted-foreground'}" title={projectLabel(i)}>{projectLabel(i)}</span>
 {/snippet}
 
 {#snippet assigneeCell(i: IncidentListItem)}
@@ -164,7 +165,7 @@
 			<span class="truncate max-w-[9rem]">{a.name}</span>
 		</span>
 	{:else}
-		<span class="text-muted-foreground">Unassigned</span>
+		<span class="text-muted-foreground" title="Unassigned"><span aria-hidden="true">-</span><span class="sr-only">Unassigned</span></span>
 	{/if}
 {/snippet}
 
