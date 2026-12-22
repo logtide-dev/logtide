@@ -124,6 +124,13 @@ const originalConnect = pool.connect.bind(pool);
   if (!client || typeof client !== 'object') return client;
   // Patch the client's query method (only once per client)
   if (!(client as any).__logtideContextPatched) {
+    // The pool listens to the errors of its idle connections only, and nobody
+    // (kysely neither) to those of one in use: when the database goes away
+    // then, the event would end the process. Its query fails by itself, and the
+    // pool drops the connection when it is given back.
+    client.on('error', (err: Error) => {
+      console.error('[Database Pool] Connection lost while in use or idle:', err.message);
+    });
     const clientOriginalQuery = client.query.bind(client);
     (client as any).query = function patchedClientQuery(this: any, ...qArgs: any[]): any {
       if (process.env.LOGTIDE_CONTEXT_SQL_COMMENT === 'false') {
