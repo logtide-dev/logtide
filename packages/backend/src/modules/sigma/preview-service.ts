@@ -6,6 +6,8 @@ import { SigmaDetectionEngine } from './detection-engine.js';
 import { isExceptionActive, matchesException, type ActiveException } from './exceptions.js';
 import type { ParsedSigmaRule } from './types.js';
 import { isStale, planRuleUpgrade } from './rule-upgrade.js';
+import { mappedLog, type LogsourceResolver } from './logsource/resolver.js';
+import { loadLogsourceResolver } from './logsource/mapping-service.js';
 
 export const PREVIEW_MAX_LOGS = 50_000;
 export const PREVIEW_PAGE_SIZE = 1_000;
@@ -23,6 +25,8 @@ export interface PreviewInput {
   projectIds: string[];
   range: '24h' | '7d';
   exceptions: ActiveException[];
+  /** Mappings and aliases of each project that has them. */
+  resolvers?: Map<string, LogsourceResolver>;
 }
 
 export interface PreviewDeps {
@@ -95,10 +99,13 @@ export async function previewRule(
 
       const entry = SigmaDetectionEngine.toLogEntry(record);
       const flattened = SigmaDetectionEngine.flatten(entry);
-      const matched = SigmaDetectionEngine.matchRule(input.rule, entry, flattened);
+      const resolver = input.resolvers?.get(record.projectId);
+      const mapped = resolver ? mappedLog(resolver, entry) : undefined;
+      const matched = SigmaDetectionEngine.matchRule(input.rule, entry, flattened, undefined, mapped);
       if (!matched) continue;
 
-      if (exceptions.some((e) => matchesException(flattened, e))) {
+      const fields = matched.aliased ? { ...matched.aliased, ...flattened } : flattened;
+      if (exceptions.some((e) => matchesException(fields, e))) {
         result.suppressed++;
         continue;
       }
@@ -135,6 +142,8 @@ function toSample(record: StoredLogRecord, matchedFields: Record<string, unknown
 export interface PreviewTarget {
   rule: ParsedSigmaRule;
   projectId: string | null;
+  /** Set when an override names the projects the rule runs in. */
+  projectScope?: string[];
 }
 
 /** The stored rule as the matcher sees it, or null outside the organization. */
@@ -146,13 +155,20 @@ export async function loadPreviewTarget(ruleId: string, organizationId: string):
     .where('organization_id', '=', organizationId)
     .executeTakeFirst();
   if (!row) return null;
+  const override = await db
+    .selectFrom('sigma_rule_overrides')
+    .select(['level', 'project_ids'])
+    .where('sigma_rule_id', '=', ruleId)
+    .where('organization_id', '=', organizationId)
+    .executeTakeFirst();
   return {
     projectId: row.project_id,
+    ...(override?.project_ids ? { projectScope: override.project_ids } : {}),
     rule: {
       id: row.id,
       title: row.title,
       description: row.description || undefined,
-      level: (row.level || 'medium') as ParsedSigmaRule['level'],
+      level: (override?.level || row.level || 'medium') as ParsedSigmaRule['level'],
       status: (row.status || 'stable') as ParsedSigmaRule['status'],
       logsource: row.logsource as any,
       detection: (isStale(row) ? planRuleUpgrade(row).detection : row.detection) as any,
@@ -161,11 +177,37 @@ export async function loadPreviewTarget(ruleId: string, organizationId: string):
   };
 }
 
-/** Rule project when set, else the organization's non-deleted projects. */
+export async function loadPreviewResolvers(
+  organizationId: string,
+  projectIds: string[]
+): Promise<Map<string, LogsourceResolver>> {
+  const resolvers = new Map<string, LogsourceResolver>();
+  for (const projectId of projectIds) {
+    const resolver = await loadLogsourceResolver(organizationId, projectId);
+    if (resolver) resolvers.set(projectId, resolver);
+  }
+  return resolvers;
+}
+
+/**
+ * The projects an override names, else the rule project when set, else the
+ * organization's non-deleted projects.
+ */
 export async function resolvePreviewProjectIds(
   organizationId: string,
-  ruleProjectId: string | null
+  ruleProjectId: string | null,
+  projectScope?: string[]
 ): Promise<string[]> {
+  if (projectScope) {
+    const rows = await db
+      .selectFrom('projects')
+      .select('id')
+      .where('id', 'in', projectScope)
+      .where('organization_id', '=', organizationId)
+      .where('deleted_at', 'is', null)
+      .execute();
+    return rows.map((r) => r.id);
+  }
   if (ruleProjectId) {
     const row = await db
       .selectFrom('projects')

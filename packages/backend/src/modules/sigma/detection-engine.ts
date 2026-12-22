@@ -201,6 +201,17 @@ export class SigmaDetectionEngine {
     organizationId: string,
     projectId?: string
   ): Promise<EngineRule[]> {
+    // What the organization tuned on synced rules: level and projects.
+    const overrides = new Map(
+      (
+        await db
+          .selectFrom('sigma_rule_overrides')
+          .select(['sigma_rule_id', 'level', 'project_ids'])
+          .where('organization_id', '=', organizationId)
+          .execute()
+      ).map((o) => [o.sigma_rule_id, o])
+    );
+
     let query = db
       .selectFrom('sigma_rules')
       .selectAll()
@@ -210,15 +221,24 @@ export class SigmaDetectionEngine {
 
     // Filter by project if specified
     if (projectId) {
+      // Rules of other projects that an override makes run here too.
+      const scopedHere = [...overrides.values()]
+        .filter((o) => o.project_ids?.includes(projectId))
+        .map((o) => o.sigma_rule_id);
       query = query.where((eb) =>
         eb.or([
           eb('project_id', '=', projectId),
           eb('project_id', 'is', null), // Include org-wide rules
+          ...(scopedHere.length > 0 ? [eb('id', 'in', scopedHere)] : []),
         ])
       );
     }
 
-    const rules = await query.execute();
+    const found = await query.execute();
+    // An override that names projects replaces the rule's own scope.
+    const rules = projectId
+      ? found.filter((rule) => overrides.get(rule.id)?.project_ids?.includes(projectId) ?? true)
+      : found;
 
     const now = Date.now();
     return rules.map((rule) => {
@@ -241,7 +261,7 @@ export class SigmaDetectionEngine {
         projectId: rule.project_id,
         title: rule.title,
         description: rule.description || undefined,
-        level: (rule.level || 'medium') as 'informational' | 'low' | 'medium' | 'high' | 'critical',
+        level: (overrides.get(rule.id)?.level || rule.level || 'medium') as 'informational' | 'low' | 'medium' | 'high' | 'critical',
         status: (rule.status || 'stable') as 'experimental' | 'test' | 'stable' | 'deprecated' | 'unsupported',
         logsource: rule.logsource as any,
         detection: (upgrade?.detection ?? rule.detection) as any,

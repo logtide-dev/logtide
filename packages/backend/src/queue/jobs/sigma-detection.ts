@@ -242,9 +242,17 @@ export async function processSigmaDetection(job: any) {
         // Find the Sigma rule in database
         const sigmaRule = await db
           .selectFrom('sigma_rules')
-          .select(['id', 'title', 'level', 'email_recipients', 'webhook_url'])
-          .where('id', '=', sigmaRuleId)
-          .where('organization_id', '=', data.organizationId)
+          .leftJoin('sigma_rule_overrides', 'sigma_rule_overrides.sigma_rule_id', 'sigma_rules.id')
+          .select([
+            'sigma_rules.id',
+            'sigma_rules.title',
+            'sigma_rules.level',
+            'sigma_rules.webhook_url',
+            // Recipients tuned on a synced rule replace the rule's.
+            sql<string[]>`COALESCE(sigma_rule_overrides.email_recipients, sigma_rules.email_recipients)`.as('email_recipients'),
+          ])
+          .where('sigma_rules.id', '=', sigmaRuleId)
+          .where('sigma_rules.organization_id', '=', data.organizationId)
           .executeTakeFirst();
 
         if (!sigmaRule) {

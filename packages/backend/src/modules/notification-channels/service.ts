@@ -274,10 +274,40 @@ export class NotificationChannelsService {
 
     return [
       ...toOverrides(alertRows as Row[], 'alert', 'alert_rule'),
-      ...toOverrides(sigmaRows as Row[], 'sigma', 'sigma_rule'),
+      ...toOverrides(await this.withTunedChannels(organizationId, sigmaRows as Row[]), 'sigma', 'sigma_rule'),
       ...toOverrides(monitorRows as Row[], 'monitoring', 'monitor'),
       ...toOverrides(errorMapped, 'error', 'error_group'),
     ].slice(0, OVERRIDES_LIMIT);
+  }
+
+  /** Sigma rules whose channels are tuned by an override list those instead. */
+  private async withTunedChannels<R extends { ruleId: string }>(organizationId: string, rows: R[]): Promise<R[]> {
+    const tuned = await db
+      .selectFrom('sigma_rule_overrides as o')
+      .innerJoin('sigma_rules as r', 'r.id', 'o.sigma_rule_id')
+      .select(['r.id as ruleId', 'r.title as ruleName', 'o.channel_ids'])
+      .where('o.organization_id', '=', organizationId)
+      .where('r.organization_id', '=', organizationId)
+      .where('o.channel_ids', 'is not', null)
+      .execute();
+    if (tuned.length === 0) return rows;
+    const channels = await db
+      .selectFrom('notification_channels')
+      .select(['id', 'name', 'type', 'config'])
+      .where('organization_id', '=', organizationId)
+      .where('enabled', '=', true)
+      .execute();
+    const byId = new Map(channels.map((c) => [c.id, c]));
+    const replaced = new Set(tuned.map((t) => t.ruleId));
+    const own = tuned.flatMap((t) =>
+      t.channel_ids!.flatMap((id) => {
+        const c = byId.get(id);
+        return c
+          ? [{ ruleId: t.ruleId, ruleName: t.ruleName, channelId: c.id, channelName: c.name, channelType: c.type, channelConfig: c.config }]
+          : [];
+      })
+    );
+    return [...rows.filter((r) => !replaced.has(r.ruleId)), ...(own as unknown as R[])];
   }
 
   /**
@@ -532,12 +562,31 @@ export class NotificationChannelsService {
   }
 
   /**
-   * Get channels for a sigma rule
+   * The channels a sigma rule notifies: the ones tuned on it, if any, else its
+   * own.
    */
   async getSigmaRuleChannels(
     sigmaRuleId: string,
     organizationId?: string
   ): Promise<NotificationChannel[]> {
+    const override = await db
+      .selectFrom('sigma_rule_overrides')
+      .select(['channel_ids', 'organization_id'])
+      .where('sigma_rule_id', '=', sigmaRuleId)
+      .executeTakeFirst();
+    if (override?.channel_ids) {
+      if (organizationId && override.organization_id !== organizationId) return [];
+      if (override.channel_ids.length === 0) return [];
+      const rows = await db
+        .selectFrom('notification_channels')
+        .selectAll()
+        .where('organization_id', '=', override.organization_id)
+        .where('id', 'in', override.channel_ids)
+        .where('enabled', '=', true)
+        .execute();
+      return rows.map((r) => this.mapChannel(r));
+    }
+
     let query = db
       .selectFrom('sigma_rule_channels')
       .innerJoin(

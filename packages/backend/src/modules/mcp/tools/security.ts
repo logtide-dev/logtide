@@ -557,6 +557,11 @@ function registerSecurityWriteTools(server: McpServer, ctx: McpAccessContext, ba
         const organizationId = rule.organizationId;
         const actor = await resolveActor(ctx, organizationId);
         requireAdmin(actor, 'Enabling or disabling a Sigma rule');
+        // An override can make a rule run in projects this credential does not reach.
+        const reachable = reachableProjectIds(ctx, organizationId);
+        if (rule.override?.projectIds?.some((id) => !reachable.has(id))) {
+          throw new McpToolError('This rule also runs in projects this credential does not reach');
+        }
         checkWriteRate(ctx);
 
         const toggled = await asSecurityToolError(() =>

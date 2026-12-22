@@ -13,6 +13,7 @@ import { CapabilityError } from '../../capabilities/errors.js';
 import { setSigmaRuleEnabledChecked } from './rule-commands.js';
 import { sigmaRuleRoutes } from './rule-routes.js';
 import { logsourceRoutes } from './logsource/routes.js';
+import { overrideRoutes } from './override-routes.js';
 import { ruleManagementService } from './rule-management-service.js';
 import { ruleListQuerySchema } from './rule-query.js';
 import { SigmaParser } from './parser.js';
@@ -983,4 +984,5 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
   // Rule management endpoints (exceptions, bulk, detail, preview)
   await fastify.register(sigmaRuleRoutes);
   await fastify.register(logsourceRoutes);
+  await fastify.register(overrideRoutes);
 }

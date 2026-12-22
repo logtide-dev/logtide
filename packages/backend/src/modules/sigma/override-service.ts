@@ -1,0 +1,244 @@
+/**
+ * What an organization changed on a SigmaHQ or pack rule: severity, projects,
+ * notes and recipients. Kept apart from the rule, so that a synchronization
+ * never touches it, and applied wherever the rule is run or shown. Every query
+ * carries the organization id.
+ */
+
+import crypto from 'crypto';
+import yaml from 'js-yaml';
+import type { SigmaLevel, SigmaRuleOverride } from '@logtide/shared';
+import { db } from '../../database/connection.js';
+import { notificationChannelsService } from '../notification-channels/service.js';
+import { requestReadiness } from './logsource/readiness-queue.js';
+import { SigmaParser } from './parser.js';
+import { classifySource, reconstructYaml } from './yaml.js';
+import { storedRuleSupport, supportColumns, unsupportedNotes } from './support-state.js';
+
+export class OverrideError extends Error {
+  constructor(message: string, readonly statusCode: 400 | 404 | 409 = 400) {
+    super(message);
+    this.name = 'OverrideError';
+  }
+}
+
+export interface OverrideInput {
+  level?: SigmaLevel | null;
+  projectIds?: string[] | null;
+  notes?: string | null;
+  emailRecipients?: string[] | null;
+  channelIds?: string[] | null;
+}
+
+export type OverrideRow = {
+  sigma_rule_id: string;
+  level: SigmaLevel | null;
+  source_level: string | null;
+  project_ids: string[] | null;
+  notes: string | null;
+  email_recipients: string[] | null;
+  channel_ids: string[] | null;
+  updated_by: string | null;
+  updated_at: Date | string;
+};
+
+/** How an override reads in the API; `ruleLevel` is the level of the source now. */
+export function toOverride(row: OverrideRow, ruleLevel: string | null): SigmaRuleOverride {
+  return {
+    level: row.level,
+    projectIds: row.project_ids,
+    notes: row.notes,
+    emailRecipients: row.email_recipients,
+    channelIds: row.channel_ids,
+    sourceLevel: (row.source_level as SigmaLevel | null) ?? null,
+    sourceLevelChanged: row.level !== null && (row.source_level ?? null) !== (ruleLevel ?? null),
+    updatedAt: new Date(row.updated_at).toISOString(),
+    updatedBy: row.updated_by,
+  };
+}
+
+export async function loadOverrides(organizationId: string, ruleIds?: string[]): Promise<Map<string, OverrideRow>> {
+  if (ruleIds && ruleIds.length === 0) return new Map();
+  let query = db.selectFrom('sigma_rule_overrides').selectAll().where('organization_id', '=', organizationId);
+  if (ruleIds) query = query.where('sigma_rule_id', 'in', ruleIds);
+  const rows = await query.execute();
+  return new Map(rows.map((r) => [r.sigma_rule_id, r as OverrideRow]));
+}
+
+async function ownRule(ruleId: string, organizationId: string) {
+  const rule = await db
+    .selectFrom('sigma_rules')
+    .selectAll()
+    .where('id', '=', ruleId)
+    .where('organization_id', '=', organizationId)
+    .executeTakeFirst();
+  if (!rule) throw new OverrideError('Sigma rule not found', 404);
+  return rule;
+}
+
+/** Replace the override of a rule. Everything left empty keeps the source's value. */
+export async function setOverride(
+  ruleId: string,
+  organizationId: string,
+  input: OverrideInput,
+  userId: string
+): Promise<SigmaRuleOverride | null> {
+  const rule = await ownRule(ruleId, organizationId);
+  if (classifySource(rule) === 'custom') {
+    throw new OverrideError('Only SigmaHQ and pack rules are tuned this way: edit a custom rule directly', 409);
+  }
+
+  const projectIds = input.projectIds ? [...new Set(input.projectIds)] : null;
+  if (projectIds) {
+    if (projectIds.length === 0) throw new OverrideError('Choose at least one project, or disable the rule');
+    const found = await db
+      .selectFrom('projects')
+      .select('id')
+      .where('organization_id', '=', organizationId)
+      .where('deleted_at', 'is', null)
+      .where('id', 'in', projectIds)
+      .execute();
+    if (found.length !== projectIds.length) throw new OverrideError('Project not found', 404);
+  }
+  const channelIds = input.channelIds ? [...new Set(input.channelIds)] : null;
+  if (channelIds?.length && !(await notificationChannelsService.channelsBelongToOrg(channelIds, organizationId))) {
+    throw new OverrideError('Notification channel not found', 404);
+  }
+
+  const values = {
+    level: input.level ?? null,
+    source_level: input.level ? rule.level : null,
+    project_ids: projectIds,
+    notes: input.notes?.trim() ? input.notes.trim() : null,
+    email_recipients: input.emailRecipients ?? null,
+    channel_ids: channelIds,
+  };
+  if (Object.values(values).every((v) => v === null)) {
+    await resetOverride(ruleId, organizationId);
+    return null;
+  }
+
+  const stored = { ...values, updated_by: userId, updated_at: new Date() };
+  const row = await db
+    .insertInto('sigma_rule_overrides')
+    .values({ sigma_rule_id: ruleId, organization_id: organizationId, ...stored })
+    .onConflict((oc) => oc.column('sigma_rule_id').doUpdateSet(stored).where('sigma_rule_overrides.organization_id', '=', organizationId))
+    .returningAll()
+    .executeTakeFirstOrThrow();
+  await requestReadiness(organizationId);
+  return toOverride(row as OverrideRow, rule.level);
+}
+
+/** Back to the source's values. */
+export async function resetOverride(ruleId: string, organizationId: string): Promise<boolean> {
+  await ownRule(ruleId, organizationId);
+  const result = await db
+    .deleteFrom('sigma_rule_overrides')
+    .where('sigma_rule_id', '=', ruleId)
+    .where('organization_id', '=', organizationId)
+    .executeTakeFirst();
+  const removed = Number(result.numDeletedRows) > 0;
+  if (removed) await requestReadiness(organizationId);
+  return removed;
+}
+
+/** The source text with a new id, title and level. */
+function copyYaml(row: Parameters<typeof reconstructYaml>[0] & { raw_yaml: string | null }): string {
+  const source = row.raw_yaml ?? reconstructYaml(row);
+  const line = (key: string, value: unknown) => yaml.dump({ [key]: value }, { lineWidth: -1 }).trimEnd();
+  let text = source;
+  for (const [key, value] of [['title', row.title], ['id', row.sigma_id], ['level', row.level]] as const) {
+    if (!value) continue;
+    const pattern = new RegExp(`^${key}:.*$`, 'm');
+    text = pattern.test(text) ? text.replace(pattern, () => line(key, value)) : `${line(key, value)}\n${text}`;
+  }
+  const parsed = SigmaParser.parse(text).rule;
+  return parsed && parsed.title === row.title && parsed.id === row.sigma_id ? text : reconstructYaml(row);
+}
+
+/**
+ * Copy a rule into a custom one that can be edited in full, with what the
+ * override changed and the exceptions. The copy starts disabled, so that
+ * nothing is detected twice until someone turns it on.
+ */
+export async function duplicateAsCustom(ruleId: string, organizationId: string): Promise<string> {
+  const rule = await ownRule(ruleId, organizationId);
+  const override = (await loadOverrides(organizationId, [ruleId])).get(ruleId);
+  const copy = {
+    ...rule,
+    sigma_id: crypto.randomUUID(),
+    title: `${rule.title} (custom)`,
+    level: override?.level ?? rule.level,
+  };
+  const support = storedRuleSupport(rule);
+  const scope = override?.project_ids;
+
+  return db.transaction().execute(async (trx) => {
+    const inserted = await trx
+      .insertInto('sigma_rules')
+      .values({
+        organization_id: organizationId,
+        // A custom rule has one project or all of them.
+        project_id: scope ? (scope.length === 1 ? scope[0] : null) : rule.project_id,
+        sigma_id: copy.sigma_id,
+        title: copy.title,
+        description: rule.description,
+        author: rule.author,
+        date: rule.date,
+        level: copy.level,
+        status: rule.status,
+        logsource: rule.logsource,
+        detection: rule.detection,
+        email_recipients: override?.email_recipients ?? rule.email_recipients,
+        webhook_url: rule.webhook_url,
+        alert_rule_id: null,
+        ...supportColumns(support),
+        enabled: false,
+        conversion_notes: support.supported ? `Copy of ${rule.title}` : unsupportedNotes(support),
+        tags: rule.tags,
+        mitre_tactics: rule.mitre_tactics,
+        mitre_techniques: rule.mitre_techniques,
+        category: rule.category,
+        raw_yaml: copyYaml(copy),
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+
+    const channelIds =
+      override?.channel_ids ??
+      (await trx.selectFrom('sigma_rule_channels').select('channel_id').where('sigma_rule_id', '=', ruleId).execute())
+        .map((c) => c.channel_id);
+    if (channelIds.length > 0) {
+      await trx
+        .insertInto('sigma_rule_channels')
+        .columns(['sigma_rule_id', 'channel_id'])
+        .expression((eb) =>
+          eb
+            .selectFrom('notification_channels')
+            .select([eb.val(inserted.id).as('sigma_rule_id'), 'id'])
+            .where('organization_id', '=', organizationId)
+            .where('id', 'in', channelIds)
+        )
+        .execute();
+    }
+
+    const exceptions = await trx
+      .selectFrom('sigma_rule_exceptions')
+      .select(['conditions', 'reason', 'expires_at', 'created_by'])
+      .where('organization_id', '=', organizationId)
+      .where('sigma_rule_id', '=', ruleId)
+      .execute();
+    if (exceptions.length > 0) {
+      await trx
+        .insertInto('sigma_rule_exceptions')
+        .values(exceptions.map((e) => ({
+          ...e,
+          conditions: JSON.stringify(e.conditions),
+          organization_id: organizationId,
+          sigma_rule_id: inserted.id,
+        })))
+        .execute();
+    }
+    return inserted.id;
+  });
+}
