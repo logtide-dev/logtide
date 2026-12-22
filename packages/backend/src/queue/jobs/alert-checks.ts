@@ -1,6 +1,8 @@
+import { WITHHELD_NAME } from '@logtide/shared';
 import { db } from '../../database/connection.js';
 import { formatEmailDate, generateAlertChecksEmail, getFrontendUrl } from '../../lib/email-templates.js';
 import type { AlertChecksNotificationData } from '../../modules/alerts/types.js';
+import { restrictedAlertRules } from '../../modules/incidents/outgoing.js';
 import { notifyMessagingTargets, notifyOnCallTargets } from '../../modules/notification-channels/dispatch.js';
 import { notificationChannelsService } from '../../modules/notification-channels/index.js';
 import {
@@ -21,6 +23,7 @@ import { buildEnvelope, webhookDispatcher } from '../../modules/webhooks/index.j
  * - PagerDuty and Jira Service Management as one low severity incident per organization. When no
  *   rule fails any more it is closed on every on-call channel: the rule that opened it on one may have recovered, been
  *   turned off or changed its channels before the last one did. A resolve of nothing is ignored.
+ * Outside the app a rule whose last incident is TLP:RED has no name, no error and no state.
  */
 
 type CheckedRule = AlertChecksNotificationData['rules'][number];
@@ -28,6 +31,8 @@ type SendMail = (mail: { to: string[]; subject: string; text: string; html: stri
 
 const ALERTS_PATH = '/dashboard/alerts';
 const MAX_LISTED = 20;
+/** For the TLP label: a rule, not an incident. Names are cut before. */
+const ABOUT_NO_INCIDENT = {};
 
 /** A destination and the rules that go there. */
 interface Destination<T> {
@@ -100,7 +105,11 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
     data.rules.map((rule) => rule.id),
     organizationId
   );
-  for (const rule of data.rules) {
+  const red = await restrictedAlertRules(organizationId, data.rules.map((rule) => rule.id));
+  const outside = data.rules.map((rule) =>
+    red.has(rule.id) ? { ...rule, name: WITHHELD_NAME, error: null, firing: false } : rule
+  );
+  for (const rule of outside) {
     const routing = await resolveChannelsForEvent({
       organizationId,
       eventType: 'alert',
@@ -130,6 +139,7 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
     const copy = checksCopy(data.kind, rules);
     return notifyOnCallTargets(targets, {
       organizationId,
+      about: ABOUT_NO_INCIDENT,
       action,
       dedupKey,
       eventType: 'channel.notification',
@@ -143,7 +153,7 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
     for (const { target, rules } of onCall.values()) await page([target], rules);
   } else if (data.still_failing === 0) {
     const all = await notificationChannelsService.getChannels(organizationId, { enabledOnly: true });
-    await page(toDeliveryTargets(all).onCall, data.rules);
+    await page(toDeliveryTargets(all).onCall, outside);
   }
   if (data.kind === 'checks_stopped') return;
 
@@ -173,6 +183,7 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
     const copy = checksCopy(data.kind, rules);
     await notifyMessagingTargets([target], {
       organizationId,
+      about: ABOUT_NO_INCIDENT,
       eventType: 'channel.notification',
       eventKey: `alert-checks:${organizationId}:${data.kind}:${data.at}`,
       message: {
@@ -195,6 +206,7 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
       webhookDispatcher.enqueue({
         url: target.url,
         organizationId,
+        about: ABOUT_NO_INCIDENT,
         eventType: 'channel.notification',
         eventId: `alert-checks:${organizationId}:${data.kind}:${data.at}:${target.url}`,
         channelId: target.channelId,
