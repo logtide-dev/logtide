@@ -28,6 +28,7 @@
   import RuleExceptionsPanel from '$lib/components/siem/rules/RuleExceptionsPanel.svelte';
   import WillNotify from '$lib/components/notification-channels/WillNotify.svelte';
   import EditSigmaChannelsDialog from '$lib/components/EditSigmaChannelsDialog.svelte';
+  import WebhookAddressNotice from '$lib/components/siem/rules/WebhookAddressNotice.svelte';
   import { notificationChannelsAPI } from '$lib/api/notification-channels';
   import RuleMatchesTable from '$lib/components/siem/rules/RuleMatchesTable.svelte';
   import { sourceLabel } from '$lib/components/siem/rules/rule-source';
@@ -430,6 +431,16 @@
 
       <section aria-labelledby="rule-destinations" class="space-y-3">
         <h2 id="rule-destinations" class="text-lg font-semibold">Destinations</h2>
+        {#if rule.webhookUrl}
+          <WebhookAddressNotice
+            {rule}
+            {canManage}
+            onConverted={(next) => {
+              rule = next;
+              loadChannels(next.id);
+            }}
+          />
+        {/if}
         <WillNotify eventType="sigma" projectId={rule.projectId} channelIds={rule.override?.channelIds ?? channelIds} />
         {#if canManage && !rule.override?.channelIds}
           <Button variant="outline" onclick={() => (showChannels = true)}>Edit destinations</Button>

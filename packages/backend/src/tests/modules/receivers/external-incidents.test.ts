@@ -62,6 +62,63 @@ describe('incidents from external sources', () => {
     expect(events?.map((e) => e.kind)).toEqual(['external_message', 'external_message']);
   });
 
+  it.each([
+    ['title and description', { title: 'Mine', description: 'why' }],
+    ['severity', { severity: 'high' as const }],
+    ['priority', { priority: 'P1' }],
+    ['case reference', { caseReference: 'CASE-7' }],
+    ['tlp', { tlp: 'AMBER' }],
+  ])('only flags the resolution of an incident whose %s somebody changed', async (_what, patch) => {
+    const s = await setup();
+    const opened = await openOrUpdateExternal(message(s.receiverId, 'k'));
+    await incidentsService.update((opened as { incidentId: string }).incidentId, s.orgId, patch as never, s.user.id);
+    expect(await openOrUpdateExternal(resolved(s.receiverId, 'k'))).toMatchObject({ action: 'flagged' });
+    expect((await incidentsOf(s.orgId))[0].status).toBe('open');
+  });
+
+  it('keeps the title and description an analyst gave the flood incident', async () => {
+    const s = await setup();
+    let last: { incidentId: string } | undefined;
+    for (let i = 0; i <= NEW_INCIDENTS_PER_HOUR; i++) {
+      last = (await openOrUpdateExternal(message(s.receiverId, `k${i}`))) as { incidentId: string };
+    }
+    await incidentsService.update(last!.incidentId, s.orgId, { title: 'Datacenter B is down', description: 'Notes' }, s.user.id);
+    await openOrUpdateExternal(message(s.receiverId, 'one-more'));
+    const flood = (await incidentsOf(s.orgId)).find((i) => i.id === last!.incidentId);
+    expect(flood).toMatchObject({ title: 'Datacenter B is down', description: 'Notes' });
+  }, 60_000);
+
+  it('tells about a second firing, but not about a flap', async () => {
+    const s = await setup({ output: 'incidents', notify: true });
+    const fire = () => openOrUpdateExternal(message(s.receiverId, 'k'));
+    const flap = async () => {
+      await openOrUpdateExternal(resolved(s.receiverId, 'k'));
+      expect(await fire()).toMatchObject({ action: 'reopened' });
+    };
+    await fire();
+    await flap();
+    expect(queued).toHaveBeenCalledTimes(1);
+    await db
+      .updateTable('incidents')
+      .set({ notified_at: new Date(Date.now() - 30 * MINUTE) })
+      .where('organization_id', '=', s.orgId)
+      .execute();
+    await flap();
+    expect(queued).toHaveBeenCalledTimes(2);
+    const keys = queued.mock.calls.map((call: unknown[]) => (call[2] as { jobKey: string }).jobKey);
+    expect(new Set(keys).size).toBe(2);
+  });
+
+  it('keeps open a generic alert that arrives after a stray resolved, having no start to compare', async () => {
+    const s = await setup();
+    const early = message(s.receiverId, 'earlier', { startedAt: undefined });
+    await openOrUpdateExternal(resolved(s.receiverId, 'k'));
+    expect(await openOrUpdateExternal(message(s.receiverId, 'k', { startedAt: undefined }))).toMatchObject({ action: 'opened' });
+    // One that was received before its resolved was only processed after it.
+    await openOrUpdateExternal(resolved(s.receiverId, 'earlier'));
+    expect(await openOrUpdateExternal(early)).toMatchObject({ action: 'resolved' });
+  });
+
   it('writes no line for a repeat that says nothing new', async () => {
     const s = await setup();
     for (let i = 0; i < 5; i++) await openOrUpdateExternal(message(s.receiverId, 'disk'));
@@ -206,7 +263,9 @@ describe('incidents from external sources', () => {
     await openOrUpdateExternal(message(s.receiverId, 'k'));
     const [first] = await incidentsOf(s.orgId);
     await incidentsService.update(first.id, s.orgId, { tlp: 'RED' }, s.user.id);
-    await openOrUpdateExternal(resolved(s.receiverId, 'k'));
+    // The analyst set the label, so the source only flags it: the analyst closes it.
+    expect(await openOrUpdateExternal(resolved(s.receiverId, 'k'))).toMatchObject({ action: 'flagged' });
+    await incidentsService.update(first.id, s.orgId, { status: 'resolved' }, s.user.id);
     const later = () => ({ receivedAt: new Date((clock += 2 * 60 * MINUTE)) });
     await openOrUpdateExternal(message(s.receiverId, 'k', later()));
     const second = (await incidentsOf(s.orgId)).find((i) => i.previous_incident_id === first.id)!;

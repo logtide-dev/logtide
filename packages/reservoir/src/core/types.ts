@@ -1603,6 +1603,39 @@ export interface DiscoverMetadataKeysParams {
   service?: string | string[];
   /** Levels of nested objects spelled out in a key. Default 2, clamped to 1..DISCOVER_MAX_DEPTH. */
   depth?: number;
+  /**
+   * Only logs of these minutes (any instant of each), at most
+   * DISCOVER_MAX_MINUTES: what getServiceActivity says about a service. The
+   * read is then bound by those minutes, not by the range.
+   */
+  minutes?: Date[];
+}
+
+export interface ServiceActivityParams {
+  projectId: string | string[];
+  /** Whole minutes: the range grows to the minutes `from` and `to` are in. */
+  from: Date;
+  to: Date;
+  /** Newest minutes given per service, default SERVICE_ACTIVITY_DEFAULT_MINUTES, 1..DISCOVER_MAX_MINUTES. */
+  minutes?: number;
+  /** Most services, the most recently active first. Default SERVICE_ACTIVITY_DEFAULT_LIMIT. */
+  limit?: number;
+}
+
+export interface ServiceActivity {
+  service: string;
+  /** Starts of the newest minutes with a log of the service, newest first. */
+  minutes: Date[];
+}
+
+export interface ServiceActivityResult {
+  /** Most recently active first, then by name. */
+  services: ServiceActivity[];
+  /**
+   * False when part of the range could not be answered without reading its
+   * logs: a service that is not listed may still have some there.
+   */
+  complete: boolean;
 }
 
 export interface MetadataKeyOccurrence {

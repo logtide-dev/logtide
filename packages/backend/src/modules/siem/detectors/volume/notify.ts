@@ -4,6 +4,7 @@
  * incident.
  */
 import type { Severity } from '@logtide/shared';
+import { createHash } from 'node:crypto';
 import { db } from '../../../../database/connection.js';
 import { config, isSmtpConfigured } from '../../../../config/index.js';
 import { getMailer } from '../../../../lib/mailer.js';
@@ -18,6 +19,7 @@ import {
 } from '../../../notification-channels/resolver.js';
 import { notifyMessagingTargets, notifyOnCallTargets } from '../../../notification-channels/dispatch.js';
 import { buildEnvelope, webhookDispatcher } from '../../../webhooks/index.js';
+import { createQueue } from '../../../../queue/connection.js';
 
 export interface VolumeNotice {
   organizationId: string;
@@ -36,6 +38,16 @@ export interface VolumeNotice {
 
 export type Notify = (notice: VolumeNotice) => Promise<void>;
 
+export const VOLUME_NOTICE_QUEUE = 'volume-notices';
+
+/**
+ * The pass only queues: a slow mail server must not hold it, and a notice that
+ * fails is tried again.
+ */
+export const queueVolumeNotice: Notify = async (notice) => {
+  await createQueue<VolumeNotice>(VOLUME_NOTICE_QUEUE).add('deliver', notice);
+};
+
 const LINK = '/dashboard/security/detectors';
 
 const settle = async (what: string, tasks: Promise<unknown>[]) => {
@@ -46,7 +58,34 @@ const settle = async (what: string, tasks: Promise<unknown>[]) => {
   }
 };
 
-export const notifyVolume: Notify = async (notice) => {
+const CLAIM_PREFIX = 'volume_notice:';
+
+/**
+ * A notice has an identity (the episode, and whether it opens or closes it).
+ * The first delivery takes it; one queued again after a crash does nothing.
+ */
+async function claim(notice: VolumeNotice): Promise<boolean> {
+  const identity = createHash('sha256').update(`${notice.organizationId}:${notice.key}:${notice.action}`).digest('hex');
+  const taken = await db
+    .insertInto('system_settings')
+    .values({ key: CLAIM_PREFIX + identity, value: JSON.stringify(true), description: null, updated_by: null })
+    .onConflict((oc) => oc.column('key').doNothing())
+    .returning('key')
+    .executeTakeFirst();
+  return !!taken;
+}
+
+export async function forgetNoticeClaims(before: Date): Promise<void> {
+  await db
+    .deleteFrom('system_settings')
+    .where('key', 'like', `${CLAIM_PREFIX}%`)
+    .where('updated_at', '<', before)
+    .execute();
+}
+
+/** Run by the worker of the queue. */
+export const deliverVolumeNotice: Notify = async (notice) => {
+  if (!(await claim(notice))) return;
   const { organizationId, action, title, message } = notice;
   const eventKey = `volume:${notice.key}:${action}`;
   const routing = await resolveChannelsForEvent({

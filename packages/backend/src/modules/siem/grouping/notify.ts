@@ -37,6 +37,9 @@ function jobFor(incident: IncidentDbRow): IncidentNotificationJob {
   if (notice.kind === 'opened') return base;
   const what = [
     ...(notice.severityFrom ? [`Severity rose from ${notice.severityFrom} to ${incident.severity}.`] : []),
+    ...(notice.grownFrom !== undefined
+      ? [`It grew from ${notice.grownFrom.toLocaleString('en-US')} to ${incident.detection_count.toLocaleString('en-US')} detections.`]
+      : []),
     ...(notice.rules?.length ? [`New in this incident: ${notice.rules.join(', ')}.`] : []),
   ];
   return { ...base, kind: 'updated', noticeId: notice.id, description: what.join(' ') };
@@ -72,6 +75,8 @@ export async function flushNotices(organizationId: string, now = new Date()): Pr
       .selectAll()
       .where('organization_id', '=', organizationId)
       .where('pending_notice', 'is not', null)
+      // Above the limit the mildest wait, never a critical one behind them.
+      .orderBy(sql`array_position(array['critical', 'high', 'medium', 'low'], severity)`)
       .orderBy('created_at')
       .orderBy('id')
       .limit(MAX_WAITING)
@@ -150,6 +155,7 @@ export async function flushNotices(organizationId: string, now = new Date()): Pr
       .set({
         pending_notice: null,
         notified_at: sql`CASE WHEN id = ANY(${sent}::uuid[]) THEN ${now}::timestamptz ELSE notified_at END` as never,
+        notified_count: sql`CASE WHEN id = ANY(${sent}::uuid[]) THEN detection_count ELSE notified_count END` as never,
       })
       .where('organization_id', '=', organizationId)
       .where('id', 'in', done)

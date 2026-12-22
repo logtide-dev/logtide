@@ -84,6 +84,8 @@ import type {
   LogSampleParams,
   LogSampleResult,
   DiscoverMetadataKeysParams,
+  ServiceActivityParams,
+  ServiceActivityResult,
   MetadataKeyOccurrence,
   OperationStatsParams,
   OperationStat,
@@ -235,6 +237,11 @@ export abstract class StorageEngine {
   /** Metadata keys of the most recent logs, one nested level (1.6) */
   async discoverMetadataKeys(_params: DiscoverMetadataKeysParams): Promise<MetadataKeyOccurrence[]> {
     throw new NotImplementedError('discoverMetadataKeys', this.constructor.name);
+  }
+
+  /** When each service last wrote (see ServiceActivityResult). */
+  async getServiceActivity(_params: ServiceActivityParams): Promise<ServiceActivityResult> {
+    throw new NotImplementedError('getServiceActivity', this.constructor.name);
   }
 
   /** Sessions grouped from logs, cursor paginated (1.6) */

@@ -18,6 +18,8 @@ const WAY_OUT =
 const GUARDED: Record<string, RegExp> = {
   'queue/jobs/incident-notification.ts': /restrictedIncident\(/,
   'queue/jobs/alert-notification.ts': /restrictedIncident\(/,
+  // About rules that cannot be checked; it hides which one a RED incident comes from.
+  'queue/jobs/alert-checks.ts': /restrictedAlertRules\(/,
   'queue/jobs/monitor-notification.ts': /restrictedIncident\(/,
   'queue/jobs/domain-expiry-notification.ts': /restrictedIncident\(/,
   'queue/jobs/webhook-delivery.ts': /restrictStored\(/,
@@ -121,7 +123,9 @@ describe('every way out knows about TLP', () => {
       (f) =>
         (f in GUARDED || f === 'modules/notification-channels/providers/email-provider.ts') &&
         // A digest is about a period: RED incidents are only counted and linked in it.
-        f !== 'modules/digests/generator.ts'
+        f !== 'modules/digests/generator.ts' &&
+        // About the rules, not about an incident.
+        f !== 'queue/jobs/alert-checks.ts'
     );
     expect(worded.length).toBeGreaterThan(5);
     expect(worded.filter((f) => !/generateRestrictedIncidentEmail\(/.test(read(BACKEND, f)))).toEqual([]);

@@ -10,8 +10,12 @@ const DAY_MS = 86_400_000;
 export async function cleanTravelData(now = new Date()): Promise<void> {
   const ago = (days: number) => new Date(now.getTime() - days * DAY_MS);
 
+  // By the time of arrival too: a sender whose clock is ahead must not keep a sign-in for years.
   // tenant-scope-ok: retention of every organization, by age alone
-  await db.deleteFrom('detector_logins').where('log_time', '<', ago(HISTORY_DAYS)).execute();
+  await db
+    .deleteFrom('detector_logins')
+    .where((eb) => eb.or([eb('log_time', '<', ago(HISTORY_DAYS)), eb('created_at', '<', ago(HISTORY_DAYS))]))
+    .execute();
 
   // tenant-scope-ok: retention of every organization, by age alone
   await db

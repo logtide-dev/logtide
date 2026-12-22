@@ -28,6 +28,7 @@
   let settings = $state<RiskSettings | null>(null);
   let entities = $state<EntitySummary[]>([]);
   let total = $state(0);
+  let truncated = $state(false);
   let projects = $state<Array<{ id: string; name: string }>>([]);
   let loading = $state(true);
   let error = $state('');
@@ -82,6 +83,7 @@
       settings = nextSettings;
       entities = result.entities;
       total = result.total;
+      truncated = result.truncated;
     } catch (e) {
       if (current !== sequence) return;
       error = e instanceof Error ? e.message : 'Failed to load entities';
@@ -173,6 +175,12 @@
           <Label for="entities-excluded">Show excluded</Label>
         </span>
       </form>
+
+      {#if truncated}
+        <p class="text-sm text-muted-foreground">
+          There are too many detections to read them all. These scores come from the newest 100,000, so some entities may be missing or score lower than they should.
+        </p>
+      {/if}
 
       {#if loading && entities.length === 0}
         <div class="space-y-3" aria-busy="true" aria-label="Loading entities">

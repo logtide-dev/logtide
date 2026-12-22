@@ -1,7 +1,7 @@
 import type { Severity } from '@logtide/shared';
 import { isPublicAddressKey } from '../siem/grouping/key.js';
 import {
-  CAMPAIGN_ADDRESSES,
+  CAMPAIGN_ENTITIES,
   HOUR_MS,
   JOIN_WITHIN_MS,
   MAX_AGE_MS,
@@ -21,7 +21,7 @@ export interface TestDetectionRow {
 /**
  * Incidents one rule would have opened by itself, by the rules of the grouping
  * (siem/grouping/group.ts): the same attacker within a day joins, one hour
- * decides, many addresses make one campaign. `rows` are in order of time.
+ * decides, many addresses, users or hosts make one campaign. `rows` are in order of time.
  */
 export function countWouldBeIncidents(rows: TestDetectionRow[]): number {
   const open = new Map<string, { opened: number; last: number }>();
@@ -50,13 +50,14 @@ export function countWouldBeIncidents(rows: TestDetectionRow[]): number {
     const key = `${row.projectId}:${row.groupingKey}`;
     if (joins(key, at)) continue;
 
-    if (isPublicAddressKey(row.groupingKey)) {
+    // One user is one incident for a detector: only its addresses make a campaign.
+    if (isPublicAddressKey(row.groupingKey) || !row.immediate) {
       const campaign = `${row.projectId}:campaign`;
       if (joins(campaign, at)) continue;
-      // The newest detection of each address is enough to count them.
+      // The newest detection of each key is enough to count them.
       const seen = lastHour(addresses.get(campaign)?.filter((r) => r.groupingKey !== row.groupingKey), row);
       addresses.set(campaign, seen);
-      if (seen.length >= CAMPAIGN_ADDRESSES) {
+      if (seen.length >= CAMPAIGN_ENTITIES) {
         start(campaign, at);
         addresses.delete(campaign);
         continue;

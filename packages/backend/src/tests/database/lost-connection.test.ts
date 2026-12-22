@@ -1,6 +1,6 @@
 // A connection that is lost while somebody uses it. No database: the pool is a fake.
 import { EventEmitter } from 'node:events';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 const { clients } = vi.hoisted(() => ({ clients: [] as EventEmitter[] }));
 vi.mock('pg', async () => {
@@ -21,7 +21,14 @@ vi.mock('pg', async () => {
   return { default: { Pool, Client }, Pool, Client };
 });
 
-import { db, pool } from '../../database/connection.js';
+// The setup of the suite has loaded the real pool already: a copy with the fake one is needed.
+let db: typeof import('../../database/connection.js').db;
+let pool: typeof import('../../database/connection.js').pool;
+
+beforeAll(async () => {
+  vi.resetModules();
+  ({ db, pool } = await import('../../database/connection.js'));
+});
 
 describe('a connection lost while it is in use', () => {
   const lost = new Error('Connection terminated unexpectedly');

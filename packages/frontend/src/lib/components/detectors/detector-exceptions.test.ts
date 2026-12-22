@@ -44,8 +44,10 @@ describe('detector exceptions', () => {
     await waitFor(() =>
       expect(h.createException).toHaveBeenCalledWith('d1', 'org-1', {
         conditions: [{ field: 'service', operator: 'equals', values: ['cron'] }],
+        expiresAt: expect.any(String),
       }),
     );
+    expect(Math.round((Date.parse(h.createException.mock.calls[0][2].expiresAt) - Date.now()) / 86_400_000)).toBe(30);
   });
 
   it('is read only for members', async () => {

@@ -64,8 +64,6 @@ export interface EnablePackInput {
   customThresholds?: ThresholdMap;
   /** @deprecated Use channelIds instead */
   emailRecipients?: string[];
-  /** @deprecated Use channelIds instead */
-  webhookUrl?: string | null;
   channelIds?: string[];
 }
 

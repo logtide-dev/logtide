@@ -106,7 +106,8 @@ export interface FalsePositiveExceptionInput {
   ruleId: string;
   conditions: ExceptionCondition[];
   reason?: string;
-  expiresAt?: string;
+  /** Null: never. */
+  expiresAt: string | null;
 }
 
 const incident = (id: string) => `/api/v1/incidents/${encodeURIComponent(id)}`;

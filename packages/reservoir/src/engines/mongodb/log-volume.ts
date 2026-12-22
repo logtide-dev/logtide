@@ -243,6 +243,24 @@ export class MongoLogVolume {
     return rows.map((r) => ({ time: new Date(Number(r._id.b)), level: r._id.l as LogLevel, count: Number(r.n) }));
   }
 
+  /** Minutes with a log of each service, newest first, at most `perService`. */
+  async serviceMinutes(
+    projects: string[],
+    pieces: { from: Date; to: Date }[],
+    perService: number,
+  ): Promise<{ service: string; minute: number }[]> {
+    const rows = await this.stats()
+      .aggregate([
+        { $match: { p: { $in: projects }, $or: pieces.map((r) => ({ m: { $gte: r.from, $lt: r.to } })) } },
+        { $group: { _id: { s: '$s', m: '$m' } } },
+        { $sort: { '_id.m': -1 } },
+        { $group: { _id: '$_id.s', m: { $push: '$_id.m' } } },
+        { $project: { m: { $slice: ['$m', perService] } } },
+      ], { ...this.readOpts(), allowDiskUse: true })
+      .toArray();
+    return rows.flatMap((r) => (r.m as Date[]).map((m) => ({ service: String(r._id ?? ''), minute: m.getTime() })));
+  }
+
   async count(filter: LogFilterParams, projects: string[], pieces: { from: Date; to: Date }[]): Promise<number> {
     const rows = await this.stats()
       .aggregate([{ $match: this.match(filter, projects, pieces) }, { $group: { _id: null, n: { $sum: '$n' } } }], this.readOpts())
