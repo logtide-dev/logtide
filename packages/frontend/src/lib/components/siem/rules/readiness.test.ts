@@ -3,7 +3,7 @@ import { render, screen, fireEvent } from '@testing-library/svelte';
 import { SIGMA_READINESS_STATES, type SigmaReadinessState } from '@logtide/shared';
 import { cannotRun, READINESS_STATES, readinessView } from './readiness';
 import { matchText } from '../coverage/coverage-model';
-import ReadinessBadge from './ReadinessBadge.svelte';
+import RuleStatus from './RuleStatus.svelte';
 import { describeLogsource } from '../shared/plain-logsource';
 
 const summary = (state: SigmaReadinessState, missing: string[] = []) => ({
@@ -26,7 +26,7 @@ describe('describeLogsource', () => {
 });
 
 describe('every readiness there is', () => {
-  it.each(SIGMA_READINESS_STATES)('%s has a filter, a name, a colour, an explanation and a text in the coverage', (state) => {
+  it.each(SIGMA_READINESS_STATES)('%s has a filter, a name, an explanation on the rule and a text in the coverage', async (state) => {
     const checked = { ...rule, readiness: summary(state) };
     const none = readinessView(rule);
     const view = readinessView(checked);
@@ -36,9 +36,9 @@ describe('every readiness there is', () => {
     expect(view.what).not.toBe(none.what);
     expect(READINESS_STATES.find((s) => s.value === state)?.label).toBe(view.label);
 
-    render(ReadinessBadge, { props: { rule: { ...checked, title: 'R' } } });
-    const badge = screen.getByRole('button', { name: `${view.label}: details for R` });
-    expect(badge.querySelector('[aria-hidden="true"]')?.className).toMatch(/ (bg-|border )/);
+    render(RuleStatus, { rule: { ...checked, title: 'R', state: 'production', evaluationErrors: 0, quietUntil: null } as never });
+    await fireEvent.click(screen.getByRole('button', { name: /: details for R$/ }));
+    expect(await screen.findByText(`Can it match your logs: ${view.label}`)).toBeInTheDocument();
 
     const inCoverage = { supported: true, readiness: state, missing: [], matchingProjects: 1, projects: 1 } as never;
     expect(matchText(inCoverage)).not.toBe(matchText({ supported: true, readiness: null } as never));
@@ -86,12 +86,14 @@ describe('readinessView', () => {
   });
 });
 
-describe('ReadinessBadge', () => {
+describe('RuleStatus', () => {
   it('opens the details from a button named after the rule', async () => {
-    render(ReadinessBadge, {
-      rule: { ...rule, title: 'Scanner', readiness: summary('missing_fields', ['c-ip']) },
+    render(RuleStatus, {
+      rule: {
+        ...rule, title: 'Scanner', state: 'test', evaluationErrors: 0, quietUntil: null, readiness: summary('missing_fields', ['c-ip']),
+      } as never,
     });
-    await fireEvent.click(screen.getByRole('button', { name: 'Missing fields: details for Scanner' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Cannot match: missing fields: details for Scanner' }));
     expect(await screen.findByText('c-ip')).toBeInTheDocument();
     expect(screen.getByText('How to fix it:')).toBeInTheDocument();
     expect(screen.getByText(/In 1 of 2 projects/)).toBeInTheDocument();

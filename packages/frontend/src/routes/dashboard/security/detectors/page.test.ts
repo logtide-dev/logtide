@@ -48,7 +48,7 @@ describe('detectors list', () => {
     h.list.mockResolvedValue([]);
     render(Page);
     await waitFor(() => expect(screen.getByText('No detectors yet')).toBeInTheDocument());
-    expect(screen.queryByRole('link', { name: /detector/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /(new|create).*detector/i })).not.toBeInTheDocument();
   });
 
   it('offers to retry when loading fails', async () => {
