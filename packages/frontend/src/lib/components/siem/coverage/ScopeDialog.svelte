@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { ATTACK_PLATFORMS, type AttackScope } from '@logtide/shared';
 	import * as Dialog from '$lib/components/ui/dialog';
+	import { Checkbox } from '$lib/components/ui/checkbox';
 	import Button from '$lib/components/ui/button/button.svelte';
 	import { setAttackScope } from '$lib/api/siem';
 	import { toastStore } from '$lib/stores/toast';
@@ -61,7 +62,7 @@
 			<div class="grid grid-cols-2 gap-x-4">
 				{#each platforms as platform (platform)}
 					<label class="flex min-h-8 items-center gap-2 text-sm max-md:min-h-11">
-						<input type="checkbox" checked={!excluded.includes(platform)} onchange={(e) => toggle(platform, e.currentTarget.checked)} />
+						<Checkbox disabled={!canManage} checked={!excluded.includes(platform)} onCheckedChange={(v) => toggle(platform, v === true)} />
 						{platform}
 					</label>
 				{/each}
@@ -69,7 +70,7 @@
 		</fieldset>
 
 		<label class="flex min-h-11 items-start gap-2 text-sm">
-			<input type="checkbox" class="mt-1" disabled={!canManage} bind:checked={includePreAttack} />
+			<Checkbox class="mt-0.5" disabled={!canManage} bind:checked={includePreAttack} />
 			<span>
 				Include Reconnaissance and Resource Development
 				<span class="block text-muted-foreground">They leave almost no trace in your logs.</span>

@@ -41,7 +41,8 @@ export const STATE_STYLE: Record<
   not_covered: {
     label: 'Not covered',
     icon: Minus,
-    tile: 'border-border bg-card text-muted-foreground',
+    // Most of the matrix: no frame and no fill, so that the covered ones stand out.
+    tile: 'border-transparent text-muted-foreground',
     mark: 'text-muted-foreground',
     bar: 'bg-muted-foreground/40',
     meaning: 'No rule, or only rules LogTide cannot run',
@@ -118,6 +119,10 @@ function matches(t: TechniqueCoverage, filter: CoverageFilter): boolean {
 export function filterTechniques(list: TechniqueCoverage[], filter: CoverageFilter): TechniqueCoverage[] {
   return list.filter((t) => matches(t, filter) || t.subtechniques.some((s) => matches(s, filter)));
 }
+
+/** It is shown only for its sub-techniques: they have to be seen without a click. */
+export const onlySubtechniquesMatch = (t: TechniqueCoverage, filter: CoverageFilter): boolean =>
+  !matches(t, filter) && t.subtechniques.some((s) => matches(s, filter));
 
 /** The rows of the list view: each technique followed by its sub-techniques that match. */
 export function listRows(all: TechniqueCoverage[], filter: CoverageFilter): TechniqueCoverage[] {

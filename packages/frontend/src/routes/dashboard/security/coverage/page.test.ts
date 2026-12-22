@@ -168,7 +168,8 @@ describe('ATT&CK coverage page', () => {
       within(screen.getByRole('button', { name: /^T1190/ })).queryByTestId('external-mark')
     ).toBeNull();
 
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'Seen by external sources' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'More filters' }));
+    await fireEvent.click(await screen.findByRole('checkbox', { name: 'Seen by external sources' }));
     expect(screen.queryByRole('button', { name: /^T1190/ })).toBeNull();
     expect(screen.getByRole('button', { name: /^T1133 / })).toBeTruthy();
 
@@ -176,6 +177,24 @@ describe('ATT&CK coverage page', () => {
     const table = screen.getByRole('table');
     expect(within(table).queryByText(/T1190/)).toBeNull();
     expect(within(table).getByTestId('external-mark')).toHaveTextContent('External 3');
+  });
+
+  it('shows only what is covered, with the sub-techniques that are already unfolded', async () => {
+    render(Page);
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Only covered' }));
+    expect(screen.queryByRole('button', { name: /^T1190/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /T1133\.001 Sub one: covered/ })).toBeTruthy();
+    const toggle = screen.getByRole('button', { name: 'Sub-techniques of External Remote Services' });
+    expect(toggle).toHaveTextContent('1 sub-technique');
+    await fireEvent.click(toggle);
+    expect(screen.queryByRole('button', { name: /T1133\.001/ })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove filter State: Covered' }));
+    expect(screen.getByRole('switch', { name: 'Only covered' })).not.toBeChecked();
+  });
+
+  it('says that the matrix scrolls sideways', async () => {
+    render(Page);
+    expect(await screen.findByText(/scroll sideways to see them all/)).toBeTruthy();
   });
 
   it('has a table view with the same states', async () => {
