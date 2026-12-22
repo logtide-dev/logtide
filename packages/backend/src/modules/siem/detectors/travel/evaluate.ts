@@ -170,7 +170,7 @@ export function evaluateTravel(input: TravelInput): TravelResult {
     const clean = [...pair.clean].sort();
     const stillConfirmed = clean.length > 0 && Date.parse(clean[clean.length - 1]) <= expires;
     if (!pair.violations.length && !alerted.has(key) && !stillConfirmed && clean.length >= PROPOSAL_DAYS) {
-      result.proposals.push({ pairKey: key, days: clean.length, since: clean[0] });
+      result.proposals.push({ pairKey: key, dates: clean });
     }
   }
 

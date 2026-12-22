@@ -64,6 +64,13 @@ export const AUDIT_ACTIONS = {
   'rule.enabled': 'config_change',
   'rule.disabled': 'config_change',
   'rule.imported': 'config_change',
+  // detectors (impossible travel, log volume) and what analysts decide about them
+  'detector.created': 'config_change',
+  'detector.updated': 'config_change',
+  'detector.deleted': 'config_change',
+  'detector.known_place_changed': 'config_change',
+  'detector.address_changed': 'config_change',
+  'detector.user_erased': 'data_modification',
   // how services map to Sigma logsources (target.type logsource_mapping | field_alias)
   'mapping.created': 'config_change',
   'mapping.updated': 'config_change',

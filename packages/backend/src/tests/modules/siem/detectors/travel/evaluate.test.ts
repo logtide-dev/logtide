@@ -243,7 +243,7 @@ describe('known places', () => {
     world.replay('mario', [...calm(0), ...calm(1)]);
     expect(world.last.proposals).toEqual([]);
     world.replay('mario', calm(2));
-    expect(world.last.proposals).toEqual([{ pairKey: PAIR, days: 3, since: '2026-03-02' }]);
+    expect(world.last.proposals).toEqual([{ pairKey: PAIR, dates: ['2026-03-02', '2026-03-03', '2026-03-04'] }]);
     expect(world.replay('mario', quick(3))).toHaveLength(1);
     expect(world.last.proposals).toEqual([]);
   });
@@ -270,7 +270,8 @@ describe('known places', () => {
     world.replay('mario', [...calm(0), ...calm(1), ...calm(2)]);
     expect(world.last.proposals).toEqual([]);
     world.replay('mario', [...calm(20), ...calm(21)]);
-    expect(world.last.proposals).toMatchObject([{ pairKey: PAIR, days: 5 }]);
+    expect(world.last.proposals).toMatchObject([{ pairKey: PAIR }]);
+    expect(world.last.proposals[0].dates).toHaveLength(5);
   });
 
   it('judges nothing for an excluded user, whatever the spelling', () => {

@@ -1,0 +1,12 @@
+# Import as a log pipeline: reads user, address and place of accepted OpenSSH
+# logins (ssh_user, ssh_ip, ssh_geo), for the impossible travel detector.
+name: sshd sign-ins
+description: User, address and place of accepted SSH logins
+enabled: true
+steps:
+  - type: grok
+    source: message
+    pattern: '^(?:[^\[\]]{0,200}?sshd(?:-session)?\[\d+\]: )?Accepted %{NOTSPACE:ssh_method} for %{NOTSPACE:ssh_user} from %{NOTSPACE:ssh_ip} port %{INT:ssh_port}'
+  - type: geoip
+    field: ssh_ip
+    target: ssh_geo
