@@ -18,7 +18,9 @@ import { buildEnvelope, webhookDispatcher } from '../../modules/webhooks/index.j
  * - in-app for every member and email or webhook to the destinations of each rule (its
  *   channels, else the defaults of the organization, else owners and admins);
  * - webhooks as the generic `channel.notification`, with `event` and `rules` in the data;
- * - PagerDuty as one incident per channel, low severity, closed when no rule fails any more.
+ * - PagerDuty as one low severity incident per organization. When no rule fails any more it is
+ *   closed on every PagerDuty channel: the rule that opened it on one may have recovered, been
+ *   turned off or changed its channels before the last one did. A resolve of nothing is ignored.
  */
 
 type CheckedRule = AlertChecksNotificationData['rules'][number];
@@ -101,9 +103,7 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
     const routing = await resolveChannelsForEvent({
       organizationId,
       eventType: 'alert',
-      ...(rule.channel_ids && rule.channel_ids.length > 0
-        ? { explicitChannelIds: rule.channel_ids }
-        : { explicitChannels: channelsByRule.get(rule.id) ?? [] }),
+      explicitChannels: channelsByRule.get(rule.id) ?? [],
     });
     const targets = toDeliveryTargets(routing.channels.filter((channel) => channel.enabled));
     const recipients = routing.fallback ? await resolveFallbackEmails(organizationId) : targets.emailRecipients;
@@ -122,21 +122,24 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
   };
 
   const failing = data.kind === 'checks_failing';
-  // One incident per channel: it closes when no rule of the organization fails any more.
-  if (failing || data.still_failing === 0) {
-    for (const { target, rules } of pagers.values()) {
-      const copy = checksCopy(data.kind, rules);
-      await notifyPagerDutyTargets([target], {
-        organizationId,
-        action: failing ? 'trigger' : 'resolve',
-        dedupKey: `alert-checks:${organizationId}`,
-        eventType: 'channel.notification',
-        summary: copy.title,
-        severity: 'low',
-        link,
-        details: { message: copy.message, rules: copy.lines },
-      });
-    }
+  const page = (targets: DeliveryTargets['pagerDuty'], rules: CheckedRule[]) => {
+    const copy = checksCopy(data.kind, rules);
+    return notifyPagerDutyTargets(targets, {
+      organizationId,
+      action: failing ? 'trigger' : 'resolve',
+      dedupKey: `alert-checks:${organizationId}`,
+      eventType: 'channel.notification',
+      summary: copy.title,
+      severity: 'low',
+      link,
+      details: { message: copy.message, rules: copy.lines },
+    });
+  };
+  if (failing) {
+    for (const { target, rules } of pagers.values()) await page([target], rules);
+  } else if (data.still_failing === 0) {
+    const all = await notificationChannelsService.getChannels(organizationId, { enabledOnly: true, type: 'pagerduty' });
+    await page(toDeliveryTargets(all).pagerDuty, data.rules);
   }
   if (data.kind === 'checks_stopped') return;
 

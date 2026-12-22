@@ -591,8 +591,7 @@ export class AlertsService {
     rule: Pick<Selectable<AlertRulesTable>, 'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'state' | 'metadata'>
   ): Promise<void> {
     try {
-      const channels = await notificationChannelsService.getAlertRuleChannels(rule.id, rule.organization_id);
-      const message = await checksStopped(rule, channels.map((c) => c.id), new Date());
+      const message = await checksStopped(rule, new Date());
       if (!message) return;
       const { createQueue } = await import('../../queue/connection.js');
       const { enqueueAlertNotifications } = await import('../../queue/jobs/alert-evaluation.js');

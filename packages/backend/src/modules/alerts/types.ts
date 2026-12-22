@@ -94,8 +94,6 @@ export interface AlertChecksNotificationData {
     /** ISO time of the first failure in a row; null once it works again. */
     since: string | null;
     error: string | null;
-    /** Set when the rule is deleted: its channel links are gone when the job runs. */
-    channel_ids?: string[];
   }>;
 }
 

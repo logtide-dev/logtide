@@ -283,7 +283,6 @@ export async function claimChecksMessages(organizationId: string, now: Date): Pr
  */
 export async function checksStopped(
   rule: Omit<ToldRule, 'snoozed_until' | 'last_error'>,
-  channelIds: string[],
   now: Date
 ): Promise<AlertChecksNotificationData | null> {
   if (!checksOf(rule).told) return null;
@@ -295,7 +294,5 @@ export async function checksStopped(
     .where('id', '!=', rule.id)
     .where(sql<boolean>`${STORED}->>'told' = 'true' AND ${STORED}->>'failingSince' IS NOT NULL`)
     .execute();
-  const stopped = message('checks_stopped', [{ ...rule, snoozed_until: null, last_error: null }], now, others.length);
-  stopped.rules[0].channel_ids = channelIds;
-  return stopped;
+  return message('checks_stopped', [{ ...rule, snoozed_until: null, last_error: null }], now, others.length);
 }

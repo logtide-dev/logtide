@@ -103,6 +103,14 @@ describe('telling the receivers of alerts about failing rules', () => {
     expect(enqueue.mock.calls.map(([job]) => job.payload.event_action)).toEqual(['resolve']);
   });
 
+  it('closes the incident also on the channel of a rule that recovered or went away earlier', async () => {
+    const { organization, a, b, data } = await scene();
+    await channel(organization.id, 'pagerduty', { routingKey: 'a'.repeat(32) }, [a.id]);
+    await channel(organization.id, 'pagerduty', { routingKey: 'b'.repeat(32) }, [b.id]);
+    await processAlertChecks({ ...data('checks_recovered', 0), rules: [checked(b.id, 'Rule b')] }, sendMail);
+    expect(enqueue.mock.calls.map(([job]) => job.payload.routing_key).sort()).toEqual(['a'.repeat(32), 'b'.repeat(32)]);
+  });
+
   it('a rule that was turned off closes the incident and writes to nobody', async () => {
     const { organization, user, a, b, data } = await scene();
     await channel(organization.id, 'email', { recipients: ['both@example.com'] }, [a.id]);
@@ -117,8 +125,10 @@ describe('telling the receivers of alerts about failing rules', () => {
     const mine = await scene();
     const other = await scene();
     await channel(other.organization.id, 'webhook', { url: 'https://example.com/other' }, [other.a.id]);
+    await channel(other.organization.id, 'pagerduty', { routingKey: 'k'.repeat(32) }, [other.a.id]);
     // A job that names a rule of somebody else finds none of its channels.
     await processAlertChecks({ ...mine.data('checks_failing', 1), rules: [checked(other.a.id, 'Rule a')] }, sendMail);
+    await processAlertChecks(mine.data('checks_recovered', 0), sendMail);
     expect(enqueue).not.toHaveBeenCalled();
   });
 
