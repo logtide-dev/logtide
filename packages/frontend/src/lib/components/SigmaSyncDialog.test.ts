@@ -76,7 +76,18 @@ describe('SigmaSyncDialog', () => {
     render(SigmaSyncDialog, { open: true, organizationId: 'org-1' });
     expect(await screen.findByText('Select rules to import')).toBeTruthy();
     expect(screen.queryByText('Select Rules to Import')).toBeNull();
-    expect(screen.getByText('Notification settings (optional)')).toBeTruthy();
+  });
+
+  it('says new rules start in test and notify nobody, or what was chosen instead', async () => {
+    render(SigmaSyncDialog, { open: true, organizationId: 'org-1' });
+    const note = await screen.findByTestId('sync-start-state');
+    expect(note.textContent).toContain('start in Test');
+    expect(note.textContent).toContain('notify nobody until you promote them');
+    expect(screen.getByRole('link', { name: 'Rule sources' }).getAttribute('href')).toBe('/dashboard/security/rules/sources');
+    cleanup();
+    api.getSigmaHQ.mockResolvedValue({ sigmahq: sigmahq({ initialState: 'production' }) });
+    render(SigmaSyncDialog, { open: true, organizationId: 'org-1' });
+    await screen.findByText(/start in Production/);
   });
 
   it('says which release the rules come from, and which of yours are newer', async () => {

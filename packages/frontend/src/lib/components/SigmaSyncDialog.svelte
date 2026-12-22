@@ -57,6 +57,15 @@
         };
     });
 
+    // Test unless the organization chose otherwise under Rule sources.
+    const startState = $derived(source?.initialState ?? "test");
+    const STARTS = {
+        test: "New rules start in Test: they record what they find, open no incident and notify nobody until you promote them to Production.",
+        production: "New rules start in Production: they open incidents and notify from the first match.",
+        draft: "New rules start as drafts: they do not run and notify nobody until you move them on.",
+        off: "New rules start switched off: they do not run and notify nobody until you switch them on.",
+    };
+
     function handleSelectionChange(selection: {
         categories: string[];
         rules: string[];
@@ -173,18 +182,11 @@
                     />
                 </div>
 
-                <div
-                    class="p-3 bg-info/10 rounded-md text-sm mb-4"
-                >
-                    <p
-                        class="text-info-text font-medium mb-2"
-                    >
-                        Notification settings (optional)
-                    </p>
-                    <p class="text-info-text text-xs">
-                        Select notification channels to receive alerts when these
-                        Sigma rules match logs.<br />
-                        Leave blank for detection-only mode (no notifications).
+                <div class="rounded-md bg-info/10 p-3 text-sm text-info-text" data-testid="sync-start-state">
+                    <p class="font-medium">{STARTS[startState]}</p>
+                    <p class="mt-1 text-xs">
+                        Rules you already have keep their state. Choose the state of new ones under
+                        <a href="/dashboard/security/rules/sources" class="underline underline-offset-2">Rule sources</a>.
                     </p>
                 </div>
 
@@ -197,7 +199,7 @@
                         placeholder="Select channels"
                     />
                     <p class="text-xs text-muted-foreground">
-                        Select channels to receive notifications when detections trigger
+                        These channels are told about matches of rules in Production. Leave blank to send no notifications.
                     </p>
                 </div>
             </div>
