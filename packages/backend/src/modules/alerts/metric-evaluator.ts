@@ -19,7 +19,7 @@ import { isPartialResultWarning, MAX_INTERNAL_RAW_SERIES, metricQueryService } f
 import { hooks } from '../../hooks/index.js';
 import { decideThreshold, type LifecycleDecision, type LifecycleSnapshot } from './lifecycle.js';
 import { evaluationQuery } from './metric-config.js';
-import { dueWindows } from './minute-windows.js';
+import { dueWindows, windowsLost, withGap } from './minute-windows.js';
 import { RULE_CONNECTIONS, withinReadLimit } from './query-limit.js';
 import { openMetricAlertIncident, resolveAlertIncident, retitleMetricAlertIncident } from './incident-sync.js';
 import type { AlertEvaluationResult, AlertNotificationKind } from './types.js';
@@ -534,6 +534,19 @@ export async function takeMetricInstances(
   return rows.filter((i) => i.state === 'firing');
 }
 
+/** Forget the breaches counted so far, not what fires: they were of another definition. */
+export async function forgetBreaches(
+  executor: Pick<typeof db, 'deleteFrom'>,
+  rule: { id: string; organization_id: string }
+): Promise<void> {
+  await executor
+    .deleteFrom('alert_metric_instances')
+    .where('rule_id', '=', rule.id)
+    .where('organization_id', '=', rule.organization_id)
+    .where('state', '=', 'ok')
+    .execute();
+}
+
 /**
  * Run `fn` while holding a share lock on the rule row, only when the rule is
  * still enabled; null otherwise. Disable / delete need the exclusive lock, so
@@ -674,7 +687,7 @@ export async function evaluateInstances(
   const applied = await db.transaction().execute(async (trx) => {
     const locked = await trx
       .selectFrom('alert_rules')
-      .select(['id', 'state', 'last_triggered_at', 'last_evaluated_at', 'updated_at'])
+      .select(['id', 'state', 'last_triggered_at', 'last_evaluated_at', 'updated_at', 'metadata'])
       .where('id', '=', rule.id)
       .where('organization_id', '=', rule.organization_id)
       .where('enabled', '=', true)
@@ -687,7 +700,11 @@ export async function evaluateInstances(
     if (!sameTime(toDate(locked.updated_at), toDate(rule.updated_at))) return null;
     if (!(await stillApplies(trx))) return null;
 
-    const instances = await loadInstances(trx, rule);
+    // Breaches in a row are of minutes in a row: windows nobody evaluated end the count.
+    const hole = windowsLost(readEvaluatedAt, now);
+    const instances = (await loadInstances(trx, rule)).map((instance) =>
+      hole && instance.state === 'ok' ? { ...instance, consecutive_breaches: 0 } : instance
+    );
     const groups = selectAlertGroups(config, window.groups, instances);
     const plans = planMetricInstances(config, groups, instances, { snoozedUntil, renotifyMinutes }, now, {
       partial: window.partial === true,
@@ -753,6 +770,7 @@ export async function evaluateInstances(
       last_error: null;
       last_error_at: null;
       consecutive_timeouts: number;
+      metadata?: Record<string, unknown>;
     } = {
       state: anyFiring ? 'firing' : 'ok',
       last_evaluated_at: now,
@@ -761,6 +779,7 @@ export async function evaluateInstances(
       consecutive_timeouts: 0,
     };
     if (anyFiring && !wasFiring) ruleSet.last_triggered_at = now;
+    if (hole) ruleSet.metadata = withGap(locked.metadata, hole);
     if (notified) ruleSet.last_notified_at = now;
     await trx
       .updateTable('alert_rules')

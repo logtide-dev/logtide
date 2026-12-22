@@ -223,6 +223,38 @@ describe('metric rule evaluation (ungrouped)', () => {
     expect(asked).toEqual([0, 10, 11, 12, 13]);
   });
 
+  it('breaches before a hole do not count with those after it, and the owner sees the hole', async () => {
+    const { rule, organization } = await metricRule(config({ forEvaluations: 3 }));
+    const base = Math.floor(NOW.getTime() / 60_000) * 60_000;
+    runSpy.mockImplementation(async (req) => {
+      const minute = (Date.parse((req as { to: string }).to) - base) / 60_000;
+      values = { '': [0, 1, 58].includes(minute) ? 0.95 : 0.1 };
+      return response(req);
+    });
+    await run(NOW);
+    await run(plus(NOW, 1));
+    expect((await alertsService.getAlertRule(rule.id, organization.id))!.lastGap).toBeNull();
+    expect(await run(plus(NOW, 60))).toEqual([]);
+    expect((await alertsService.getAlertRule(rule.id, organization.id))!.lastGap).toEqual({
+      from: plus(NOW, 1).toISOString(),
+      to: plus(NOW, 58).toISOString(),
+    });
+  });
+
+  it('an edit of the definition starts the count again, saving the same one does not', async () => {
+    values = { '': 0.95 };
+    const cfg = config({ forEvaluations: 3 });
+    const { rule, organization } = await metricRule(cfg);
+    await run(NOW);
+    await run(plus(NOW, 1));
+    await alertsService.updateAlertRule(rule.id, organization.id, { name: 'Renamed', metricConfig: { ...cfg } });
+    expect(await instances(rule.id, organization.id)).toMatchObject([{ consecutive_breaches: 2 }]);
+    await alertsService.updateAlertRule(rule.id, organization.id, { metricConfig: { ...cfg, threshold: 0.5 } });
+    expect(await run(plus(NOW, 2))).toEqual([]);
+    expect(await run(plus(NOW, 3))).toEqual([]);
+    expect((await run(plus(NOW, 4))).map((r) => r.kind)).toEqual(['triggered']);
+  });
+
   it('fires after N breaching runs, stays quiet while firing, resolves once', async () => {
     const { rule, organization } = await metricRule(config({ forEvaluations: 2 }));
     values = { '': 0.95 };

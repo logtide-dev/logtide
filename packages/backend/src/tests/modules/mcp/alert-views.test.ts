@@ -28,7 +28,7 @@ function rule(over: Partial<AlertRule> = {}): AlertRule {
     metadataFilters: [{ key: 'tenant', operator: 'eq', value: 'hidden-filter-value' }] as any,
     query: null, state: 'ok', lastTriggeredAt: new Date('2026-01-02T03:04:05Z'), lastEvaluatedAt: null,
     lastNotifiedAt: null, snoozedUntil: null, renotifyMinutes: null, metricConfig: null,
-    spanConfig: null, lastError: null, lastErrorAt: null,
+    spanConfig: null, lastError: null, lastErrorAt: null, lastGap: null,
     createdAt: new Date(), updatedAt: new Date(),
     ...over,
   };

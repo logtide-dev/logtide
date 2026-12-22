@@ -23,6 +23,37 @@ export const MAX_WINDOWS = 3;
  */
 export const NOT_EVALUATED_WHILE_OFF = sql<Date | null>`CASE WHEN enabled THEN last_evaluated_at ELSE NULL END`;
 
+/** A time a rule was not checked for, kept in `metadata.gap` for its owner. ISO strings. */
+export interface CheckGap {
+  from: string;
+  to: string;
+}
+
+/** The hole before the window of `now`, when windows were left out since the last one evaluated. */
+export function windowsLost(lastEvaluatedAt: Date | null, now: Date): CheckGap | null {
+  if (!lastEvaluatedAt) return null;
+  const lost = minuteOf(now.getTime()) - minuteOf(lastEvaluatedAt.getTime()) - 1;
+  return lost > 0 ? { from: lastEvaluatedAt.toISOString(), to: now.toISOString() } : null;
+}
+
+/** The same for a log rule: its window slides, so only a hole longer than the window loses logs. */
+export function logsLost(rule: Pick<Selectable<AlertRulesTable>, 'last_evaluated_at' | 'time_window'>, now: Date): CheckGap | null {
+  if (!rule.last_evaluated_at) return null;
+  const last = new Date(rule.last_evaluated_at).getTime();
+  const from = now.getTime() - rule.time_window * MINUTE_MS;
+  return from - last >= MINUTE_MS ? { from: new Date(last).toISOString(), to: new Date(from).toISOString() } : null;
+}
+
+export function withGap(metadata: Record<string, unknown> | null, gap: CheckGap): Record<string, unknown> {
+  return { ...(metadata && typeof metadata === 'object' ? metadata : {}), gap };
+}
+
+/** The last hole of a rule, null when there was none. */
+export function gapOf(metadata: unknown): CheckGap | null {
+  const gap = (metadata as { gap?: CheckGap } | null)?.gap;
+  return gap && typeof gap.from === 'string' && typeof gap.to === 'string' ? { from: gap.from, to: gap.to } : null;
+}
+
 /** The times at which a rule is still to be evaluated, oldest first, the last one in the minute of `now`. */
 export function dueWindows(rule: Pick<Selectable<AlertRulesTable>, 'last_evaluated_at'>, now: Date): Date[] {
   const current = minuteOf(now.getTime());

@@ -6,7 +6,7 @@ import type { AlertRulesTable } from '../../database/types.js';
 import { Slots } from '../../utils/slots.js';
 import { hookAllowsEvaluation } from './evaluation-hook.js';
 import { usesInstances } from './metric-evaluator.js';
-import { dueWindows } from './minute-windows.js';
+import { dueWindows, logsLost } from './minute-windows.js';
 import { ProcessLock } from './process-lock.js';
 import { evaluationsStopped, RULE_CONNECTIONS, StoppedError, untilHandedOver } from './query-limit.js';
 import {
@@ -17,6 +17,7 @@ import {
   minuteIsOver,
   pauseIsOver,
   QUERY_FAILURE_TEXTS,
+  recordGap,
   recordRuleFailure,
   recordRuleSuccess,
   tellAboutChecks,
@@ -266,6 +267,8 @@ async function runOrganization(
   const evaluateAt = async (rule: Rule, at: Date) => {
     const found = await evaluate(rule, projectIds, at, () => noteAnswer(clock().getTime()));
     if (hasFailure(rule)) await recordRuleSuccess(rule, at);
+    const gap = rule.alert_type === 'threshold' ? logsLost(rule, at) : null;
+    if (gap) await recordGap(rule, gap);
     results.push(...found);
     if (deliver && found.length > 0) {
       await deliverInTime(rule, found, deliver).catch((err) =>

@@ -68,6 +68,8 @@ export interface AlertRule {
   /** The last failed evaluation (a timeout, say), null when the last one worked. `state` is then as of `lastEvaluatedAt`. */
   lastError?: string | null;
   lastErrorAt?: string | null;
+  /** The last time nobody checked the rule for, null when never. */
+  lastGap?: { from: string; to: string } | null;
   triggersLast24h?: number;
   createdAt: string;
   updatedAt: string;

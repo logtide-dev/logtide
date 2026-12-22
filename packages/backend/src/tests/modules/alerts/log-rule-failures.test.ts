@@ -171,6 +171,20 @@ describe('a log rule whose query fails', () => {
   });
 });
 
+describe('a hole in the checks of a log rule', () => {
+  it('is left on the rule when it is longer than the window', async () => {
+    const { rule, organization } = await logRule({ timeWindow: 5 });
+    vi.spyOn(reservoir, 'count').mockResolvedValue({ count: 0 });
+    const gap = async () => (await alertsService.getAlertRule(rule.id, organization.id))!.lastGap;
+    await run(0);
+    await run(5);
+    expect(await gap()).toBeNull();
+    await run(60);
+    // The check of minute 60 read the logs from minute 55 on.
+    expect(await gap()).toEqual({ from: at(5).toISOString(), to: at(55).toISOString() });
+  });
+});
+
 describe('telling people about a failing rule', () => {
   it('once after 15 minutes, once when it works again', async () => {
     const { rule } = await logRule();

@@ -284,6 +284,15 @@ export async function recordRuleFailure(
   }
 }
 
+/** Leaves the last time a rule was not checked for on it. */
+export async function recordGap(rule: Rule, gap: { from: string; to: string }): Promise<void> {
+  try {
+    await changeRule(rule, (row) => ({ metadata: { ...(row.metadata ?? {}), gap } }));
+  } catch (writeErr) {
+    console.error(`[Alerts] Failed to record a gap of rule ${rule.id}:`, writeErr);
+  }
+}
+
 /** A rule that had failed was evaluated: its error goes away. */
 export async function recordRuleSuccess(rule: Rule, now: Date): Promise<void> {
   try {

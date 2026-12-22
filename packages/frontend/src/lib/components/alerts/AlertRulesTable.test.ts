@@ -218,6 +218,18 @@ describe('AlertRulesTable', () => {
     expect(screen.getAllByText('Firing')).toHaveLength(2);
   });
 
+  it('shows for a day the time a rule was not checked for', () => {
+    const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+    mount([
+      rule({ lastGap: { from: ago(3), to: ago(2) } }),
+      rule({ id: 'b', name: 'Old', lastGap: { from: ago(30), to: ago(29) } }),
+      rule({ id: 'c', name: 'None', lastGap: null }),
+    ]);
+    const gaps = screen.getAllByTestId('rule-gap');
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toHaveTextContent('Not checked from');
+  });
+
   it('Pending is never used here', () => {
     mount([rule({ state: 'firing' }), rule({ id: 'b', name: 'B' })]);
     expect(screen.queryByText('Pending')).toBeNull();
