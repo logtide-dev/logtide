@@ -142,7 +142,7 @@ export function termsQuery(asked: Asked, standing: Standing) {
       FROM base
       WHERE recorded > ${new Date(reset)} AND t <= ${at}
     ), judged AS (
-      SELECT *, coalesce(incident_id <> ALL(${own}::uuid[]), false) AS elsewhere FROM numbered
+      SELECT *, (incident_id IS NOT NULL AND incident_id <> ALL(${own}::uuid[])) AS elsewhere FROM numbered
       WHERE t >= ${new Date(at.getTime() - MAX_AGE_HOURS * HOUR_MS)}
     )
     SELECT rule, severity, floor(extract(epoch FROM (${at}::timestamptz - t)) / 3600)::int AS age,
