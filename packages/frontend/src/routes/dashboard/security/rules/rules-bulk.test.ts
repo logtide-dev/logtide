@@ -4,6 +4,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 const h = vi.hoisted(() => ({
   listRules: vi.fn(),
   bulk: vi.fn(),
+  matchingRules: vi.fn(),
   success: vi.fn(),
   successWithAction: vi.fn(),
   error: vi.fn(),
@@ -14,6 +15,7 @@ vi.mock('$lib/api/sigma', () => ({
   sigmaAPI: { listRules: h.listRules, bulk: h.bulk },
   SigmaApiError: class extends Error {},
 }));
+vi.mock('$lib/api/sigma-tuning', () => ({ sigmaTuningAPI: { matchingRules: h.matchingRules } }));
 vi.mock('$lib/api/detection-packs', () => ({ detectionPacksAPI: { listPacks: async () => ({ packs: [] }) } }));
 vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: async () => ({ projects: [] }) } }));
 vi.mock('$lib/stores/toast', () => ({
@@ -74,5 +76,36 @@ describe('rules page', () => {
 
     action.onClick();
     await waitFor(() => expect(h.bulk).toHaveBeenLastCalledWith('org-1', ['a'], 'disable'));
+  });
+});
+
+describe('rules page, everything that matches', () => {
+  it('selects every matching rule, says how many and changes them all', async () => {
+    h.listRules.mockResolvedValue({ rules: [item('a'), item('b', { enabled: true })], total: 3000 });
+    h.matchingRules.mockResolvedValue({
+      rules: Array.from({ length: 3000 }, (_, i) => ({ id: `r${i}`, enabled: i % 2 === 0, supported: true })),
+      truncated: false,
+    });
+    h.bulk.mockResolvedValue({ affected: 1500 });
+    render(ListPage);
+    await fireEvent.click((await screen.findAllByRole('checkbox', { name: 'Select all rows' }))[0]);
+    await fireEvent.click(screen.getByRole('button', { name: 'Select all 3,000 matching rules' }));
+    expect(await screen.findByText('3,000 selected')).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Disable' }));
+    await waitFor(() => expect(h.successWithAction).toHaveBeenCalled());
+    expect(h.bulk.mock.calls[0][1]).toHaveLength(3000);
+    expect(h.successWithAction.mock.calls[0][0]).toBe('1,500 rules disabled');
+    h.successWithAction.mock.calls[0][1].onClick();
+    await waitFor(() => expect(h.bulk).toHaveBeenCalledTimes(2));
+    expect(h.bulk.mock.calls[1][1]).toHaveLength(1500);
+  });
+
+  it('opens a ready view and asks the API with its filters', async () => {
+    page.url = new URL('http://localhost/dashboard/security/rules?quiet=true&fired=false');
+    render(ListPage);
+    await waitFor(() => expect(h.listRules).toHaveBeenCalled());
+    expect(h.listRules.mock.calls[0][0]).toMatchObject({ quiet: true, fired: false, category: ['security'] });
+    expect(screen.getByRole('button', { name: 'Never fired', pressed: false })).toBeInTheDocument();
   });
 });

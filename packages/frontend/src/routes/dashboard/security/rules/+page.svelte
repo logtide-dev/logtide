@@ -3,7 +3,7 @@
   import { browser } from '$app/environment';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
-  import type { SigmaLevel, SigmaReadinessState, SigmaRuleSortKey, SigmaRuleSource, SigmaRuleListItem } from '@logtide/shared';
+  import type { SigmaLevel, SigmaReadinessState, SigmaRuleSortKey, SigmaRuleSource, SigmaRuleListItem, SigmaRuleListQuery, SigmaRuleMatching } from '@logtide/shared';
   import { currentOrganization } from '$lib/stores/organization';
   import { sigmaAPI, type SigmaRule } from '$lib/api/sigma';
   import { detectionPacksAPI } from '$lib/api/detection-packs';
@@ -23,6 +23,8 @@
   import RuleFilters from '$lib/components/siem/rules/RuleFilters.svelte';
   import ImportRuleDialog from '$lib/components/siem/rules/ImportRuleDialog.svelte';
   import { EMPTY_RULE_FILTERS, type RuleFilterValue } from '$lib/components/siem/rules/rule-filters';
+  import RuleViews from '$lib/components/siem/rules/RuleViews.svelte';
+  import { hiddenColumns, storeHiddenColumns } from '$lib/components/siem/rules/rule-views';
   import SigmaSyncDialog from '$lib/components/SigmaSyncDialog.svelte';
   import DetectionPacksGalleryDialog from '$lib/components/DetectionPacksGalleryDialog.svelte';
   import EditSigmaChannelsDialog from '$lib/components/EditSigmaChannelsDialog.svelte';
@@ -43,6 +45,11 @@
   let packNames = $state<Record<string, string>>({});
   let projects = $state<Array<{ id: string; name: string }>>([]);
   let rechecking = $state(false);
+  let hidden = $state(hiddenColumns());
+  // Every rule the filters match, once someone asked for all of them.
+  let allMatching = $state<SigmaRuleMatching | null>(null);
+  let selectingAll = $state(false);
+  let exporting = $state(false);
 
   let showImport = $state(false);
   let showSync = $state(false);
@@ -74,6 +81,8 @@
     source: list('source'),
     readiness: list('readiness').filter((v) => READINESS_STATES.some((s) => s.value === v)),
     project: page.url.searchParams.get('project') ?? '',
+    quiet: page.url.searchParams.get('quiet') === 'true',
+    neverFired: page.url.searchParams.get('fired') === 'false',
     enabled: (['true', 'false'] as const).find((v) => v === page.url.searchParams.get('enabled')) ?? 'all',
   });
 
@@ -92,6 +101,8 @@
       filters.source.length > 0 ||
       filters.readiness.length > 0 ||
       filters.project !== '' ||
+      filters.quiet ||
+      filters.neverFired ||
       filters.enabled !== 'all',
   );
 
@@ -130,9 +141,88 @@
       source: next.source,
       readiness: next.readiness,
       project: next.project,
+      quiet: next.quiet ? 'true' : null,
+      fired: next.neverFired ? 'false' : null,
       enabled: next.enabled === 'all' ? null : next.enabled,
       page: null,
     });
+  }
+
+  /** What the filters mean to the API, for the list and for everything it matches. */
+  function filterQuery(organizationId: string): SigmaRuleListQuery {
+    return {
+      organizationId,
+      search: filters.q || undefined,
+      severity: filters.severity.length ? (filters.severity as SigmaLevel[]) : undefined,
+      tactic: filters.tactic.length ? filters.tactic : undefined,
+      source: filters.source.length ? (filters.source as SigmaRuleSource[]) : undefined,
+      enabled: filters.enabled === 'all' ? undefined : filters.enabled === 'true',
+      readiness: filters.readiness.length ? (filters.readiness as SigmaReadinessState[]) : undefined,
+      projectId: filters.project || undefined,
+      quiet: filters.quiet || undefined,
+      fired: filters.neverFired ? false : undefined,
+      // Reliability, database and business packs are managed from Alerts.
+      category: ['security'],
+    };
+  }
+
+  // A selection of everything belongs to the filters it was made with.
+  const filterKey = $derived(JSON.stringify([$currentOrganization?.id, filters]));
+  $effect(() => {
+    filterKey;
+    untrack(() => {
+      if (allMatching) clearSelection();
+    });
+  });
+
+  const selectedCount = $derived(allMatching ? allMatching.rules.length : selected.length);
+  const pageSelected = $derived(rules.length > 0 && rules.every((r) => selected.includes(r.id)));
+
+  // Unticking a row means the choice is by hand again.
+  $effect(() => {
+    if (allMatching && rules.length > 0 && !loading && !pageSelected) {
+      untrack(() => (allMatching = null));
+    }
+  });
+
+  function clearSelection() {
+    selected = [];
+    allMatching = null;
+  }
+
+  async function selectAll() {
+    const org = $currentOrganization;
+    if (!org) return;
+    selectingAll = true;
+    const asked = filterKey;
+    try {
+      const result = await sigmaTuningAPI.matchingRules(filterQuery(org.id));
+      if (asked !== filterKey) return;
+      selected = rules.map((r) => r.id);
+      allMatching = result;
+    } catch (e) {
+      toastStore.error(e instanceof Error ? e.message : 'Could not select every rule');
+    } finally {
+      selectingAll = false;
+    }
+  }
+
+  async function exportCsv() {
+    const org = $currentOrganization;
+    if (!org) return;
+    exporting = true;
+    try {
+      const url = URL.createObjectURL(await sigmaTuningAPI.rulesCsv(filterQuery(org.id)));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'detection-rules.csv';
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      toastStore.error(e instanceof Error ? e.message : 'Could not export the rules');
+    } finally {
+      exporting = false;
+    }
   }
 
   let loadSequence = 0;
@@ -148,18 +238,9 @@
     }
     try {
       const res = await sigmaAPI.listRules({
-        organizationId: org.id,
+        ...filterQuery(org.id),
         page: pageNumber,
         pageSize: PAGE_SIZE,
-        search: filters.q || undefined,
-        severity: filters.severity.length ? (filters.severity as SigmaLevel[]) : undefined,
-        tactic: filters.tactic.length ? filters.tactic : undefined,
-        source: filters.source.length ? (filters.source as SigmaRuleSource[]) : undefined,
-        enabled: filters.enabled === 'all' ? undefined : filters.enabled === 'true',
-        readiness: filters.readiness.length ? (filters.readiness as SigmaReadinessState[]) : undefined,
-        projectId: filters.project || undefined,
-        // Reliability, database and business packs are managed from Alerts.
-        category: ['security'],
         sortBy: sortKey,
         sortOrder: sortKey ? sortDir : undefined,
       });
@@ -261,20 +342,21 @@
 
   const count = (n: number) => `${n.toLocaleString('en-US')} ${n === 1 ? 'rule' : 'rules'}`;
 
-  // The API takes at most 200 ids at once; a page holds far fewer.
   async function bulk(action: 'enable' | 'disable' | 'delete') {
     const org = $currentOrganization;
     if (!org || selected.length === 0) return;
+    const chosen = allMatching ? allMatching.rules.map((r) => r.id) : selected;
     // Only the rules that will change can be put back.
+    const known = allMatching ? allMatching.rules : rules.filter((r) => selected.includes(r.id));
     const changing =
       action === 'delete'
         ? []
-        : rules
-            .filter((r) => selected.includes(r.id) && r.enabled !== (action === 'enable'))
+        : known
+            .filter((r) => r.enabled !== (action === 'enable'))
             .filter((r) => action === 'disable' || r.supported !== false)
             .map((r) => r.id);
     try {
-      const res = await sigmaAPI.bulk(org.id, selected, action);
+      const res = await sigmaAPI.bulk(org.id, chosen, action);
       const verb = action === 'enable' ? 'enabled' : action === 'disable' ? 'disabled' : 'deleted';
       const refused = res.unsupported?.length ?? 0;
       const message =
@@ -289,7 +371,7 @@
       } else {
         toastStore.success(message);
       }
-      selected = [];
+      clearSelection();
       await load();
     } catch (e) {
       toastStore.error(e instanceof Error ? e.message : 'Bulk action failed');
@@ -328,6 +410,9 @@
   >
     {#snippet actions()}
       <RefreshControl refresh={autoRefresh} busy={loading} disabled={!$currentOrganization} />
+      <Button variant="outline" class="max-md:flex-1" disabled={exporting || total === 0} onclick={exportCsv}>
+        Export CSV
+      </Button>
       <Button variant="outline" class="max-md:flex-1" href="/dashboard/security/rules/sync-results">
         Sync results
       </Button>
@@ -374,6 +459,18 @@
     </EmptyState>
   {:else}
     <div class="space-y-4">
+      {#if $currentOrganization}
+        <RuleViews
+          organizationId={$currentOrganization.id}
+          {filters}
+          onChoose={onFiltersChange}
+          {hidden}
+          onColumns={(next) => {
+            hidden = next;
+            storeHiddenColumns(next);
+          }}
+        />
+      {/if}
       <RuleFilters value={filters} onChange={onFiltersChange} {projects} />
 
       <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
@@ -391,11 +488,21 @@
           role="region"
           aria-label="Bulk actions"
         >
-          <span class="text-sm max-md:basis-full">{selected.length.toLocaleString('en-US')} selected</span>
+          <span class="text-sm max-md:basis-full" role="status">
+            {selectedCount.toLocaleString('en-US')} selected
+            {#if allMatching?.truncated}
+              (the first {selectedCount.toLocaleString('en-US')} that match)
+            {/if}
+          </span>
+          {#if !allMatching && pageSelected && total > rules.length}
+            <Button size="sm" variant="link" class="max-md:basis-full" disabled={selectingAll} onclick={selectAll}>
+              Select all {total.toLocaleString('en-US')} matching rules
+            </Button>
+          {/if}
           <Button size="sm" variant="outline" class="max-md:h-11 max-md:flex-1" onclick={() => bulk('enable').catch(() => {})}>Enable</Button>
           <Button size="sm" variant="outline" class="max-md:h-11 max-md:flex-1" onclick={() => bulk('disable').catch(() => {})}>Disable</Button>
           <Button size="sm" variant="destructive" class="max-md:h-11 max-md:flex-1" onclick={() => (showBulkDelete = true)}>Delete</Button>
-          <Button size="sm" variant="ghost" class="max-md:h-11 max-md:basis-full" onclick={() => (selected = [])}>Clear selection</Button>
+          <Button size="sm" variant="ghost" class="max-md:h-11 max-md:basis-full" onclick={clearSelection}>Clear selection</Button>
         </div>
       {/if}
 
@@ -411,6 +518,7 @@
         </EmptyState>
       {:else}
         <SigmaRulesTable
+          {hidden}
           {rules}
           {loading}
           bind:selected
@@ -464,7 +572,7 @@
 <ConfirmDialog
   bind:open={showBulkDelete}
   title="Delete rules"
-  description="Delete {selected.length.toLocaleString('en-US')} selected {selected.length === 1
+  description="Delete {selectedCount.toLocaleString('en-US')} selected {selectedCount === 1
     ? 'rule'
     : 'rules'}? Their exceptions are removed too. This cannot be undone."
   confirmLabel="Delete rules"

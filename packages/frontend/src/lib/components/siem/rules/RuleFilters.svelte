@@ -81,6 +81,8 @@
       value.source.length > 0 ||
       value.readiness.length > 0 ||
       value.project !== '' ||
+      value.quiet ||
+      value.neverFired ||
       value.enabled !== 'all',
   );
 
@@ -92,6 +94,8 @@
       value.source.length +
       value.readiness.length +
       (value.project ? 1 : 0) +
+      (value.quiet ? 1 : 0) +
+      (value.neverFired ? 1 : 0) +
       (value.enabled !== 'all' ? 1 : 0)
   );
 
@@ -220,6 +224,25 @@
           {s.label}
         </button>
       {/each}
+    </div>
+    <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Activity">
+      {#if $isMobile}<span class="w-full text-xs font-medium text-muted-foreground">Activity</span>{/if}
+      <button
+        type="button"
+        class="{chip} {value.quiet ? chipOn : chipOff}"
+        aria-pressed={value.quiet}
+        onclick={() => emit({ quiet: !value.quiet })}
+      >
+        Quiet
+      </button>
+      <button
+        type="button"
+        class="{chip} {value.neverFired ? chipOn : chipOff}"
+        aria-pressed={value.neverFired}
+        onclick={() => emit({ neverFired: !value.neverFired })}
+      >
+        Never fired
+      </button>
     </div>
   </div>
   {/if}

@@ -277,8 +277,7 @@
       {#if quiet}
         <p role="status" class="rounded-md border border-border bg-muted/50 px-3 py-2 text-sm">
           Quiet until {formatDateTime(rule.quietUntil!)}. Matches are recorded, but open no incident and notify nobody.
-          This follows a change to log sources, field names or the way rules are read.
-          <a href="/dashboard/security/log-sources" class="underline underline-offset-2">Log sources</a>
+          An update changed the way this rule is read, so you get time to look at what it finds.
         </p>
       {/if}
 

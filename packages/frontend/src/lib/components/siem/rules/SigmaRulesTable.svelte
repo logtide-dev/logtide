@@ -28,6 +28,8 @@
     onDelete?: (rule: SigmaRuleListItem) => void | Promise<void>;
     /** Owners and admins change rules; members only read them. */
     canManage?: boolean;
+    /** Column keys left out. */
+    hidden?: string[];
   }
 
   let {
@@ -41,6 +43,7 @@
     onEditDestinations,
     onDelete,
     canManage = true,
+    hidden = ['tags'],
   }: Props = $props();
 
   let deleteOpen = $state(false);
@@ -56,17 +59,19 @@
   // Svelte types template snippets loosely; the table wants the Snippet type.
   const snip = (s: unknown) => s as Snippet<[SigmaRuleListItem]>;
 
-  const columns = $derived.by<DataTableColumn<SigmaRuleListItem>[]>(() => [
+  const allColumns = $derived.by<DataTableColumn<SigmaRuleListItem>[]>(() => [
     { key: 'title', header: 'Name', sortable: true, class: 'min-w-[16rem]', cell: snip(nameCell) },
     { key: 'level', header: 'Severity', sortable: true, cell: snip(severityCell) },
     { key: 'readiness', header: 'Can it match', cell: snip(readinessCell) },
     { key: 'mitre', header: 'MITRE', cell: snip(mitreCell) },
     { key: 'source', header: 'Source', cell: snip(sourceCell) },
+    { key: 'tags', header: 'Labels', cell: snip(tagsCell) },
     { key: 'enabled', header: 'Enabled', cell: snip(stateCell) },
     { key: 'hits7d', header: 'Hits (7d)', sortable: true, class: 'text-right', cell: snip(hitsCell) },
     { key: 'lastFiredAt', header: 'Last fired', sortable: true, cell: snip(lastFiredCell) },
     { key: 'actions', header: '', class: 'w-10', cell: snip(actionsCell) },
   ]);
+  const columns = $derived(allColumns.filter((c) => !hidden.includes(c.key)));
 </script>
 
 {#snippet marks(rule: SigmaRuleListItem)}
@@ -178,6 +183,18 @@
 
 {#snippet sourceCell(rule: SigmaRuleListItem)}
   <span class="text-sm">{sourceLabel(rule, packNames)}</span>
+{/snippet}
+
+{#snippet tagsCell(rule: SigmaRuleListItem)}
+  {#if rule.tags?.length}
+    <ul class="flex max-w-xs flex-wrap gap-1">
+      {#each rule.tags as tag (tag)}
+        <li class="break-all rounded-md border border-border bg-muted px-1.5 py-0.5 text-xs">{tag}</li>
+      {/each}
+    </ul>
+  {:else}
+    <span class="text-muted-foreground">-</span>
+  {/if}
 {/snippet}
 
 {#snippet hitsCell(rule: SigmaRuleListItem)}

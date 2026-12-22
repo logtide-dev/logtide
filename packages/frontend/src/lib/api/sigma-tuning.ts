@@ -5,6 +5,8 @@ import type {
   SigmaExceptionListItem,
   SigmaLevel,
   SigmaRuleDetail,
+  SigmaRuleListQuery,
+  SigmaRuleMatching,
   UpdateExceptionInput,
 } from '@logtide/shared';
 import { SigmaApiError } from './sigma';
@@ -117,7 +119,24 @@ async function json<T>(path: string, method?: string, body?: unknown): Promise<T
   return (response.status === 204 ? null : await response.json()) as T;
 }
 
+/** The filters of the list, without its page. */
+function listQuery(query: SigmaRuleListQuery): string {
+  const flat: Query = {};
+  for (const [key, value] of Object.entries(query)) {
+    if (Array.isArray(value)) flat[key] = value.join(',');
+    else if (value !== undefined) flat[key] = String(value);
+  }
+  delete flat.page;
+  delete flat.pageSize;
+  return new URLSearchParams(Object.entries(flat).filter(([, v]) => v !== '') as [string, string][]).toString();
+}
+
 export const sigmaTuningAPI = {
+  matchingRules: (query: SigmaRuleListQuery) => json<SigmaRuleMatching>(`/rules/matching?${listQuery(query)}`),
+
+  rulesCsv: async (query: SigmaRuleListQuery): Promise<Blob> =>
+    (await send(`/rules/export?${listQuery(query)}`)).blob(),
+
   listMappings: (organizationId: string) =>
     json<{ mappings: LogsourceMapping[] }>(withQuery('/logsource/mappings', { organizationId })),
 
