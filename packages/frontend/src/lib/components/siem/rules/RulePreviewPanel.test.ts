@@ -80,12 +80,21 @@ describe('RulePreviewPanel', () => {
     );
   });
 
-  it('partial scan badge shows the max_logs reason', async () => {
-    previewRule.mockResolvedValue(result({ truncated: true, truncatedReason: 'max_logs' }));
+  it('reaches 30 days and says how many of the matches are shown', async () => {
+    previewRule.mockResolvedValue(result({ range: '30d', matches: 4321 }));
+    render(RulePreviewPanel, props);
+    await fireEvent.click(screen.getByRole('radio', { name: '30 days' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Run preview' }));
+    expect(previewRule).toHaveBeenCalledWith('rule-1', { organizationId: 'org-1', range: '30d' });
+    expect(await screen.findByText('Showing the newest 1 of 4,321 matches')).toBeInTheDocument();
+  });
+
+  it('partial scan badge shows how many logs were read', async () => {
+    previewRule.mockResolvedValue(result({ truncated: true, truncatedReason: 'max_logs', scanned: 150000 }));
     render(RulePreviewPanel, props);
     await fireEvent.click(screen.getByRole('button', { name: 'Run preview' }));
     expect(await screen.findByText('Partial scan')).toBeInTheDocument();
-    expect(screen.getByText('Scanned the 50,000 most recent logs')).toBeInTheDocument();
+    expect(screen.getByText('Scanned the 150,000 most recent logs')).toBeInTheDocument();
   });
 
   it('partial scan badge shows the timeout reason', async () => {

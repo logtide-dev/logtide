@@ -254,6 +254,8 @@
 {/snippet}
 
 {#if !loading && monitors.length === 0}
+  <!-- As tall as the skeletons it replaces, so nothing under it jumps. -->
+  <div class="min-h-[70vh]">
   <EmptyState
     variant="no-data"
     icon={Activity as never}
@@ -269,6 +271,7 @@
       {/if}
     {/snippet}
   </EmptyState>
+  </div>
 {:else}
   <div class="space-y-4">
     <MonitorSummaryCards {monitors} bind:status />

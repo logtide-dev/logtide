@@ -53,13 +53,13 @@
 			<p class="mt-1 line-clamp-2 break-all font-mono text-xs text-muted-foreground">{d.logMessage}</p>
 		{/if}
 		<div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-			<a class="max-w-full truncate font-mono text-primary-text hover:underline" href={detectionsHref({ service: d.service })}>
+			<a class="max-w-full truncate font-mono text-primary-text hover:underline" href={detectionsHref({ service: d.service, test: !!d.isTest })}>
 				{d.service}
 			</a>
 			{#each (d.entities ?? []).filter((e) => e.type !== 'service') as e (`${e.type}:${e.value}`)}
 				<a
 					class="max-w-full truncate text-primary-text hover:underline"
-					href={detectionsHref({ entity: { type: e.type, value: e.value } })}
+					href={detectionsHref({ entity: { type: e.type, value: e.value }, test: !!d.isTest })}
 					title={e.value}
 				>
 					{ENTITY_LABEL[e.type]}: {entityText(e.value)}

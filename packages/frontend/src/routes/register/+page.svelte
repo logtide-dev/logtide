@@ -304,7 +304,7 @@
                   class={nameError ? 'border-destructive' : ''}
                 />
                 {#if nameError}
-                  <p class="text-sm text-destructive">{nameError}</p>
+                  <p class="text-sm text-destructive-text">{nameError}</p>
                 {/if}
               </div>
 
@@ -320,7 +320,7 @@
                   class={emailError ? 'border-destructive' : ''}
                 />
                 {#if emailError}
-                  <p class="text-sm text-destructive">{emailError}</p>
+                  <p class="text-sm text-destructive-text">{emailError}</p>
                 {/if}
               </div>
 

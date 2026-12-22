@@ -19,8 +19,12 @@
 		type InboxAssignee,
 		type InboxUrlState,
 	} from './incident-model';
+	import { detectionsAPI, DetectionApiError } from '$lib/api/detections';
+	import { untrack } from 'svelte';
 
 	interface Props {
+		/** To name what the rule filter points at. */
+		organizationId: string | null;
 		status: IncidentStatus[] | 'all';
 		severity: Severity[];
 		source: IncidentSource[];
@@ -38,6 +42,7 @@
 	}
 
 	let {
+		organizationId,
 		status,
 		severity,
 		source,
@@ -110,11 +115,26 @@
 			!to
 	);
 
+	// The address carries the id only: the chip shows the name. The id can be of a
+	// Sigma rule, a detector or a rule of a receiver.
+	let names = $state<Record<string, string>>({});
+	$effect(() => {
+		const id = ruleId;
+		const org = organizationId;
+		if (!id || !org || untrack(() => names[id])) return;
+		detectionsAPI
+			.source(org, id)
+			.then(({ title }) => (names[id] = title))
+			.catch((e) => {
+				names[id] = e instanceof DetectionApiError && e.status === 404 ? 'Deleted rule' : 'Name not available';
+			});
+	});
+
 	const chips = $derived(
 		[
 			service ? { key: 'service', label: 'Service', value: service } : null,
 			technique ? { key: 'technique', label: 'Technique', value: technique } : null,
-			ruleId ? { key: 'ruleId', label: 'Rule', value: ruleId } : null,
+			ruleId ? { key: 'ruleId', label: 'Rule', value: names[ruleId] ?? 'Loading' } : null,
 		].filter((c): c is { key: 'service' | 'technique' | 'ruleId'; label: string; value: string } => c !== null)
 	);
 </script>
@@ -172,24 +192,24 @@
 	/>
 	</div>
 
-	<div class="flex items-center gap-2 max-md:w-full">
-		<label class="flex items-center gap-1 text-xs text-muted-foreground max-md:flex-1">
+	<div class="flex items-center gap-2 max-md:w-full max-md:flex-col max-md:items-stretch">
+		<label class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground max-md:[&>input]:flex-1">
 			From
 			<Input
 				type="date"
 				aria-label="Created from"
-				class="h-8 w-36 max-md:h-11 max-md:w-full"
+				class="h-8 w-36 min-w-0 focus-within:ring-2 focus-within:ring-ring max-md:h-11 max-md:w-full"
 				value={from ?? ''}
 				max={to}
 				onchange={(e) => onChange({ from: e.currentTarget.value || undefined })}
 			/>
 		</label>
-		<label class="flex items-center gap-1 text-xs text-muted-foreground max-md:flex-1">
+		<label class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground max-md:[&>input]:flex-1">
 			To
 			<Input
 				type="date"
 				aria-label="Created until"
-				class="h-8 w-36 max-md:h-11 max-md:w-full"
+				class="h-8 w-36 min-w-0 focus-within:ring-2 focus-within:ring-ring max-md:h-11 max-md:w-full"
 				value={to ?? ''}
 				min={from}
 				onchange={(e) => onChange({ to: e.currentTarget.value || undefined })}

@@ -92,6 +92,11 @@ describe('compliance page', () => {
     );
   });
 
+  it('says why a control with only proposed tags counts nothing', async () => {
+    render(Page);
+    expect(await screen.findByText(/Proposed tags are not counted/)).toBeInTheDocument();
+  });
+
   it('covers 30 days by default, whatever the other pages show', async () => {
     scopeStore.set({ projectIds: [], range: { kind: 'preset', preset: '24h' } });
     render(Page);

@@ -1,5 +1,5 @@
-import { timeRangePresetToMs } from '@logtide/shared';
-import type { DetectionEntityType, DetectionEvent, DetectionGroup, DetectionGroupRef, DetectionSourceKind, PackCategory, Severity } from '@logtide/shared';
+import { DETECTION_SOURCE_FILTERS, timeRangePresetToMs } from '@logtide/shared';
+import type { DetectionEntityType, DetectionEvent, DetectionGroup, DetectionGroupRef, DetectionSourceFilter, DetectionSourceKind, PackCategory, Severity } from '@logtide/shared';
 import type { TimeRangeValue } from '$lib/stores/scope';
 
 export const PAGE_SIZE = 50;
@@ -16,8 +16,18 @@ export const ENTITY_LABEL: Record<DetectionEntityType, string> = {
   service: 'Service',
 };
 
+export const SOURCE_FILTER_LABEL: Record<DetectionSourceFilter, string> = {
+  sigma: 'Sigma rules',
+  detector: 'Detectors',
+  wazuh: 'Wazuh',
+  external: 'Other receivers',
+};
+
 export interface DetectionFilterState {
   ruleId?: string;
+  source: DetectionSourceFilter[];
+  /** Only what rules and detectors in test found, apart from every other view. */
+  test: boolean;
   severity: Severity[];
   category: PackCategory[];
   service?: string;
@@ -26,7 +36,7 @@ export interface DetectionFilterState {
   page: number;
 }
 
-const KEYS = ['ruleId', 'severity', 'category', 'service', 'entityType', 'entity', 'incident', 'page'];
+const KEYS = ['ruleId', 'source', 'test', 'severity', 'category', 'service', 'entityType', 'entity', 'incident', 'page'];
 
 function list<T extends string>(url: URL, key: string, allowed: readonly T[]): T[] {
   const parts = url.searchParams.getAll(key).flatMap((v) => v.split(','));
@@ -37,6 +47,8 @@ export function parseFilters(url: URL): DetectionFilterState {
   const p = url.searchParams;
   const page = Number.parseInt(p.get('page') ?? '', 10);
   const state: DetectionFilterState = {
+    source: list(url, 'source', DETECTION_SOURCE_FILTERS),
+    test: p.get('test') === 'true',
     severity: list(url, 'severity', SEVERITY_ORDER),
     category: list(url, 'category', CATEGORIES),
     withoutIncident: p.get('incident') === 'none',
@@ -57,6 +69,8 @@ export function serializeFilters(state: DetectionFilterState, base: URL): URL {
   const p = next.searchParams;
   for (const key of KEYS) p.delete(key);
   if (state.ruleId) p.set('ruleId', state.ruleId);
+  if (state.source.length > 0) p.set('source', state.source.join(','));
+  if (state.test) p.set('test', 'true');
   if (state.severity.length > 0) p.set('severity', state.severity.join(','));
   if (state.category.length > 0) p.set('category', state.category.join(','));
   if (state.service) p.set('service', state.service);
@@ -70,13 +84,13 @@ export function serializeFilters(state: DetectionFilterState, base: URL): URL {
 }
 
 export function hasFilters(s: DetectionFilterState): boolean {
-  return !!(s.ruleId || s.service || s.entity || s.withoutIncident || s.severity.length || s.category.length);
+  return !!(s.ruleId || s.service || s.entity || s.withoutIncident || s.test || s.source.length || s.severity.length || s.category.length);
 }
 
 /** Address of the Detections page with these filters, for links from elsewhere. */
 export function detectionsHref(filter: Partial<DetectionFilterState>): string {
   const url = serializeFilters(
-    { severity: [], category: [], withoutIncident: false, page: 1, ...filter },
+    { source: [], test: false, severity: [], category: [], withoutIncident: false, page: 1, ...filter },
     new URL('http://x/dashboard/security/detections')
   );
   return `${url.pathname}${url.search}`;

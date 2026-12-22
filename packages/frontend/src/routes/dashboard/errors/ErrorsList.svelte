@@ -412,7 +412,7 @@
 				Service: {serviceFilter}
 				<button
 					type="button"
-					class="ml-1 rounded-sm hover:text-destructive"
+					class="ml-1 rounded-sm hover:text-destructive-text"
 					aria-label="Remove service filter"
 					onclick={() => updateState({ service: '' })}
 				>

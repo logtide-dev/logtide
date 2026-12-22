@@ -443,7 +443,7 @@
                                 memberToRemove = member;
                                 removeOpen = true;
                               }}
-                              class="text-destructive focus:text-destructive"
+                              class="text-destructive-text focus:text-destructive-text"
                             >
                               <Trash2 class="w-4 h-4 mr-2" aria-hidden="true" />
                               Remove from organization
@@ -456,7 +456,7 @@
                           size="icon"
                           aria-label="Leave organization"
                           onclick={() => (confirmLeaveOpen = true)}
-                          class="h-8 w-8 text-muted-foreground hover:text-destructive"
+                          class="h-8 w-8 text-muted-foreground hover:text-destructive-text"
                         >
                           <LogOut class="w-4 h-4" aria-hidden="true" />
                         </Button>
@@ -546,7 +546,7 @@
                       <Button
                         variant="ghost"
                         size="icon"
-                        class="h-8 w-8 text-destructive hover:text-destructive"
+                        class="h-8 w-8 text-destructive-text hover:text-destructive-text"
                         onclick={() => handleRevokeInvitation(invitation.id)}
                         aria-label="Revoke invitation"
                         title="Revoke invitation"

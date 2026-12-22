@@ -55,3 +55,6 @@ export function whyWaiting(source: Pick<SourceStatus, 'updateMode' | 'rules'>, r
   }
   return `Nothing has changed yet. This source updates on its own, but this sync would switch off ${off} it no longer finds. ${check}`;
 }
+
+/** A commit id cut to what people read; a release tag stays whole. */
+export const shortCommit = (commit: string) => (/^[0-9a-f]{40}$/.test(commit) ? commit.slice(0, 8) : commit);

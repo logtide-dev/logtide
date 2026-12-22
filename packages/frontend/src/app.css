@@ -34,7 +34,7 @@
     --accent: 220 14% 93%;
     --accent-foreground: 224 71% 4%;
 
-    --destructive: 0 84% 60%;
+    --destructive: 0 72% 48%;
     --destructive-foreground: 0 0% 100%;
 
     /* Visible borders */
@@ -52,7 +52,7 @@
     /* Semantic status tokens: solid, foreground on solid, readable text */
     --success: 142 71% 29%;
     --success-foreground: 0 0% 100%;
-    --success-text: 142 72% 26%;
+    --success-text: 142 72% 23%;
     --warning: 38 92% 44%;
     --warning-foreground: 224 71% 4%; /* dark text: white on amber cannot reach 4.5:1 */
     --warning-text: 32 95% 28%;
@@ -104,7 +104,7 @@
     --accent: 240 6% 17%;
     --accent-foreground: 0 0% 98%;
 
-    --destructive: 0 84% 60%;
+    --destructive: 0 72% 48%;
     --destructive-foreground: 0 0% 98%;
 
     --border: 240 6% 16%;

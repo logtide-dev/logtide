@@ -1,6 +1,9 @@
 <script lang="ts">
-  import type { SigmaRulePreviewResult } from '@logtide/shared';
+  import type { Snippet } from 'svelte';
+  import { PREVIEW_RANGES, type PreviewRange, type SigmaPreviewSample, type SigmaRulePreviewResult } from '@logtide/shared';
   import { sigmaAPI } from '$lib/api/sigma';
+  import { sigmaTestingAPI } from '$lib/api/sigma-testing';
+  import { trialError } from './trial-error';
   import { Button } from '$lib/components/ui/button';
   import Spinner from '$lib/components/Spinner.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
@@ -10,25 +13,20 @@
 
   interface Props {
     organizationId: string;
-    ruleId: string;
+    /** A saved rule. Without it, `yaml` is a rule nobody saved yet. */
+    ruleId?: string;
+    yaml?: string;
     /** Returns unsaved YAML from the editor, or null to preview the stored rule. */
     getDraftYaml?: () => string | null;
+    /** What can be done with a match, shown under it. */
+    actions?: Snippet<[SigmaPreviewSample]>;
   }
 
-  let { organizationId, ruleId, getDraftYaml }: Props = $props();
+  let { organizationId, ruleId, yaml, getDraftYaml, actions }: Props = $props();
 
-  type Range = '24h' | '7d';
-  const RANGES: { value: Range; label: string }[] = [
-    { value: '24h', label: '24 hours' },
-    { value: '7d', label: '7 days' },
-  ];
+  const RANGE_LABEL: Record<PreviewRange, string> = { '24h': '24 hours', '7d': '7 days', '30d': '30 days' };
 
-  const TRUNCATION_TEXT: Record<'max_logs' | 'timeout', string> = {
-    max_logs: 'Scanned the 50,000 most recent logs',
-    timeout: 'Stopped after 30 seconds',
-  };
-
-  let range = $state<Range>('24h');
+  let range = $state<PreviewRange>('24h');
   let running = $state(false);
   let elapsed = $state(0);
   let result = $state<SigmaRulePreviewResult | null>(null);
@@ -41,9 +39,12 @@
     return () => clearInterval(timer);
   });
 
-  // A different rule must not show the previous rule's preview.
+  // A different rule, or a changed text, must not show the previous preview.
+  let sequence = 0;
   $effect(() => {
     ruleId;
+    yaml;
+    sequence++;
     result = null;
     error = '';
   });
@@ -52,16 +53,17 @@
     if (running) return;
     running = true;
     error = '';
+    const asked = sequence;
     try {
       const draft = getDraftYaml?.() ?? null;
-      result = await sigmaAPI.previewRule(ruleId, {
-        organizationId,
-        range,
-        ...(draft ? { yaml: draft } : {}),
-      });
+      const found = ruleId
+        ? await sigmaAPI.previewRule(ruleId, { organizationId, range, ...(draft ? { yaml: draft } : {}) })
+        : await sigmaTestingAPI.previewUnsaved(organizationId, { yaml: yaml ?? '', range });
+      if (asked === sequence) result = found;
     } catch (e) {
+      if (asked !== sequence) return;
       result = null;
-      error = e instanceof Error ? e.message : 'Preview failed';
+      error = trialError(e, 'Preview failed');
     } finally {
       running = false;
     }
@@ -73,19 +75,19 @@
 <div class="space-y-4">
   <div class="flex flex-wrap items-center gap-3">
     <div class="inline-flex rounded-md border border-border p-0.5" role="radiogroup" aria-label="Preview range">
-      {#each RANGES as r (r.value)}
+      {#each PREVIEW_RANGES as value (value)}
         <button
           type="button"
           role="radio"
-          aria-checked={range === r.value}
-          class="rounded px-3 py-1 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring {range ===
-          r.value
+          aria-checked={range === value}
+          class="rounded px-3 py-1 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:h-11 {range ===
+          value
             ? 'bg-secondary text-secondary-foreground'
             : 'text-muted-foreground hover:text-foreground'}"
           disabled={running}
-          onclick={() => (range = r.value)}
+          onclick={() => (range = value)}
         >
-          {r.label}
+          {RANGE_LABEL[value]}
         </button>
       {/each}
     </div>
@@ -118,7 +120,11 @@
           >
             Partial scan
           </span>
-          <span class="ml-1 text-muted-foreground">{TRUNCATION_TEXT[result.truncatedReason]}</span>
+          <span class="ml-1 text-muted-foreground">
+            {result.truncatedReason === 'timeout'
+              ? 'Stopped after 30 seconds'
+              : `Scanned the ${n(result.scanned)} most recent logs`}
+          </span>
         {/if}
       </p>
       {#if result.notEvaluated}
@@ -130,6 +136,12 @@
       {/if}
       {#if result.suppressed > 0}
         <p class="text-sm text-muted-foreground">{n(result.suppressed)} suppressed by exceptions</p>
+      {/if}
+
+      {#if result.matches > result.samples.length && result.samples.length > 0}
+        <p class="text-sm text-muted-foreground">
+          Showing the newest {n(result.samples.length)} of {n(result.matches)} matches
+        </p>
       {/if}
 
       {#if result.samples.length > 0}
@@ -151,6 +163,7 @@
               {#if Object.keys(sample.matchedFields ?? {}).length > 0}
                 <KeyValueTable data={sample.matchedFields} />
               {/if}
+              {@render actions?.(sample)}
             </li>
           {/each}
         </ul>

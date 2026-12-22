@@ -16,11 +16,13 @@ export interface UptimeUrlState {
   status: MonitorStatusFilter;
   q: string;
   prefill: StatusUpdatePrefill | null;
+  /** A log heartbeat monitor to start the new monitor dialog with. */
+  heartbeat: { service: string } | null;
 }
 
 const TABS: UptimeTab[] = ['monitors', 'status-updates', 'maintenance', 'status-page'];
 const STATUSES: MonitorStatusFilter[] = ['all', 'up', 'down', 'paused', 'unknown'];
-const PREFILL_PARAMS = ['title', 'severity', 'message', 'monitorIds', 'sourceIncidentId'];
+const PREFILL_PARAMS = ['title', 'severity', 'message', 'monitorIds', 'sourceIncidentId', 'type', 'service'];
 const MAX_MONITOR_IDS = 50;
 
 export function normalizeStatusSeverity(raw: string): StatusSeverity {
@@ -63,7 +65,12 @@ export function parseUptimeUrl(url: URL): UptimeUrlState {
     }
   }
 
-  return { tab, create, status, q: p.get('q') ?? '', prefill };
+  const heartbeat =
+    create && tab === 'monitors' && p.get('type') === 'log_heartbeat'
+      ? { service: (p.get('service') ?? '').slice(0, 255) }
+      : null;
+
+  return { tab, create, status, q: p.get('q') ?? '', prefill, heartbeat };
 }
 
 export interface UptimeUrlPatch {

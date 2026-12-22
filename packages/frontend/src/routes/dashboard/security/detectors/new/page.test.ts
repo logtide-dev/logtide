@@ -7,9 +7,11 @@ const h = vi.hoisted(() => ({
   create: vi.fn(),
   services: vi.fn(),
   getProjects: vi.fn(),
+  getAlertRules: vi.fn(),
 }));
 vi.mock('$lib/api/detectors', () => ({ detectorsAPI: h }));
 vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: h.getProjects } }));
+vi.mock('$lib/api/alerts', () => ({ alertsAPI: { getAlertRules: h.getAlertRules } }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$lib/components/notification-channels/ChannelSelector.svelte', async () => ({
   default: (await import('../../../../../test-stubs/ChannelSelectorStub.svelte')).default,
@@ -31,6 +33,7 @@ beforeEach(() => {
   localStorage.clear();
   Object.values(h).forEach((m) => m.mockReset());
   h.getProjects.mockResolvedValue({ projects: [] });
+  h.getAlertRules.mockResolvedValue({ alertRules: [] });
   h.definitions.mockResolvedValue({
     limits: 'It does not see someone who signs in only at night.',
     definitions: [
@@ -112,6 +115,36 @@ describe('new detector', () => {
     expect(api).toHaveAttribute('aria-checked', 'true');
     expect(screen.getByRole('checkbox', { name: 'Watch cron of Shop' })).toHaveAttribute('aria-checked', 'false');
     await waitFor(() => expect(screen.getByRole('button', { name: 'Start in Test' })).not.toBeDisabled());
+  });
+
+  it('says which services have a rate of change alert, and offers a heartbeat for part time ones', async () => {
+    h.services.mockResolvedValue({
+      previewBatch: 25,
+      services: [
+        { projectId: 'p1', projectName: 'Shop', service: 'api' },
+        { projectId: 'p1', projectName: 'Shop', service: 'cron' },
+      ],
+    });
+    h.getAlertRules.mockResolvedValue({
+      alertRules: [
+        { id: 'a1', name: 'API spike', enabled: true, alertType: 'rate_of_change', projectId: 'p1', service: 'api' },
+        { id: 'a2', name: 'Plain threshold', enabled: true, alertType: 'threshold', projectId: null, service: null },
+      ],
+    });
+    const base = { projectId: 'p1', historyDays: 30, enough: true, alerts: 0, episodes: [], recommended: true, reason: 'steady' };
+    h.preview.mockResolvedValue({
+      services: [{ ...base, service: 'api', silence: 'told' }, { ...base, service: 'cron', silence: 'not_told' }],
+      remaining: 0,
+    });
+    at('?type=log_volume');
+    render(Page);
+    expect(await screen.findByText(/already has a "rate of change" alert \(API spike\)/)).toBeInTheDocument();
+    expect(h.getAlertRules).toHaveBeenCalledWith('org-1', { enabledOnly: true });
+    expect(screen.queryByRole('link', { name: /log heartbeat monitor/ })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Try the next 2 on their past' }));
+    const link = await screen.findByRole('link', { name: 'Create a log heartbeat monitor for cron' });
+    expect(link.getAttribute('href')).toBe('/dashboard/uptime?create=1&type=log_heartbeat&service=cron&project=p1');
+    expect(screen.queryByRole('link', { name: 'Create a log heartbeat monitor for api' })).toBeNull();
   });
 
   it('shows the two refusals of the server where the person pressed', async () => {

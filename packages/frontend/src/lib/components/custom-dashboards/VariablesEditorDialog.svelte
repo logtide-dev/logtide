@@ -166,7 +166,7 @@
             <Button
               variant="ghost"
               size="icon"
-              class="h-8 w-8 text-muted-foreground hover:text-destructive"
+              class="h-8 w-8 text-muted-foreground hover:text-destructive-text"
               aria-label="Remove variable {v.name}"
               onclick={() => remove(i)}
             >
@@ -259,7 +259,7 @@
             {/if}
           </div>
           {#if errors[i]}
-            <p class="text-xs text-destructive" role="alert">{errors[i]}</p>
+            <p class="text-xs text-destructive-text" role="alert">{errors[i]}</p>
           {/if}
         </div>
       {/each}

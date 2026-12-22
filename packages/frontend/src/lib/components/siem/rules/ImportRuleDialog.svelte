@@ -9,6 +9,7 @@
   import Spinner from '$lib/components/Spinner.svelte';
   import { ChannelSelector } from '$lib/components/notification-channels';
   import WillNotify from '$lib/components/notification-channels/WillNotify.svelte';
+  import UnsavedRuleTry from './UnsavedRuleTry.svelte';
 
   interface Props {
     open: boolean;
@@ -105,8 +106,10 @@
         yaml,
         organizationId,
         channelIds: channelIds.length > 0 ? channelIds : undefined,
+        // Written here, it alerts nobody until somebody says so.
+        state: 'draft',
       });
-      toastStore.success('Rule imported');
+      toastStore.success('Rule imported as a draft');
       open = false;
       onImported(res.sigmaRule.id);
     } catch (e) {
@@ -122,7 +125,8 @@
     <Dialog.Header>
       <Dialog.Title>Import rule</Dialog.Title>
       <Dialog.Description>
-        Paste a Sigma rule or upload a YAML file. The rule is checked as you type.
+        Paste a Sigma rule or upload a YAML file. The rule is checked as you type, and saved as a draft: it does
+        not run until you move it to Test or Production.
       </Dialog.Description>
     </Dialog.Header>
 
@@ -176,6 +180,10 @@
           {/each}
         {/if}
       </div>
+
+      {#if validation?.valid && !validating}
+        <UnsavedRuleTry {organizationId} {yaml} />
+      {/if}
 
       <div class="space-y-2">
         <Label>Notification channels</Label>

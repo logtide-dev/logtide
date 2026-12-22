@@ -48,6 +48,7 @@ import {
   MAX_HISTORY,
   ownKeys,
   scoredEntities,
+  statusVersion,
   type EntityHistory,
   type EntityRef,
   type HistoryRow,
@@ -71,21 +72,111 @@ export interface RiskOutcome {
 const ORDER = { ip: 0, user: 1, host: 2 } as const;
 const MAX_LOCKS = 200;
 
-/** A computation slower than this buys its entity a pause, twenty times as long. */
-const SLOW_MS = 200;
+/**
+ * What the score may cost. The worker runs one Sigma job at a time for every
+ * organization, so an organization with noisy entities gets a share of it, not
+ * all of it. Tests change these.
+ */
+export const limits = {
+  /** A computation slower than this counts against the share, and buys its entity a pause twenty times as long. */
+  slowMs: 200,
+  /** Time the slow reads of one organization may take in a minute. */
+  sharePerMinuteMs: 6_000,
+  /** And, apart from that, the sums of the recovery job: nothing else can spend it. */
+  sumsPerMinuteMs: 30_000,
+  /** Slow computations one job does before it leaves the rest to the recovery job. */
+  perJobMs: 300,
+  /** Past this many detections an entity is summed by the database, outside the jobs. */
+  history: MAX_HISTORY,
+  /** For a test to act between the sum and the locks. */
+  afterSum: undefined as undefined | (() => Promise<void>),
+};
 const MAX_PAUSE_MS = 60_000;
+
+/**
+ * Two shares for each organization: `reads` for slow reads, `sums` for what the
+ * database sums for the recovery job. Refilled with time, and gone below zero
+ * by a long computation.
+ */
+type Share = 'reads' | 'sums';
+const shares = new Map<string, { left: number; at: number }>();
+
+function shareLeft(organizationId: string, share: Share): number {
+  const full = share === 'reads' ? limits.sharePerMinuteMs : limits.sumsPerMinuteMs;
+  const name = `${organizationId}|${share}`;
+  const now = Date.now();
+  const known = shares.get(name) ?? { left: full, at: now };
+  known.left = Math.min(full, known.left + ((now - known.at) * full) / 60_000);
+  known.at = now;
+  shares.set(name, known);
+  return known.left;
+}
+
+function spend(organizationId: string, share: Share, ms: number): void {
+  shareLeft(organizationId, share);
+  shares.get(`${organizationId}|${share}`)!.left -= ms;
+}
+
+/** Entities with more detections than can be read, as last seen. A job does not read them again. */
+const cut = new Map<string, number>();
+
+/**
+ * Entities a computation is owed to, by organization: the recovery job does
+ * them as the share allows, and does not move past them until then.
+ */
+const owed = new Map<string, Map<string, Wanted>>();
+/** Up to when the last computation of a slow entity saw its detections. */
+const seenUntil = new Map<string, number>();
+
+function owe(organizationId: string, name: string, wanted: Wanted): void {
+  const mine = owed.get(organizationId) ?? new Map<string, Wanted>();
+  owed.set(organizationId, mine);
+  const known = mine.get(name);
+  if (!known) mine.set(name, { ...wanted });
+  else {
+    known.ids = [...new Set([...known.ids, ...wanted.ids])].slice(-100);
+    known.rank = Math.max(known.rank, wanted.rank);
+    known.urgent ||= wanted.urgent;
+    known.since = Math.min(known.since, wanted.since);
+    known.latest = Math.max(known.latest, wanted.latest);
+  }
+}
+
+/** Past this an entry is of no use: the recovery job reaches no further back. */
+const REMEMBERED_MS = 24 * 3_600_000;
+/** Names come from whoever writes the logs: no map grows past this. */
+const MAX_REMEMBERED = 10_000;
+
+/** Forgets the slow entities nothing has been heard of for a long time. */
+function forgetOld(now: number): void {
+  for (const map of [seenUntil, pausedUntil, cut]) {
+    for (const [name, at] of map) if (at < now - REMEMBERED_MS) map.delete(name);
+    // In the order they were first added: the oldest go.
+    for (const name of map.keys()) {
+      if (map.size <= MAX_REMEMBERED) break;
+      map.delete(name);
+    }
+  }
+  for (const mine of owed.values()) {
+    for (const [name, wanted] of mine) if (wanted.since < now - REMEMBERED_MS) mine.delete(name);
+  }
+}
+
+/** The oldest detection still waiting for a computation, if any. */
+const oldestOwed = (organizationId: string) =>
+  Math.min(Infinity, ...[...(owed.get(organizationId)?.values() ?? [])].map((w) => w.since));
 const HOUR_MS = 3_600_000;
 const WOULD_OPEN_ROWS = 200;
 /** What one job may spend on the score: the worker runs them one at a time, for every organization. */
 export const MAX_PER_JOB = 50;
 const JOB_BUDGET_MS = 2_000;
-/** Until when each slow entity of this process is left to the recovery job. */
+/** Until when each slow entity of this process is left alone by the jobs. */
 const pausedUntil = new Map<string, number>();
 
 export async function evaluateRisk(
   organizationId: string,
   detectionIds: string[],
-  opts: { sweep?: boolean } = {}
+  opts: { sweep?: boolean; paged?: boolean } = {}
 ): Promise<RiskOutcome> {
   const outcome: RiskOutcome = { opened: [], updated: [], failed: 0, evaluated: 0, deferred: 0, addresses: new Map() };
   if (detectionIds.length === 0) return outcome;
@@ -94,7 +185,7 @@ export async function evaluateRisk(
 
   const rows = await db
     .selectFrom('detection_events')
-    .select(['id', 'project_id', 'entities', 'time', 'severity'])
+    .select(['id', 'project_id', 'entities', 'time', 'severity', 'incident_id'])
     .where('organization_id', '=', organizationId)
     .where('id', '=', sql<string>`ANY(${detectionIds}::uuid[])`)
     .where('category', '=', 'security')
@@ -109,12 +200,14 @@ export async function evaluateRisk(
       if (!since || new Date(row.time) <= since) continue;
       const id = factsId(row.project_id, entityId(entity));
       const at = new Date(row.time).getTime();
-      const known = wanted.get(id) ?? { projectId: row.project_id, entity, ids: [], urgent: false, rank: 0, since: at };
+      const known = wanted.get(id) ??
+        { projectId: row.project_id, entity, ids: [], urgent: false, rank: 0, since: at, latest: at };
       known.ids.push(row.id);
       known.since = Math.min(known.since, at);
+      known.latest = Math.max(known.latest, at);
       known.rank = Math.max(known.rank, POINTS[row.severity]);
-      // A critical one opens at once, whatever the computation costs.
-      known.urgent ||= row.severity === 'critical';
+      // A critical one that rule grouping has not placed opens at once, whatever it costs.
+      known.urgent ||= row.severity === 'critical' && row.incident_id === null;
       wanted.set(id, known);
     }
   }
@@ -129,21 +222,35 @@ export async function evaluateRisk(
     })
     .map((id) => wanted.get(id)!);
   const started = Date.now();
-  for (const [position, { projectId, entity, ids, urgent }] of ordered.entries()) {
+  const spent = { slowMs: 0 };
+  for (const [position, one] of ordered.entries()) {
+    const { projectId, entity, ids, urgent } = one;
     // The recovery job reads the same detections again and has no such limit.
     if (!opts.sweep && (outcome.evaluated >= MAX_PER_JOB || Date.now() - started > JOB_BUDGET_MS)) {
       const left = ordered.slice(position);
       outcome.deferred = left.length;
+      readAhead.delete(organizationId);
       await comeBackTo(organizationId, Math.min(...left.map((w) => w.since)));
       break;
     }
     const standing = standingOf(entity.type, entity.value);
     if (standing.excluded) continue;
     outcome.evaluated++;
+    const scope = { organizationId, projectId };
+    const name = `${organizationId}|${factsId(projectId, entityId(entity))}`;
+    const sweep = opts.sweep === true;
+    // Already seen by a computation that was owed and has been paid.
+    if (sweep && (seenUntil.get(name) ?? 0) >= one.latest) continue;
+    // A job is not held up by one slow computation after another.
+    if (!sweep && !urgent && spent.slowMs >= limits.perJobMs) {
+      owe(organizationId, name, one);
+      outcome.deferred++;
+      await comeBackTo(organizationId, one.since);
+      continue;
+    }
     try {
-      const scope = { organizationId, projectId };
-      const now = urgent || opts.sweep === true;
-      await withRetries(() => evaluateEntity(scope, entity, ids, standing, outcome, now, opts.sweep === true));
+      const turn = { name, wanted: one, sweep, paged: opts.paged === true, spent };
+      await withRetries(() => evaluateEntity(scope, entity, ids, standing, outcome, turn));
     } catch (error) {
       outcome.failed++;
       // The recovery job looks at recent detections again.
@@ -163,8 +270,9 @@ interface Wanted {
   urgent: boolean;
   /** Points of its most severe detection in this job. */
   rank: number;
-  /** When the oldest of them was stored. */
+  /** When the oldest and the newest of them were stored. */
   since: number;
+  latest: number;
 }
 
 async function read(
@@ -179,13 +287,14 @@ async function read(
     projectIds: [scope.projectId],
     entities: [entity],
     at: now,
+    limit: limits.history,
   });
   const keys = await loadKeyFacts(executor, scope.organizationId, ownKeys(entity));
   const resets = await loadResets(executor, scope.organizationId, [entity]);
   return {
     history: entityHistory(scope.projectId, entity, rows, keys, resets, since),
     at: atLeast(now, rows),
-    partial: rows.length >= MAX_HISTORY,
+    partial: rows.length >= limits.history,
   };
 }
 
@@ -235,44 +344,83 @@ function transaction<T>(scope: Scope, entity: EntityRef, fn: (trx: Trx, since: D
   });
 }
 
+interface Turn {
+  name: string;
+  wanted: Wanted;
+  /** Of the recovery job, which sums in the database and waits for no pause. */
+  sweep: boolean;
+  /** Of its reading of the pages: sums are left for the end, where each entity has one. */
+  paged: boolean;
+  /** Slow time of the job so far. */
+  spent: { slowMs: number };
+}
+
 async function evaluateEntity(
   scope: Scope,
   entity: EntityRef,
   ids: string[],
   standing: Standing,
   outcome: RiskOutcome,
-  now: boolean,
-  sweep: boolean
+  turn: Turn
 ): Promise<void> {
+  const { name, wanted, sweep, paged } = turn;
   let step: Decision | null;
   if (await ownIncident(db, scope, entity)) {
     // Its score already has an incident open: what is new joins it, without computing anything.
+    owed.get(scope.organizationId)?.delete(name);
     step = await join(scope, entity, ids);
   } else {
     const settings = await loadRiskSettings(db, scope.organizationId);
     const since = scoredSince(settings, entity.type);
     if (!since) return;
-    const name = `${scope.organizationId}|${factsId(scope.projectId, entityId(entity))}`;
-    const paused = (pausedUntil.get(name) ?? 0) > Date.now();
-    if (!now && paused) return;
+    // Too many to read: a job does not try, and only an unplaced critical could open from one.
+    if (cut.has(name)) {
+      if (sweep ? paged || shareLeft(scope.organizationId, 'sums') <= 0 : !wanted.urgent) {
+        return putOff(scope, turn, outcome);
+      }
+    } else if (pausedUntil.has(name)) {
+      // Known to be slow: it waits for its pause, and for the share of its organization.
+      const resting = pausedUntil.get(name)! > Date.now() || shareLeft(scope.organizationId, 'reads') <= 0;
+      if (sweep ? shareLeft(scope.organizationId, 'reads') <= 0 : resting && !wanted.urgent) {
+        return putOff(scope, turn, outcome);
+      }
+    }
     // Without locks first: most entities are far from their threshold.
     const started = Date.now();
     const first = await read(db, scope, entity, since);
-    // More than can be read: the database numbers and sums them. Asked before any lock is taken,
-    // and not for a critical one while the entity is paused: that one opens without the sum.
-    const grouped = first.partial && (sweep || !paused) ? await askDatabase(scope, entity, first.at, since) : null;
-    // The pause is for all of it, the sum of the database too.
+    // More than can be read: the database numbers and sums them, only outside the jobs.
+    const summed = first.partial && sweep;
+    // Taken before the sum, to notice what is marked while it runs. Not asked for the others.
+    const version = summed ? await statusVersion(db, scope.organizationId) : null;
+    const grouped = summed ? await askDatabase(scope, entity, first.at, since) : null;
     const took = Date.now() - started;
-    if (took > SLOW_MS) pausedUntil.set(name, Date.now() + Math.min(MAX_PAUSE_MS, took * 20));
-    else pausedUntil.delete(name);
+    if (took > limits.slowMs || first.partial) {
+      spend(scope.organizationId, first.partial && sweep ? 'sums' : 'reads', took);
+      turn.spent.slowMs += took;
+      pausedUntil.set(name, Date.now() + Math.min(MAX_PAUSE_MS, took * 20));
+    } else {
+      pausedUntil.delete(name);
+    }
+    if (first.partial) cut.set(name, Date.now());
+    else cut.delete(name);
+    if (first.partial && !sweep) await putOff(scope, turn, outcome);
+    else {
+      owed.get(scope.organizationId)?.delete(name);
+      if (first.partial) seenUntil.set(name, first.at.getTime());
+    }
+    await limits.afterSum?.();
     if (!opening(first.history, first.at, standing, first.partial, grouped)) return;
     step = await transaction(scope, entity, async (trx, stillSince) => {
       const locks = locksOf(scope, first.history);
       await lockNames(trx, locks);
       const { history, at, partial } = await read(trx, scope, entity, stillSince);
       if (locksOf(scope, history).some((name) => !locks.includes(name))) throw new RetryTransaction();
-      // Closed or reset in between: the sum asked before no longer holds.
-      if (grouped && latest(history.resets) !== latest(first.history.resets)) throw new RetryTransaction();
+      // Closed, marked or reset in between: the sum asked before no longer holds.
+      const changed =
+        grouped !== null &&
+        (latest(history.resets) !== latest(first.history.resets) ||
+          (await statusVersion(trx, scope.organizationId)) !== version);
+      if (changed) throw new RetryTransaction();
       return decide(trx, scope, history, at, standing, partial, grouped);
     });
   }
@@ -282,6 +430,13 @@ async function evaluateEntity(
     const known = outcome.addresses.get(step.incidentId) ?? new Set<string>();
     outcome.addresses.set(step.incidentId, known.add(entity.value));
   }
+}
+
+/** Leaves an entity to the recovery job, which comes back to it. */
+async function putOff(scope: Scope, turn: Turn, outcome: RiskOutcome): Promise<void> {
+  owe(scope.organizationId, turn.name, turn.wanted);
+  outcome.deferred++;
+  await comeBackTo(scope.organizationId, turn.wanted.since);
 }
 
 function join(scope: Scope, entity: EntityRef, ids: string[]): Promise<Decision | null> {
@@ -500,7 +655,10 @@ async function tellOfJoined(
   const first = crossing && !crossed;
   // Never said of a user: notices leave LogTide, and that score is for owners and admins.
   if (first && entity.type !== 'user') {
-    news.unshift(`the risk score of this ${entity.type === 'ip' ? 'address' : entity.type} reached its threshold`);
+    const kind = entity.type === 'ip' ? 'address' : entity.type;
+    // Named: a campaign is about many. What a RED incident is about is cut on the way out.
+    // In full: what is cut out of a notice is looked for as a whole name.
+    news.unshift(`the risk score of ${kind} ${nameOf(entity)} reached its threshold`);
   }
   if (news.length === 0 && !first) return false;
 
@@ -541,9 +699,14 @@ async function tellOfJoined(
   return news.length > 0;
 }
 
-function titleOf(entity: EntityRef): string {
+/** A value masking replaced by its hash is not shown raw. */
+function nameOf(entity: EntityRef): string {
   const hashed = /^\[HASH:([0-9a-f]+)\]$/.exec(entity.value);
-  const who = hashed ? `hidden value ${hashed[1].slice(0, 8)}` : entity.value;
+  return hashed ? `hidden value ${hashed[1].slice(0, 8)}` : entity.value;
+}
+
+function titleOf(entity: EntityRef): string {
+  const who = nameOf(entity);
   const kind = entity.type === 'ip' ? 'address' : entity.type;
   // eslint-disable-next-line no-control-regex
   const title = `High risk ${kind}: ${who}`.replace(/[\u0000-\u001f\u007f]+/g, ' ');
@@ -684,6 +847,13 @@ async function loadCursor(organizationId: string): Promise<Cursor> {
   return row ?? { time: null, id: null };
 }
 
+/**
+ * How far this process has read. The place kept in the database stays behind
+ * while a computation is owed, so that a restart reads it again; the reading
+ * goes on meanwhile. Only good while that place is the one it left.
+ */
+const readAhead = new Map<string, { kept: Cursor; read: Cursor }>();
+
 /** False when somebody else moved it since `from` was read. */
 async function moveCursor(organizationId: string, from: Cursor, to: Cursor): Promise<boolean> {
   const moved = await db
@@ -725,15 +895,37 @@ export async function sweepRisk(
     JOIN organizations o ON o.id = s.organization_id AND o.deleted_at IS NULL
     WHERE s.entity_risk_enabled_at IS NOT NULL OR s.user_risk_enabled
   `.execute(db);
+  forgetOld(before.getTime());
   const outcomes: { organizationId: string; outcome: RiskOutcome }[] = [];
   for (const { organization_id: organizationId } of orgs.rows) {
     try {
       await sweepOrganization(organizationId, before, opts.pages ?? SWEEP_PAGES, opts.pageSize ?? SWEEP_PAGE, outcomes);
+      await payOwed(organizationId, outcomes);
     } catch (error) {
       console.error(`[RiskScore] Organization ${organizationId} left for the next run:`, error);
     }
   }
   return outcomes;
+}
+
+/** The computations owed: the most severe first, then the oldest, while the share of sums lasts. */
+async function payOwed(organizationId: string, outcomes: { organizationId: string; outcome: RiskOutcome }[]): Promise<void> {
+  const mine = owed.get(organizationId);
+  if (!mine?.size) return;
+  const queue = [...mine.values()].sort((a, b) => b.rank - a.rank || a.since - b.since);
+  const started = Date.now();
+  for (const wanted of queue) {
+    if (Date.now() - started > SWEEP_BUDGET_MS) return;
+    // One at a time: evaluateRisk would order them again. Taken off first, so that one which is
+    // not looked at any more (excluded, switched off) does not hold the recovery job back for ever.
+    const name = [...mine].find(([, w]) => w === wanted)?.[0];
+    if (!name || (cut.has(name) && shareLeft(organizationId, 'sums') <= 0)) continue;
+    mine.delete(name);
+    outcomes.push({ organizationId, outcome: await evaluateRisk(organizationId, wanted.ids, { sweep: true }) });
+    // Still owed: it keeps how far back it goes.
+    const again = mine.get(name);
+    if (again) again.since = Math.min(again.since, wanted.since);
+  }
 }
 
 async function sweepOrganization(
@@ -745,7 +937,8 @@ async function sweepOrganization(
 ): Promise<void> {
   const started = Date.now();
   let stored = await loadCursor(organizationId);
-  let cursor = stored;
+  const ahead = readAhead.get(organizationId);
+  let cursor = ahead && ahead.kept.time === stored.time && ahead.kept.id === stored.id ? ahead.read : stored;
   const reach = before.getTime() - SWEEP_REACH_MS;
   if (!cursor.time || Date.parse(cursor.time) < reach) cursor = cursorAt(cursor.time ? reach : before.getTime() - SWEEP_MS);
   for (let page = 0; page < pages && Date.now() - started < SWEEP_BUDGET_MS; page++) {
@@ -761,15 +954,23 @@ async function sweepOrganization(
       .orderBy('id')
       .limit(pageSize)
       .execute();
-    const outcome = await evaluateRisk(organizationId, recent.map((r) => r.id), { sweep: true });
+    const outcome = await evaluateRisk(organizationId, recent.map((r) => r.id), { sweep: true, paged: true });
     outcomes.push({ organizationId, outcome });
     // What failed is read again.
     if (outcome.failed > 0) return;
     const last = recent[recent.length - 1];
     const caughtUp = recent.length < pageSize;
     cursor = caughtUp ? cursorAt(before.getTime() - SWEEP_OVERLAP_MS) : { time: last.at, id: last.id };
+    // The place kept is not past a detection whose entity is still owed a computation.
+    const waiting = oldestOwed(organizationId);
+    const kept = waiting < Infinity && Date.parse(cursor.time!) >= waiting ? cursorAt(waiting - 1) : cursor;
     // Not moved on when a job asked to come back meanwhile, or another worker was here.
-    if (!(await moveCursor(organizationId, stored, cursor)) || caughtUp) return;
+    if (!(await moveCursor(organizationId, stored, kept))) {
+      readAhead.delete(organizationId);
+      return;
+    }
     stored = await loadCursor(organizationId);
+    readAhead.set(organizationId, { kept: stored, read: cursor });
+    if (caughtUp) return;
   }
 }

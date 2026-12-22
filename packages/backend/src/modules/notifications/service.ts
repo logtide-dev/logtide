@@ -134,7 +134,11 @@ export class NotificationsService {
     let query = db
       .selectFrom('notifications')
       .leftJoin('organizations', 'notifications.organization_id', 'organizations.id')
-      .leftJoin('projects', 'notifications.project_id', 'projects.id')
+      .leftJoin('projects', (join) =>
+        join
+          .onRef('projects.id', '=', 'notifications.project_id')
+          .onRef('projects.organization_id', '=', 'notifications.organization_id')
+      )
       .select([
         'notifications.id',
         'notifications.user_id',

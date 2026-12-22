@@ -113,7 +113,7 @@
       {/each}
 
       {#if error}
-        <div class="text-sm text-destructive bg-destructive/10 p-3 rounded-md" role="alert">{error}</div>
+        <div class="text-sm text-destructive-text bg-destructive/10 p-3 rounded-md" role="alert">{error}</div>
       {/if}
 
       <DialogFooter>

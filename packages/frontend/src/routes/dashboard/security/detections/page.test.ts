@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   list: vi.fn(),
   createIncident: vi.fn(),
   addToIncident: vi.fn(),
+  source: vi.fn(),
   success: vi.fn(),
   error: vi.fn(),
 }));
@@ -19,6 +20,7 @@ vi.mock('$lib/api/detections', async (original) => ({
     list: h.list,
     createIncident: h.createIncident,
     addToIncident: h.addToIncident,
+    source: h.source,
   },
 }));
 vi.mock('$lib/api/projects', () => ({
@@ -77,6 +79,7 @@ beforeEach(() => {
   FakeEventSource.instances = [];
   Object.values(h).forEach((m) => m.mockReset());
   h.groups.mockResolvedValue({ groups: [row()], total: 1 });
+  h.source.mockResolvedValue({ kind: 'sigma', title: 'Nine' });
   (page as { url: URL }).url = new URL('http://localhost/dashboard/security/detections');
   siemStore.clear();
   scopeStore.reset();
@@ -194,6 +197,57 @@ describe('detections page', () => {
     await within(sheet).findByText('<b>bad password</b>');
     expect(h.list.mock.calls[0][0]).toMatchObject({ like: 'd1', to: '2026-12-22T10:05:00.001Z' });
     expect(within(sheet).getByRole('link', { name: 'Open log' }).getAttribute('href')).toContain('logId=l1');
+  });
+
+  it('filters on the rules in test from the page, marked and with nothing to do about them', async () => {
+    await renderPage();
+    expect(screen.queryByRole('note')).toBeNull();
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Rules in test' }));
+    const target = h.goto.mock.calls.at(-1)![0] as URL;
+    expect(target.searchParams.get('test')).toBe('true');
+  });
+
+  it('shows test detections apart', async () => {
+    (page as { url: URL }).url = new URL('http://localhost/dashboard/security/detections?test=true');
+    h.list.mockResolvedValue({ total: 0, detections: [] });
+    await renderPage();
+    expect(h.groups.mock.calls[0][0]).toMatchObject({ test: true });
+    expect(screen.getByRole('note').textContent).toContain('not counted anywhere else');
+    expect(screen.getAllByText('Test').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('checkbox', { name: 'Select row' })).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: 'Without incident' })).toBeNull();
+    expect(screen.queryByRole('columnheader', { name: 'Incident' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: '<img src=x onerror=alert(1)>' }));
+    const sheet = await screen.findByRole('dialog');
+    await waitFor(() => expect(h.list.mock.calls[0][0]).toMatchObject({ test: true }));
+    expect(within(sheet).queryByRole('button', { name: 'Create incident' })).toBeNull();
+    expect(within(sheet).queryByRole('button', { name: 'Add to incident' })).toBeNull();
+  });
+
+  it('asks for the sources in the address', async () => {
+    (page as { url: URL }).url = new URL('http://localhost/dashboard/security/detections?source=wazuh,detector');
+    await renderPage();
+    expect(h.groups.mock.calls[0][0]).toMatchObject({ sources: ['detector', 'wazuh'], test: false });
+    await fireEvent.click(screen.getByRole('button', { name: /Source:/ }));
+    expect(await screen.findByRole('checkbox', { name: 'Other receivers' })).toBeTruthy();
+  });
+
+  it('names a detector or a Wazuh rule of the filter, and says deleted only when it is', async () => {
+    (page as { url: URL }).url = new URL('http://localhost/dashboard/security/detections?ruleId=x1');
+    h.source.mockResolvedValue({ kind: 'detector', title: 'Night volume' });
+    const first = await renderPage();
+    expect(await screen.findByRole('button', { name: /Detector: Night volume/ })).toBeTruthy();
+    expect(h.source).toHaveBeenCalledWith('org-1', 'x1');
+    first.unmount();
+
+    h.source.mockRejectedValue(new DetectionApiError('boom', 500));
+    const second = await renderPage();
+    expect(await screen.findByRole('button', { name: /Rule: Name not available/ })).toBeTruthy();
+    second.unmount();
+
+    h.source.mockRejectedValue(new DetectionApiError('gone', 404));
+    await renderPage();
+    expect(await screen.findByRole('button', { name: /Rule: Deleted rule/ })).toBeTruthy();
   });
 
   it('says when nothing matches, when it fails and when it is not allowed', async () => {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import type { Snippet } from 'svelte';
   import type { ExceptionCondition, SigmaException } from '@logtide/shared';
@@ -21,9 +22,11 @@
     ruleTitle: string;
     /** Owners and admins add and remove exceptions; members only read them. */
     canManage?: boolean;
+    /** A new value reads the list again: an exception was added elsewhere. */
+    version?: number;
   }
 
-  let { organizationId, ruleId, ruleTitle, canManage = true }: Props = $props();
+  let { organizationId, ruleId, ruleTitle, canManage = true, version = 0 }: Props = $props();
 
   let exceptions = $state<SigmaException[]>([]);
   let loading = $state(false);
@@ -55,6 +58,10 @@
     organizationId;
     exceptions = [];
     load();
+  });
+
+  $effect(() => {
+    if (version > 0) untrack(() => load());
   });
 
   function isExpired(e: SigmaException): boolean {

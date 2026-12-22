@@ -305,4 +305,30 @@ describe('ATT&CK coverage routes', () => {
     const week = (await get(`/api/v1/siem/dashboard?organizationId=${mine.organization.id}&timeRange=7d`)).json();
     expect(week.totalDetections).toBe(0);
   });
+
+  it('lists the SigmaHQ rules of a technique, marking only those the organization has', async () => {
+    const url = (organizationId: string, technique = 'T1059') =>
+      `/api/v1/siem/coverage/sigmahq?organizationId=${organizationId}&technique=${technique}`;
+    const get = (path: string, auth = token) =>
+      app.inject({ method: 'GET', url: path, headers: { authorization: `Bearer ${auth}` } });
+
+    const first = (await get(url(mine.organization.id))).json();
+    expect(first.rules.length).toBeGreaterThan(1);
+    expect(first.rules.every((r: { imported: boolean }) => !r.imported)).toBe(true);
+    const [a, b] = first.rules;
+    for (const [ctx, path] of [[mine, a.path], [theirs, b.path]] as const) {
+      const row = await rule(ctx, ['T1059']);
+      await db.updateTable('sigma_rules').set({ sigmahq_path: path }).where('id', '=', row.id).execute();
+    }
+    const after = (await get(url(mine.organization.id))).json();
+    expect(after.rules.filter((r: { imported: boolean }) => r.imported).map((r: { path: string }) => r.path)).toEqual([a.path]);
+    // Sub-techniques count for their parent.
+    const sub = (await get(url(mine.organization.id, 'T1059.001'))).json();
+    expect(sub.rules.length).toBeGreaterThan(0);
+    expect(sub.rules.length).toBeLessThan(first.rules.length);
+
+    expect((await get(url(theirs.organization.id))).statusCode).toBe(403);
+    expect((await get(url(mine.organization.id, 'nope'))).statusCode).toBe(400);
+    expect((await app.inject({ method: 'GET', url: url(mine.organization.id) })).statusCode).toBe(401);
+  });
 });

@@ -40,6 +40,8 @@ export interface RepositoryInput {
   /** Left out keeps the saved token, null takes it away. */
   token?: string | null;
   username?: string | null;
+  /** Only when changing a repository: the commit to stay on, null to follow the branch again. */
+  pinnedCommit?: string | null;
 }
 
 async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {

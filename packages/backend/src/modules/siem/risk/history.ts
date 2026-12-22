@@ -376,6 +376,19 @@ export function entityHistory(
   };
 }
 
+/**
+ * Changes whenever anybody resolves, reopens or marks an incident of the
+ * organization: what a kept or earlier computation is checked against.
+ */
+export async function statusVersion(executor: Kysely<Database>, organizationId: string): Promise<string> {
+  const { rows } = await sql<{ n: number; last: string | null }>`
+    SELECT count(*)::int AS n, max(h.created_at)::text AS last
+    FROM incidents i JOIN incident_history h ON h.incident_id = i.id AND h.action = 'status_change'
+    WHERE i.organization_id = ${organizationId}
+  `.execute(executor);
+  return `${rows[0].n}:${rows[0].last}`;
+}
+
 /** The time scores are computed at: the database clock, never before the newest detection read. */
 export async function databaseNow(executor: Kysely<Database>): Promise<Date> {
   const { rows } = await sql<{ now: Date }>`SELECT clock_timestamp() AS now`.execute(executor);

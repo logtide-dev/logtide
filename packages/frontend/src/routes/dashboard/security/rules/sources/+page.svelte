@@ -21,7 +21,7 @@
   import Spinner from '$lib/components/Spinner.svelte';
   import RepositoryDialog from '$lib/components/siem/sources/RepositoryDialog.svelte';
   import SourceStatusLine from '$lib/components/siem/sources/SourceStatusLine.svelte';
-  import { RULE_STATES, UPDATE_MODES } from '$lib/components/siem/sources/source-text';
+  import { RULE_STATES, shortCommit, UPDATE_MODES } from '$lib/components/siem/sources/source-text';
 
   const POLL_MS = 5000;
 
@@ -118,6 +118,8 @@
     act(r.id, (org) => sourcesAPI.syncRepository(r.id, org), 'Sync asked for. It starts in a few seconds.');
   const setEnabled = (r: SigmaRepository, enabled: boolean) =>
     act(r.id, (org) => sourcesAPI.updateRepository(r.id, org, { enabled }), enabled ? 'Resumed' : 'Paused');
+  const followBranch = (r: SigmaRepository) =>
+    act(r.id, (org) => sourcesAPI.updateRepository(r.id, org, { pinnedCommit: null }), 'Following the branch again. A sync starts in a few seconds.');
   const syncSigmaHQ = () =>
     act('sigmahq', (org) => sourcesAPI.syncSigmaHQ(org), 'Sync asked for. It starts in a few seconds.');
   const updateSigmaHQ = (changes: Parameters<typeof sourcesAPI.updateSigmaHQ>[1]) =>
@@ -324,6 +326,23 @@
                   </div>
                 </div>
                 <SourceStatusLine source={r} paused={!r.enabled} />
+                {#if r.pinnedCommit}
+                  <p class="flex flex-wrap items-center gap-2 text-sm">
+                    <span>
+                      Kept at commit <span class="font-mono text-xs" title={r.pinnedCommit}>{shortCommit(r.pinnedCommit)}</span>.
+                      New commits of the branch are not taken.
+                    </span>
+                    {#if canManage}
+                      <Button variant="outline" size="sm" aria-label="{r.name}: follow the branch" disabled={busy === r.id || r.syncing} onclick={() => followBranch(r)}>
+                        Follow the branch
+                      </Button>
+                    {/if}
+                  </p>
+                {:else if r.currentCommit}
+                  <p class="text-sm text-muted-foreground">
+                    At commit <span class="font-mono text-xs" title={r.currentCommit}>{shortCommit(r.currentCommit)}</span>.
+                  </p>
+                {/if}
                 {#if r.waitingRunId}{@render waiting(r.id, r.waitingRunId)}{/if}
               </li>
             {/each}

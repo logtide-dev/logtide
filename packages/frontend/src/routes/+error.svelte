@@ -71,7 +71,7 @@
                                 class="relative bg-destructive/10 rounded-full p-6"
                             >
                                 <AlertCircle
-                                    class="w-16 h-16 text-destructive"
+                                    class="w-16 h-16 text-destructive-text"
                                     strokeWidth={1.5}
                                 />
                             </div>

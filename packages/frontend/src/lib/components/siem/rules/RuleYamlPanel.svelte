@@ -160,7 +160,8 @@
       <div class="absolute right-1 top-1">
         <CopyButton value={yaml} ariaLabel="Copy YAML" />
       </div>
-      <pre class="max-h-[28rem] overflow-auto p-4 pr-12 font-mono text-xs leading-relaxed">{yaml}</pre>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <pre tabindex="0" role="region" aria-label="Rule YAML" class="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-h-[28rem] overflow-auto p-4 pr-12 font-mono text-xs leading-relaxed">{yaml}</pre>
     </div>
     {#if editable}
       <Button variant="outline" onclick={() => (editing = true)}>Edit YAML</Button>
