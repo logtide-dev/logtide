@@ -124,16 +124,16 @@ export function filterTechniques(list: TechniqueCoverage[], filter: CoverageFilt
 export const onlySubtechniquesMatch = (t: TechniqueCoverage, filter: CoverageFilter): boolean =>
   !matches(t, filter) && t.subtechniques.some((s) => matches(s, filter));
 
-/** The rows of the list view: each technique followed by its sub-techniques that match. */
-export function listRows(all: TechniqueCoverage[], filter: CoverageFilter): TechniqueCoverage[] {
-  return filterTechniques(all, filter).flatMap((t) => [t, ...t.subtechniques.filter((s) => matches(s, filter))]);
-}
+/** The sub-techniques to show with a filter on: the ones it asks for. */
+export const matchingSubtechniques = (t: TechniqueCoverage, filter: CoverageFilter): TechniqueCoverage[] =>
+  t.subtechniques.filter((s) => matches(s, filter));
 
 export interface TacticColumn {
   key: string;
   name: string;
   techniques: TechniqueCoverage[];
-  /** Over every technique of the tactic, whatever the filter. */
+  /** Every technique of the tactic, whatever the filter. The counts are over these. */
+  all: TechniqueCoverage[];
   covered: number;
   total: number;
 }
@@ -148,6 +148,7 @@ export function tacticColumns(all: TechniqueCoverage[], shown: TechniqueCoverage
         key: tactic.key,
         name: tactic.name,
         techniques: shown.filter((t) => t.tactics.includes(tactic.key)).sort((a, b) => a.name.localeCompare(b.name)),
+        all: inTactic,
         covered: inTactic.filter((t) => t.state === 'covered').length,
         total: inTactic.length,
       },
@@ -156,3 +157,63 @@ export function tacticColumns(all: TechniqueCoverage[], shown: TechniqueCoverage
 }
 
 const PRE_TACTICS = ['reconnaissance', 'resource-development'];
+
+/** What the attacker does in a tactic, for somebody who never heard of it. */
+export const TACTIC_TEXT: Record<string, string> = {
+  reconnaissance: 'The attacker gathers information about you',
+  'resource-development': 'The attacker prepares servers, accounts and tools',
+  'initial-access': 'The attacker finds a way in',
+  execution: 'The attacker runs code on your systems',
+  persistence: 'The attacker makes sure to get back in',
+  'privilege-escalation': 'The attacker gains more rights',
+  stealth: 'The attacker hides among normal activity',
+  'defense-impairment': 'The attacker weakens or switches off your defenses',
+  'credential-access': 'The attacker steals passwords and keys',
+  discovery: 'The attacker looks around to learn what you have',
+  'lateral-movement': 'The attacker moves from one system to the next',
+  collection: 'The attacker gathers the data worth taking',
+  'command-and-control': 'The attacker controls your systems from outside',
+  exfiltration: 'The attacker takes the data away',
+  impact: 'The attacker destroys, encrypts or stops things',
+};
+
+export interface TacticGroups {
+  /** Covered and limited: what works today. */
+  now: TechniqueCoverage[];
+  /** Rules exist and only have to be switched on or added. */
+  soon: TechniqueCoverage[];
+  rest: TechniqueCoverage[];
+}
+
+export function tacticGroups(techniques: TechniqueCoverage[], ready: Set<string>): TacticGroups {
+  const now = [
+    ...techniques.filter((t) => t.state === 'covered'),
+    ...techniques.filter((t) => t.state === 'limited'),
+  ];
+  const others = techniques.filter((t) => t.state === 'available' || t.state === 'not_covered');
+  const soon = (t: TechniqueCoverage) => t.state === 'available' || ready.has(t.id);
+  return { now, soon: others.filter(soon), rest: others.filter((t) => !soon(t)) };
+}
+
+export const rulesById = (rules: CoverageRuleInfo[]): Map<string, CoverageRuleInfo> => new Map(rules.map((r) => [r.id, r]));
+
+/** Rules that count: in production, able to match, and not silenced for good. */
+export const coveringRules = (t: TechniqueCoverage, rules: Map<string, CoverageRuleInfo>): number =>
+  t.ruleIds.filter((id) => {
+    const rule = rules.get(id);
+    return !!rule && rule.supported && rule.state === 'production' && rule.readiness === 'can_match' && !rule.muted;
+  }).length;
+
+/** Techniques with a rule, on or not, that can match the logs that arrive. */
+export function withinReach(techniques: TechniqueCoverage[], rules: Map<string, CoverageRuleInfo>): number {
+  const can = (id: string) => rules.get(id)?.supported && rules.get(id)?.readiness === 'can_match';
+  return techniques.filter((t) => t.state === 'covered' || t.ruleIds.some(can)).length;
+}
+
+/** Shades of the matrix, by how many rules cover a technique. The number is always written too. */
+export const SHADES = [
+  { from: 1, label: '1 rule', tile: 'border-success/40 bg-success/10' },
+  { from: 2, label: '2 to 4 rules', tile: 'border-success/60 bg-success/25' },
+  { from: 5, label: '5 or more rules', tile: 'border-success bg-success/40' },
+];
+export const shadeOf = (count: number) => [...SHADES].reverse().find((s) => count >= s.from) ?? SHADES[0];
