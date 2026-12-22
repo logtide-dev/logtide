@@ -361,6 +361,7 @@ async function countedForKey(trx: Trx, scope: Scope, key: string, first: Date, l
     .selectFrom('detection_events as d')
     .leftJoin('incidents as i', 'i.id', 'd.incident_id')
     .select(['d.time', 'd.severity', 'd.sigma_rule_id', 'd.detector_id', 'd.external_rule_id', 'd.incident_id'])
+    .select(sql<boolean>`coalesce(d.matched_fields ->> 'wazuh_group' = 'syscheck', false)`.as('file_integrity'))
     .where('d.organization_id', '=', scope.organizationId)
     .where('d.project_id', scope.projectId === null ? 'is' : '=', scope.projectId)
     .where('d.grouping_key', '=', key)
@@ -377,6 +378,8 @@ async function countedForKey(trx: Trx, scope: Scope, key: string, first: Date, l
     ruleId: sourceIdOf(d),
     placed: d.incident_id !== null,
     immediate: d.detector_id !== null,
+    // Raised to high or critical by whoever runs Wazuh, it opens like any other.
+    passive: d.external_rule_id !== null && d.file_integrity && (d.severity === 'medium' || d.severity === 'low'),
   }));
 }
 

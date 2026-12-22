@@ -27,6 +27,8 @@ export interface CountedDetection {
   placed: boolean;
   /** Of a detector, which has its own brakes: it opens without reaching the thresholds. */
   immediate?: boolean;
+  /** Counts with others but opens nothing without one of another kind (file integrity). */
+  passive?: boolean;
 }
 
 /**
@@ -43,6 +45,7 @@ export function opensIncident(detections: CountedDetection[]): boolean {
     while (sorted[to].time.getTime() - sorted[from].time.getTime() > HOUR_MS) from++;
     const window = sorted.slice(from, to + 1).filter((d) => d.severity !== 'low' && d.severity !== 'informational');
     const free = window.filter((d) => !d.placed);
+    if (free.every((d) => d.passive)) continue;
     if (free.length >= MEDIUM_COUNT) return true;
     const freeHigh = free.filter((d) => d.severity !== 'medium');
     if (freeHigh.length >= HIGH_COUNT) return true;
