@@ -15,7 +15,7 @@ function message(visible: BuiltinColumn[], available: number): number {
 describe('fitColumns', () => {
   it('keeps every column as it was when there is room, or before measuring', () => {
     expect(fitColumns(all, 0, AT.wide).columns).toEqual(all);
-    expect(fitColumns(all, 0, 0).widths.time).toBe(13.5);
+    expect(fitColumns(all, 0, 0).widths.time).toBe(11);
   });
 
   it('narrows first, then merges project, service and host', () => {
@@ -30,6 +30,13 @@ describe('fitColumns', () => {
       expect(message(all, available)).toBeGreaterThanOrEqual(18);
       expect(fitColumns(all, 0, available).minRem).toBeLessThanOrEqual(available);
     }
+  });
+
+  it('gives spare room to project and service, so their names are not cut beside an empty message', () => {
+    const fit = fitColumns(all, 0, 68);
+    expect(fit.widths.project).toBeGreaterThanOrEqual(9.5);
+    expect(fit.widths.service).toBeGreaterThan(9);
+    expect(fit.minRem).toBeLessThanOrEqual(68);
   });
 
   it('does not merge a single column', () => {

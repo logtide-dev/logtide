@@ -417,7 +417,7 @@
                     />
                 </div>
                 {#if createError}
-                    <p class="text-sm text-destructive">{createError}</p>
+                    <p class="text-sm text-destructive-text">{createError}</p>
                 {/if}
             </div>
             <Dialog.Footer>

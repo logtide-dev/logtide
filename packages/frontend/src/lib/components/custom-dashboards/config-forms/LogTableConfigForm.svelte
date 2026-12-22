@@ -132,7 +132,7 @@
       </SelectContent>
     </Select>
     {#if config.mode === 'live' && config.projectId === null}
-      <p class="text-sm text-destructive">Live mode requires a specific project</p>
+      <p class="text-sm text-destructive-text">Live mode requires a specific project</p>
     {/if}
   </div>
 

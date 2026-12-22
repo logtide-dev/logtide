@@ -300,7 +300,12 @@
                   Subscribed recipients receive the report on the schedule below.
                 </p>
               </div>
-              <Switch checked={enabled} onCheckedChange={(v) => (enabled = v)} disabled={!canManage || saving} />
+              <Switch
+                aria-label="Enable digest emails"
+                checked={enabled}
+                onCheckedChange={(v) => (enabled = v)}
+                disabled={!canManage || saving}
+              />
             </div>
 
             <Separator />

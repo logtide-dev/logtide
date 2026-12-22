@@ -154,7 +154,7 @@
       <Card class="border-destructive/50">
         <CardHeader class="text-center">
           <div class="mx-auto mb-4 w-12 h-12 rounded-full bg-destructive/10 flex items-center justify-center">
-            <XCircle class="w-6 h-6 text-destructive" />
+            <XCircle class="w-6 h-6 text-destructive-text" />
           </div>
           <CardTitle>Invitation not found</CardTitle>
           <CardDescription>{error}</CardDescription>
@@ -238,9 +238,9 @@
 
           {#if error}
             <div class="flex items-start gap-3 p-4 bg-destructive/10 border border-destructive/30 rounded-lg">
-              <XCircle class="w-5 h-5 text-destructive flex-shrink-0 mt-0.5" />
+              <XCircle class="w-5 h-5 text-destructive-text flex-shrink-0 mt-0.5" />
               <div class="text-sm mt-4">
-                <p class="font-medium text-destructive">Error</p>
+                <p class="font-medium text-destructive-text">Error</p>
                 <p class="text-muted-foreground mt-1">{error}</p>
               </div>
             </div>

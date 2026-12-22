@@ -10,6 +10,7 @@
   import { Button } from '$lib/components/ui/button';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import { sourceLabel } from './rule-source';
+  import { getTacticName } from '@logtide/shared';
   import ReadinessBadge from './ReadinessBadge.svelte';
   import RuleStateField from './RuleStateField.svelte';
   import { ignoresCount, IGNORES_COUNT_TEXT } from './readiness';
@@ -53,6 +54,7 @@
   let ruleToDelete = $state<SigmaRuleListItem | null>(null);
 
   const MAX_TACTICS = 2;
+  const tacticsText = (rule: SigmaRuleListItem) => (rule.mitreTactics ?? []).map(getTacticName).join(', ');
 
   function askDelete(rule: SigmaRuleListItem) {
     ruleToDelete = rule;
@@ -63,11 +65,11 @@
   const snip = (s: unknown) => s as Snippet<[SigmaRuleListItem]>;
 
   const allColumns = $derived.by<DataTableColumn<SigmaRuleListItem>[]>(() => [
-    { key: 'title', header: 'Name', sortable: true, class: 'min-w-[16rem]', cell: snip(nameCell) },
+    { key: 'title', header: 'Name', sortable: true, class: 'min-w-[14rem]', cell: snip(nameCell) },
     { key: 'level', header: 'Severity', sortable: true, cell: snip(severityCell) },
     { key: 'readiness', header: 'Can it match', cell: snip(readinessCell) },
-    { key: 'mitre', header: 'MITRE', cell: snip(mitreCell) },
-    { key: 'source', header: 'Source', cell: snip(sourceCell) },
+    { key: 'mitre', header: 'MITRE', class: 'hidden 2xl:table-cell', cell: snip(mitreCell) },
+    { key: 'source', header: 'Source', class: 'hidden 2xl:table-cell', cell: snip(sourceCell) },
     { key: 'tags', header: 'Labels', cell: snip(tagsCell) },
     { key: 'state', header: 'State', cell: snip(stateCell) },
     { key: 'hits7d', header: 'Hits (7d)', sortable: true, class: 'text-right', cell: snip(hitsCell) },
@@ -165,10 +167,21 @@
       {rule.title}
     </a>
     {#if rule.description}
-      <p class="max-w-md truncate text-xs text-muted-foreground">{rule.description}</p>
+      <p class="max-w-[16rem] truncate text-xs text-muted-foreground 2xl:max-w-md">{rule.description}</p>
     {/if}
     {#if rule.override || rule.quietUntil || rule.evaluationErrors > 0 || ignoresCount(rule)}
       <div class="mt-1 flex flex-wrap gap-1">{@render marks(rule)}</div>
+    {/if}
+    <!-- Below 2xl the table has no room for these two columns: they sit under the name. -->
+    {#if !hidden.includes('source') || !hidden.includes('mitre')}
+      <p class="mt-0.5 text-xs text-muted-foreground 2xl:hidden">
+        {[
+          hidden.includes('source') ? '' : sourceLabel(rule, packNames),
+          hidden.includes('mitre') ? '' : tacticsText(rule),
+        ]
+          .filter(Boolean)
+          .join(' · ')}
+      </p>
     {/if}
   </div>
 {/snippet}

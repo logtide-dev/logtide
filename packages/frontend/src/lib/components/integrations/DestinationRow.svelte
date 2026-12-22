@@ -175,7 +175,7 @@
       {/if}
 
       {#if error}
-        <p class="text-sm text-destructive" role="alert">{error}</p>
+        <p class="text-sm text-destructive-text" role="alert">{error}</p>
       {/if}
 
       <div class="flex justify-end gap-2">

@@ -132,7 +132,7 @@
       {/if}
 
       {#if error}
-        <div class="text-sm text-destructive bg-destructive/10 p-3 rounded-md">
+        <div class="text-sm text-destructive-text bg-destructive/10 p-3 rounded-md">
           {error}
         </div>
       {/if}

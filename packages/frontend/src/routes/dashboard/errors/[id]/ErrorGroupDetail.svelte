@@ -22,8 +22,10 @@
 	} from '$lib/api/exceptions';
 	import { organizationsAPI } from '$lib/api/organizations';
 	import { apiKeysAPI, type ApiKey } from '$lib/api/api-keys';
+	import { formatTimestamp } from '$lib/utils/datetime';
 	import { toastStore } from '$lib/stores/toast';
 	import { layoutStore } from '$lib/stores/layout';
+	import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
 	import RefreshControl from '$lib/components/app/RefreshControl.svelte';
 	import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
@@ -69,6 +71,7 @@
 	let error = $state('');
 	let updating = $state(false);
 	let merging = $state(false);
+	let mergeOpen = $state(false);
 
 	// Latest event navigation
 	let currentEvent = $state<ErrorGroupEvent | null>(null);
@@ -338,10 +341,23 @@
 			await loadAll(groupId, organizationId);
 		} catch (e) {
 			toastStore.error(e instanceof Error ? e.message : 'Failed to merge duplicates');
+			// The dialog stays open.
+			throw e;
 		} finally {
 			merging = false;
 		}
 	}
+
+	/** Says what a merge does before it is done: the other groups are deleted. */
+	const mergeText = $derived.by(() => {
+		if (!group) return '';
+		const n = duplicates.length;
+		const message = group.exceptionMessage ?? '';
+		const name = message
+			? `${group.exceptionType}: ${message.length > 120 ? `${message.slice(0, 120)}...` : message}`
+			: group.exceptionType;
+		return `${n.toLocaleString('en-US')} other ${n === 1 ? 'group is' : 'groups are'} joined into this one, ${name}, first seen ${formatTimestamp(group.firstSeen)}. Their events and counts move here and they are deleted; their status and assignee are not kept. This cannot be undone.`;
+	});
 
 	function getApiKeyName(log: ErrorGroupLog): string | null {
 		const apiKeyId = log.metadata?.api_key_id;
@@ -422,7 +438,7 @@
 						</p>
 					</div>
 				</div>
-				<Button size="sm" onclick={mergeDuplicates} disabled={merging}>
+				<Button size="sm" onclick={() => (mergeOpen = true)} disabled={merging}>
 					<GitMerge class="mr-1.5 h-4 w-4" aria-hidden="true" />
 					{merging ? 'Merging' : `Merge ${duplicates.length.toLocaleString('en-US')}`}
 				</Button>
@@ -541,3 +557,11 @@
 		</Tabs.Root>
 	{/if}
 </div>
+
+<ConfirmDialog
+	bind:open={mergeOpen}
+	title="Merge duplicate errors?"
+	description={mergeText}
+	confirmLabel="Merge"
+	onConfirm={mergeDuplicates}
+/>

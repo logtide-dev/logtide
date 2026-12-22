@@ -281,7 +281,7 @@
   </div>
 
   {#if handoffError}
-    <p class="text-sm text-destructive">{handoffError}</p>
+    <p class="text-sm text-destructive-text">{handoffError}</p>
   {/if}
 
   {#if error}

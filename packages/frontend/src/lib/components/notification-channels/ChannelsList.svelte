@@ -364,7 +364,7 @@
 					deleteOpen = true;
 					if (currentOrg) void loadUsage(currentOrg.id);
 				}}
-				class="text-destructive focus:text-destructive"
+				class="text-destructive-text focus:text-destructive-text"
 			>
 				<Trash2 class="mr-2 h-4 w-4" aria-hidden="true" />
 				Delete

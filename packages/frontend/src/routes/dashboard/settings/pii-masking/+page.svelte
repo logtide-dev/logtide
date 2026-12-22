@@ -28,6 +28,7 @@
     DialogHeader,
     DialogTitle,
   } from '$lib/components/ui/dialog';
+  import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import ReadOnlyNotice from '$lib/components/settings/ReadOnlyNotice.svelte';
@@ -37,7 +38,6 @@
   import { viewerCanManageOrg } from '$lib/utils/viewer-role';
   import { projectsAPI } from '$lib/api/projects';
   import type { Project } from '@logtide/shared';
-  import Spinner from '$lib/components/Spinner.svelte';
   import ShieldAlert from '@lucide/svelte/icons/shield-alert';
   import Plus from '@lucide/svelte/icons/plus';
   import Pencil from '@lucide/svelte/icons/pencil';
@@ -645,7 +645,7 @@
             <Button
               variant="ghost"
               size="icon"
-              class="h-8 w-8 text-destructive hover:text-destructive"
+              class="h-8 w-8 text-destructive-text hover:text-destructive-text"
               onclick={() => openDeleteDialog(rule)}
               title="Delete rule"
               aria-label={`Delete ${rule.displayName}`}
@@ -729,10 +729,7 @@
     </CardHeader>
     <CardContent>
       {#if loading}
-        <div class="flex items-center justify-center py-8">
-          <Spinner size="md" />
-          <span class="ml-2 text-sm text-muted-foreground">Loading rules...</span>
-        </div>
+        <PageSkeleton label="Loading rules..." rows={6} rowClass="h-24" />
       {:else if loadFailed}
         {@render loadError()}
       {:else}
@@ -758,9 +755,7 @@
     </CardHeader>
     <CardContent>
       {#if loading}
-        <div class="flex items-center justify-center py-8">
-          <Spinner size="md" />
-        </div>
+        <PageSkeleton label="Loading field name rules" rows={2} rowClass="h-32" />
       {:else if loadFailed}
         {@render loadError()}
       {:else if fieldRules.length === 0}

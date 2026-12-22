@@ -14,6 +14,7 @@
   import Button from '$lib/components/ui/button/button.svelte';
   import { Badge } from '$lib/components/ui/badge';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
+  import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import { keyed } from '$lib/utils/keyed';
@@ -193,9 +194,7 @@
   </div>
 
   {#if loading && !host}
-    <div class="flex items-center justify-center py-16">
-      <RefreshCw class="h-6 w-6 animate-spin text-muted-foreground" aria-label="Loading" />
-    </div>
+    <PageSkeleton label="Loading" rows={5} rowClass="h-44" />
   {:else if error && !host}
     <EmptyState variant="error" title="Could not load this host" description={error}>
       {#snippet actions()}

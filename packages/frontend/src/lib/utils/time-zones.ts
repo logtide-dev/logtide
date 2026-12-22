@@ -28,6 +28,31 @@ export function zoneOffset(zone: string, at: Date = new Date()): string {
   }
 }
 
+/** Zones the browser may still list under the name they had before. */
+const RENAMED: Record<string, string> = {
+  'Africa/Asmera': 'Africa/Asmara',
+  'America/Buenos_Aires': 'America/Argentina/Buenos_Aires',
+  'America/Catamarca': 'America/Argentina/Catamarca',
+  'America/Cordoba': 'America/Argentina/Cordoba',
+  'America/Godthab': 'America/Nuuk',
+  'America/Indianapolis': 'America/Indiana/Indianapolis',
+  'America/Jujuy': 'America/Argentina/Jujuy',
+  'America/Louisville': 'America/Kentucky/Louisville',
+  'America/Mendoza': 'America/Argentina/Mendoza',
+  'Asia/Calcutta': 'Asia/Kolkata',
+  'Asia/Katmandu': 'Asia/Kathmandu',
+  'Asia/Rangoon': 'Asia/Yangon',
+  'Asia/Saigon': 'Asia/Ho_Chi_Minh',
+  'Atlantic/Faeroe': 'Atlantic/Faroe',
+  'Europe/Kiev': 'Europe/Kyiv',
+  'Pacific/Enderbury': 'Pacific/Kanton',
+  'Pacific/Ponape': 'Pacific/Pohnpei',
+  'Pacific/Truk': 'Pacific/Chuuk',
+};
+
+/** The name a zone has today: what is shown. The stored value stays the one the browser gave. */
+export const currentZoneName = (zone: string): string => RENAMED[zone] ?? zone;
+
 /** By zone name, city ("new york") or offset ("+1", "utc-3:30", "+01:00"). */
 export function matchesZone(query: string, zone: string, offset: string): boolean {
   const q = query.trim().toLowerCase().replace(/_/g, ' ');
@@ -38,7 +63,8 @@ export function matchesZone(query: string, zone: string, offset: string): boolea
     const wanted = `utc${s}${Number(hours)}${minutes && minutes !== '00' ? `:${minutes}` : ''}`;
     return offset.toLowerCase() === wanted;
   }
-  return zone.toLowerCase().replace(/_/g, ' ').includes(q);
+  const former = Object.keys(RENAMED).filter((old) => RENAMED[old] === currentZoneName(zone));
+  return [zone, currentZoneName(zone), ...former].some((name) => name.toLowerCase().replace(/_/g, ' ').includes(q));
 }
 
 /** The zone the browser runs in. */

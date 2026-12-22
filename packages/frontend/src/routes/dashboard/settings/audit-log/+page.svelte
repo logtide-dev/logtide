@@ -466,7 +466,7 @@
 						<Spinner />
 					</div>
 				{:else if error}
-					<p class="py-8 text-center text-sm text-destructive">{error}</p>
+					<p class="py-8 text-center text-sm text-destructive-text">{error}</p>
 				{:else if entries.length === 0}
 					<div class="py-12 text-center">
 						<ClipboardList class="mx-auto h-10 w-10 text-muted-foreground/40" />

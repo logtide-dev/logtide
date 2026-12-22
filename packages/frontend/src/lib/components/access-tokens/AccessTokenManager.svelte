@@ -375,7 +375,7 @@
   </div>
 
   {#if loadError}
-    <div class="text-sm text-destructive bg-destructive/10 p-3 rounded-md" role="alert">{loadError}</div>
+    <div class="text-sm text-destructive-text bg-destructive/10 p-3 rounded-md" role="alert">{loadError}</div>
   {:else}
     <DataTable {columns} rows={tokens} rowKey={(t: AccessTokenDto) => t.id} {loading} mobileRow={asCell<AccessTokenDto>(mobileRow)}>
       {#snippet empty()}
@@ -492,7 +492,7 @@
               {#if projectsLoading}
                 <div class="flex items-center gap-2 text-sm text-muted-foreground"><Spinner size="sm" /> Loading projects...</div>
               {:else if projectsError}
-                <p class="text-sm text-destructive" role="alert">{projectsError}</p>
+                <p class="text-sm text-destructive-text" role="alert">{projectsError}</p>
               {:else if visibleGroups.length === 0}
                 <p class="text-sm text-muted-foreground">
                   {search.trim() ? 'No projects match your search' : 'No projects to select yet'}
@@ -535,7 +535,7 @@
         </div>
 
         {#if error}
-          <div class="text-sm text-destructive bg-destructive/10 p-3 rounded-md" role="alert">{error}</div>
+          <div class="text-sm text-destructive-text bg-destructive/10 p-3 rounded-md" role="alert">{error}</div>
         {/if}
         </div>
 

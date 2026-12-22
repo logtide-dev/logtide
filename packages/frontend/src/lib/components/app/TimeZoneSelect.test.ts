@@ -13,6 +13,13 @@ describe('matchesZone', () => {
   });
 });
 
+describe('renamed zones', () => {
+  it('are found by their name of today and by the old one', () => {
+    for (const q of ['kolkata', 'Kol', 'calcutta']) expect(matchesZone(q, 'Asia/Calcutta', 'UTC+5:30')).toBe(true);
+    expect(matchesZone('kyiv', 'Europe/Kiev', 'UTC+2')).toBe(true);
+  });
+});
+
 describe('TimeZoneSelect', () => {
   // The real list has some 400 names: too slow for role queries in jsdom.
   beforeEach(() => {
