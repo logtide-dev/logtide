@@ -32,7 +32,17 @@ export function validateAttr(attr: string | null | undefined, surface: AttrSurfa
   if (attr === null || attr === undefined || attr.trim() === '') return { ok: true, chips: [], error: '', position: 0 };
 
   const parsed = parseLogQuery(attr, { durationKeys: ['duration'] });
-  if (parsed.ok === false) return fail(parsed.error.message, parsed.error.position);
+  // Attributes are flat filters: groups and regex are for log search only.
+  const advanced = parsed.tokens.find(
+    (t) => t.kind === 'paren' || t.kind === 'regex' || (t.kind === 'field' && /^-?[^:]+:~i?\(/.test(attr.slice(t.start, t.end))),
+  );
+  if (advanced) return fail('Groups and regex are not supported here, use key:value clauses', advanced.start);
+  if (parsed.ok === false) {
+    if (parsed.error.message.startsWith('OR between')) {
+      return fail('OR can only join values of one field, use key:(a OR b)', parsed.error.position);
+    }
+    return fail(parsed.error.message, parsed.error.position);
+  }
   const { query, tokens } = parsed;
 
   const textToken = tokens.find((t) => t.kind === 'word' || t.kind === 'phrase');
