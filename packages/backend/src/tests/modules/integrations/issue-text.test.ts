@@ -86,3 +86,63 @@ describe('issue draft', () => {
     expect(redact(text)).toBe(text);
   });
 });
+
+describe('secrets in the proposed text', () => {
+  const cases: [string, string, string][] = [
+    ['bearer', '401 for Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.SECRETSIG', 'SECRETSIG'],
+    ['bare bearer', 'sent Bearer abcdefgh12345SECRET', 'SECRET'],
+    ['basic', 'Authorization: Basic YWRtaW46c2VjcmV0', 'YWRtaW46c2VjcmV0'],
+    ['cookie', 'Cookie: a=b; session=SECRETCOOKIE', 'SECRETCOOKIE'],
+    ['query key', 'GET https://api.example.com/v1?api_key=SECRETKEY123 failed', 'SECRETKEY123'],
+    ['any query', 'GET https://api.example.com/v1?q=SECRETQUERY#x failed', 'SECRETQUERY'],
+    ['relative query', 'GET /users?name=SECRETNAME 500', 'SECRETNAME'],
+    ['password=', 'connect failed host=db user=app password=SECRETPW', 'SECRETPW'],
+    ['env name', 'DB_PASSWORD: SECRETPW', 'SECRETPW'],
+    ['json', 'bad body {"password":"SECRETPW"}', 'SECRETPW'],
+    ['json with spaces', 'bad body {"client_secret": "two SECRETPW words"}', 'SECRETPW'],
+    ['aws', 'key AKIAIOSFODNN7EXAMPLE denied', 'AKIAIOSFODNN7EXAMPLE'],
+    ['encoded email', 'no user alice%40example.com', 'alice'],
+    ['idn email', 'no user alice@müller.de', 'alice'],
+    ['slash in password', 'postgres://app:pa/SECRETPW@db/x', 'SECRETPW'],
+    ['at in password', 'postgres://app:p@SECRETPW@db/x', 'SECRETPW'],
+    ['home with a space', 'C:\\Users\\Mario Rossi\\app\\a.js', 'Rossi'],
+    ['dashed ip', 'host ip-10-1-2-3.ec2.internal', '10-1-2-3'],
+    ['ipv6 without digits', 'from fe80::abcd:cafe and dead::beef', 'dead::beef'],
+    ['card', 'card 4111 1111 1111 1111 declined', '4111 1111'],
+  ];
+
+  it.each(cases)('%s', (_name, text, secret) => {
+    const draft = buildIssueDraft({ ...base, message: text, stack: [text] });
+    expect(draft.title).not.toContain(secret);
+    expect(draft.body).not.toContain(secret);
+  });
+
+  it.each([460, 478, 487, 495, 3970, 3990])('a secret across the cut at %i does not survive', (at) => {
+    const pad = 'q '.repeat(at / 2);
+    for (const [text, secret] of [
+      [`${pad} postgres://admin:SuperSecretPassword1@db.internal/x`, 'SuperSec'],
+      [`${pad} alice.rossi@example.com`, 'alice'],
+      [`${pad} 203.0.113.77 x`, '203.0'],
+      [`${'q'.repeat(at)} password=SuperSecretPassword1`, 'SuperSec'],
+    ]) {
+      const draft = buildIssueDraft({ ...base, type: text.slice(0, 200), message: text, stack: [text], services: [text] });
+      expect(draft.title + draft.body).not.toContain(secret);
+    }
+  });
+
+  it('shows nothing of a token it had to cut', () => {
+    // Redacting shortens the text and could pull its far end into view.
+    const long = `${'password=' + 'x'.repeat(5000)} ${'y'.repeat(3000)} alice@exam` + 'z'.repeat(9000);
+    expect(buildIssueDraft({ ...base, message: long }).body).not.toContain('alice');
+  });
+
+  it('keeps ordinary text readable and is quick on hostile input', () => {
+    const plain = "Basic authentication failed: Cannot read property 'token' of undefined at /users/42 (app.js:12:5)";
+    expect(redact(plain)).toBe(plain);
+    const start = Date.now();
+    for (const unit of ['a', 'a@', 'a.', ':', '://', 'password=', 'Bearer ', '?=', '/Users/', '1.', '-']) {
+      buildIssueDraft({ ...base, message: unit.repeat(20_000), stack: Array(30).fill(unit.repeat(5_000)) });
+    }
+    expect(Date.now() - start).toBeLessThan(20_000);
+  });
+});
