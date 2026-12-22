@@ -126,7 +126,7 @@ async function loadEvidence(query: ReportQuery, ruleIds: string[]) {
   if (query.projectId) detections = detections.where('project_id', '=', query.projectId);
 
   for (const row of await detections.groupBy('sigma_rule_id').execute()) {
-    evidence.set(row.sigma_rule_id, { detections: row.count, incidents: row.incidents ?? [] });
+    evidence.set(row.sigma_rule_id!, { detections: row.count, incidents: row.incidents ?? [] });
   }
 
   const ids = [...new Set([...evidence.values()].flatMap((e) => e.incidents))];

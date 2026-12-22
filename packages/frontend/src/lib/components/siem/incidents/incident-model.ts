@@ -39,13 +39,14 @@ export const INCIDENT_SOURCE_LABEL: Record<IncidentSource, string> = {
   monitor: 'Uptime',
   manual: 'Manual',
   hardware: 'Hardware',
+  external: 'External',
 };
 
 export const DEFAULT_STATUS_FILTER: IncidentStatus[] = ['open', 'investigating'];
 
 const ALL_STATUSES: IncidentStatus[] = ['open', 'investigating', 'resolved', 'false_positive'];
 const ALL_SEVERITIES: Severity[] = ['critical', 'high', 'medium', 'low', 'informational'];
-const ALL_SOURCES: IncidentSource[] = ['sigma', 'alert', 'monitor', 'manual', 'hardware'];
+const ALL_SOURCES: IncidentSource[] = ['sigma', 'alert', 'monitor', 'manual', 'hardware', 'external'];
 
 export interface IncidentActions {
   acknowledge: boolean;
@@ -265,7 +266,7 @@ export function incidentLastEventAt(
 export type TimelineEntry =
   | { kind: 'detection'; id: string; time: string | Date; detection: DetectionEvent }
   | {
-      kind: 'alert_trigger' | 'monitor_check' | 'hardware_check';
+      kind: IncidentSourceEvent['kind'];
       id: string;
       time: string | Date;
       event: IncidentSourceEvent;
@@ -462,6 +463,7 @@ const SOURCE_EVENT_TITLE: Record<IncidentSourceEvent['kind'], string> = {
   alert_trigger: 'Alert triggered',
   monitor_check: 'Monitor check failed',
   hardware_check: 'Hardware health changed',
+  external_message: 'Message from the source',
 };
 
 /**

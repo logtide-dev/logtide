@@ -332,7 +332,7 @@ export class RuleManagementService {
       )
       .groupBy('sigma_rule_id')
       .execute();
-    for (const r of rows) result.set(r.sigma_rule_id, Number(r.count));
+    for (const r of rows) result.set(r.sigma_rule_id!, Number(r.count));
     return result;
   }
 

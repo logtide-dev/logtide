@@ -23,6 +23,7 @@ import { withRuleAuthors } from '../sigma/rule-authors.js';
 import { EMPTY_ENTITY_CONTEXT, entitiesOf } from './grouping/entity.js';
 import { groupingKey } from './grouping/key.js';
 import { entityColumns } from './grouping/record.js';
+import { sourceColumns, sourceId, type DetectionSource } from './detection-source.js';
 
 export class SiemService {
   constructor(private db: Kysely<Database>) {}
@@ -43,15 +44,20 @@ export class SiemService {
       EMPTY_ENTITY_CONTEXT
     );
     const counts = (input.category ?? 'security') === 'security' && input.groupingState !== 'apart';
+    const source: DetectionSource = input.detectorId
+      ? { kind: 'detector', detectorId: input.detectorId }
+      : input.externalRuleId
+        ? { kind: 'external', externalRuleId: input.externalRuleId }
+        : { kind: 'sigma', ruleId: input.sigmaRuleId! };
     const result = await this.db
       .insertInto('detection_events')
       .values({
         ...entityColumns(found),
         grouping_state: counts ? 'pending' : 'apart',
-        grouping_key: counts ? groupingKey(found.primary, input.sigmaRuleId) : null,
+        grouping_key: counts ? groupingKey(found.primary, sourceId(source)) : null,
         organization_id: input.organizationId,
         project_id: input.projectId ?? null,
-        sigma_rule_id: input.sigmaRuleId,
+        ...sourceColumns(source),
         log_id: input.logId,
         severity: input.severity,
         rule_title: input.ruleTitle,

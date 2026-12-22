@@ -20,6 +20,7 @@ import {
   type IncidentSortKey,
   createExceptionSchema,
 } from '@logtide/shared';
+import { auditTargetOf, findSources } from '../siem/detection-source-lookup.js';
 import { db } from '../../database/index.js';
 import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
@@ -116,7 +117,8 @@ const selectionShape = {
   detectionGroups: z
     .array(
       z.object({
-        sigmaRuleId: z.string().guid(),
+        ruleId: z.string().guid().optional(),
+        sigmaRuleId: z.string().guid().nullish(),
         projectId: z.string().guid().nullable(),
         service: z.string().max(255),
         severity: z.enum(SEVERITIES),
@@ -125,6 +127,7 @@ const selectionShape = {
         from: z.string().datetime({ offset: true }),
         to: z.string().datetime({ offset: true }),
       })
+      .refine((g) => !!(g.ruleId ?? g.sigmaRuleId), { message: 'ruleId is required', path: ['ruleId'] })
     )
     .max(50)
     .optional(),
@@ -460,16 +463,8 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
         return reply.status(404).send({ error: 'Incident not found' });
       }
       const ruleIds = [...new Set(exceptions.map((e) => e.ruleId))];
-      const known =
-        ruleIds.length === 0
-          ? []
-          : await db
-              .selectFrom('sigma_rules')
-              .select('id')
-              .where('organization_id', '=', organizationId)
-              .where('id', 'in', ruleIds)
-              .execute();
-      if (known.length !== ruleIds.length) return reply.status(404).send({ error: 'Sigma rule not found' });
+      const known = await findSources(organizationId, ruleIds);
+      if (known.size !== ruleIds.length) return reply.status(404).send({ error: 'Rule not found' });
 
       const result = await withExceptions(organizationId, userId, exceptions, async (created) => ({
         incident: await incidentsService.update(id, organizationId, { status: 'false_positive' }, userId, {
@@ -487,7 +482,7 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
       for (const exception of result.exceptions) {
         await auditLogService.record({
           action: 'rule.updated',
-          target: { type: 'sigma_rule', id: exception.ruleId },
+          target: { type: auditTargetOf(exception.sourceKind), id: exception.ruleId },
           organizationId,
           actor: auditActor(request),
           metadata: { exception: 'added', exceptionId: exception.id, incidentId: id },

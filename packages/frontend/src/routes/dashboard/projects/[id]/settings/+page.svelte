@@ -17,6 +17,8 @@
   import Switch from '$lib/components/ui/switch/switch.svelte';
   import CreateApiKeyDialog from '$lib/components/CreateApiKeyDialog.svelte';
   import { CreateReceiverDialog, ReceiverEventsDialog } from '$lib/components/receivers';
+  import EditReceiverDialog from '$lib/components/receivers/EditReceiverDialog.svelte';
+  import { hasReceiverOptions } from '$lib/components/receivers/options';
   import SettingsSection from '$lib/components/app/SettingsSection.svelte';
   import ProjectNotificationSettings from '$lib/components/projects/ProjectNotificationSettings.svelte';
   import ProjectTraceSampling from '$lib/components/projects/ProjectTraceSampling.svelte';
@@ -35,8 +37,11 @@
     type Receiver,
     type ReceiverAdapterType,
     type ReceiverFieldMapping,
+    type ReceiverIncidentSettings,
   } from '$lib/api/receivers';
+  import type { ReceiverTestInput } from '$lib/api/receivers';
   import { PROJECT_TRASH_DIALOG_TEXT, PROJECT_TRASH_TOAST } from '$lib/utils/project-trash';
+  import Pencil from '@lucide/svelte/icons/pencil';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Plus from '@lucide/svelte/icons/plus';
   import ScrollText from '@lucide/svelte/icons/scroll-text';
@@ -71,6 +76,7 @@
   let showCreateReceiverDialog = $state(false);
   let receiverToDelete = $state<Receiver | null>(null);
   let eventsReceiver = $state<Receiver | null>(null);
+  let editedReceiver = $state<Receiver | null>(null);
   let showEventsDialog = $state(false);
   let lastLoadedReceiversKey = $state<string | null>(null);
 
@@ -284,6 +290,8 @@
     name: string;
     adapterType: ReceiverAdapterType;
     fieldMapping?: ReceiverFieldMapping | null;
+    incidentSettings?: ReceiverIncidentSettings | null;
+    minLevel?: number | null;
   }) {
     if (!projectId) throw new Error('No project ID');
 
@@ -291,6 +299,13 @@
     toastStore.success('Receiver created');
     await loadReceivers();
     return response;
+  }
+
+  async function handleSaveReceiver(id: string, patch: Parameters<typeof receiversAPI.update>[2]) {
+    if (!projectId) throw new Error('No project ID');
+    await receiversAPI.update(projectId, id, patch);
+    toastStore.success('Receiver updated');
+    await loadReceivers();
   }
 
   async function handleToggleReceiver(receiver: Receiver, enabled: boolean) {
@@ -329,6 +344,10 @@
   function adapterLabel(type: ReceiverAdapterType): string {
     if (type === 'github') return 'GitHub';
     if (type === 'uptime') return 'Uptime';
+    if (type === 'odoo') return 'Odoo';
+    if (type === 'grafana') return 'Grafana';
+    if (type === 'alertmanager') return 'Alertmanager';
+    if (type === 'wazuh') return 'Wazuh';
     return 'Generic JSON';
   }
 
@@ -456,6 +475,12 @@
       <ScrollText class="h-4 w-4" aria-hidden="true" />
       Events
     </Button>
+    {#if canManage && hasReceiverOptions(r.adapterType)}
+      <Button variant="ghost" size="sm" aria-label="Edit receiver {r.name}" onclick={() => (editedReceiver = r)} class="gap-2">
+        <Pencil class="h-4 w-4" aria-hidden="true" />
+        Edit
+      </Button>
+    {/if}
     {#if canManage}
       <Button
         variant="ghost"
@@ -695,7 +720,16 @@
 
 <CreateApiKeyDialog bind:open={showCreateApiKeyDialog} onSubmit={handleCreateApiKey} />
 
-<CreateReceiverDialog bind:open={showCreateReceiverDialog} onSubmit={handleCreateReceiver} />
+<CreateReceiverDialog
+  onTest={(input: ReceiverTestInput) => receiversAPI.test(projectId!, input)}
+  bind:open={showCreateReceiverDialog} onSubmit={handleCreateReceiver} />
+
+<EditReceiverDialog
+  receiver={editedReceiver}
+  onSave={handleSaveReceiver}
+  onTest={(input: ReceiverTestInput) => receiversAPI.test(projectId!, input)}
+  onClose={() => (editedReceiver = null)}
+/>
 
 <ReceiverEventsDialog bind:open={showEventsDialog} projectId={projectId ?? ''} receiver={eventsReceiver} />
 

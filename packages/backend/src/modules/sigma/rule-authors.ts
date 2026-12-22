@@ -29,14 +29,14 @@ export async function ruleAuthors(organizationId: string, ruleIds: string[]): Pr
   return authors;
 }
 
-/** Adds `ruleAuthor` to the detections of rules that have one. */
-export async function withRuleAuthors<T extends { sigmaRuleId: string }>(
+/** Adds `ruleAuthor` to the detections of Sigma rules that have one. */
+export async function withRuleAuthors<T extends { sigmaRuleId: string | null }>(
   organizationId: string,
   detections: T[]
 ): Promise<(T & { ruleAuthor?: string })[]> {
-  const authors = await ruleAuthors(organizationId, detections.map((d) => d.sigmaRuleId));
+  const authors = await ruleAuthors(organizationId, detections.flatMap((d) => d.sigmaRuleId ?? []));
   return detections.map((d) => {
-    const author = authors.get(d.sigmaRuleId);
+    const author = d.sigmaRuleId ? authors.get(d.sigmaRuleId) : undefined;
     return author ? { ...d, ruleAuthor: author } : d;
   });
 }

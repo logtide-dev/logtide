@@ -33,6 +33,7 @@ import { mapIncidentListRow, mapIncidentRow } from './mappers.js';
 import { planStatusChange } from './status.js';
 import { keyLocksOf, muteKeys, takeKeysBack } from '../siem/grouping/analyst-keys.js';
 import { isActive, lockNames, withRetries } from '../siem/grouping/store.js';
+import { fromSources } from '../siem/detection-source.js';
 import {
   IncidentError,
   type IncidentBulkInput,
@@ -68,12 +69,14 @@ const SOURCE_COLUMN = {
 } as const satisfies Record<IncidentSourceKind, keyof IncidentsTable>;
 
 const SOURCE_EVENT_KIND = {
+  external: 'external_message',
   alert: 'alert_trigger',
   monitor: 'monitor_check',
   hardware: 'hardware_check',
-} as const satisfies Record<IncidentSourceKind, IncidentSourceEvent['kind']>;
+} as const satisfies Record<IncidentSourceKind | 'external', IncidentSourceEvent['kind']>;
 
-const SOURCE_EVENT_SUMMARY: Record<IncidentSourceKind, string> = {
+const SOURCE_EVENT_SUMMARY: Record<IncidentSourceKind | 'external', string> = {
+  external: 'Message from the source',
   alert: 'Alert triggered',
   monitor: 'Monitor check failed',
   hardware: 'Hardware health changed',
@@ -104,7 +107,7 @@ function isSourceEventMetadata(value: unknown): value is IncidentSourceEventMeta
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const m = value as Record<string, unknown>;
   return (
-    isSourceKind(m.source) &&
+    (isSourceKind(m.source) || m.source === 'external') &&
     typeof m.sourceId === 'string' &&
     typeof m.occurredAt === 'string' &&
     (m.data === null || m.data === undefined || (typeof m.data === 'object' && !Array.isArray(m.data)))
@@ -185,6 +188,12 @@ export class IncidentsService {
           .onRef('hardware_hosts.id', '=', 'incidents.hardware_host_id')
           .onRef('hardware_hosts.organization_id', '=', 'incidents.organization_id')
       )
+      // A receiver belongs to a project, and the project to the organization.
+      .leftJoin('receivers', (join) =>
+        join
+          .onRef('receivers.id', '=', 'incidents.receiver_id')
+          .onRef('receivers.project_id', '=', 'projects.id')
+      )
       .where('incidents.organization_id', '=', organizationId)
       .selectAll('incidents')
       .select([
@@ -194,6 +203,7 @@ export class IncidentsService {
         'alert_rules.name as alert_rule_name',
         'monitors.name as monitor_name',
         'hardware_hosts.host_name as hardware_host_name',
+        'receivers.name as receiver_name',
       ]);
   }
 
@@ -249,7 +259,7 @@ export class IncidentsService {
             .select(sql.lit(1).as('one'))
             .whereRef('de.incident_id', '=', 'incidents.id')
             .whereRef('de.organization_id', '=', 'incidents.organization_id')
-            .where('de.sigma_rule_id', '=', filters.ruleId)
+            .where(fromSources([filters.ruleId], 'de'))
         )
       );
     }
@@ -475,7 +485,7 @@ export class IncidentsService {
   async listSourceEvents(id: string, organizationId: string): Promise<IncidentSourceEvent[] | null> {
     const incident = await this.findScoped(id, organizationId);
     if (!incident) return null;
-    if (!isSourceKind(incident.source)) return [];
+    if (!isSourceKind(incident.source) && incident.source !== 'external') return [];
 
     const rows = await this.db
       .selectFrom('incident_history')
@@ -585,7 +595,7 @@ export class IncidentsService {
       if (patch.severity !== undefined) {
         set.severity = patch.severity;
         // From now on detections do not raise it. The other sources set their own.
-        if (current.source === 'sigma' || current.source === 'manual') set.manual_severity = patch.severity;
+        if (['sigma', 'manual', 'external'].includes(current.source)) set.manual_severity = patch.severity;
       }
       if (patch.assigneeId !== undefined) set.assignee_id = patch.assigneeId;
       // The history rows of these three come from the trigger (migration 108).

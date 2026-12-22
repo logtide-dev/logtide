@@ -22,7 +22,7 @@ export interface IncidentListFilters {
   assigneeId?: string | null;
   service?: string;
   technique?: string;
-  /** Sigma rule uuid: a detection_events row exists with incident_id = incident AND sigma_rule_id = ruleId. */
+  /** Id of a rule, detector or external rule: a detection of it is linked to the incident. */
   ruleId?: string;
   priority?: IncidentPriority[];
   /** 'none' = no label. */

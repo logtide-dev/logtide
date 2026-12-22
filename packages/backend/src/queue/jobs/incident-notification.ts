@@ -23,6 +23,8 @@ import { incidentRuleAuthors } from '../../modules/sigma/rule-authors.js';
 export interface IncidentNotificationJob {
   /** Absent on a new incident. A summary stands for many incidents and has no incidentId. */
   kind?: 'updated' | 'summary';
+  /** Opened by a receiver: not a security incident. */
+  external?: boolean;
   /** Tells apart the updates of one incident. */
   noticeId?: string;
   /** Summary only: the incidents to list, most severe first. */
@@ -112,7 +114,7 @@ async function sendIncidentWebhook(
     projectId: null,
     data: {
       title: job.title,
-      message: job.description || `Security incident: ${job.title}`,
+      message: job.description || `${job.external ? 'Incident' : 'Security incident'}: ${job.title}`,
       severity: job.severity,
       organization: {
         id: job.organizationId,
@@ -233,7 +235,9 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
         userId: member.id,
         title: data.title,
         message:
-          data.kind === undefined
+          data.external
+            ? `Incident [${severityLabels[data.severity]}]`
+            : data.kind === undefined
             ? `Security Incident [${severityLabels[data.severity]}]`
             : (data.description ?? `Security Incident [${severityLabels[data.severity]}]`),
         type: 'alert',
@@ -266,7 +270,7 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
       mail = generateRestrictedIncidentEmail({ organizationName: org.name, message: notice.message, url: notice.link });
     } else {
       mail = {
-        subject: `[${severityLabels[data.severity]}] ${SUBJECT[data.kind ?? 'new']}${data.title}`,
+        subject: `[${severityLabels[data.severity]}] ${data.external ? 'Incident: ' : SUBJECT[data.kind ?? 'new']}${data.title}`,
         ...generateIncidentEmail({
           incidentId: data.incidentId,
           title: data.title,
@@ -274,6 +278,7 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
           severity: data.severity,
           affectedServices: data.affectedServices,
           organizationName: org.name,
+          external: data.external,
           kind: data.kind,
           incidents: data.incidents,
           ruleAuthors: authors,
@@ -318,7 +323,7 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
     about,
     message: {
       title: data.title,
-      body: [data.description || `Security incident: ${data.title}`, by].filter(Boolean).join('\n'),
+      body: [data.description || `${data.external ? 'Incident' : 'Security incident'}: ${data.title}`, by].filter(Boolean).join('\n'),
       severity: data.severity,
       link: `${getFrontendUrl()}${linkPath(data)}`,
       action: 'trigger',

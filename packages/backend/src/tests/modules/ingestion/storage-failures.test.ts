@@ -20,7 +20,7 @@ import { metering, type MeteringEvent } from '../../../modules/metering/index.js
 import { pipelineService } from '../../../modules/log-pipeline/service.js';
 import { receiversService } from '../../../modules/receivers/service.js';
 import { notificationPublisher } from '../../../modules/streaming/index.js';
-import { hooks } from '../../../hooks/index.js';
+import { hooks, HookRejectionError } from '../../../hooks/index.js';
 import { piiMaskingService } from '../../../modules/pii-masking/service.js';
 import { ReceiversService } from '../../../modules/receivers/service.js';
 import { processReceiverEvent, sweepReceiverEvents } from '../../../queue/jobs/receiver-event.js';
@@ -185,7 +185,7 @@ describe('writes the storage does not confirm', () => {
       await vi.waitFor(() => expect(queued.filter((q) => q.queue === 'exception-parsing')).toHaveLength(1));
 
       // Position 0 does not validate, so the log the storage lost is number 1.
-      expect(res.json()).toMatchObject({ received: 2, rejected: [{ index: 1, reason: 'storage_failed' }] });
+      expect(res.json()).toMatchObject({ received: 2, rejected: [{ index: 0, reason: 'invalid' }, { index: 1, reason: 'storage_failed' }] });
       const sigma = queued.find((q) => q.queue === 'sigma-detection')!.data.logs;
       expect(sigma.map((l: any) => [l.id.at(-1), l.message, l.metadata.n])).toEqual([
         ['0', 'm1 uid=user1', 1],
@@ -217,11 +217,58 @@ describe('writes the storage does not confirm', () => {
     });
   });
 
-  it('spans are not billed twice when the trace summaries fail after them', async () => {
-    vi.spyOn(reservoir, 'upsertTraces').mockRejectedValue(new Error('connection terminated'));
-    const res = await post('/v1/otlp/traces', otlpTraces(2));
-    expect(res.statusCode).toBe(503);
-    expect(events.filter((e) => BILLED.test(e.type))).toEqual([]);
+  describe('spans whose trace summaries fail after them', () => {
+    const billedSpans = () => events.filter((e) => e.type === 'spans.ingested').map((e) => e.quantity);
+    const billedBytes = () => events.filter((e) => e.type === 'spans.ingested.bytes').map((e) => e.quantity);
+
+    it('are billed once over all the tries, by an engine that knows them again', async () => {
+      const body = otlpTraces(2);
+      const more = otlpTraces(3);
+      vi.spyOn(reservoir, 'upsertTraces').mockRejectedValueOnce(new Error('connection terminated')).mockRejectedValueOnce(new Error('connection terminated'));
+      for (const status of [503, 503, 200, 200]) expect((await post('/v1/otlp/traces', body)).statusCode).toBe(status);
+      expect(billedSpans()).toEqual([2]);
+      expect(billedBytes()).toHaveLength(1);
+      more.resourceSpans[0].scopeSpans[0].spans.splice(0, 2, ...body.resourceSpans[0].scopeSpans[0].spans);
+      expect((await post('/v1/otlp/traces', more)).statusCode).toBe(200);
+      expect(billedSpans()).toEqual([2, 1]);
+    });
+
+    it('are billed when the request goes through, by an engine that stores them again', async () => {
+      answerOf('ingestSpans', (spans) => ({ ingested: spans.length, failed: 0, durationMs: 1 }));
+      vi.spyOn(reservoir, 'upsertTraces').mockRejectedValueOnce(new Error('connection terminated')).mockResolvedValue({ refused: 0 });
+      const body = otlpTraces(2);
+      expect((await post('/v1/otlp/traces', body)).statusCode).toBe(503);
+      expect(billedSpans()).toEqual([]);
+      expect((await post('/v1/otlp/traces', body)).statusCode).toBe(200);
+      expect(billedSpans()).toEqual([2]);
+    });
+  });
+
+  describe('trace, span and session ids', () => {
+    const ids = { trace_id: 'a'.repeat(32), span_id: 'b'.repeat(16), session_id: '11111111-1111-4111-8111-111111111111' };
+    const log = (over: object = {}) => ({ ...native(1)[0], metadata: { k: 1 }, ...ids, ...over });
+
+    it.each([
+      ['a single log', '/api/v1/ingest/single', () => log(), undefined],
+      ['NDJSON', '/api/v1/ingest/single', () => [log(), log()].map((l) => JSON.stringify(l)).join('\n'), 'application/x-ndjson'],
+      ['a batch', '/api/v1/ingest', () => ({ logs: [log()] }), undefined],
+      ['an array', '/api/v1/ingest', () => [log()], undefined],
+      ['wrapped arrays', '/api/v1/ingest', () => [{ logs: [log()] }], undefined],
+      ['a journald entry', '/api/v1/ingest', () => [log({ MESSAGE: 'x', PRIORITY: '3' })], undefined],
+    ])('%s keeps them', async (_name, url, body, type) => {
+      expect((await post(url, body(), type)).statusCode).toBe(200);
+      const stored = await rows('logs');
+      expect(stored.length).toBeGreaterThan(0);
+      for (const row of stored) expect(row).toMatchObject(ids);
+      expect(stored[0].metadata).not.toHaveProperty('trace_id');
+    });
+
+    it('one of another form does not cost the log, and stays readable', async () => {
+      const res = await post('/api/v1/ingest', [log({ span_id: 'span-7', session_id: 42, trace_id: null }), log({ span_id: '' })]);
+      expect(res.json()).toMatchObject({ received: 2 });
+      const [odd] = (await rows('logs')).filter((l) => l.metadata.span_id);
+      expect(odd).toMatchObject({ trace_id: null, span_id: null, session_id: null, metadata: { k: 1, span_id: 'span-7', session_id: 42 } });
+    });
   });
 
   const rows = async <T extends 'logs' | 'spans' | 'metrics' | 'traces'>(table: T) =>
@@ -478,14 +525,84 @@ describe('writes the storage does not confirm', () => {
       const write = answerOf('ingestReturning', down);
       await run(id);
       expect(await read(id)).toMatchObject({ status: 'pending', error: expect.stringMatching(/^Attempt 1 at .*: the storage is not available/) });
-      expect(await later(10_000)).toBe(0);
-      expect(await later(MINUTE)).toBe(1);
+      expect(await later(0)).toBe(1);
       expect(await read(id)).toMatchObject({ status: 'pending', error: expect.stringMatching(/^Attempt 2 /) });
       write.mockRestore();
-      expect(await later(MINUTE)).toBe(0);
-      expect(await later(3 * MINUTE)).toBe(1);
+      expect(await later(0)).toBe(1);
       expect(await read(id)).toMatchObject({ status: 'processed', error: null });
       expect(await rows('logs')).toHaveLength(1);
+    });
+
+    describe('many of them', () => {
+      const statuses = async () => {
+        const all = await db.selectFrom('receiver_events').select(['status', 'raw_payload']).execute();
+        return all.reduce<Record<string, number>>((n, e) => ({ ...n, [e.status]: (n[e.status] ?? 0) + 1 }), {});
+      };
+      /** Events of `receivers` receivers, all of which found the storage down once. */
+      async function outage(receivers: number, each: number) {
+        const ids = [receiver.id];
+        while (ids.length < receivers) ids.push((await receiversService.createReceiver({ projectId, name: `in${ids.length}`, adapterType: 'generic', fieldMapping: { message: 'msg' } })).id);
+        await receiversService.updateReceiver(receiver.id, projectId, { fieldMapping: { message: 'msg' } });
+        const note = `Attempt 3 at ${new Date().toISOString()}: the storage is not available, it is tried again later`;
+        await db.insertInto('receiver_events').values(ids.flatMap((receiver_id, r) => Array.from({ length: each }, (_, i) => ({
+          receiver_id, status: 'pending', raw_payload: { msg: `r${r}-${String(i).padStart(4, '0')}` }, error: note, received_at: new Date(Date.now() - 100_000 + i),
+        })))).execute();
+      }
+
+      it('are drained in one sweep, in few writes, each receiver in order', async () => {
+        await outage(3, 120);
+        const write = vi.spyOn(reservoir, 'ingestReturning');
+        expect(await later(0)).toBe(360);
+        expect(await statuses()).toEqual({ processed: 300 });
+        const order = write.mock.calls.flatMap(([records]) => records.map((r) => r.message));
+        expect(write.mock.calls.length).toBeLessThanOrEqual(10);
+        for (const r of ['r0', 'r1', 'r2']) {
+          const own = order.filter((m) => m.startsWith(r));
+          expect(own).toHaveLength(120);
+          expect(own).toEqual([...own].sort());
+        }
+        expect(new Set((await rows('logs')).map((l) => l.message)).size).toBe(360);
+      });
+
+      it('while the storage is still down one probe and a few writes are made', async () => {
+        await outage(6, 5);
+        const write = answerOf('ingestReturning', down);
+        await later(5 * MINUTE);
+        expect(write.mock.calls.length).toBeLessThan(35);
+        expect(await statuses()).toEqual({ pending: 30 });
+      });
+
+      it('one that breaks the write of all is left behind alone', async () => {
+        await outage(1, 20);
+        const real = reservoir.ingestReturning.bind(reservoir);
+        vi.spyOn(reservoir, 'ingestReturning').mockImplementation((async (records: any[]) =>
+          records.some((r) => r.message === 'r0-0000') ? down(records) : real(records)) as never);
+        await later(20 * MINUTE);
+        expect(await statuses()).toEqual({ pending: 1, processed: 19 });
+        expect(await rows('logs')).toHaveLength(19);
+      });
+
+      it('one a hook refuses fails alone, and one whose logs a hook drops is no success', async () => {
+        await outage(1, 6);
+        hooks.register('beforeIngest', async (ctx) => {
+          if (ctx.records.some((r) => r.message === 'r0-0002')) throw new HookRejectionError('policy.test', 'blocked', 403);
+          ctx.records = ctx.records.filter((r) => r.message !== 'r0-0004');
+        });
+        await later(0);
+        expect(await statuses()).toEqual({ failed: 2, processed: 4 });
+        expect((await rows('logs')).map((l) => l.message).sort()).toEqual(['r0-0000', 'r0-0001', 'r0-0003', 'r0-0005']);
+      });
+
+      it('a write that went through without an answer is not made twice', async () => {
+        await outage(1, 10);
+        const real = reservoir.ingestReturning.bind(reservoir);
+        vi.spyOn(reservoir, 'ingestReturning')
+          .mockImplementationOnce(real as never)
+          .mockImplementationOnce((async (records: any[]) => { await real(records); return down(records); }) as never);
+        await later(0);
+        expect(await statuses()).toEqual({ processed: 10 });
+        expect(await rows('logs')).toHaveLength(10);
+      });
     });
 
     it('are taken up when the job never ran: the database was down, or the queue lost it', async () => {

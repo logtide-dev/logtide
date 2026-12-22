@@ -6,6 +6,7 @@ import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
 import { matchesException } from '../sigma/exceptions.js';
 import { sigmaExceptionsService, type CreateExceptionInput } from '../sigma/exceptions-service.js';
 import { summarizeIncident } from './detections-query.js';
+import { fromSources } from './detection-source.js';
 import { DAY_MS } from './grouping/thresholds.js';
 
 const ESTIMATE_DAYS = 30;
@@ -36,18 +37,15 @@ export async function estimateException(
   ruleId: string,
   conditions: ExceptionCondition[]
 ): Promise<ExceptionEstimate> {
-  // A rule in test is tuned on what it found in test.
-  const rule = await db
-    .selectFrom('sigma_rules')
-    .select('state')
-    .where('organization_id', '=', organizationId)
-    .where('id', '=', ruleId)
-    .executeTakeFirst();
+  // A rule or detector in test is tuned on what it found in test.
+  const stateIn = (table: 'sigma_rules' | 'detectors') =>
+    db.selectFrom(table).select('state').where('organization_id', '=', organizationId).where('id', '=', ruleId).executeTakeFirst();
+  const rule = (await stateIn('sigma_rules')) ?? (await stateIn('detectors'));
   const rows = await db
     .selectFrom(rule?.state === 'test' ? 'test_detections' : 'detection_events')
     .select(['service', 'log_level', 'log_message', 'trace_id', 'matched_fields', 'entities'])
     .where('organization_id', '=', organizationId)
-    .where('sigma_rule_id', '=', ruleId)
+    .where(fromSources([ruleId]))
     .where('time', '>=', new Date(Date.now() - ESTIMATE_DAYS * DAY_MS))
     .orderBy('time', 'desc')
     .limit(ESTIMATE_ROWS + 1)

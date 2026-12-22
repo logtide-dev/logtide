@@ -13,6 +13,7 @@ import type { PendingNoticeRow } from '../../../database/types.js';
 import { withIncidentActor } from '../../incidents/actor.js';
 import { isHashedValue } from './address.js';
 import { describeRules, summarize, titleFor, withDetections } from './aggregate.js';
+import { fromSources, SOURCE_COLUMNS, sourceIdOf, sourceIdSql } from '../detection-source.js';
 import { campaignKey, isPublicAddressKey } from './key.js';
 import {
   allowCompressedWrites,
@@ -183,18 +184,18 @@ async function addressesPerRule(executor: Trx | typeof db, scope: Scope, ruleIds
   const rows = await executor
     .selectFrom('detection_events as d')
     .leftJoin('incidents as i', 'i.id', 'd.incident_id')
-    .select(['d.sigma_rule_id', sql<number>`count(DISTINCT d.primary_entity_value)::int`.as('addresses')])
+    .select([sourceIdSql('d').as('rule_id'), sql<number>`count(DISTINCT d.primary_entity_value)::int`.as('addresses')])
     .where('d.organization_id', '=', scope.organizationId)
     .where('d.project_id', scope.projectId === null ? 'is' : '=', scope.projectId)
-    .where('d.sigma_rule_id', '=', sql<string>`ANY(${ruleIds}::uuid[])`)
+    .where(sourceIdSql('d'), '=', sql<string>`ANY(${ruleIds}::uuid[])`)
     .where('d.time', '>', new Date(to.getTime() - HOUR_MS))
     .where('d.time', '<', new Date(to.getTime() + 1))
     .where('d.severity', 'in', [...OPENING_SEVERITIES])
     .where('d.grouping_key', 'like', 'ip:%')
     .where((eb) => eb.or([eb('d.incident_id', 'is', null), eb('i.status', 'in', ['open', 'investigating'])]))
-    .groupBy('d.sigma_rule_id')
+    .groupBy(sourceIdSql('d'))
     .execute();
-  return new Map(rows.map((r) => [r.sigma_rule_id, r.addresses]));
+  return new Map(rows.map((r) => [r.rule_id, r.addresses]));
 }
 
 /**
@@ -211,7 +212,7 @@ async function campaignCandidates(scope: Scope, rows: DetectionRow[]): Promise<D
   const byRule = new Map<string, DetectionRow[]>();
   for (const row of fromPublic) {
     if (liveKeyTakes(own.get(row.grouping_key!), at)) continue;
-    byRule.set(row.sigma_rule_id, [...(byRule.get(row.sigma_rule_id) ?? []), row]);
+    byRule.set(sourceIdOf(row), [...(byRule.get(sourceIdOf(row)) ?? []), row]);
   }
   if (byRule.size === 0) return [];
 
@@ -233,7 +234,7 @@ async function campaignCandidates(scope: Scope, rows: DetectionRow[]): Promise<D
 }
 
 function placeInCampaign(scope: Scope, group: DetectionRow[]): Promise<Step> {
-  const ruleId = group[0].sigma_rule_id;
+  const ruleId = sourceIdOf(group[0]);
   const key = campaignKey(ruleId);
   return transaction(async (trx) => {
     await lockNames(trx, [lockName(scope, key)]);
@@ -258,7 +259,7 @@ function placeInCampaign(scope: Scope, group: DetectionRow[]): Promise<Step> {
       .select(DETECTION_COLUMNS)
       .where('organization_id', '=', scope.organizationId)
       .where('project_id', scope.projectId === null ? 'is' : '=', scope.projectId)
-      .where('sigma_rule_id', '=', ruleId)
+      .where(fromSources([ruleId]))
       .where('time', '>', new Date(at.getTime() - DAY_MS))
       .where('grouping_state', '=', 'apart')
       .where('incident_id', 'is', null)
@@ -287,14 +288,14 @@ function placeByKey(scope: Scope, key: string, group: DetectionRow[]): Promise<S
     }
 
     // A rule muted as a campaign stays silent from every single address too.
-    const ruleIds = [...new Set(pending.map((r) => r.sigma_rule_id))];
+    const ruleIds = [...new Set(pending.map(sourceIdOf))];
     const campaigns = isPublicAddressKey(key)
       ? await liveKeys(trx, scope, ruleIds.map(campaignKey))
       : new Map<string, LiveKey>();
     const mutedRows = pending.filter(
       (r) =>
-        isMuted(live, r.sigma_rule_id, last) ||
-        isMuted(campaigns.get(campaignKey(r.sigma_rule_id)), r.sigma_rule_id, last)
+        isMuted(live, sourceIdOf(r), last) ||
+        isMuted(campaigns.get(campaignKey(sourceIdOf(r))), sourceIdOf(r), last)
     );
     const muted = mutedRows.length > 0 ? (await silence(trx, scope, mutedRows)).muted : undefined;
     const rows = pending.filter((r) => !mutedRows.includes(r));
@@ -312,7 +313,7 @@ function placeByKey(scope: Scope, key: string, group: DetectionRow[]): Promise<S
       .where('grouping_state', 'in', ['apart', 'pending'])
       .where('incident_id', 'is', null)
       .execute();
-    const waiting = unplaced.filter((r) => !isMutedHere(r.sigma_rule_id));
+    const waiting = unplaced.filter((r) => !isMutedHere(sourceIdOf(r)));
 
     const linked = await incidentOfTrace(trx, scope, rows, last);
     if (linked) {
@@ -345,13 +346,13 @@ async function countedForKey(trx: Trx, scope: Scope, key: string, first: Date, l
   const counted = await trx
     .selectFrom('detection_events as d')
     .leftJoin('incidents as i', 'i.id', 'd.incident_id')
-    .select(['d.time', 'd.severity', 'd.sigma_rule_id', 'd.incident_id'])
+    .select(['d.time', 'd.severity', 'd.sigma_rule_id', 'd.detector_id', 'd.external_rule_id', 'd.incident_id'])
     .where('d.organization_id', '=', scope.organizationId)
     .where('d.project_id', scope.projectId === null ? 'is' : '=', scope.projectId)
     .where('d.grouping_key', '=', key)
     .where('d.time', '>', new Date(first.getTime() - HOUR_MS))
     .where('d.time', '<', new Date(last.getTime() + 1))
-    .where('d.severity', 'in', [...OPENING_SEVERITIES])
+    .where((eb) => eb.or([eb('d.severity', 'in', [...OPENING_SEVERITIES]), eb('d.detector_id', 'is not', null)]))
     .where((eb) => eb.or([eb('d.incident_id', 'is', null), eb('i.status', 'in', ['open', 'investigating'])]))
     .orderBy('d.time', 'desc')
     .limit(COUNTED_ROWS)
@@ -359,8 +360,9 @@ async function countedForKey(trx: Trx, scope: Scope, key: string, first: Date, l
   return counted.map((d) => ({
     time: new Date(d.time),
     severity: d.severity,
-    ruleId: d.sigma_rule_id,
+    ruleId: sourceIdOf(d),
     placed: d.incident_id !== null,
+    immediate: d.detector_id !== null,
   }));
 }
 
@@ -455,9 +457,10 @@ const isLoud = (severity: Severity) => severity === 'critical' || severity === '
 function titlesByCount(rows: DetectionRow[]): string[] {
   const rules = new Map<string, { title: string; severity: Severity; count: number }>();
   for (const row of rows) {
-    const rule = rules.get(row.sigma_rule_id) ?? { title: row.rule_title, severity: row.severity, count: 0 };
+    const id = sourceIdOf(row);
+    const rule = rules.get(id) ?? { title: row.rule_title, severity: row.severity, count: 0 };
     rule.count++;
-    rules.set(row.sigma_rule_id, rule);
+    rules.set(id, rule);
   }
   return [...rules.values()]
     .sort((a, b) =>
@@ -476,7 +479,7 @@ async function open(
 ): Promise<Step> {
   const id = randomUUID();
   const facts = summarize(rows);
-  const campaign = key === campaignKey(own[0].sigma_rule_id);
+  const campaign = key === campaignKey(sourceIdOf(own[0]));
   const publicAddress = isPublicAddressKey(key);
   const traces = new Set(rows.map((r) => r.trace_id));
   const notice: PendingNoticeRow = { id: randomUUID(), kind: 'opened' };
@@ -523,12 +526,12 @@ async function attach(
   rows: DetectionRow[],
   key?: LiveKey
 ): Promise<Step> {
-  const ruleIds = [...new Set(rows.map((r) => r.sigma_rule_id))];
+  const ruleIds = [...new Set(rows.map(sourceIdOf))];
   const seen = await sql<{ id: string }>`
     SELECT r.id FROM unnest(${ruleIds}::uuid[]) AS r(id)
     WHERE EXISTS (
       SELECT 1 FROM detection_events d
-      WHERE d.incident_id = ${incident.id} AND d.organization_id = ${scope.organizationId} AND d.sigma_rule_id = r.id
+      WHERE d.incident_id = ${incident.id} AND d.organization_id = ${scope.organizationId} AND ${sourceIdSql('d')} = r.id
     )`.execute(trx);
   const known = new Set(seen.rows.map((r) => r.id));
 
@@ -537,7 +540,7 @@ async function attach(
   if (taken.length === 0) return { done };
 
   const set = withDetections(incident, taken);
-  const newRules = taken.filter((r) => !known.has(r.sigma_rule_id));
+  const newRules = taken.filter((r) => !known.has(sourceIdOf(r)));
   if (newRules.length > 0) {
     const description = await refreshedDescription(trx, scope, incident);
     if (description) set.description = description;
@@ -592,7 +595,7 @@ async function refreshedDescription(trx: Trx, scope: Scope, incident: IncidentDb
     .select([sql<string>`max(rule_title)`.as('title')])
     .where('organization_id', '=', scope.organizationId)
     .where('incident_id', '=', incident.id)
-    .groupBy('sigma_rule_id')
+    .groupBy([...SOURCE_COLUMNS])
     .orderBy(sql`max(CASE severity WHEN 'critical' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 WHEN 'low' THEN 2 ELSE 1 END)`, 'desc')
     .orderBy(sql`count(*)`, 'desc')
     .execute();

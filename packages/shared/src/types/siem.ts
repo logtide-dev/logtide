@@ -4,12 +4,19 @@ import type { IncidentSource } from '../constants/monitoring-constants.js';
 import type { PanelTimeRange } from './dashboard.js';
 import type { IncidentPriority, Tlp } from './incident.js';
 
+/** What a detection comes from: a Sigma rule, a detector or a rule of an external tool. */
+export type DetectionSourceKind = 'sigma' | 'detector' | 'external';
+
 export interface DetectionEvent {
   id: string;
   time: Date | string;
   organizationId: string;
   projectId: string | null;
-  sigmaRuleId: string;
+  /** Null for a detection of a detector or of an external tool. */
+  sigmaRuleId: string | null;
+  sourceKind: DetectionSourceKind;
+  /** Id of the rule, the detector or the external rule: what filters and exceptions take. */
+  ruleId: string;
   logId: string;
   severity: Severity;
   ruleTitle: string;
@@ -48,7 +55,9 @@ export interface DetectionEntity extends DetectionEntityRef {
 
 /** Identifies one row of the grouped list; send it back to act on all its detections. */
 export interface DetectionGroupRef {
-  sigmaRuleId: string;
+  /** One of the two is required: `ruleId` is the id of any source, `sigmaRuleId` only of a Sigma rule. */
+  ruleId?: string;
+  sigmaRuleId?: string | null;
   projectId: string | null;
   service: string;
   severity: Severity;
@@ -59,6 +68,9 @@ export interface DetectionGroupRef {
 }
 
 export interface DetectionGroup extends DetectionGroupRef {
+  ruleId: string;
+  sigmaRuleId: string | null;
+  sourceKind: DetectionSourceKind;
   ruleTitle: string;
   category: PackCategory;
   count: number;
@@ -70,7 +82,9 @@ export interface DetectionGroup extends DetectionGroupRef {
 export interface IncidentDetectionSummary {
   total: number;
   rules: {
+    /** Id of the rule, the detector or the external rule. */
     ruleId: string;
+    sourceKind: DetectionSourceKind;
     title: string;
     severity: Severity;
     count: number;
@@ -85,7 +99,10 @@ export interface IncidentDetectionSummary {
 export interface CreateDetectionEventInput {
   organizationId: string;
   projectId?: string | null;
-  sigmaRuleId: string;
+  /** Exactly one of the three. */
+  sigmaRuleId?: string;
+  detectorId?: string;
+  externalRuleId?: string;
   logId: string;
   severity: Severity;
   ruleTitle: string;
@@ -129,6 +146,10 @@ export interface Incident {
   monitorId: string | null;
   /** Alert rule behind an `alert` incident; null for every other source or after the rule was deleted. */
   alertRuleId: string | null;
+  /** Receiver behind an `external` incident; null after it was deleted. */
+  receiverId?: string | null;
+  /** The source's own page about an `external` incident, http or https. */
+  externalUrl?: string | null;
   /** Host behind a `hardware` incident; null for every other source or after the host was deleted. Optional for pre-1.7 payloads. */
   hardwareHostId?: string | null;
   /** Incident of the same attacker that was closed or too old when this one opened. */
@@ -220,6 +241,7 @@ export interface IncidentHistoryEntry {
 
 export interface TopThreat {
   ruleId: string;
+  sourceKind: DetectionSourceKind;
   ruleTitle: string;
   count: number;
   severity: Severity;

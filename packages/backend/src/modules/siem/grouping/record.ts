@@ -1,11 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import { sql, type Insertable } from 'kysely';
 import { cleanJson } from '@logtide/reservoir';
-import { SEVERITIES, type Severity } from '@logtide/shared';
+import { SEVERITIES, type PackCategory, type Severity } from '@logtide/shared';
 import { db } from '../../../database/connection.js';
 import type { DetectionEventsTable, TestDetectionsTable } from '../../../database/types.js';
 import { storableText } from '../../log-pipeline/field-values.js';
-import type { LogEntry } from '../../sigma/detection-engine.js';
+import { SigmaDetectionEngine, type LogEntry } from '../../sigma/detection-engine.js';
+import { partitionMatches } from '../../sigma/exceptions.js';
+import { sigmaExceptionsService } from '../../sigma/exceptions-service.js';
+import {
+  SOURCE_COLUMNS,
+  sourceColumns,
+  sourceId,
+  sourceIdOf,
+  type DetectionSource,
+  type SourceColumns,
+} from '../detection-source.js';
 import { entitiesOf, type DetectionEntity } from './entity.js';
 import { groupingKey } from './key.js';
 import { lockNames, type Trx } from './store.js';
@@ -17,9 +27,9 @@ const INSERT_ROWS = 1_000;
 /** Clocks of the backend and of the worker are not the same. */
 const CLOCK_SKEW_MS = 5 * 60_000;
 
-export interface RecordedMatch {
+/** One match of a source on a log. A Sigma match can name its rule with `sigmaRuleId`. */
+export type RecordedMatch = ({ sigmaRuleId: string } | { source: DetectionSource }) & {
   logIndex: number;
-  sigmaRuleId: string;
   ruleTitle: string;
   ruleLevel: string;
   mitreTactics?: string[];
@@ -29,7 +39,9 @@ export interface RecordedMatch {
   quiet?: boolean;
   /** Found by a rule in test: stored apart, in test_detections. */
   test?: boolean;
-}
+  /** Fields found under another name, for the exceptions. */
+  aliased?: Record<string, unknown>;
+};
 
 export interface RecordInput {
   organizationId: string;
@@ -42,11 +54,12 @@ export interface RecordInput {
 }
 
 export interface RecordOutcome {
-  /** Detection id per match; null when the rule no longer exists or is in test. */
+  /** Detection id per match; null when the source no longer exists, is off or in test, or an exception took the match. */
   ids: (string | null)[];
   /**
    * Per match: true when it opens nothing and notifies nobody, because it is
-   * quiet or in test, or because an earlier run of the job stored it as such.
+   * quiet (its rule, mapping or alias), because its rule or detector is in
+   * test, or because an earlier run of the job stored it as such.
    */
   silent: boolean[];
 }
@@ -71,51 +84,156 @@ export function entityColumns(found: { primary: DetectionEntity; all: DetectionE
   };
 }
 
+const sourceOfMatch = (match: RecordedMatch): DetectionSource =>
+  'source' in match ? match.source : { kind: 'sigma', ruleId: match.sigmaRuleId };
+
+/** What the source of a detection says about it. */
+interface SourceInfo {
+  id: string;
+  description: string | null;
+  mitre_tactics: string[] | null;
+  mitre_techniques: string[] | null;
+  category: PackCategory;
+  quiet: boolean;
+  /** In test, rule or detector: stored apart, where nothing groups, notifies, counts or scores. */
+  test: boolean;
+  /** Impossible travel: one user, one incident, whatever the address. */
+  perUser?: boolean;
+  /** False for a detector that opens no incident: it only tells its channels. */
+  opens: boolean;
+}
+
+async function loadSources(organizationId: string, sources: DetectionSource[], now: Date): Promise<Map<string, SourceInfo>> {
+  const idsOf = (kind: DetectionSource['kind']) => [...new Set(sources.filter((s) => s.kind === kind).map(sourceId))];
+  const any = (ids: string[]) => sql<string>`ANY(${ids}::uuid[])`;
+  const found = new Map<string, SourceInfo>();
+
+  const ruleIds = idsOf('sigma');
+  if (ruleIds.length > 0) {
+    const rules = await db
+      .selectFrom('sigma_rules')
+      .select(['id', 'description', 'mitre_tactics', 'mitre_techniques', 'category', 'quiet_until', 'state'])
+      .where('organization_id', '=', organizationId)
+      .where('id', '=', any(ruleIds))
+      .execute();
+    for (const rule of rules) {
+      found.set(rule.id, {
+        ...rule,
+        category: rule.category ?? 'security',
+        // The column too: the upgrade pass may have reached the rule after it was evaluated.
+        quiet: !!rule.quiet_until && new Date(rule.quiet_until) > now,
+        // Also a rule moved to test after it was evaluated.
+        test: rule.state === 'test',
+        opens: true,
+      });
+    }
+  }
+
+  const detectorIds = idsOf('detector');
+  if (detectorIds.length > 0) {
+    const detectors = await db
+      .selectFrom('detectors')
+      .select(['id', 'type', 'state', 'opens_incident'])
+      .where('organization_id', '=', organizationId)
+      .where('id', '=', any(detectorIds))
+      .where('state', 'in', ['test', 'production'])
+      .execute();
+    for (const detector of detectors) {
+      found.set(detector.id, {
+        id: detector.id,
+        description: null,
+        mitre_tactics: null,
+        mitre_techniques: null,
+        // Volume anomalies are about reliability: no security incidents.
+        category: detector.type === 'log_volume' ? 'reliability' : 'security',
+        quiet: false,
+        test: detector.state === 'test',
+        perUser: detector.type === 'impossible_travel',
+        opens: detector.opens_incident,
+      });
+    }
+  }
+
+  const externalIds = idsOf('external');
+  if (externalIds.length > 0) {
+    const rules = await db
+      .selectFrom('external_rules')
+      .select(['id', 'description', 'mitre_tactics', 'mitre_techniques'])
+      .where('organization_id', '=', organizationId)
+      .where('id', '=', any(externalIds))
+      .execute();
+    for (const rule of rules) found.set(rule.id, { ...rule, category: 'security', quiet: false, test: false, opens: true });
+  }
+  return found;
+}
+
+/**
+ * Positions of the matches an exception takes. The Sigma job applies the
+ * exceptions of its rules before it gets here; those of the other sources are
+ * applied here. Fails toward alerting.
+ */
+async function excepted(input: RecordInput, now: Date): Promise<Set<number>> {
+  const others = input.matches.flatMap((match, position) =>
+    'source' in match && match.source.kind !== 'sigma'
+      ? [{ source: match.source, logIndex: match.logIndex, aliased: match.aliased, position }]
+      : []
+  );
+  if (others.length === 0) return new Set();
+  try {
+    const ids = [...new Set(others.map((m) => sourceId(m.source)))];
+    const active = await sigmaExceptionsService.loadActiveForRules(input.organizationId, ids, now);
+    if (active.size === 0) return new Set();
+    const { kept, suppressed } = partitionMatches(others, input.logs, active, now, (m) => ({
+      fields: SigmaDetectionEngine.flatten(input.logs[m.logIndex]),
+      all: input.entities(input.matches[m.position]).all,
+    }));
+    await sigmaExceptionsService
+      .recordHits(input.organizationId, suppressed, now)
+      .catch((error) => console.error('[Detections] Error recording exception hits:', error));
+    const stays = new Set(kept.map((m) => m.position));
+    return new Set(others.filter((m) => !stays.has(m.position)).map((m) => m.position));
+  } catch (error) {
+    console.error('[Detections] Error applying exceptions, keeping all matches:', error);
+    return new Set();
+  }
+}
+
 /**
  * Stores the detections of a batch, all or none, each with its entities and
  * its grouping state: `pending` when it can count towards an incident,
- * `apart` for good otherwise. Those of rules in test go to test_detections,
- * which nothing groups or counts. Throws when they cannot be stored.
+ * `apart` for good otherwise. Those of rules and detectors in test go to
+ * test_detections, which nothing groups or counts. Throws when they cannot be
+ * stored.
  */
 export async function recordDetections(input: RecordInput): Promise<RecordOutcome> {
   const { organizationId, projectId, logs, matches } = input;
-  const ruleIds = [...new Set(matches.map((m) => m.sigmaRuleId))];
-  const rules = new Map(
-    ruleIds.length === 0
-      ? []
-      : (
-          await db
-            .selectFrom('sigma_rules')
-            .select(['id', 'description', 'mitre_tactics', 'mitre_techniques', 'category', 'quiet_until', 'state'])
-            .where('organization_id', '=', organizationId)
-            .where('id', '=', sql<string>`ANY(${ruleIds}::uuid[])`)
-            .execute()
-        ).map((r) => [r.id, r])
-  );
   const now = new Date();
-  // The column too: the upgrade pass may have reached the rule after it was evaluated.
-  const quietRules = new Set(
-    [...rules.values()].filter((r) => r.quiet_until && new Date(r.quiet_until) > now).map((r) => r.id)
-  );
-  // Also a rule moved to test after it was evaluated.
-  const inTest = matches.map((m) => m.test === true || rules.get(m.sigmaRuleId)?.state === 'test');
-  const quiet = matches.map((m) => m.quiet === true || quietRules.has(m.sigmaRuleId));
+  const sources = await loadSources(organizationId, matches.map(sourceOfMatch), now);
+  const infos = matches.map((m) => sources.get(sourceId(sourceOfMatch(m))));
+  const inTest = matches.map((m, i) => m.test === true || infos[i]?.test === true);
+  const quiet = matches.map((m, i) => m.quiet === true || infos[i]?.quiet === true);
   const silent = matches.map((_, i) => quiet[i] || inTest[i]);
+  const skipped = await excepted(input, now);
 
-  const built = matches.map((match, i): (Insertable<DetectionEventsTable> & { id: string }) | null => {
-    const rule = rules.get(match.sigmaRuleId);
-    if (!rule) return null;
+  const built = matches.map((match, i): (Insertable<DetectionEventsTable> & SourceColumns & { id: string; log_id: string }) | null => {
+    const source = sourceOfMatch(match);
+    const rule = infos[i];
+    if (!rule || skipped.has(i)) return null;
     const log = logs[match.logIndex];
-    const found = input.entities(match);
-    const category = rule.category ?? 'security';
-    const counts = category === 'security' && !quiet[i];
+    const seen = input.entities(match);
+    // Grouped by user, the key holds the detector too: no address joins two users and no
+    // campaign (made of addresses) takes it.
+    const user = rule.perUser ? seen.all.find((e) => e.type === 'user') : undefined;
+    const found = user ? { primary: user, all: seen.all } : seen;
+    const category = rule.category;
+    const counts = category === 'security' && !quiet[i] && rule.opens;
     return {
       id: randomUUID(),
       time: now,
       log_time: timeOf(log.time),
       organization_id: organizationId,
       project_id: projectId,
-      sigma_rule_id: rule.id,
+      ...sourceColumns(source),
       log_id: UUID_RE.test(String(log.id)) ? log.id : NO_LOG_ID,
       severity: severityOf(match.ruleLevel),
       rule_title: textOf(match.ruleTitle),
@@ -135,9 +253,10 @@ export async function recordDetections(input: RecordInput): Promise<RecordOutcom
   });
 
   const rows = built.map((row, i) => (inTest[i] ? null : row));
-  const tests = built.filter((row, i) => row !== null && inTest[i]).map((row) => {
-    const { grouping_state: _never, ...columns } = row!;
-    return columns;
+  const tests = built.flatMap((row, i) => {
+    if (!row || !inTest[i]) return [];
+    const { grouping_state: _never, ...columns } = row;
+    return [columns];
   });
   const ids = rows.map((r) => r?.id ?? null);
   const fresh = rows.filter((r) => r !== null);
@@ -150,22 +269,26 @@ export async function recordDetections(input: RecordInput): Promise<RecordOutcom
       const logIds = [...new Set(fresh.map((r) => r.log_id))].filter((id) => id !== NO_LOG_ID);
       const stored = await trx
         .selectFrom('detection_events')
-        .select(['id', 'log_id', 'sigma_rule_id', 'category', 'grouping_key', 'incident_id'])
+        .select(['id', 'log_id', ...SOURCE_COLUMNS, 'category', 'grouping_key', 'incident_id'])
         .where('organization_id', '=', organizationId)
         .where('grouping_state', 'is not', null)
         .where('log_id', '=', sql<string>`ANY(${logIds}::uuid[])`)
         .where('time', '>=', new Date(input.job.queuedAt.getTime() - CLOCK_SKEW_MS))
         .execute();
       if (stored.length > 0) {
-        const known = new Map(stored.map((r) => [`${r.log_id}:${r.sigma_rule_id}`, r]));
+        const known = new Map(stored.map((r) => [nameOf(r), r]));
         rows.forEach((row, i) => {
-          const before = row && known.get(`${row.log_id}:${row.sigma_rule_id}`);
+          const before = row && known.get(nameOf(row));
           if (!before) return;
           ids[i] = before.id;
           // Quiet or muted when it was stored: it stays so, also if the period ended since.
-          if (before.category === 'security' && before.grouping_key === null && before.incident_id === null) silent[i] = true;
+          // A detector that opens nothing has no key either, and still tells its channels.
+          const opens = sources.get(sourceIdOf(before))?.opens !== false;
+          if (opens && before.category === 'security' && before.grouping_key === null && before.incident_id === null) {
+            silent[i] = true;
+          }
         });
-        missing = fresh.filter((r) => !known.has(`${r.log_id}:${r.sigma_rule_id}`));
+        missing = fresh.filter((r) => !known.has(nameOf(r)));
       }
     }
     for (let i = 0; i < missing.length; i += INSERT_ROWS) {
@@ -176,10 +299,13 @@ export async function recordDetections(input: RecordInput): Promise<RecordOutcom
   return { ids, silent };
 }
 
-/** Rows of rules in test, without the ones an earlier run of the job stored. */
+/** One match, for telling what an earlier run of the job already stored. */
+const nameOf = (r: { log_id: string } & SourceColumns) => `${r.log_id}:${sourceIdOf(r)}`;
+
+/** Rows of rules and detectors in test, without the ones an earlier run of the job stored. */
 async function storeTests(
   trx: Trx,
-  tests: (Insertable<TestDetectionsTable> & { id: string })[],
+  tests: (Insertable<TestDetectionsTable> & SourceColumns & { id: string; log_id: string })[],
   { organizationId, job }: RecordInput
 ): Promise<void> {
   let missing = tests;
@@ -187,13 +313,13 @@ async function storeTests(
     const logIds = [...new Set(tests.map((r) => r.log_id))].filter((id) => id !== NO_LOG_ID);
     const stored = await trx
       .selectFrom('test_detections')
-      .select(['log_id', 'sigma_rule_id'])
+      .select(['log_id', ...SOURCE_COLUMNS])
       .where('organization_id', '=', organizationId)
       .where('log_id', '=', sql<string>`ANY(${logIds}::uuid[])`)
       .where('time', '>=', new Date(job.queuedAt.getTime() - CLOCK_SKEW_MS))
       .execute();
-    const known = new Set(stored.map((r) => `${r.log_id}:${r.sigma_rule_id}`));
-    missing = tests.filter((r) => !known.has(`${r.log_id}:${r.sigma_rule_id}`));
+    const known = new Set(stored.map(nameOf));
+    missing = tests.filter((r) => !known.has(nameOf(r)));
   }
   for (let i = 0; i < missing.length; i += INSERT_ROWS) {
     await trx.insertInto('test_detections').values(missing.slice(i, i + INSERT_ROWS)).execute();

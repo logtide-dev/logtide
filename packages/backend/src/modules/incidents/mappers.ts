@@ -11,6 +11,7 @@ export type IncidentJoinedRow = Selectable<IncidentsTable> & {
   alert_rule_name: string | null;
   monitor_name: string | null;
   hardware_host_name: string | null;
+  receiver_name: string | null;
 };
 
 export function mapIncidentRow(row: Selectable<IncidentsTable>): Incident {
@@ -35,6 +36,8 @@ export function mapIncidentRow(row: Selectable<IncidentsTable>): Incident {
     monitorId: row.monitor_id ?? null,
     alertRuleId: row.alert_rule_id ?? null,
     hardwareHostId: row.hardware_host_id ?? null,
+    receiverId: row.receiver_id ?? null,
+    externalUrl: row.external_url ?? null,
     previousIncidentId: row.previous_incident_id ?? null,
     mergedIntoIncidentId: row.merged_into_incident_id ?? null,
     severitySetByHand: !!row.manual_severity,
@@ -61,6 +64,9 @@ function sourceRefOf(row: IncidentJoinedRow): IncidentSourceRef | null {
   if (row.source === 'hardware' && row.hardware_host_id && row.hardware_host_name !== null) {
     return { kind: 'hardware', id: row.hardware_host_id, name: row.hardware_host_name };
   }
+  if (row.source === 'external' && row.receiver_id && row.receiver_name !== null) {
+    return { kind: 'receiver', id: row.receiver_id, name: row.receiver_name };
+  }
   return null;
 }
 
@@ -72,6 +78,7 @@ export function mapIncidentListRow(row: IncidentJoinedRow): IncidentListItem {
     alert_rule_name: _alertRuleName,
     monitor_name: _monitorName,
     hardware_host_name: _hardwareHostName,
+    receiver_name: _receiverName,
     ...incidentRow
   } = row;
 

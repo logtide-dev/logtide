@@ -9,6 +9,7 @@ import { OrganizationsService } from '../organizations/service.js';
 import { sigmaExceptionsService } from '../sigma/exceptions-service.js';
 import { groupedDetections, listDetections, rowOf, type DetectionFilters } from './detections-query.js';
 import { estimateException } from './exception-tools.js';
+import { auditTargetOf } from './detection-source-lookup.js';
 import { parseRange } from './grouping/address.js';
 import { DAY_MS } from './grouping/thresholds.js';
 
@@ -182,7 +183,7 @@ export async function detectionRoutes(fastify: FastifyInstance): Promise<void> {
     if (!exception) return reply.status(404).send({ error: 'Exception not found' });
     await auditLogService.record({
       action: 'rule.updated',
-      target: { type: 'sigma_rule', id: exception.ruleId },
+      target: { type: auditTargetOf(exception.sourceKind), id: exception.ruleId },
       organizationId,
       actor: actor(request),
       metadata: { exception: 'changed', exceptionId: id, fields: Object.keys(patch) },

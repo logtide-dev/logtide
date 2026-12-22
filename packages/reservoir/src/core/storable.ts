@@ -15,6 +15,11 @@ export function storableText(text: string): string {
   return isStorableText(text) ? text : (text.replaceAll('\0', '') as Text).toWellFormed();
 }
 
+/** False for a text no database reads as a UUID. Another way to write one only adds braces and hyphens. */
+export function mayBeUuid(id: string | null | undefined): boolean {
+  return /^[0-9a-f]{32}$/i.test(String(id).replace(/[{}-]/g, ''));
+}
+
 /**
  * `clean`: it can be stored as it is. `unsafe`: after cleanJson. `too_deep`:
  * never, it has more than MAX_JSON_DEPTH levels (or contains itself).
