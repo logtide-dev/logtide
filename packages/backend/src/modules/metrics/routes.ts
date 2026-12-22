@@ -1,3 +1,4 @@
+import { isValidTimeZone } from '@logtide/shared';
 import type { FastifyPluginAsync } from 'fastify';
 import { metricsService } from './service.js';
 import { requireFullAccess } from '../auth/guards.js';
@@ -324,6 +325,7 @@ const metricsRoutes: FastifyPluginAsync = async (fastify) => {
             ],
           },
           serviceName: { type: 'string' },
+          timezone: { type: 'string', maxLength: 64 },
         },
       },
     },
@@ -336,6 +338,7 @@ const metricsRoutes: FastifyPluginAsync = async (fastify) => {
         from,
         to,
         interval,
+        timezone,
         aggregation,
         groupBy,
         serviceName,
@@ -348,7 +351,12 @@ const metricsRoutes: FastifyPluginAsync = async (fastify) => {
         aggregation?: string;
         groupBy?: string | string[];
         serviceName?: string;
+        timezone?: string;
       };
+
+      if (timezone !== undefined && !isValidTimeZone(timezone)) {
+        return reply.code(400).send({ error: 'Unknown time zone' });
+      }
 
       const projectId = resolveProjectId(request, queryProjectId);
 
@@ -398,6 +406,7 @@ const metricsRoutes: FastifyPluginAsync = async (fastify) => {
           to: toDate,
           interval: (interval || 'auto') as AggregationInterval | 'auto',
           aggregation: (aggregation || 'avg') as MetricAggregationFn | 'rate',
+          timeZone: timezone,
           groupBy: groupByArr,
           attributes,
           serviceName,

@@ -11,6 +11,9 @@ import { MAX_HISTOGRAM_BUCKETS } from '@logtide/reservoir';
 import { STORAGE_ENGINE } from '../../database/storage-config.js';
 import { aggregateCanAnswer, countFromAggregate, histogramFromAggregate } from './log-volume.js';
 import { startOfUtcDay } from '../../utils/time-buckets.js';
+import { dayIndex, type ZonedDays } from '@logtide/shared';
+import { planDays } from '../../utils/day-plan.js';
+import { readLogBuckets } from './log-buckets.js';
 import {
   ExplorerParamError,
   histogramBucketCount,
@@ -511,8 +514,13 @@ export class QueryService {
     from: Date;
     to: Date;
     interval: '1m' | '5m' | '1h' | '1d';
+    /** Daily buckets by the days of this zone; UTC days without it. */
+    timeZone?: string;
   }) {
     const { projectId, service, from, to, interval } = params;
+
+    const days = interval === '1d' ? planDays(from, to, params.timeZone, 'logs') : null;
+    if (days) return { timeseries: await this.statsPerDay(days, projectId, service, from, to), dayZone: days.zone };
 
     const aggResult = await reservoir.aggregate({
       projectId,
@@ -529,7 +537,31 @@ export class QueryService {
       by_level: bucket.byLevel ?? {},
     }));
 
-    return { timeseries };
+    return { timeseries, ...(interval === '1d' ? { dayZone: 'UTC' } : {}) };
+  }
+
+  /** Non-empty days of the zone, counting only the logs of [from, to]. */
+  private async statsPerDay(days: ZonedDays, projectId: string, service: string | undefined, from: Date, to: Date) {
+    const buckets = await readLogBuckets({
+      projectIds: [projectId],
+      service,
+      from,
+      to,
+      bucketSeconds: days.stepSeconds,
+    });
+    const perDay = days.starts.map(() => ({ total: 0, by_level: {} as Record<string, number> }));
+    for (const bucket of buckets) {
+      // A first bucket can start before `from`: what it counts is from `from` on.
+      const day = dayIndex(days.starts, Math.max(bucket.time.getTime(), from.getTime()));
+      if (day < 0) continue;
+      perDay[day].total += bucket.total;
+      for (const [level, count] of Object.entries(bucket.byLevel)) {
+        perDay[day].by_level[level] = (perDay[day].by_level[level] ?? 0) + Number(count);
+      }
+    }
+    return days.starts
+      .map((start, i) => ({ bucket: new Date(start), ...perDay[i] }))
+      .filter((d) => d.total > 0);
   }
 
   /**

@@ -6,6 +6,7 @@ import { customDashboardsService } from './service.js';
 import { panelInstanceSchema } from './panel-registry.js';
 import { applyProjectVariable, dashboardVariablesSchema, selectedProject } from './variables.js';
 import { fetchPanelData, applyTimeRangeOverride } from './panel-data-service.js';
+import { timeZoneSchema } from '../../utils/time-zone-param.js';
 import { PANEL_TIME_RANGES } from '@logtide/shared';
 import { createWithinLimit } from './create-limit.js';
 import { CapabilityError } from '../../capabilities/errors.js';
@@ -76,6 +77,8 @@ const panelDataBatchSchema = z.object({
   timeRange: z.enum(PANEL_TIME_RANGES).optional(),
   // Dashboard variable values by name; null = All.
   variables: z.record(z.string(), z.string().max(500).nullable()).optional(),
+  // The viewer's zone, for the daily series.
+  timezone: timeZoneSchema.optional(),
 });
 
 async function checkMembership(userId: string, orgId: string): Promise<boolean> {
@@ -565,7 +568,12 @@ export async function customDashboardsRoutes(fastify: FastifyInstance) {
         if (declared.has(name)) variables[name] = value;
       }
 
-      const ctx = { organizationId: body.organizationId, userId: request.user.id, variables };
+      const ctx = {
+        organizationId: body.organizationId,
+        userId: request.user.id,
+        variables,
+        timeZone: body.timezone,
+      };
       const project = selectedProject(dashboard.variables, variables);
       const settled = await Promise.allSettled(
         panelsToFetch.map((panel) =>

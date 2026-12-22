@@ -14,6 +14,8 @@ import {
   expandAttributeFilters,
   capSeries,
 } from './aggregate-options.js';
+import { canFoldToDays, readMetricDays } from './query/local-days.js';
+import { planDays } from '../../utils/day-plan.js';
 import type {
   MetricTimeBucket,
   MetricRecord,
@@ -215,6 +217,8 @@ export class MetricsService {
     groupBy?: string[];
     attributes?: Record<string, string[]>;
     serviceName?: string;
+    /** For daily buckets: use the days of this zone, where hours can give them. */
+    timeZone?: string;
   }) {
     const interval = params.interval === 'auto' ? pickAutoInterval(params.from, params.to) : params.interval;
     const bucketSeconds = intervalSeconds(interval);
@@ -244,19 +248,28 @@ export class MetricsService {
       engineGroupBy = merged.length > 0 ? merged.slice(0, MAX_RATE_SERIES_KEYS) : undefined;
     }
 
+    // A rate is a diff of bucket values, not something hours add up to.
+    const days = interval === '1d' && !isRate && canFoldToDays(aggregation)
+      ? planDays(params.from, params.to, params.timeZone, 'hourly')
+      : null;
+
     const results = await Promise.all(
       combos.map(async (combo) => {
-        const result = await reservoir.aggregateMetrics({
-          projectId: params.projectId,
-          metricName: params.metricName,
-          from: params.from,
-          to: params.to,
-          interval,
-          aggregation,
-          groupBy: engineGroupBy,
-          attributes: Object.keys(combo).length > 0 ? combo : undefined,
-          serviceName: params.serviceName,
-        });
+        const read = (bucket: AggregationInterval, fn: MetricAggregationFn) =>
+          reservoir.aggregateMetrics({
+            projectId: params.projectId,
+            metricName: params.metricName,
+            from: params.from,
+            to: params.to,
+            interval: bucket,
+            aggregation: fn,
+            groupBy: engineGroupBy,
+            attributes: Object.keys(combo).length > 0 ? combo : undefined,
+            serviceName: params.serviceName,
+          });
+        const result = days
+          ? await readMetricDays(days, aggregation, (fn) => read('1h', fn))
+          : await read(interval, aggregation);
         const extra: Record<string, string> = {};
         for (const k of multiKeys) extra[k] = combo[k];
         return { result, extra };
@@ -279,6 +292,7 @@ export class MetricsService {
       timeseries: capped.points,
       interval,
       bucketSeconds,
+      ...(interval === '1d' ? { dayZone: days?.zone ?? 'UTC' } : {}),
       seriesTotal: capped.seriesTotal,
       seriesShown: capped.seriesShown,
     };

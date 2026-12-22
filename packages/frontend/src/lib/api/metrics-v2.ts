@@ -30,6 +30,7 @@ export interface PanelsDataRequest {
   to: string;
   variables: Record<string, string | null>;
   panels: Array<{ id: string; config: PanelConfig }>;
+  timezone?: string;
 }
 
 export interface PanelsDataResponse {

@@ -12,6 +12,7 @@
  * both queue backends.
  */
 
+import { isDeliveryDue } from '@logtide/shared';
 import { db } from '../../database/connection.js';
 import { createQueue } from '../connection.js';
 import { hub } from '@logtide/core';
@@ -23,6 +24,8 @@ interface DispatchableConfig {
   frequency: 'daily' | 'weekly';
   delivery_hour: number;
   delivery_day_of_week: number | null;
+  /** Zone of the hour and the weekday; UTC when absent. */
+  time_zone?: string;
   last_sent_at: Date | null;
 }
 
@@ -31,11 +34,12 @@ interface DispatchableConfig {
 const DOUBLE_FIRE_GUARD_MS = 2 * 60 * 60 * 1000;
 
 export function isConfigDue(config: DispatchableConfig, now: Date): boolean {
-  if (now.getUTCHours() !== config.delivery_hour) {
+  // A weekly digest without its day is never due, as before.
+  if (config.frequency === 'weekly' && config.delivery_day_of_week === null) {
     return false;
   }
-
-  if (config.frequency === 'weekly' && now.getUTCDay() !== config.delivery_day_of_week) {
+  const weekday = config.frequency === 'weekly' ? config.delivery_day_of_week : null;
+  if (!isDeliveryDue(now.getTime(), config.time_zone ?? 'UTC', config.delivery_hour, weekday)) {
     return false;
   }
 
@@ -61,6 +65,7 @@ export async function processDigestDispatch(_job: IJob<Record<string, never>>): 
       'frequency',
       'delivery_hour',
       'delivery_day_of_week',
+      'time_zone',
       'last_sent_at',
       'sections',
     ])
@@ -73,6 +78,7 @@ export async function processDigestDispatch(_job: IJob<Record<string, never>>): 
         frequency: config.frequency,
         delivery_hour: config.delivery_hour,
         delivery_day_of_week: config.delivery_day_of_week,
+        time_zone: config.time_zone,
         // Already a Date (Kysely Timestamp select type); no string round-trip.
         last_sent_at: config.last_sent_at ?? null,
       },
@@ -96,6 +102,7 @@ export async function processDigestDispatch(_job: IJob<Record<string, never>>): 
         organizationId: config.organization_id,
         digestConfigId: config.id,
         frequency: config.frequency,
+        timeZone: config.time_zone,
         // Merged here so the generator never re-reads the config row
         sections: mergeDigestSections(config.sections),
       },

@@ -153,3 +153,19 @@ export function dayIndex(starts: number[], at: number): number {
   }
   return found;
 }
+
+/**
+ * Whether a delivery at `hour`:00 of the zone (on `weekday`, 0 = Sunday, when
+ * given) belongs to the hourly run of `now`: the first full UTC hour at or
+ * after the local time, so zones with 30 or 45 minutes are served too.
+ */
+export function isDeliveryDue(now: number, zone: string, hour: number, weekday: number | null): boolean {
+  const timeZone = isValidTimeZone(zone) ? zone : UTC_ZONE;
+  const run = Math.floor(now / HOUR_MS) * HOUR_MS;
+  const today = zonedDayKey(run, timeZone);
+  return [addDays(today, -1), today].some((day) => {
+    if (weekday !== null && new Date(`${day}T00:00:00Z`).getUTCDay() !== weekday) return false;
+    const at = zonedTimeToInstant(day, hour, timeZone);
+    return at <= run && at > run - HOUR_MS;
+  });
+}

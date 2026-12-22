@@ -15,6 +15,7 @@
 // - unknown object keys are stripped (stored panels and alert rules keep only
 //   the known fields).
 
+import { timeZoneSchema } from '../../../utils/time-zone-param.js';
 import { z } from 'zod';
 import {
   METRIC_ATTR_FILTER_OPS,
@@ -155,6 +156,7 @@ const windowShape = {
   from: z.string().datetime({ offset: true }),
   to: z.string().datetime({ offset: true }),
   variables: metricVariablesSchema.optional(),
+  timezone: timeZoneSchema.optional(),
 };
 
 /** from < to and the window is at most MAX_QUERY_WINDOW_MS long. */

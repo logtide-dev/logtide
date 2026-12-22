@@ -1100,7 +1100,7 @@ export function generateDigestEmail(data: DigestEmailData): { html: string; text
       ]) +
       (data.logBreakdown.daily?.length
         ? digestTable(
-            ['Day', 'Logs'],
+            [`Day (${data.logBreakdown.timeZone ?? 'UTC'})`, 'Logs'],
             data.logBreakdown.daily.map((d) => [d.date, d.count.toLocaleString('en-US')])
           )
         : '')
@@ -1341,7 +1341,7 @@ export function generateDigestEmail(data: DigestEmailData): { html: string; text
       `Error rate: ${formatPct(data.logBreakdown.errorRatePct)} (previous: ${formatPct(data.logBreakdown.previousErrorRatePct)})`
     );
     if (data.logBreakdown.daily?.length) {
-      lines.push('Per day:');
+      lines.push(`Per day (${data.logBreakdown.timeZone ?? 'UTC'}):`);
       for (const d of data.logBreakdown.daily) {
         lines.push(`${d.date}: ${d.count.toLocaleString('en-US')}`);
       }

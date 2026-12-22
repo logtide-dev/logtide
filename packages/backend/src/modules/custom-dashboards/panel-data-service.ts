@@ -29,6 +29,16 @@ import type {
   GeoMapConfig,
   LogTableConfig,
 } from '@logtide/shared';
+import { dayIndex, type ZonedDays } from '@logtide/shared';
+import { planDays } from '../../utils/day-plan.js';
+import {
+  dayTimes,
+  detectionsPerDay,
+  logsPerDay,
+  spanLatencyPerDay,
+  spanVolumePerDay,
+  wholeDays,
+} from './panel-days.js';
 import { resolveMetadataPath, formatMetadataCell, panelTimeRangeToMs, timeSeriesBucketSeconds } from '@logtide/shared';
 import type { PanelTimeRange } from '@logtide/shared';
 import type { RegisteredPanelType } from './panel-registry.js';
@@ -58,6 +68,8 @@ export interface PanelDataContext {
   userId: string;
   /** Dashboard variable values by name; null or absent = All. */
   variables?: Record<string, string | null>;
+  /** IANA zone of the viewer; daily series use its days where the data allows. */
+  timeZone?: string;
 }
 
 export interface PanelDataSource<TConfig extends PanelConfig, TData> {
@@ -81,6 +93,8 @@ export interface TimeSeriesPanelData {
   // Bucket granularity actually used for the window, so the frontend can pick
   // a matching axis label style ('1m' | '5m' | '15m' | '1h' | '1d').
   bucket: string;
+  /** Daily buckets only: the zone whose days these are ('UTC' when not the viewer's). */
+  dayZone?: string;
 }
 
 export interface SingleStatPanelData {
@@ -184,6 +198,7 @@ export interface TraceVolumePanelData {
   serviceName: string | null;
   timeRange: string;
   bucket: 'hour' | 'day';
+  dayZone?: string;
 }
 
 export interface ActivityOverviewPanelData {
@@ -198,6 +213,7 @@ export interface ActivityOverviewPanelData {
   }>;
   timeRange: string;
   bucket: 'hour' | 'day';
+  dayZone?: string;
   enabled: ActivityOverviewSeries[];
 }
 
@@ -205,6 +221,7 @@ export interface DetectionEventsData {
   series: Array<{ time: string; count: number }>;
   totalDetections: number;
   bySeverity: Array<{ severity: string; count: number }>;
+  dayZone?: string;
 }
 
 export interface MonitorStatusEntry {
@@ -289,7 +306,12 @@ const timeSeriesFetcher: PanelDataSource<TimeSeriesConfig, TimeSeriesPanelData> 
     const now = new Date();
     const from = new Date(now.getTime() - windowMs);
 
-    const bucketTimes = buildBucketTimesForStep(from, now, TIME_SERIES_BUCKET_MS[bucket]);
+    const planned = bucket === '1d' ? planDays(from, now, ctx.timeZone, 'logs') : null;
+    const days = planned && wholeDays(planned, from);
+    const dayZone = bucket === '1d' ? (days?.zone ?? 'UTC') : undefined;
+    const bucketTimes = days
+      ? dayTimes(days)
+      : buildBucketTimesForStep(from, now, TIME_SERIES_BUCKET_MS[bucket]);
     const index = new Map<string, number>();
     bucketTimes.forEach((t, i) => index.set(t, i));
     const series: TimeSeriesPanelData['series'] = bucketTimes.map((time) => ({
@@ -323,7 +345,11 @@ const timeSeriesFetcher: PanelDataSource<TimeSeriesConfig, TimeSeriesPanelData> 
 
     const isTimescale = reservoir.getEngineType() === 'timescale';
 
-    if (isTimescale && (bucket === '1h' || bucket === '1d')) {
+    if (days) {
+      await logsPerDay(days, now, projectIds, config.service ?? undefined, (day, level, count) =>
+        add(bucketTimes[day], level, count),
+      ).catch(() => void 0);
+    } else if (isTimescale && (bucket === '1h' || bucket === '1d')) {
       // Cagg fast path with live tail backfill, same strategy (and caveats) as
       // the activity_overview fetcher: the cagg lags real time, so read it only
       // up to a bucket-aligned cutoff and take the recent tail from raw logs.
@@ -392,7 +418,7 @@ const timeSeriesFetcher: PanelDataSource<TimeSeriesConfig, TimeSeriesPanelData> 
       }
     }
 
-    return { series, interval: config.interval, bucket };
+    return { series, interval: config.interval, bucket, ...(dayZone ? { dayZone } : {}) };
   },
 };
 
@@ -905,6 +931,26 @@ const traceLatencyFetcher: PanelDataSource<TraceLatencyConfig, TraceLatencyData>
     const from = new Date(now.getTime() - rangeMs);
     const bucket: 'hour' | 'day' = rangeMs <= 48 * 60 * 60 * 1000 ? 'hour' : 'day';
 
+    const planned = bucket === 'day' ? planDays(from, now, ctx.timeZone, 'hourly') : null;
+    const days = planned && wholeDays(planned, from);
+    const dayZone = bucket === 'day' ? (days?.zone ?? 'UTC') : undefined;
+    if (days) {
+      const groups = await spanLatencyPerDay(days, now, projectIds, config.serviceName ?? undefined);
+      return {
+        serviceName: config.serviceName,
+        estimated: groups.some((g) => g.estimated),
+        dayZone,
+        series: groups.map((g) => ({
+          time: g.time.toISOString(),
+          p50: g.p50Ms,
+          p95: g.p95Ms,
+          p99: g.p99Ms,
+          spanCount: Math.round(g.count),
+          errorRate: g.count > 0 ? g.errorCount / g.count : 0,
+        })),
+      };
+    }
+
     // Multi-engine: true window percentiles from raw spans on every storage
     // engine (Timescale percentile_cont / ClickHouse quantile / Mongo $percentile).
     const rows = await reservoir.getSpanTimeseries({
@@ -918,6 +964,7 @@ const traceLatencyFetcher: PanelDataSource<TraceLatencyConfig, TraceLatencyData>
     return {
       serviceName: config.serviceName,
       estimated: rows.some(isEstimated),
+      ...(dayZone ? { dayZone } : {}),
       series: rows.map((r) => ({
         time: r.time.toISOString(),
         p50: r.p50,
@@ -954,6 +1001,23 @@ const traceVolumeFetcher: PanelDataSource<TraceVolumeConfig, TraceVolumePanelDat
     const now = new Date();
     const from = new Date(now.getTime() - panelTimeRangeToMs(config.timeRange));
 
+    const planned = bucket === 'day' ? planDays(from, now, ctx.timeZone, 'hourly') : null;
+    const days = planned && wholeDays(planned, from);
+    const dayZone = bucket === 'day' ? (days?.zone ?? 'UTC') : undefined;
+    if (days) {
+      const volume = await spanVolumePerDay(days, now, projectIds, config.serviceName ?? undefined);
+      return {
+        series: dayTimes(days)
+          .map((time, i) => ({ time, total: Math.round(volume[i].total), errors: Math.round(volume[i].errors) }))
+          .filter((_, i) => volume[i].rows > 0),
+        estimated: volume.some((v) => v.estimated),
+        serviceName: config.serviceName,
+        timeRange: config.timeRange,
+        bucket,
+        dayZone,
+      };
+    }
+
     // Multi-engine span volume straight from raw spans via the reservoir
     // abstraction (works on Timescale, ClickHouse and MongoDB alike).
     const rows = await reservoir.getSpanTimeseries({
@@ -974,6 +1038,7 @@ const traceVolumeFetcher: PanelDataSource<TraceVolumeConfig, TraceVolumePanelDat
       serviceName: config.serviceName,
       timeRange: config.timeRange,
       bucket,
+      ...(dayZone ? { dayZone } : {}),
     };
   },
 };
@@ -994,6 +1059,20 @@ const activityOverviewFetcher: PanelDataSource<
 
     const now = new Date();
     const from = new Date(now.getTime() - panelTimeRangeToMs(config.timeRange));
+
+    // Spans and detections come in whole hours; logs and alerts can be cut finer.
+    const hourly = ['spans', 'span_errors', 'detections'].some((s) => enabled.has(s as ActivityOverviewSeries));
+    const planned = bucket === 'day' ? planDays(from, now, ctx.timeZone, hourly ? 'hourly' : 'logs') : null;
+    const days = planned && wholeDays(planned, from);
+    if (days) {
+      return {
+        series: await activityPerDay(days, now, config, ctx, projectIds),
+        timeRange: config.timeRange,
+        bucket,
+        dayZone: days.zone,
+        enabled: config.series,
+      };
+    }
 
     // Build the ordered list of bucket timestamps we expect in the window,
     // truncated to bucket boundary (same rule Postgres date_trunc would use).
@@ -1286,10 +1365,138 @@ const activityOverviewFetcher: PanelDataSource<
       series,
       timeRange: config.timeRange,
       bucket,
+      ...(bucket === 'day' ? { dayZone: 'UTC' } : {}),
       enabled: config.series,
     };
   },
 };
+
+/**
+ * The activity series by the days of a zone. Spans come from the same sources
+ * as the hourly view (the hourly aggregate with its raw tail on TimescaleDB,
+ * the span totals elsewhere), logs from the per-minute volume.
+ */
+async function activityPerDay(
+  days: ZonedDays,
+  now: Date,
+  config: ActivityOverviewConfig,
+  ctx: PanelDataContext,
+  projectIds: string[],
+): Promise<ActivityOverviewPanelData['series']> {
+  const enabled = new Set(config.series);
+  const series = dayTimes(days).map((time) => ({
+    time,
+    logs: 0,
+    log_errors: 0,
+    spans: 0,
+    span_errors: 0,
+    detections: 0,
+    alerts: 0,
+  }));
+  const from = new Date(days.starts[0]);
+  const tasks: Array<Promise<void>> = [];
+
+  if ((enabled.has('logs') || enabled.has('log_errors')) && projectIds.length > 0) {
+    tasks.push(
+      logsPerDay(days, now, projectIds, undefined, (day, level, count) => {
+        series[day].logs += count;
+        if (level === 'error' || level === 'critical') series[day].log_errors += count;
+      }).catch(() => void 0),
+    );
+  }
+
+  if ((enabled.has('spans') || enabled.has('span_errors')) && projectIds.length > 0) {
+    tasks.push(
+      (async () => {
+        if (reservoir.getEngineType() === 'timescale') {
+          const { db } = await import('../../database/index.js');
+          const { sql } = await import('kysely');
+          const { caggCutoff, tailEnd } = computeCaggBackfillWindow(now, 'hour');
+          const older = await db
+            .selectFrom('spans_hourly_stats')
+            .select([
+              'bucket',
+              sql<string>`SUM(span_count)`.as('total'),
+              sql<string>`SUM(COALESCE(error_count, 0))`.as('errors'),
+            ])
+            .where('project_id', 'in', projectIds)
+            .where('bucket', '>=', from)
+            .where('bucket', '<', caggCutoff)
+            .groupBy('bucket')
+            .execute();
+          const hour = sql<Date>`date_trunc('hour', start_time)`;
+          const tail = await db
+            .selectFrom('spans')
+            .select([
+              hour.as('bucket'),
+              sql<string>`COUNT(*)`.as('total'),
+              sql<string>`SUM(CASE WHEN status_code = 'ERROR' THEN 1 ELSE 0 END)`.as('errors'),
+            ])
+            .where('project_id', 'in', projectIds)
+            .where('start_time', '>=', older.length > 0 ? caggCutoff : from)
+            .where('start_time', '<', tailEnd)
+            .groupBy(hour)
+            .execute();
+          for (const r of [...older, ...tail]) {
+            const day = dayIndex(days.starts, new Date(r.bucket as unknown as string).getTime());
+            if (day < 0) continue;
+            series[day].spans += Number(r.total ?? 0);
+            series[day].span_errors += Number(r.errors ?? 0);
+          }
+        } else {
+          const volume = await spanVolumePerDay(days, now, projectIds, undefined);
+          volume.forEach((v, day) => {
+            series[day].spans += Math.round(v.total);
+            series[day].span_errors += Math.round(v.errors);
+          });
+        }
+      })().catch(() => void 0),
+    );
+  }
+
+  if (enabled.has('detections')) {
+    tasks.push(
+      detectionsPerDay(
+        days,
+        now,
+        { organizationId: ctx.organizationId, projectId: config.projectId },
+        { securityOnly: false },
+      )
+        .then((points) => {
+          for (const point of points) {
+            const day = days.starts.indexOf(Date.parse(point.time));
+            if (day >= 0) series[day].detections += point.count;
+          }
+        })
+        .catch(() => void 0),
+    );
+  }
+
+  if (enabled.has('alerts')) {
+    tasks.push(
+      (async () => {
+        const { db } = await import('../../database/index.js');
+        const { sql } = await import('kysely');
+        const slot = sql<Date>`time_bucket('15 minutes', ah.triggered_at)`;
+        let query = db
+          .selectFrom('alert_history as ah')
+          .innerJoin('alert_rules as ar', 'ar.id', 'ah.rule_id')
+          .select([slot.as('bucket'), sql<string>`COUNT(*)`.as('count')])
+          .where('ar.organization_id', '=', ctx.organizationId)
+          .where('ah.triggered_at', '>=', from)
+          .where('ah.triggered_at', '<=', now);
+        if (config.projectId) query = query.where('ar.project_id', '=', config.projectId);
+        for (const r of await query.groupBy(slot).execute()) {
+          const day = dayIndex(days.starts, new Date(r.bucket).getTime());
+          if (day >= 0) series[day].alerts += Number(r.count ?? 0);
+        }
+      })().catch(() => void 0),
+    );
+  }
+
+  await Promise.all(tasks);
+  return series;
+}
 
 const detectionEventsFetcher: PanelDataSource<
   DetectionEventsConfig,
@@ -1304,14 +1511,29 @@ const detectionEventsFetcher: PanelDataSource<
       severity: config.severities,
     });
 
+    // Past 14 days the SIEM timeline is one point per UTC day.
+    const now = new Date();
+    const windowMs = panelTimeRangeToMs(config.timeRange);
+    const daily = windowMs > 14 * 24 * 60 * 60 * 1000;
+    const from = new Date(now.getTime() - windowMs);
+    const planned = daily ? planDays(from, now, ctx.timeZone, 'hourly') : null;
+    const days = planned && wholeDays(planned, from);
+
     return {
-      series: stats.timeline.map((b) => ({
-        time: (b.timestamp instanceof Date
-          ? b.timestamp
-          : new Date(b.timestamp)
-        ).toISOString(),
-        count: b.count,
-      })),
+      ...(daily ? { dayZone: days?.zone ?? 'UTC' } : {}),
+      series: days
+        ? await detectionsPerDay(days, now, {
+            organizationId: ctx.organizationId,
+            projectId: config.projectId,
+            severities: config.severities,
+          })
+        : stats.timeline.map((b) => ({
+            time: (b.timestamp instanceof Date
+              ? b.timestamp
+              : new Date(b.timestamp)
+            ).toISOString(),
+            count: b.count,
+          })),
       totalDetections: stats.totalDetections,
       bySeverity: stats.severityDistribution.map((s) => ({
         severity: s.severity,
@@ -1500,6 +1722,7 @@ const metricsPanelFetcher: PanelDataSource<MetricsPanelConfig, unknown> = {
       from,
       to,
       variables: ctx.variables,
+      timeZone: ctx.timeZone,
     });
   },
 };

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isValidTimeZone, planZonedDays, zonedDayKey, zonedDayStarts, zonedTimeToInstant, dayIndex } from './calendar.js';
+import { isValidTimeZone, planZonedDays, zonedDayKey, zonedDayStarts, zonedTimeToInstant, dayIndex, isDeliveryDue } from './calendar.js';
 
 const at = (iso: string) => Date.parse(iso);
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 16) + 'Z';
@@ -87,5 +87,37 @@ describe('planZonedDays', () => {
     expect(dayIndex(plan.starts, at('2026-06-01T21:00Z'))).toBe(0);
     expect(dayIndex(plan.starts, at('2026-06-01T22:00Z'))).toBe(1);
     expect(dayIndex(plan.starts, at('2026-05-01T00:00Z'))).toBe(-1);
+  });
+});
+
+describe('isDeliveryDue', () => {
+  /** The full UTC hours of a span at which a delivery is due. */
+  const due = (from: string, hours: number, zone: string, hour: number, weekday: number | null = null) =>
+    Array.from({ length: hours }, (_, i) => at(from) + i * 3_600_000)
+      .filter((now) => isDeliveryDue(now + 4000, zone, hour, weekday))
+      .map(iso);
+
+  it('keeps UTC deliveries on their hour', () => {
+    expect(due('2026-06-10T00:00Z', 24, 'UTC', 8)).toEqual(['2026-06-10T08:00Z']);
+  });
+  it('follows the local hour across a daylight saving change', () => {
+    expect(due('2026-03-28T00:00Z', 24, 'Europe/Rome', 8)).toEqual(['2026-03-28T07:00Z']);
+    expect(due('2026-03-29T00:00Z', 24, 'Europe/Rome', 8)).toEqual(['2026-03-29T06:00Z']);
+  });
+  it('sends at the first full hour in zones with minutes', () => {
+    // 08:00 in Kolkata is 02:30 UTC, in Kathmandu 02:15.
+    expect(due('2026-06-10T00:00Z', 24, 'Asia/Kolkata', 8)).toEqual(['2026-06-10T03:00Z']);
+    expect(due('2026-06-10T00:00Z', 24, 'Asia/Kathmandu', 8)).toEqual(['2026-06-10T03:00Z']);
+  });
+  it('sends once on a day that skips or repeats the hour', () => {
+    expect(due('2026-03-28T22:00Z', 24, 'Europe/Rome', 2)).toEqual(['2026-03-29T01:00Z']);
+    expect(due('2026-10-24T22:00Z', 25, 'Europe/Rome', 2)).toEqual(['2026-10-25T00:00Z']);
+  });
+  it('takes the weekday of the zone', () => {
+    // Monday 01:00 in Tokyo is Sunday 16:00 UTC.
+    expect(due('2026-06-07T00:00Z', 48, 'Asia/Tokyo', 1, 1)).toEqual(['2026-06-07T16:00Z']);
+  });
+  it('falls back to UTC for a zone it does not know', () => {
+    expect(due('2026-06-10T00:00Z', 24, 'Mars/Olympus', 8)).toEqual(['2026-06-10T08:00Z']);
   });
 });

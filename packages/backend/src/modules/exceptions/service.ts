@@ -4,6 +4,8 @@
  * Handles CRUD operations for exceptions, stack frames, and error groups.
  */
 
+import { dayIndex } from '@logtide/shared';
+import { planDays } from '../../utils/day-plan.js';
 import type { Expression, ExpressionBuilder, Kysely, Selectable, SqlBool } from 'kysely';
 import type { StoredLogRecord } from '@logtide/reservoir';
 import { sql } from 'kysely';
@@ -582,7 +584,9 @@ export class ExceptionService {
   async getErrorGroupTrend(
     groupId: string,
     interval: '1h' | '1d' = '1d',
-    days: number = 7
+    days: number = 7,
+    /** Daily buckets by the days of this zone; UTC days without it. */
+    timeZone?: string
   ): Promise<ErrorGroupTrendBucket[]> {
     const group = await this.db
       .selectFrom('error_groups')
@@ -596,10 +600,14 @@ export class ExceptionService {
     const startDate = new Date();
     startDate.setDate(startDate.getDate() - days);
 
+    // Zone days are added up from quarter hours, which every offset in use divides.
+    const local = interval === '1d' ? planDays(startDate, new Date(), timeZone, 'events') : null;
+    const width = local ? '15 minutes' : intervalStr;
+
     let query = this.db
       .selectFrom('exceptions')
       .select([
-        sql<Date>`time_bucket(${intervalStr}::interval, created_at)`.as('timestamp'),
+        sql<Date>`time_bucket(${width}::interval, created_at)`.as('timestamp'),
         sql<number>`count(*)::int`.as('count'),
       ])
       .where('fingerprint', '=', group.fingerprint)
@@ -615,10 +623,19 @@ export class ExceptionService {
       .orderBy('timestamp', 'asc')
       .execute();
 
-    return results.map((r) => ({
-      timestamp: r.timestamp,
-      count: r.count,
-    }));
+    if (!local) {
+      return results.map((r) => ({
+        timestamp: r.timestamp,
+        count: r.count,
+      }));
+    }
+
+    const counts = new Map<number, number>();
+    for (const r of results) {
+      const day = dayIndex(local.starts, new Date(r.timestamp).getTime());
+      if (day >= 0) counts.set(day, (counts.get(day) ?? 0) + r.count);
+    }
+    return [...counts].map(([day, count]) => ({ timestamp: new Date(local.starts[day]), count }));
   }
 
   /**

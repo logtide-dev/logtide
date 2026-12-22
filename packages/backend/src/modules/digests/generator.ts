@@ -6,6 +6,9 @@
  * security detections and monitor uptime.
  */
 
+import { UTC_ZONE, dayIndex, zonedDayKey, type ZonedDays } from '@logtide/shared';
+import { planDays } from '../../utils/day-plan.js';
+import { readLogBuckets } from '../query/log-buckets.js';
 import nodemailer, { type Transporter, type TransportOptions } from 'nodemailer';
 import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
@@ -67,6 +70,8 @@ export interface DigestReportData {
     previousErrorRatePct: number;
     /** Weekly digests only */
     daily?: Array<{ date: string; count: number }>;
+    /** Zone whose days `daily` uses. */
+    timeZone?: string;
   };
   topErrorMessages?: Array<{ message: string; count: number }>;
   alerts?: {
@@ -212,7 +217,8 @@ export class DigestGeneratorService {
         organizationId,
         organization.name,
         frequency,
-        payload.sections ?? DIGEST_SECTION_DEFAULTS
+        payload.sections ?? DIGEST_SECTION_DEFAULTS,
+        payload.timeZone
       );
 
       await this.sendDigestEmails(recipients, report);
@@ -239,7 +245,8 @@ export class DigestGeneratorService {
     organizationId: string,
     organizationName: string,
     frequency: 'daily' | 'weekly',
-    sections: DigestSections = DIGEST_SECTION_DEFAULTS
+    sections: DigestSections = DIGEST_SECTION_DEFAULTS,
+    timeZone: string = UTC_ZONE
   ): Promise<DigestReportData> {
     const period = this.buildPeriod(frequency);
 
@@ -268,7 +275,7 @@ export class DigestGeneratorService {
       : undefined;
 
     const logBreakdown = sections.logBreakdown
-      ? await this.calculateLogBreakdown(projectIds, period, frequency)
+      ? await this.calculateLogBreakdown(projectIds, period, frequency, timeZone)
       : undefined;
     const topErrorMessages = sections.topErrorMessages
       ? await this.calculateTopErrorMessages(projectIds, period)
@@ -318,6 +325,24 @@ export class DigestGeneratorService {
       webhooks,
       teamActivity,
     };
+  }
+
+  /** The weekly volume by the days of the digest's zone. */
+  private async dailyByZone(days: ZonedDays, projectIds: string[], period: Period) {
+    const buckets = await readLogBuckets({
+      projectIds,
+      from: period.from,
+      to: period.to,
+      bucketSeconds: days.stepSeconds,
+    });
+    const counts = days.starts.map(() => 0);
+    for (const bucket of buckets) {
+      const day = dayIndex(days.starts, Math.max(bucket.time.getTime(), period.from.getTime()));
+      if (day >= 0) counts[day] += bucket.total;
+    }
+    return days.starts
+      .map((start, i) => ({ date: zonedDayKey(start, days.zone), count: counts[i] }))
+      .filter((d) => d.count > 0);
   }
 
   private buildPeriod(frequency: 'daily' | 'weekly'): Period {
@@ -566,7 +591,8 @@ export class DigestGeneratorService {
   private async calculateLogBreakdown(
     projectIds: string[],
     period: Period,
-    frequency: 'daily' | 'weekly'
+    frequency: 'daily' | 'weekly',
+    timeZone: string
   ): Promise<DigestReportData['logBreakdown']> {
     if (projectIds.length === 0) {
       return undefined;
@@ -620,23 +646,24 @@ export class DigestGeneratorService {
       return { levels, errorRatePct, previousErrorRatePct };
     }
 
-    const aggregated = await reservoir.aggregate({
-      projectId: projectIds,
-      from: period.from,
-      to: period.to,
-      interval: '1d',
-    });
-
-    const daily = aggregated.timeseries.map((bucket) => ({
-      date: new Date(bucket.bucket).toISOString().slice(0, 10),
-      count: bucket.total,
-    }));
+    const days = planDays(period.from, period.to, timeZone, 'logs');
+    const daily = days
+      ? await this.dailyByZone(days, projectIds, period)
+      : (await reservoir.aggregate({
+          projectId: projectIds,
+          from: period.from,
+          to: period.to,
+          interval: '1d',
+        })).timeseries.map((bucket) => ({
+          date: new Date(bucket.bucket).toISOString().slice(0, 10),
+          count: bucket.total,
+        }));
 
     return {
       levels,
       errorRatePct,
       previousErrorRatePct,
-      ...(daily.length > 0 ? { daily } : {}),
+      ...(daily.length > 0 ? { daily, timeZone: days?.zone ?? UTC_ZONE } : {}),
     };
   }
 
