@@ -1,12 +1,20 @@
 import { sql } from 'kysely';
-import type { ExceptionCondition, SigmaException, SigmaExceptionListItem } from '@logtide/shared';
+import type { DetectionSourceKind, ExceptionCondition, SigmaException, SigmaExceptionListItem } from '@logtide/shared';
 import { db } from '../../database/index.js';
 import type { ActiveException } from './exceptions.js';
 import { isExceptionActive } from './exceptions.js';
+import { findSources } from '../siem/detection-source-lookup.js';
+import {
+  fromSources,
+  sourceColumns,
+  sourceFor,
+  sourceIdOf,
+  sourceOf,
+  type SourceColumns,
+} from '../siem/detection-source.js';
 
-type ExceptionRow = {
+type ExceptionRow = SourceColumns & {
   id: string;
-  sigma_rule_id: string;
   conditions: ExceptionCondition[];
   reason: string | null;
   expires_at: Date | null;
@@ -19,7 +27,8 @@ type ExceptionRow = {
 function toApi(row: ExceptionRow): SigmaException {
   return {
     id: row.id,
-    ruleId: row.sigma_rule_id,
+    ruleId: sourceIdOf(row),
+    sourceKind: sourceOf(row).kind,
     conditions: row.conditions,
     reason: row.reason,
     expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : null,
@@ -40,8 +49,9 @@ export interface CreateExceptionInput {
 }
 
 /**
- * Rule exceptions: conditions that suppress a match of one Sigma rule before
- * any detection event or notification exists. Every query carries the
+ * Exceptions: conditions that suppress a match of one detection source (a Sigma
+ * rule, a detector or an external rule; `ruleId` is its id) before any
+ * detection event or notification exists. Every query carries the
  * organization id.
  */
 export class SigmaExceptionsService {
@@ -51,19 +61,21 @@ export class SigmaExceptionsService {
       .selectFrom('sigma_rule_exceptions')
       .selectAll()
       .where('organization_id', '=', organizationId)
-      .where('sigma_rule_id', '=', ruleId)
+      .where(fromSources([ruleId]))
       .orderBy('created_at', 'desc')
       .orderBy('id', 'desc')
       .execute();
     return rows.map((r) => toApi(r as unknown as ExceptionRow));
   }
 
-  async create(input: CreateExceptionInput): Promise<SigmaException> {
+  /** `kind` spares a lookup when the caller knows it; an unknown id fails on the foreign key. */
+  async create(input: CreateExceptionInput, kind?: DetectionSourceKind): Promise<SigmaException> {
+    kind ??= (await findSources(input.organizationId, [input.ruleId])).get(input.ruleId)?.kind ?? 'sigma';
     const row = await db
       .insertInto('sigma_rule_exceptions')
       .values({
         organization_id: input.organizationId,
-        sigma_rule_id: input.ruleId,
+        ...sourceColumns(sourceFor(kind, input.ruleId)),
         conditions: JSON.stringify(input.conditions),
         reason: input.reason ?? null,
         expires_at: input.expiresAt ? new Date(input.expiresAt) : null,
@@ -81,10 +93,18 @@ export class SigmaExceptionsService {
   ): Promise<{ exceptions: SigmaExceptionListItem[]; total: number }> {
     let query = db
       .selectFrom('sigma_rule_exceptions as e')
-      .innerJoin('sigma_rules as r', 'r.id', 'e.sigma_rule_id')
+      .leftJoin('sigma_rules as r', (join) =>
+        join.onRef('r.id', '=', 'e.sigma_rule_id').on('r.organization_id', '=', organizationId)
+      )
+      .leftJoin('detectors as d', (join) =>
+        join.onRef('d.id', '=', 'e.detector_id').on('d.organization_id', '=', organizationId)
+      )
+      .leftJoin('external_rules as x', (join) =>
+        join.onRef('x.id', '=', 'e.external_rule_id').on('x.organization_id', '=', organizationId)
+      )
       .where('e.organization_id', '=', organizationId)
-      .where('r.organization_id', '=', organizationId);
-    if (filters.ruleId) query = query.where('e.sigma_rule_id', '=', filters.ruleId);
+      .where((eb) => eb.or([eb('r.id', 'is not', null), eb('d.id', 'is not', null), eb('x.id', 'is not', null)]));
+    if (filters.ruleId) query = query.where(fromSources<'sigma_rule_exceptions'>([filters.ruleId], 'e') as never);
     if (filters.state === 'expired') query = query.where('e.expires_at', '<=', sql<Date>`now()`);
     if (filters.state === 'active') {
       query = query.where((eb) =>
@@ -95,7 +115,11 @@ export class SigmaExceptionsService {
       query
         .leftJoin('users as u', 'u.id', 'e.created_by')
         .selectAll('e')
-        .select(['r.title as rule_title', 'r.project_id as rule_project_id', 'u.name as creator'])
+        .select([
+          sql<string>`coalesce(r.title, d.name, x.title)`.as('rule_title'),
+          sql<string | null>`coalesce(r.project_id, d.project_id, x.project_id)`.as('rule_project_id'),
+          'u.name as creator',
+        ])
         .orderBy('e.created_at', 'desc')
         .orderBy('e.id')
         .limit(filters.limit)
@@ -140,7 +164,7 @@ export class SigmaExceptionsService {
     const res = await db
       .deleteFrom('sigma_rule_exceptions')
       .where('id', '=', id)
-      .where('sigma_rule_id', '=', ruleId)
+      .where(fromSources([ruleId]))
       .where('organization_id', '=', organizationId)
       .executeTakeFirst();
     return Number(res.numDeletedRows) > 0;
@@ -151,7 +175,7 @@ export class SigmaExceptionsService {
       .selectFrom('sigma_rule_exceptions')
       .select((eb) => eb.fn.countAll().as('count'))
       .where('organization_id', '=', organizationId)
-      .where('sigma_rule_id', '=', ruleId)
+      .where(fromSources([ruleId]))
       .executeTakeFirst();
     return Number(row?.count ?? 0);
   }
@@ -167,15 +191,15 @@ export class SigmaExceptionsService {
 
     const rows = await db
       .selectFrom('sigma_rule_exceptions')
-      .select(['id', 'sigma_rule_id', 'conditions', 'expires_at'])
+      .select(['id', 'sigma_rule_id', 'detector_id', 'external_rule_id', 'conditions', 'expires_at'])
       .where('organization_id', '=', organizationId)
-      .where('sigma_rule_id', '=', sql<string>`ANY(${ruleIds}::uuid[])`)
+      .where(fromSources(ruleIds))
       .execute();
 
     for (const row of rows) {
       const exception: ActiveException = {
         id: row.id,
-        ruleId: row.sigma_rule_id,
+        ruleId: sourceIdOf(row),
         conditions: row.conditions,
         expiresAt: row.expires_at ? new Date(row.expires_at) : null,
       };

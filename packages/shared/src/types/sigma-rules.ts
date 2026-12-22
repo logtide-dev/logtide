@@ -1,3 +1,4 @@
+import type { DetectionSourceKind } from './siem.js';
 import type { SigmaLevel, SigmaStatus, PackCategory } from '../constants/sigma-constants.js';
 
 /** Maximum size of a rule YAML document, in bytes (64 KiB). */
@@ -79,9 +80,12 @@ export interface ExceptionCondition {
   values: string[];
 }
 
+/** An exception of a detection source: a Sigma rule, a detector or an external rule. */
 export interface SigmaException {
   id: string;
+  /** Id of the rule, the detector or the external rule. */
   ruleId: string;
+  sourceKind: DetectionSourceKind;
   conditions: ExceptionCondition[];
   reason: string | null;
   expiresAt: string | null;

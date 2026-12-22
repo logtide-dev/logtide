@@ -165,6 +165,8 @@ export function viewDetection(d: DetectionEvent) {
     time: iso(d.time),
     projectId: d.projectId,
     sigmaRuleId: d.sigmaRuleId,
+    sourceKind: d.sourceKind,
+    ruleId: d.ruleId,
     logId: d.logId,
     severity: d.severity,
     category: d.category,
@@ -229,6 +231,7 @@ export function viewSecurityOverview(s: DashboardStats) {
     severityDistribution: s.severityDistribution,
     topThreats: s.topThreats.slice(0, 10).map((t) => ({
       ruleId: t.ruleId,
+      sourceKind: t.sourceKind,
       ruleTitle: t.ruleTitle,
       count: t.count,
       severity: t.severity,

@@ -1,6 +1,7 @@
 import type { ExceptionCondition } from '@logtide/shared';
 import { addressMatcher, parseAddress } from '../siem/grouping/address.js';
 import { EMPTY_ENTITY_CONTEXT, entitiesOf, type DetectionEntity } from '../siem/grouping/entity.js';
+import { sourceId, type DetectionSource } from '../siem/detection-source.js';
 import { SigmaDetectionEngine, type LogEntry } from './detection-engine.js';
 
 /**
@@ -103,10 +104,7 @@ export function matchesException(
   return e.conditions.every((cond) => conditionMatches(flattened, cond, known));
 }
 
-export interface PartitionableMatch {
-  logIndex: number;
-  sigmaRuleId: string;
-}
+export type PartitionableMatch = { logIndex: number } & ({ sigmaRuleId: string } | { source: DetectionSource });
 
 /**
  * Split matches into kept ones and the per-exception count of suppressed
@@ -136,7 +134,8 @@ export function partitionMatches<M extends PartitionableMatch>(
   const flatCache = new Map<number, Record<string, any>>();
 
   for (const match of matches) {
-    const candidates = (byRule.get(match.sigmaRuleId) ?? []).filter((e) =>
+    const ruleId = 'source' in match ? sourceId(match.source) : match.sigmaRuleId;
+    const candidates = (byRule.get(ruleId) ?? []).filter((e) =>
       isExceptionActive(e, now)
     );
     if (candidates.length === 0) {

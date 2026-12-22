@@ -4,6 +4,7 @@ import { createExceptionSchema, PREVIEW_RANGES } from '@logtide/shared';
 import { context } from '@logtide/shared/context';
 import { SigmaService } from './service.js';
 import { sigmaExceptionsService } from './exceptions-service.js';
+import { auditTargetOf, findSources } from '../siem/detection-source-lookup.js';
 import { ruleManagementService } from './rule-management-service.js';
 import { SigmaParser } from './parser.js';
 import { SigmaConverter } from './converter.js';
@@ -91,6 +92,11 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
   async function ruleExists(ruleId: string, organizationId: string): Promise<boolean> {
     const rule = await sigmaService.getSigmaRuleById(ruleId, organizationId);
     return rule !== null && rule !== undefined;
+  }
+
+  /** Exceptions also belong to detectors and external rules, which share these routes. */
+  async function sourceExists(id: string, organizationId: string): Promise<boolean> {
+    return (await findSources(organizationId, [id])).has(id);
   }
 
   // -------------------------------------------------------------------------
@@ -258,8 +264,8 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
     const denied = await requireMember(request, reply, organizationId);
     if (denied) return reply;
 
-    if (!(await ruleExists(id, organizationId))) {
-      return reply.code(404).send({ error: 'Sigma rule not found' });
+    if (!(await sourceExists(id, organizationId))) {
+      return reply.code(404).send({ error: 'Rule not found' });
     }
 
     const exceptions = await sigmaExceptionsService.list(id, organizationId);
@@ -276,8 +282,8 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
       const denied = await requireRuleAdmin(request, reply, body.organizationId);
       if (denied) return reply;
 
-      if (!(await ruleExists(id, body.organizationId))) {
-        return reply.code(404).send({ error: 'Sigma rule not found' });
+      if (!(await sourceExists(id, body.organizationId))) {
+        return reply.code(404).send({ error: 'Rule not found' });
       }
 
       // CapabilityError from the limit check propagates to the global handler.
@@ -307,7 +313,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
 
       await auditLogService.record({
         action: 'rule.updated',
-        target: { type: 'sigma_rule', id },
+        target: { type: auditTargetOf(exception.sourceKind), id },
         organizationId: body.organizationId,
         actor: auditActor(request),
         metadata: { exception: 'added', exceptionId: exception.id },
@@ -324,8 +330,8 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
     const denied = await requireRuleAdmin(request, reply, organizationId);
     if (denied) return reply;
 
-    if (!(await ruleExists(id, organizationId))) {
-      return reply.code(404).send({ error: 'Sigma rule not found' });
+    if (!(await sourceExists(id, organizationId))) {
+      return reply.code(404).send({ error: 'Rule not found' });
     }
 
     const removed = await sigmaExceptionsService.remove(exceptionId, id, organizationId);
@@ -335,7 +341,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
 
     await auditLogService.record({
       action: 'rule.updated',
-      target: { type: 'sigma_rule', id },
+      target: { type: auditTargetOf((await findSources(organizationId, [id])).get(id)!.kind), id },
       organizationId,
       actor: auditActor(request),
       metadata: { exception: 'removed', exceptionId },

@@ -6,6 +6,7 @@ import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
 import { matchesException } from '../sigma/exceptions.js';
 import { sigmaExceptionsService, type CreateExceptionInput } from '../sigma/exceptions-service.js';
 import { summarizeIncident } from './detections-query.js';
+import { fromSources } from './detection-source.js';
 import { DAY_MS } from './grouping/thresholds.js';
 
 const ESTIMATE_DAYS = 30;
@@ -40,7 +41,7 @@ export async function estimateException(
     .selectFrom('detection_events')
     .select(['service', 'log_level', 'log_message', 'trace_id', 'matched_fields', 'entities'])
     .where('organization_id', '=', organizationId)
-    .where('sigma_rule_id', '=', ruleId)
+    .where(fromSources([ruleId]))
     .where('time', '>=', new Date(Date.now() - ESTIMATE_DAYS * DAY_MS))
     .orderBy('time', 'desc')
     .limit(ESTIMATE_ROWS + 1)

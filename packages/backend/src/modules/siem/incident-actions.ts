@@ -9,6 +9,7 @@ import type { DetectionGroupRef, IncidentHistoryAction, Severity } from '@logtid
 import { db } from '../../database/connection.js';
 import { withIncidentActor } from '../incidents/actor.js';
 import { IncidentError } from '../incidents/types.js';
+import { fromSources, sourceIdOf } from './detection-source.js';
 import { describeRules, summarize, titleFor, withDetections } from './grouping/aggregate.js';
 import { keyLocksOf } from './grouping/analyst-keys.js';
 import { groupingKey, isPublicAddressKey } from './grouping/key.js';
@@ -69,8 +70,10 @@ async function select(trx: Trx, selection: DetectionSelection): Promise<Detectio
     if (rows.size !== wanted.length) throw new IncidentError('detections_not_found', 'Some detections were not found');
   }
   for (const group of selection.groups ?? []) {
+    const ruleId = group.ruleId ?? group.sigmaRuleId;
+    if (!ruleId) continue;
     const found = await base()
-      .where('sigma_rule_id', '=', group.sigmaRuleId)
+      .where(fromSources([ruleId]))
       .where('service', '=', group.service)
       .where('severity', '=', group.severity)
       .where('project_id', group.projectId === null ? 'is' : '=', group.projectId)
@@ -101,7 +104,7 @@ function keyOf(row: DetectionRow): string | null {
   if (!row.primary_entity_type || !row.primary_entity_value) return null;
   const { primary_entity_type: type, primary_entity_value: value } = row;
   const isPublicIp = (row.entities ?? []).some((e) => e.type === type && e.value === value && e.isPublicIp);
-  return groupingKey({ type, value, isPublicIp }, row.sigma_rule_id);
+  return groupingKey({ type, value, isPublicIp }, sourceIdOf(row));
 }
 
 interface ScopedKey {
@@ -222,7 +225,7 @@ export async function createFromDetections(input: CreateFromDetectionsInput, act
     const facts = summarize(locked.rows);
     const projects = new Set(locked.rows.map((r) => r.project_id));
     const first = locked.rows.find((r) => r.severity === facts.severity)!;
-    const rules = new Set(locked.rows.map((r) => r.sigma_rule_id));
+    const rules = new Set(locked.rows.map(sourceIdOf));
     const people = new Set(locked.rows.map((r) => `${r.primary_entity_type}:${r.primary_entity_value}`));
     const id = randomUUID();
     await trx

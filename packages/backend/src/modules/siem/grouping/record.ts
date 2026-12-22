@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { sql, type Insertable } from 'kysely';
 import { cleanJson } from '@logtide/reservoir';
-import { SEVERITIES, type Severity } from '@logtide/shared';
+import { SEVERITIES, type PackCategory, type Severity } from '@logtide/shared';
 import { db } from '../../../database/connection.js';
 import type { DetectionEventsTable } from '../../../database/types.js';
 import { storableText } from '../../log-pipeline/field-values.js';
 import type { LogEntry } from '../../sigma/detection-engine.js';
+import { partitionMatches } from '../../sigma/exceptions.js';
+import { sigmaExceptionsService } from '../../sigma/exceptions-service.js';
+import { SOURCE_COLUMNS, sourceColumns, sourceId, sourceIdOf, type DetectionSource } from '../detection-source.js';
 import { entitiesOf, type DetectionEntity } from './entity.js';
 import { groupingKey } from './key.js';
 import { lockNames } from './store.js';
@@ -17,15 +20,15 @@ const INSERT_ROWS = 1_000;
 /** Clocks of the backend and of the worker are not the same. */
 const CLOCK_SKEW_MS = 5 * 60_000;
 
-export interface RecordedMatch {
+/** One match of a source on a log. A Sigma match can name its rule with `sigmaRuleId`. */
+export type RecordedMatch = ({ sigmaRuleId: string } | { source: DetectionSource }) & {
   logIndex: number;
-  sigmaRuleId: string;
   ruleTitle: string;
   ruleLevel: string;
   mitreTactics?: string[];
   mitreTechniques?: string[];
   matchedFields?: Record<string, unknown>;
-}
+};
 
 export interface RecordInput {
   organizationId: string;
@@ -38,9 +41,9 @@ export interface RecordInput {
 }
 
 export interface RecordOutcome {
-  /** Detection id per match; null when the rule no longer exists. */
+  /** Detection id per match; null when the source no longer exists, is off, or an exception took the match. */
   ids: (string | null)[];
-  /** Rules in their quiet period: they open nothing and notify nobody. */
+  /** Source ids in their quiet period, or detectors in test: they open nothing and notify nobody. */
   quietRules: Set<string>;
 }
 
@@ -64,6 +67,106 @@ export function entityColumns(found: { primary: DetectionEntity; all: DetectionE
   };
 }
 
+const sourceOfMatch = (match: RecordedMatch): DetectionSource =>
+  'source' in match ? match.source : { kind: 'sigma', ruleId: match.sigmaRuleId };
+
+/** What the source of a detection says about it. */
+interface SourceInfo {
+  id: string;
+  description: string | null;
+  mitre_tactics: string[] | null;
+  mitre_techniques: string[] | null;
+  category: PackCategory;
+  quiet: boolean;
+  /** False for a detector that opens no incident: it only tells its channels. */
+  opens: boolean;
+}
+
+async function loadSources(organizationId: string, sources: DetectionSource[], now: Date): Promise<Map<string, SourceInfo>> {
+  const idsOf = (kind: DetectionSource['kind']) => [...new Set(sources.filter((s) => s.kind === kind).map(sourceId))];
+  const any = (ids: string[]) => sql<string>`ANY(${ids}::uuid[])`;
+  const found = new Map<string, SourceInfo>();
+
+  const ruleIds = idsOf('sigma');
+  if (ruleIds.length > 0) {
+    const rules = await db
+      .selectFrom('sigma_rules')
+      .select(['id', 'description', 'mitre_tactics', 'mitre_techniques', 'category', 'quiet_until'])
+      .where('organization_id', '=', organizationId)
+      .where('id', '=', any(ruleIds))
+      .execute();
+    for (const rule of rules) {
+      found.set(rule.id, {
+        ...rule,
+        category: rule.category ?? 'security',
+        quiet: !!rule.quiet_until && new Date(rule.quiet_until) > now,
+        opens: true,
+      });
+    }
+  }
+
+  const detectorIds = idsOf('detector');
+  if (detectorIds.length > 0) {
+    const detectors = await db
+      .selectFrom('detectors')
+      .select(['id', 'type', 'state', 'opens_incident'])
+      .where('organization_id', '=', organizationId)
+      .where('id', '=', any(detectorIds))
+      .where('state', 'in', ['test', 'production'])
+      .execute();
+    for (const detector of detectors) {
+      found.set(detector.id, {
+        id: detector.id,
+        description: null,
+        mitre_tactics: null,
+        mitre_techniques: null,
+        // Volume anomalies are about reliability: no security incidents.
+        category: detector.type === 'log_volume' ? 'reliability' : 'security',
+        quiet: detector.state === 'test',
+        opens: detector.opens_incident,
+      });
+    }
+  }
+
+  const externalIds = idsOf('external');
+  if (externalIds.length > 0) {
+    const rules = await db
+      .selectFrom('external_rules')
+      .select(['id', 'description', 'mitre_tactics', 'mitre_techniques'])
+      .where('organization_id', '=', organizationId)
+      .where('id', '=', any(externalIds))
+      .execute();
+    for (const rule of rules) found.set(rule.id, { ...rule, category: 'security', quiet: false, opens: true });
+  }
+  return found;
+}
+
+/**
+ * Positions of the matches an exception takes. The Sigma job applies the
+ * exceptions of its rules before it gets here; those of the other sources are
+ * applied here. Fails toward alerting.
+ */
+async function excepted(input: RecordInput, now: Date): Promise<Set<number>> {
+  const others = input.matches.flatMap((match, position) =>
+    'source' in match && match.source.kind !== 'sigma' ? [{ source: match.source, logIndex: match.logIndex, position }] : []
+  );
+  if (others.length === 0) return new Set();
+  try {
+    const ids = [...new Set(others.map((m) => sourceId(m.source)))];
+    const active = await sigmaExceptionsService.loadActiveForRules(input.organizationId, ids, now);
+    if (active.size === 0) return new Set();
+    const { kept, suppressed } = partitionMatches(others, input.logs, active, now, (i) => input.entities(i).all);
+    await sigmaExceptionsService
+      .recordHits(input.organizationId, suppressed, now)
+      .catch((error) => console.error('[Detections] Error recording exception hits:', error));
+    const stays = new Set(kept.map((m) => m.position));
+    return new Set(others.filter((m) => !stays.has(m.position)).map((m) => m.position));
+  } catch (error) {
+    console.error('[Detections] Error applying exceptions, keeping all matches:', error);
+    return new Set();
+  }
+}
+
 /**
  * Stores the detections of a batch, all or none, each with its entities and
  * its grouping state: `pending` when it can count towards an incident,
@@ -71,38 +174,26 @@ export function entityColumns(found: { primary: DetectionEntity; all: DetectionE
  */
 export async function recordDetections(input: RecordInput): Promise<RecordOutcome> {
   const { organizationId, projectId, logs, matches } = input;
-  const ruleIds = [...new Set(matches.map((m) => m.sigmaRuleId))];
-  const rules = new Map(
-    ruleIds.length === 0
-      ? []
-      : (
-          await db
-            .selectFrom('sigma_rules')
-            .select(['id', 'description', 'mitre_tactics', 'mitre_techniques', 'category', 'quiet_until'])
-            .where('organization_id', '=', organizationId)
-            .where('id', '=', sql<string>`ANY(${ruleIds}::uuid[])`)
-            .execute()
-        ).map((r) => [r.id, r])
-  );
   const now = new Date();
-  const quietRules = new Set(
-    [...rules.values()].filter((r) => r.quiet_until && new Date(r.quiet_until) > now).map((r) => r.id)
-  );
+  const sources = await loadSources(organizationId, matches.map(sourceOfMatch), now);
+  const quietRules = new Set([...sources.values()].filter((s) => s.quiet).map((s) => s.id));
+  const skipped = await excepted(input, now);
 
-  const rows = matches.map((match): (Insertable<DetectionEventsTable> & { id: string }) | null => {
-    const rule = rules.get(match.sigmaRuleId);
-    if (!rule) return null;
+  const rows = matches.map((match, position): (Insertable<DetectionEventsTable> & { id: string }) | null => {
+    const source = sourceOfMatch(match);
+    const rule = sources.get(sourceId(source));
+    if (!rule || skipped.has(position)) return null;
     const log = logs[match.logIndex];
     const found = input.entities(match.logIndex);
-    const category = rule.category ?? 'security';
-    const counts = category === 'security' && !quietRules.has(rule.id);
+    const category = rule.category;
+    const counts = category === 'security' && !rule.quiet && rule.opens;
     return {
       id: randomUUID(),
       time: now,
       log_time: timeOf(log.time),
       organization_id: organizationId,
       project_id: projectId,
-      sigma_rule_id: rule.id,
+      ...sourceColumns(source),
       log_id: UUID_RE.test(String(log.id)) ? log.id : NO_LOG_ID,
       severity: severityOf(match.ruleLevel),
       rule_title: textOf(match.ruleTitle),
@@ -132,19 +223,21 @@ export async function recordDetections(input: RecordInput): Promise<RecordOutcom
       const logIds = [...new Set(fresh.map((r) => r.log_id))].filter((id) => id !== NO_LOG_ID);
       const stored = await trx
         .selectFrom('detection_events')
-        .select(['id', 'log_id', 'sigma_rule_id'])
+        .select(['id', 'log_id', ...SOURCE_COLUMNS])
         .where('organization_id', '=', organizationId)
         .where('grouping_state', 'is not', null)
         .where('log_id', '=', sql<string>`ANY(${logIds}::uuid[])`)
         .where('time', '>=', new Date(input.job.queuedAt.getTime() - CLOCK_SKEW_MS))
         .execute();
       if (stored.length > 0) {
-        const known = new Map(stored.map((r) => [`${r.log_id}:${r.sigma_rule_id}`, r.id]));
+        const nameOf = (r: (typeof stored)[number] | NonNullable<(typeof rows)[number]>) =>
+          `${r.log_id}:${sourceIdOf(r as Parameters<typeof sourceIdOf>[0])}`;
+        const known = new Map(stored.map((r) => [nameOf(r), r.id]));
         rows.forEach((row, i) => {
-          const id = row && known.get(`${row.log_id}:${row.sigma_rule_id}`);
+          const id = row && known.get(nameOf(row));
           if (id) ids[i] = id;
         });
-        missing = fresh.filter((r) => !known.has(`${r.log_id}:${r.sigma_rule_id}`));
+        missing = fresh.filter((r) => !known.has(nameOf(r)));
       }
     }
     for (let i = 0; i < missing.length; i += INSERT_ROWS) {
