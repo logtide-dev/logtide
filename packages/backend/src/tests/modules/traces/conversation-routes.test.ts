@@ -177,7 +177,8 @@ describe('Conversation routes', () => {
       const real = reservoir.getSpanConversations.bind(reservoir);
       vi.spyOn(reservoir, 'getSpanConversations').mockImplementation(async (p) => ({ ...(await real(p)), total: 900 }));
       const res = (await list({ q: 'hello' }).expect(200)).body;
-      expect(res.messagesSearched).toBe(500);
+      // As many as the read returned: here the one conversation there is.
+      expect(res.messagesSearched).toBe(1);
       expect(res.totalAtLeast).toBe(true);
     });
 

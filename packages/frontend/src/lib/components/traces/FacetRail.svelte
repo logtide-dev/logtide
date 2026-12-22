@@ -25,6 +25,8 @@
       maxDuration?: number;
     };
     serviceOrder: string[];
+    /** Services of any span, for "Touches service": most of them start no trace. */
+    touchServices?: string[];
     durationPresets: DurationPreset[];
     /** True means the facets request used limit 100 instead of 20. */
     expanded: { services: boolean; operations: boolean };
@@ -49,6 +51,7 @@
     error = null,
     selected,
     serviceOrder,
+    touchServices = [],
     durationPresets,
     expanded,
     onToggleService,
@@ -281,7 +284,7 @@
   </section>
   {/if}
 
-  {#if onTouches && (serviceOrder.length > 0 || (selected.touches?.length ?? 0) > 0)}
+  {#if onTouches && (serviceOrder.length > 0 || touchServices.length > 0 || (selected.touches?.length ?? 0) > 0)}
   <section class="space-y-1">
     <h3 class={titleClass}>Touches service</h3>
     <SelectField
@@ -292,7 +295,7 @@
       onValueChange={onTouches}
       options={[
         { value: '', label: 'Any service' },
-        ...[...new Set([...(selected.touches ?? []), ...serviceOrder])].sort().map((v) => ({ value: v, label: v })),
+        ...[...new Set([...(selected.touches ?? []), ...touchServices, ...serviceOrder])].sort().map((v) => ({ value: v, label: v })),
       ]}
     />
     <p class="px-2 text-xs text-muted-foreground">Also when the trace starts elsewhere.</p>

@@ -3,6 +3,7 @@ import {
   SPAN_CONVERSATION_ATTRIBUTE,
   SPAN_CONVERSATION_CALL_OPERATIONS,
   SPAN_CONVERSATIONS_MAX_CANDIDATES,
+  SPAN_AGGREGATE_MAX_LIMIT,
   conversationIdOf,
   isModelCall,
   type SpanConversation,
@@ -409,11 +410,15 @@ export class ConversationsService {
 
   /** The services and models the list can be filtered by. */
   async filters(query: Pick<ConversationListQuery, 'projectId' | 'from' | 'to'>): Promise<{ services: string[]; models: string[] }> {
-    const [services, models] = await Promise.all([
-      tracesService.getServices(query.projectId, query.from),
+    // The services of the spans, not of the traces: a conversation passes through services no trace starts in.
+    const [{ groups }, models] = await Promise.all([
+      reservoir.aggregateSpans({ ...query, groupBy: [{ field: 'service' }], limit: SPAN_AGGREGATE_MAX_LIMIT }),
       reservoir.getSpanModels(query),
     ]);
-    return { services, models: [...new Set(models.map((m) => m.model))].sort() };
+    return {
+      services: groups.flatMap((g) => (g.values[0] ? [g.values[0]] : [])).sort(),
+      models: [...new Set(models.map((m) => m.model))].sort(),
+    };
   }
 
   /** The whole first user message of each conversation that has one, on one line. */

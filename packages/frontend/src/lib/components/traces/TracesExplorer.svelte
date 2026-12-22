@@ -669,6 +669,34 @@
   const scopeServices = $derived([...new Set(scopeIds.flatMap((id) => $serviceColors[id] ?? []))].sort());
   const serviceOrder = $derived(mergeServiceOrder(scopeServices, knownServices));
 
+  // What "Touches service" offers: the services of the spans of the range, the root ones and the rest.
+  let touchServices = $state.raw<string[]>([]);
+  const touchGuard = createLatest();
+  $effect(() => {
+    void `${scopeSig}|${rangeKey}`;
+    if (!isTracesTab) return;
+    untrack(() => void loadTouchServices());
+  });
+  async function loadTouchServices() {
+    const pid = scopeProjects;
+    const isCurrent = touchGuard.begin();
+    if (!pid || !due('touch', `${scopeSig}|${rangeKey}`)) return;
+    try {
+      const range = currentRange();
+      const { groups } = await tracesAPI.aggregateSpans({
+        projectId: pid,
+        from: range.from.toISOString(),
+        to: range.to.toISOString(),
+        groupBy: ['service'],
+        limit: 100,
+      });
+      if (isCurrent()) touchServices = groups.flatMap((g) => (g.values[0] ? [g.values[0]] : []));
+    } catch {
+      // The select then offers the services the page already knows.
+      if (isCurrent()) touchServices = [];
+    }
+  }
+
   let listWasLive = false;
   $effect(() => {
     const signature = listSignature;
@@ -1640,6 +1668,7 @@
       maxDuration: filters.maxDuration,
     }}
     {serviceOrder}
+    {touchServices}
     {durationPresets}
     {expanded}
     embedded={$isMobile}
