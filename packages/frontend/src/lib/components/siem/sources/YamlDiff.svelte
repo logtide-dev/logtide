@@ -27,7 +27,7 @@
     <pre
       tabindex="0"
       aria-label="Difference between the two versions"
-      class="max-h-96 overflow-auto rounded-md border bg-muted/30 py-2 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{#each diff as line, i (i)}<span
+      class="relative max-h-96 overflow-auto rounded-md border bg-muted/30 py-2 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{#each diff as line, i (i)}<span
           class="block px-3 {TONE[line.kind]}"
           data-kind={line.kind}><span aria-hidden="true">{SIGN[line.kind]} </span>{#if line.kind !== 'same'}<span class="sr-only">{line.kind}: </span>{/if}{line.text}</span>{/each}</pre>
   {:else}

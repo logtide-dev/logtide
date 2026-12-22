@@ -40,7 +40,7 @@ const props = { organizationId: 'o1', ruleId: 'r1', ruleTitle: 'Finds needle', c
 
 async function preview() {
   await fireEvent.click(screen.getByRole('button', { name: 'Run preview' }));
-  await screen.findByText('a needle');
+  await screen.findAllByText('a needle');
 }
 
 beforeEach(() => {
