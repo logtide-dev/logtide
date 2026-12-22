@@ -30,3 +30,29 @@ describe('search text in request addresses', () => {
     expect(lines.join('')).not.toContain('hunter2');
   });
 });
+
+describe('credentials in request addresses', () => {
+  it('redacts stream, session and sign-in tokens in the query', () => {
+    expect(redactUrl('/api/v1/logs/ws?projectId=p&ticket=abc&token=def')).toBe('/api/v1/logs/ws?projectId=p&ticket=[redacted]&token=[redacted]');
+    expect(redactUrl('/api/v1/auth/providers/x/callback?code=abc&state=def')).toBe('/api/v1/auth/providers/x/callback?code=[redacted]&state=[redacted]');
+    expect(redactUrl('/api/v1/sigma/rules?state=production&code=7')).toBe('/api/v1/sigma/rules?state=production&code=7');
+  });
+
+  it('redacts the token of invitations and receivers in the path', () => {
+    expect(redactUrl('/api/v1/invitations/token/abc123')).toBe('/api/v1/invitations/token/[redacted]');
+    expect(redactUrl('/api/v1/receivers/1f2e/abc123?x=1')).toBe('/api/v1/receivers/1f2e/[redacted]?x=1');
+    expect(redactUrl('/api/v1/receivers/1f2e')).toBe('/api/v1/receivers/1f2e');
+    expect(redactUrl('/api/v1/invitations/accept')).toBe('/api/v1/invitations/accept');
+  });
+
+  it('keeps them out of the request log while the route still reads them', async () => {
+    const lines: string[] = [];
+    const app = Fastify({ logger: { ...requestLogger, stream: { write: (line: string) => lines.push(line) } } });
+    redactSearchText(app);
+    app.get('/api/v1/invitations/token/:token', async (request: any) => ({ ...request.params, ...request.query }));
+    const res = await app.inject('/api/v1/invitations/token/s3cret?token=hunter2');
+    await app.close();
+    expect(res.json()).toEqual({ token: 'hunter2' });
+    expect(lines.join('')).not.toMatch(/s3cret|hunter2/);
+  });
+});
