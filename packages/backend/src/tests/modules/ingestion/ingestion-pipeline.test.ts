@@ -129,6 +129,9 @@ describe('pipelines at ingestion', () => {
     expect(await ingestionService.ingestLogs(sent, projectId)).toEqual({ received: 4, rejected: [] });
 
     const rows = await stored();
+    // Identifiers are stored after the answer.
+    const expected = records.flatMap((r) => r.identifiers).length;
+    await vi.waitFor(async () => expect(await identifiers()).toHaveLength(expected));
     const found = await identifiers();
     const got = handed.mock.calls[0][0].map((record) => ({
       message: record.message,
