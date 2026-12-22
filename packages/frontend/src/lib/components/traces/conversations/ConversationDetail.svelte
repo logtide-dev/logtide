@@ -208,6 +208,9 @@
     {#if s.sampled}
       <p class="mt-3 text-xs text-muted-foreground">This project samples its traces, so some turns were not stored.</p>
     {/if}
+    {#if data.total > data.traceIds.length}
+      <p class="mt-3 text-xs text-muted-foreground">Only the last {fmt(data.traceIds.length)} of {fmt(data.total)} turns can be shown and exported. The totals count all of them.</p>
+    {/if}
     {#if turns.length > 1}
       <div class="mt-4">
         <p class="mb-1 text-xs text-muted-foreground">Duration of each turn</p>

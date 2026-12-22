@@ -1764,6 +1764,8 @@
           {:else}
             <span title="95th percentile of the duration of the listed traces">p95 trace duration {formatDuration(statsLine.p95)}</span>
           {/if}
+        {:else if !statsSameSet && statsFiltered && stats && stats.total_traces > 0}
+          <span>p95 not available for this many traces</span>
         {/if}
         {#if statsLine.errorRate !== null}<span>{pct(statsLine.errorRate)} errors</span>{/if}
       </p>
