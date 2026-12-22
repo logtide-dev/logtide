@@ -58,6 +58,7 @@ export interface StoredRuleRow {
   id?: string;
   sigma_id?: string | null;
   sigmahq_path?: string | null;
+  repository_id?: string | null;
   logsource: unknown;
   detection: unknown;
   raw_yaml?: string | null;
