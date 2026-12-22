@@ -98,6 +98,56 @@ describe('MongoDB form', () => {
   });
 });
 
+describe('repeats of characters outside ASCII', () => {
+  // ClickHouse requires the bytes of a bare `é?` in every match, so it finds nothing for "caf".
+  it.each([
+    ['café?', false, 'caf(?:é)?'],
+    ['^café*$', false, '^caf(?:é)*$'],
+    ['a東{0,2}', false, 'a(?:東){0,2}'],
+    ['😀{0,2}', true, '(?:😀){0,2}'],
+    ['é+', false, '(?:é)+'],
+    ['a\\.?b?[é]?', false, 'a\\.?b?(?:é)?'],
+  ])('%j is written in a group', (source, ignoreCase, written) => {
+    expect(toRe2(regex(source, ignoreCase))).toBe(written);
+  });
+});
+
+describe('time spent on the main thread', () => {
+  const timed = (run: () => void): number => {
+    const start = performance.now();
+    run();
+    return performance.now() - start;
+  };
+  // Distinct uncased characters, each optional, ignoring case.
+  const optional = (k: number): LogRegex =>
+    regex(`^${Array.from({ length: 236 }, (_, i) => `${String.fromCodePoint(0x4e00 + i * 2 + k)}?`).join('')}!`, true);
+
+  it('checks four long patterns quickly', () => {
+    const four = [0, 1, 2, 3].map(optional);
+    for (const engine of ['mongodb', 'clickhouse', 'timescale'] as const) {
+      expect(timed(() => engineRegexProblem(engine, four))).toBeLessThan(1000);
+    }
+  });
+
+  it('spends one budget on the automata of a query', () => {
+    const five = [0, 1, 2, 3, 4].map((k) => regex(`e${k}(?:a?b?c?d?){190}z`));
+    expect(timed(() => engineRegexProblem('clickhouse', five))).toBeLessThan(1000);
+  });
+});
+
+describe('MongoDB cost of one start position', () => {
+  it.each(['x.{0,99}[^q]{199}y', 'x.{0,49}[^q]{49}y', 'x.{0,100}yy|z.{0,100}ww|v.{0,100}kk|u.{0,100}jj|t.{0,100}hh|s.{0,100}gg|r.{0,100}ff|n.{0,100}mm'])(
+    'refuses %j',
+    (source) => {
+      expect(mongoRegexProblem(regex(source))).toMatch(/MongoDB/);
+    },
+  );
+
+  it.each(['a.{0,100}c', 'timeout.{0,100}retry', 'error.{0,50}timeout', 'x[ab]{200}y'])('runs %j', (source) => {
+    expect(mongoRegexProblem(regex(source))).toBeNull();
+  });
+});
+
 describe('engineRegexProblem', () => {
   it.each([
     'user [0-9]+ failed', 'timeout.*retry', 'a.*a.*a.*b', '^/api/v[0-9]+/', '\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}',

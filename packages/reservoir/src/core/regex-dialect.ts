@@ -90,29 +90,54 @@ function caseForms(cp: number): number[] {
 }
 
 function foldRanges(ranges: Ranges): Ranges {
+  const cased = casedCodePoints();
+  const size = ranges.reduce((sum, [from, to]) => sum + to - from + 1, 0);
   const extra: Ranges = [];
-  for (const cp of casedCodePoints()) {
-    if (contains(ranges, cp)) for (const form of caseForms(cp)) extra.push([form, form]);
-  }
+  const add = (cp: number): void => {
+    for (const form of caseForms(cp)) if (form !== cp) extra.push([form, form]);
+  };
+  if (size < cased.length) for (const [from, to] of ranges) for (let cp = from; cp <= to; cp++) add(cp);
+  else for (const cp of cased) if (contains(ranges, cp)) add(cp);
   return normalize([...ranges, ...extra]);
 }
 
+interface Listed {
+  ranges: Ranges;
+  negated: boolean;
+}
+
+/** Per node and flag: the analysis and the writers ask many times over, on the main thread. */
+const listedCache = [new WeakMap<RegexNode, Listed>(), new WeakMap<RegexNode, Listed>()];
+const setCache = [new WeakMap<RegexNode, Ranges>(), new WeakMap<RegexNode, Ranges>()];
+
 /** The code points one character of the pattern can be, `negated` still unapplied. */
-function listed(node: RegexNode, ignoreCase: boolean): { ranges: Ranges; negated: boolean } {
-  if (node.type === 'any') return { ranges: [[NEWLINE, NEWLINE]], negated: true };
-  const items: RegexClassItem[] =
-    node.type === 'char' ? [{ from: node.cp, to: node.cp }] : (node as Extract<RegexNode, { type: 'set' }>).items;
-  const ranges = normalize(
-    items.flatMap((item): Ranges => ('shorthand' in item ? SHORTHANDS[item.shorthand] : [[item.from, item.to]]))
-  );
-  return { ranges: ignoreCase ? foldRanges(ranges) : ranges, negated: node.type === 'set' && node.negated };
+function listed(node: RegexNode, ignoreCase: boolean): Listed {
+  const cache = listedCache[ignoreCase ? 1 : 0];
+  let known = cache.get(node);
+  if (known) return known;
+  if (node.type === 'any') known = { ranges: [[NEWLINE, NEWLINE]], negated: true };
+  else {
+    const items: RegexClassItem[] =
+      node.type === 'char' ? [{ from: node.cp, to: node.cp }] : (node as Extract<RegexNode, { type: 'set' }>).items;
+    const ranges = normalize(
+      items.flatMap((item): Ranges => ('shorthand' in item ? SHORTHANDS[item.shorthand] : [[item.from, item.to]]))
+    );
+    known = { ranges: ignoreCase ? foldRanges(ranges) : ranges, negated: node.type === 'set' && node.negated };
+  }
+  cache.set(node, known);
+  return known;
 }
 
 const isAtom = (node: RegexNode): boolean => node.type === 'char' || node.type === 'any' || node.type === 'set';
 
 function atomSet(node: RegexNode, ignoreCase: boolean): Ranges {
-  const { ranges, negated } = listed(node, ignoreCase);
-  return negated ? complement(ranges) : ranges;
+  const cache = setCache[ignoreCase ? 1 : 0];
+  let known = cache.get(node);
+  if (!known) {
+    const { ranges, negated } = listed(node, ignoreCase);
+    cache.set(node, (known = negated ? complement(ranges) : ranges));
+  }
+  return known;
 }
 
 // ----------------------------------------------------------------------------
@@ -213,9 +238,10 @@ function write(node: RegexNode, dialect: Dialect, ignoreCase: boolean): string {
     case 'alt':
       return `(?:${node.options.map(go).join('|')})`;
     case 'repeat': {
-      // A class or one escaped character can be repeated as it is.
+      // A class or one ASCII character can be repeated as it is. ClickHouse takes
+      // the fixed text of a bare `é?` for required, byte by byte: it needs the group.
       const body = go(node.node);
-      const single = isAtom(node.node) && /^(\[(\\.|[^\]\\])*\]|\\?.)$/u.test(body);
+      const single = isAtom(node.node) && /^(\[(\\.|[^\]\\])*\]|\\?[\x00-\x7f])$/.test(body);
       return `${single ? body : `(?:${body})`}${quantifier(node.min, node.max)}`;
     }
   }
@@ -236,9 +262,13 @@ export const toJs = (r: LogRegex): string => write(r.ast, 'js', r.ignoreCase);
 const MAX_WAYS = 101;
 /** Longest stretch one try may walk, open repeats aside (they are linear by the loop rules). */
 const MAX_WIDTH = 300;
+/** Most characters all the ways of one start position may walk together. */
+const MAX_STEPS = 700;
+const TOO_MANY = 1_000_000;
 
 const MONGO_REFUSED =
   'This regex could run without a time limit on MongoDB, which cannot stop it inside a long value. ';
+const MONGO_TOO_WIDE = 'It has too many ways to match; use smaller bounds, like {0,100}.';
 
 class Refused {
   constructor(readonly reason: string) {}
@@ -266,7 +296,6 @@ const unbounded = (node: RegexNode): boolean => {
   }
 };
 
-/** The characters a node can start with, and whether it can match nothing. */
 function first(node: RegexNode, ic: boolean): { set: Ranges; empty: boolean } {
   switch (node.type) {
     case 'seq': {
@@ -308,34 +337,61 @@ function width(node: RegexNode): number {
   }
 }
 
-/** Upper bound of the ways a sequence can be tried from one position. `follow` is what may come after it. */
-function ways(nodes: RegexNode[], ic: boolean, follow: Ranges): number {
-  let total = 1;
-  nodes.forEach((node, k) => {
-    const rest = first({ type: 'seq', nodes: nodes.slice(k + 1) }, ic);
-    const after = rest.empty ? normalize([...rest.set, ...follow]) : rest.set;
-    if (node.type === 'alt') {
-      const firsts = node.options.map((o) => first(o, ic));
-      const apart = firsts.every(
-        (f, i) => !f.empty && firsts.every((g, j) => i === j || !overlaps(f.set, g.set))
-      );
-      const each = node.options.map((o) => ways(elements(o), ic, after));
-      total *= apart ? Math.max(...each) : each.reduce((a, b) => a + b, 0);
-    } else if (node.type === 'repeat') {
-      const body = elements(node.node);
-      // What can follow one copy: another copy, or what follows the repeat.
-      const inner = ways(body, ic, normalize([...first(node.node, ic).set, ...after]));
-      const max = node.max ?? node.min;
-      let sum = 0;
-      for (let n = node.min; n <= max && sum <= MAX_WAYS; n++) sum += Math.min(inner ** n, MAX_WAYS + 1);
-      const oneWay = inner === 1 && isAtom(node.node) && !overlaps(atomSet(node.node, ic), after);
-      // An unbounded repeat is judged by the loop rules, not counted here.
-      total *= node.max === null || oneWay ? (node.max === null ? inner : 1) : sum;
-    }
-    total = Math.min(total, MAX_WAYS + 1);
-  });
-  return total;
+/** What one start position can cost: the ways to try and the characters walked over all of them. */
+interface Cost {
+  ways: number;
+  steps: number;
 }
+
+const capped = (n: number): number => Math.min(n, TOO_MANY);
+
+/**
+ * The cost of a sequence, read from its end: every way of a part tries all that
+ * follows it again. `follow` is what may come after the sequence.
+ */
+function cost(nodes: RegexNode[], ic: boolean, follow: Ranges): Cost {
+  let ways = 1;
+  let steps = 0;
+  let after = follow;
+  for (let k = nodes.length - 1; k >= 0; k--) {
+    const node = nodes[k];
+    if (isAtom(node)) steps += 1;
+    else if (node.type === 'alt') {
+      const firsts = node.options.map((o) => first(o, ic));
+      const apart = firsts.every((f, i) => !f.empty && firsts.every((g, j) => i === j || !overlaps(f.set, g.set)));
+      const each = node.options.map((o) => cost(elements(o), ic, after));
+      if (apart) {
+        steps = Math.max(...each.map((c) => c.steps + c.ways * steps));
+        ways *= Math.max(...each.map((c) => c.ways));
+      } else {
+        const sum = each.reduce((a, c) => a + c.ways, 0);
+        steps = each.reduce((a, c) => a + c.steps, 0) + sum * steps;
+        ways *= sum;
+      }
+    } else if (node.type === 'repeat') {
+      // What can follow one copy: another copy, or what follows the repeat.
+      const body = cost(elements(node.node), ic, normalize([...first(node.node, ic).set, ...after]));
+      if (node.max === null) {
+        // An unbounded repeat is judged by the loop rules, not counted here.
+        steps += body.steps * node.min;
+      } else if (body.ways === 1 && isAtom(node.node) && !overlaps(atomSet(node.node, ic), after)) {
+        steps += node.max;
+      } else {
+        let total = 0;
+        for (let n = node.min; n <= node.max && total < TOO_MANY; n++) total += capped(body.ways ** n);
+        steps = node.max * body.steps + capped(total) * steps;
+        ways *= capped(total);
+      }
+    }
+    ways = capped(ways);
+    steps = capped(steps);
+    const own = first(node, ic);
+    after = own.empty ? normalize([...own.set, ...after]) : own.set;
+  }
+  return { ways, steps };
+}
+
+const affordable = (c: Cost): boolean => c.ways <= MAX_WAYS && c.steps <= MAX_STEPS;
 
 const copies = (r: Extract<RegexNode, { type: 'repeat' }>): RegexNode[] =>
   Array.from({ length: r.min }, () => elements(r.node)).flat();
@@ -390,7 +446,7 @@ function writeGaps(nodes: RegexNode[], ic: boolean): string | null {
   const lastFits =
     !unbounded({ type: 'seq', nodes: last }) &&
     last.every((n) => n.type !== 'start') &&
-    ways(last, ic, []) <= MAX_WAYS &&
+    affordable(cost(last, ic, [])) &&
     width({ type: 'seq', nodes }) <= MAX_WIDTH;
   if (!lastFits || !parts.every((part, i) => part.every((n) => fixed(n, ic, true) && (n.type !== 'start' || i === 0)))) {
     return null;
@@ -436,42 +492,64 @@ function checkLoops(nodes: RegexNode[], ic: boolean): void {
   }
 }
 
-function writeAlternative(node: RegexNode, ic: boolean): string {
+/** `spent` adds up the steps of the alternatives: each is tried from every position. */
+function writeAlternative(node: RegexNode, ic: boolean, spent: { steps: number }): string {
   const nodes = trimEnds(elements(node));
   if (unbounded({ type: 'seq', nodes })) {
     const gaps = writeGaps(nodes, ic);
     if (gaps !== null) return gaps;
     checkLoops(nodes, ic);
   }
-  if (ways(nodes, ic, []) > MAX_WAYS || width({ type: 'seq', nodes }) > MAX_WIDTH) {
-    refuse('It has too many ways to match; use smaller bounds, like {0,100}.');
-  }
+  const own = cost(nodes, ic, []);
+  spent.steps += own.steps;
+  if (!affordable(own) || spent.steps > MAX_STEPS || width({ type: 'seq', nodes }) > MAX_WIDTH) refuse(MONGO_TOO_WIDE);
   return write({ type: 'seq', nodes }, 'pcre', ic);
 }
 
 function compilePcre(r: LogRegex): string {
   // A group around the whole pattern changes nothing.
   const options = r.ast.type === 'alt' ? r.ast.options : [r.ast];
-  const written = options.map((option) => writeAlternative(option, r.ignoreCase));
+  const spent = { steps: 0 };
+  const written = options.map((option) => writeAlternative(option, r.ignoreCase, spent));
   return written.length === 1 ? written[0] : written.map((w) => `(?:${w})`).join('|');
+}
+
+/** The last patterns analysed, by flag and source: saved searches and alerts ask again and again. */
+function remembered<T>(cache: Map<string, T>, r: LogRegex, compute: () => T): T {
+  const key = `${r.ignoreCase ? 'i' : ''}/${r.source}`;
+  let value = cache.get(key);
+  if (value === undefined) {
+    value = compute();
+    if (cache.size >= 500) cache.delete(cache.keys().next().value!);
+    cache.set(key, value);
+  }
+  return value;
+}
+
+const pcreForms = new Map<string, { pattern: string } | { problem: string }>();
+
+function pcreForm(r: LogRegex): { pattern: string } | { problem: string } {
+  return remembered(pcreForms, r, () => {
+    try {
+      return { pattern: compilePcre(r) };
+    } catch (err) {
+      if (err instanceof Refused) return { problem: MONGO_REFUSED + err.reason };
+      throw err;
+    }
+  });
 }
 
 /** Why MongoDB cannot run this regex; null when it can. */
 export function mongoRegexProblem(r: LogRegex): string | null {
-  try {
-    compilePcre(r);
-    return null;
-  } catch (err) {
-    if (err instanceof Refused) return MONGO_REFUSED + err.reason;
-    throw err;
-  }
+  const form = pcreForm(r);
+  return 'problem' in form ? form.problem : null;
 }
 
 /** The pattern for MongoDB; throws RangeError for a form it cannot run safely. */
 export function toPcre(r: LogRegex): string {
-  const problem = mongoRegexProblem(r);
-  if (problem !== null) throw new RangeError(problem);
-  return compilePcre(r);
+  const form = pcreForm(r);
+  if ('problem' in form) throw new RangeError(form.problem);
+  return form.pattern;
 }
 
 // ----------------------------------------------------------------------------
@@ -485,7 +563,7 @@ export function toPcre(r: LogRegex): string {
 /** DFA states of the search a pattern may need. */
 const MAX_DFA_STATES = 3_000;
 /** Bound on the work of finding that out. */
-const MAX_DFA_WORK = 6_000_000;
+const MAX_DFA_WORK = 3_000_000;
 
 interface Nfa {
   /** Empty moves of each state. */
@@ -570,7 +648,13 @@ const startsAnchored = (node: RegexNode): boolean => {
   return node.type === 'start';
 };
 
-function smallAutomaton(r: LogRegex): boolean {
+interface Verdict {
+  small: boolean;
+  /** Work it took to find out. */
+  work: number;
+}
+
+function automaton(r: LogRegex): Verdict {
   const nfa: Nfa = { empty: [[]], move: [undefined], sets: [] };
   const accept = build(nfa, r.ast, 0, r.ignoreCase, new Map());
   const closure = (seeds: number[]): number[] => {
@@ -600,29 +684,34 @@ function smallAutomaton(r: LogRegex): boolean {
         known.add(key);
         pending.push(next);
       }
-      if (known.size > MAX_DFA_STATES || work > MAX_DFA_WORK) return false;
+      if (known.size > MAX_DFA_STATES || work > MAX_DFA_WORK) return { small: false, work };
     }
   }
-  return true;
+  return { small: true, work };
 }
 
-const automata = new WeakMap<LogRegex, boolean>();
+const automata = new Map<string, Verdict>();
 
 const CLICKHOUSE_REFUSED =
   'This regex is too expensive for ClickHouse, which cannot stop it inside a long value. ' +
   'Replace a counted repeat like .{0,100} with .* or use a smaller bound.';
 
+/** Most work spent finding out about the automata of one query, on the main thread. */
+const MAX_QUERY_DFA_WORK = MAX_DFA_WORK;
+
 /** Why an engine cannot run these regexes of one query within its time limit; null when it can. */
 export function engineRegexProblem(engine: EngineType, regexes: readonly LogRegex[]): string | null {
+  let work = 0;
   for (const regex of regexes) {
     if (engine === 'mongodb') {
       const problem = mongoRegexProblem(regex);
       if (problem !== null) return problem;
     }
     if (engine === 'clickhouse') {
-      let small = automata.get(regex);
-      if (small === undefined) automata.set(regex, (small = smallAutomaton(regex)));
-      if (!small) return CLICKHOUSE_REFUSED;
+      const verdict = remembered(automata, regex, () => automaton(regex));
+      work += verdict.work;
+      // Remembered work counts too: the answer does not depend on what was asked before.
+      if (!verdict.small || work > MAX_QUERY_DFA_WORK) return CLICKHOUSE_REFUSED;
     }
   }
   return null;
