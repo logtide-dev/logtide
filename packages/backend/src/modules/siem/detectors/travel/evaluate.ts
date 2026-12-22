@@ -16,6 +16,8 @@ export const MAX_PLACES = 200;
 const MAX_SPOTS = 2 * MAX_PLACES;
 /** Alerts of one judgment of one user. */
 export const MAX_ALERTS = 500;
+/** Of the places before the new sign-ins: this many of the most used and of the latest always stay. */
+export const USUAL_PLACES = 20;
 /** Sign-ins compared before other work gets a turn. */
 const SLICE = 100;
 
@@ -47,11 +49,29 @@ const byTime = (a: SignIn, b: SignIn) => a.at.getTime() - b.at.getTime() || (a.i
 const utcDay = (date: Date) => date.toISOString().slice(0, 10);
 
 /**
- * The sign-ins of at most MAX_PLACES places, or null when there are no more:
- * half of the places are the most used ones, the rest those with new sign-ins
- * and then the latest.
+ * Where the user was before the new sign-ins: the most used and the latest
+ * places. Whatever arrives now, however much, cannot push these out.
  */
-function fewerPlaces(signIns: SignIn[], fresh: Set<string>): SignIn[] | null {
+function usualPlaces(signIns: SignIn[], fresh: Set<string>, given: string[]): Set<string> {
+  const before = signIns.filter((s) => !fresh.has(s.id));
+  const count = new Map<string, number>();
+  for (const s of before) count.set(placeKey(s.place!), (count.get(placeKey(s.place!)) ?? 0) + 1);
+  const usual = new Set([...given, ...[...count].sort((a, b) => b[1] - a[1]).slice(0, USUAL_PLACES).map(([key]) => key)]);
+  const latest = new Set<string>();
+  const firstNew = signIns.find((s) => fresh.has(s.id))?.at.getTime() ?? Infinity;
+  for (let i = before.length - 1; i >= 0 && latest.size < USUAL_PLACES; i--) {
+    if (before[i].at.getTime() <= firstNew) latest.add(placeKey(before[i].place!));
+  }
+  for (const key of latest) usual.add(key);
+  return usual;
+}
+
+/**
+ * The sign-ins of at most MAX_PLACES places, or null when there are no more:
+ * the usual ones, then the most used up to half, then those with new sign-ins
+ * and the latest.
+ */
+function fewerPlaces(signIns: SignIn[], fresh: Set<string>, usual: Set<string>): SignIn[] | null {
   const places = new Map<string, { n: number; latest: number; fresh: boolean }>();
   for (const s of signIns) {
     const key = placeKey(s.place!);
@@ -63,12 +83,11 @@ function fewerPlaces(signIns: SignIn[], fresh: Set<string>): SignIn[] | null {
   }
   if (places.size <= MAX_PLACES) return null;
   const all = [...places];
-  const kept = new Set(
-    all
-      .sort(([, a], [, b]) => b.n - a.n || b.latest - a.latest)
-      .slice(0, MAX_PLACES / 2)
-      .map(([key]) => key),
-  );
+  const kept = new Set([...usual].filter((key) => places.has(key)));
+  for (const [key] of all.sort(([, a], [, b]) => b.n - a.n || b.latest - a.latest)) {
+    if (kept.size >= MAX_PLACES / 2) break;
+    kept.add(key);
+  }
   for (const [key] of all.sort(([, a], [, b]) => Number(b.fresh) - Number(a.fresh) || b.latest - a.latest)) {
     if (kept.size >= MAX_PLACES) break;
     kept.add(key);
@@ -89,6 +108,7 @@ function* observe(
   fresh: Set<string>,
   settings: TravelSettings,
   excusedUntil: Map<string, number>,
+  usual: Set<string>,
 ): Generator<void, { pairs: Map<string, PairHistory>; crowded: boolean }> {
   // No two places on earth are further apart in time than this.
   const windowMs = (HALF_EARTH_KM / settings.maxSpeedKmh) * HOUR_MS;
@@ -147,7 +167,9 @@ function* observe(
     lastAt.set(spot, { signIn: to, place: here });
     if (lastAt.size > MAX_SPOTS) {
       // Those used longest ago go, a good many at once so that this is not done for each sign-in.
-      const oldest = [...lastAt].sort(([, x], [, y]) => x.signIn.at.getTime() - y.signIn.at.getTime());
+      const oldest = [...lastAt]
+        .filter(([, x]) => !usual.has(x.place))
+        .sort(([, x], [, y]) => x.signIn.at.getTime() - y.signIn.at.getTime());
       for (const [key] of oldest.slice(0, lastAt.size - MAX_PLACES - MAX_PLACES / 2)) lastAt.delete(key);
       crowded = true;
     }
@@ -240,8 +262,9 @@ function* judge(input: TravelInput): Generator<void, TravelResult> {
   const confirmed = new Map(input.confirmedPairs.map((c) => [c.pairKey, c.expiresAt.getTime()]));
   const alerted = new Set(input.alertedPairs);
   const fresh = new Set(input.fresh);
-  const thinned = fewerPlaces(usable, fresh);
-  const observed = yield* observe(thinned ?? usable, fresh, settings, confirmed);
+  const usual = usualPlaces(usable, fresh, input.usualPlaces ?? []);
+  const thinned = fewerPlaces(usable, fresh, usual);
+  const observed = yield* observe(thinned ?? usable, fresh, settings, confirmed, usual);
   result.crowded = thinned !== null || observed.crowded;
 
   let violations: Violation[] = [];
@@ -285,7 +308,10 @@ function* judge(input: TravelInput): Generator<void, TravelResult> {
   // In a fixed order, so that the same one is first about its address.
   violations.sort((a, b) => byTime(a.to, b.to) || (a.pairKey < b.pairKey ? -1 : 1));
   if (violations.length > MAX_ALERTS) {
-    violations = violations.slice(-MAX_ALERTS);
+    // Those from or to where the user usually is go first, then the latest.
+    const atHome = (v: Violation) => Number([v.from, v.to].some((s) => usual.has(placeKey(s.place!))));
+    const chosen = new Set([...violations].reverse().sort((a, b) => atHome(b) - atHome(a)).slice(0, MAX_ALERTS));
+    violations = violations.filter((v) => chosen.has(v));
     result.crowded = true;
   }
   const raised = new Set<string>();

@@ -3,6 +3,8 @@
  * and turns what is new into detections.
  */
 import { sql } from 'kysely';
+import { reservoir } from '../../../../database/reservoir.js';
+import { createQueue } from '../../../../queue/connection.js';
 import { isIP } from 'node:net';
 import { withoutNames, type Severity } from '@logtide/shared';
 import { db } from '../../../../database/connection.js';
@@ -17,7 +19,8 @@ import { recordDetections, type RecordedMatch } from '../../grouping/record.js';
 import { lockIncidents, RetryTransaction, withRetries } from '../../grouping/store.js';
 import type { DetectionEntity } from '../../grouping/entity.js';
 import { travelConfigSchema, type TravelConfig } from './config.js';
-import { evaluateTravelInTurns, MAX_PLACES } from './evaluate.js';
+import { evaluateTravelInTurns, MAX_PLACES, USUAL_PLACES } from './evaluate.js';
+import { SIGN_IN_QUEUE } from './queue.js';
 import { comparableIp, ipMatcher, isNotPublic, pairKey, userKey } from './places.js';
 import { signInReader, type ExtractedSignIn, type PlaceLookup, type SignInLog } from './signins.js';
 import type { IpUse, SignIn, TravelAlert, TravelResult } from './types.js';
@@ -37,6 +40,11 @@ const PROPOSAL_BUCKET_S = 3_600;
 /** An account with more sign-ins than this in 30 days is a machine: admins are told to exclude it. */
 export const BUSY_SIGN_INS = 20_000;
 const INSERT_ROWS = 1_000;
+/** One run judges for an organization this long, then leaves the rest to a later job. */
+const DRAIN_MS = 10_000;
+const CONTINUE_AFTER_MS = 1_000;
+/** A judgment that still fails after this long is given up, and the admins are told. */
+const GIVE_UP_AFTER_MS = 24 * 3_600_000;
 /** Alerts a job keeps for a detector without incidents before it tells them. */
 const HELD_ALERTS = 1_000;
 
@@ -69,14 +77,16 @@ export interface ActiveDetector {
 export const geoLookup: PlaceLookup = (ip) => geoLite2Service.lookup(ip);
 
 /** Travel detectors that look at a project, with a config that still parses. */
-export async function activeDetectors(organizationId: string, projectId: string): Promise<ActiveDetector[]> {
+export async function activeDetectors(organizationId: string, projectId?: string): Promise<ActiveDetector[]> {
   const rows = await db
     .selectFrom('detectors')
     .select(['id', 'state', 'severity', 'opens_incident', 'channel_ids', 'config'])
     .where('organization_id', '=', organizationId)
     .where('type', '=', 'impossible_travel')
     .where('state', 'in', ['test', 'production'])
-    .where((eb) => eb.or([eb('project_id', 'is', null), eb('project_id', '=', projectId)]))
+    .$if(projectId !== undefined, (q) =>
+      q.where((eb) => eb.or([eb('project_id', 'is', null), eb('project_id', '=', projectId!)])),
+    )
     .execute();
   return rows.flatMap((row) => {
     const config = travelConfigSchema.safeParse(row.config);
@@ -110,47 +120,271 @@ async function extract(detector: ActiveDetector, logs: SignInLog[], lookup: Plac
   return byUser;
 }
 
+/**
+ * Stores the sign-ins of a batch and judges what waits for the organization.
+ * When another run is judging it, nothing waits here: that run sees what was
+ * just stored before it ends.
+ */
 export async function processSignIns(batch: SignInBatch, lookup: PlaceLookup = geoLookup): Promise<void> {
-  const detectors = await activeDetectors(batch.organizationId, batch.projectId);
   const failed = new Set<string>();
   let cause: unknown;
+  /** The sign-ins of this batch, by detector and user. */
+  const own: OwnSignIns = new Map();
+  const detectors = batch.logs.length > 0 ? await activeDetectors(batch.organizationId, batch.projectId) : [];
   for (const detector of detectors) {
-    // A detector without incidents tells once all are judged, to say how many an address hit.
-    const later: Raised[] = [];
-    const laterLogs = new Map<string, string[]>();
-    const tellLater = async () => {
-      try {
-        await follow(detector, batch.organizationId, later);
-      } catch (error) {
-        console.error(`[Travel] Channels not told (detector ${detector.id}):`, error);
-        const users = error instanceof NotTold ? error.users : laterLogs.keys();
-        for (const user of users) for (const id of laterLogs.get(user) ?? []) failed.add(id);
-        cause = error;
-      }
-      later.length = 0;
-      laterLogs.clear();
-    };
     for (const [user, signIns] of await extract(detector, batch.logs, lookup)) {
       try {
-        const raised = await inTurn(batch.organizationId, () => processUser(detector, batch, user, signIns));
-        if (detector.opensIncident) {
-          await follow(detector, batch.organizationId, raised);
-        } else if (raised.length > 0) {
-          later.push(...raised);
-          laterLogs.set(user, signIns.map((s) => s.logId));
-          // What a job holds does not grow with the users it names.
-          if (later.length >= HELD_ALERTS) await tellLater();
-        }
+        await storeSignIns(detector, batch.projectId, user, signIns);
+        own.set(`${detector.id} ${user}`, signIns.map((s) => s.logId));
       } catch (error) {
-        console.error(`[Travel] Sign-ins of one user not judged (detector ${detector.id}):`, error);
+        console.error(`[Travel] Sign-ins of one user not stored (detector ${detector.id}):`, error);
         for (const signIn of signIns) failed.add(signIn.logId);
         cause = error;
       }
     }
-    await tellLater();
+  }
+  try {
+    await judgeWaiting(batch.organizationId, own, new Map(batch.logs.map((l) => [l.id, l])), (ids, error) => {
+      for (const id of ids) failed.add(id);
+      if (ids.length > 0) cause = error;
+    });
+  } catch (error) {
+    for (const ids of own.values()) for (const id of ids) failed.add(id);
+    cause = error;
+    if (failed.size === 0) throw error;
   }
   // The other users are done. Running these again stores and raises nothing twice.
   if (failed.size > 0) throw new SignInsNotDone(failed, cause);
+}
+
+/** Sign-in ids of the batch in hand, by detector and user. */
+type OwnSignIns = Map<string, string[]>;
+
+/**
+ * Stores sign-ins and notes, with them, that their user waits to be judged.
+ * The note is a row of the known places that no pair can be: status `learned`,
+ * not used for pairs, and no places. It keeps since when.
+ */
+async function storeSignIns(
+  detector: ActiveDetector,
+  projectId: string,
+  user: string,
+  signIns: ExtractedSignIn[],
+): Promise<void> {
+  await db.transaction().execute(async (trx) => {
+    for (let i = 0; i < signIns.length; i += INSERT_ROWS) {
+      await trx
+        .insertInto('detector_logins')
+        .values(
+          signIns.slice(i, i + INSERT_ROWS).map((s) => ({
+            organization_id: detector.organizationId,
+            project_id: projectId,
+            detector_id: detector.id,
+            user_key: user,
+            ip: s.ip,
+            place: s.place.city!,
+            country: s.place.countryCode,
+            latitude: s.place.lat,
+            longitude: s.place.lon,
+            accuracy_km: s.place.accuracyKm ?? 0,
+            log_id: s.logId,
+            log_time: s.at,
+          })),
+        )
+        .onConflict((oc) => oc.columns(['detector_id', 'log_id']).doNothing())
+        .execute();
+    }
+    await sql`
+      INSERT INTO detector_known_places AS k
+        (organization_id, detector_id, user_key, place_a, place_b, status, updated_at)
+      VALUES (${detector.organizationId}, ${detector.id}, ${user}, '', '', 'learned',
+        date_trunc('milliseconds', clock_timestamp()))
+      ON CONFLICT (detector_id, user_key, place_a, place_b) DO UPDATE
+        SET updated_at = greatest(date_trunc('milliseconds', clock_timestamp()), k.updated_at + interval '1 millisecond')
+    `.execute(trx);
+  });
+}
+
+/** A user whose sign-ins wait to be judged. */
+interface Waiting {
+  id: string;
+  detectorId: string;
+  user: string;
+  /** Sign-ins stored from here on are not judged yet. */
+  since: Date;
+  /** Changes when more arrive. */
+  version: Date;
+}
+
+async function waitingUsers(organizationId: string): Promise<Waiting[]> {
+  const rows = await db
+    .selectFrom('detector_known_places')
+    .select(['id', 'detector_id', 'user_key', 'created_at', 'updated_at'])
+    .where('organization_id', '=', organizationId)
+    .where('status', '=', 'learned')
+    .where('place_a', '=', '')
+    // Those noted longest ago first, so that a busy user does not hold the others back.
+    .orderBy('updated_at')
+    .limit(HELD_ALERTS)
+    .execute();
+  return rows.map((r) => ({
+    id: r.id,
+    detectorId: r.detector_id,
+    user: r.user_key,
+    since: new Date(r.created_at),
+    version: new Date(r.updated_at),
+  }));
+}
+
+/** Forgets the note, unless more sign-ins arrived while its user was judged. */
+async function judged(organizationId: string, waiting: Waiting, startedAt: Date): Promise<void> {
+  const gone = await db
+    .deleteFrom('detector_known_places')
+    .where('organization_id', '=', organizationId)
+    .where('id', '=', waiting.id)
+    .where('updated_at', '=', waiting.version)
+    .executeTakeFirst();
+  if (Number(gone.numDeletedRows)) return;
+  await db
+    .updateTable('detector_known_places')
+    // A minute of margin: a sign-in is dated by the start of the transaction that stored it.
+    .set({ created_at: new Date(startedAt.getTime() - 60_000) })
+    .where('organization_id', '=', organizationId)
+    .where('id', '=', waiting.id)
+    .execute();
+}
+
+/**
+ * Judges the users of an organization that wait, one run at a time for each
+ * organization, over every process. A run that finds another at work returns at
+ * once: the one at work looks again after it has let go, so nothing is missed.
+ * Past its time it leaves the rest to a job of its own.
+ */
+export async function judgeWaiting(
+  organizationId: string,
+  own: OwnSignIns,
+  logs: Map<string, SignInLog>,
+  onFailure: (logIds: string[], cause: unknown) => void,
+): Promise<void> {
+  const deadline = Date.now() + DRAIN_MS;
+  /** Those that failed here are not tried again until more arrives. */
+  const failed = new Set<string>();
+  const mark = (w: Waiting) => `${w.id} ${w.version.getTime()}`;
+  const left = async () => (await waitingUsers(organizationId)).filter((w) => !failed.has(mark(w)));
+  for (;;) {
+    const ran = await db.transaction().execute(async (lock) => {
+      const { rows } = await sql<{ got: boolean }>`
+        SELECT pg_try_advisory_xact_lock(hashtextextended(${`travel-judge:${organizationId}`}, 0)) AS got
+      `.execute(lock);
+      if (!rows[0].got) return false;
+      await judgeBatch(organizationId, await left(), deadline, own, logs, (waiting, ids, error) => {
+        failed.add(mark(waiting));
+        onFailure(ids, error);
+      });
+      return true;
+    });
+    if (!ran) return;
+    if ((await left()).length === 0) return;
+    if (Date.now() >= deadline) {
+      await createQueue<SignInBatch>(SIGN_IN_QUEUE).add(
+        'detect-signins',
+        { organizationId, projectId: '', logs: [] },
+        { delay: CONTINUE_AFTER_MS },
+      );
+      return;
+    }
+  }
+}
+
+/** What waits since before a restart, or since a run that failed. */
+export async function sweepSignIns(): Promise<void> {
+  // tenant-scope-ok: finds the organizations with work, each one is then handled on its own
+  const rows = await db
+    .selectFrom('detector_known_places')
+    .select('organization_id')
+    .distinct()
+    .where('status', '=', 'learned')
+    .where('place_a', '=', '')
+    .where('updated_at', '<', new Date(Date.now() - 30_000))
+    .execute();
+  for (const { organization_id: organizationId } of rows) {
+    try {
+      await judgeWaiting(organizationId, new Map(), new Map(), () => {});
+    } catch (error) {
+      console.error(`[Travel] Sign-ins of organization ${organizationId} left for the next run:`, error);
+    }
+  }
+}
+
+async function judgeBatch(
+  organizationId: string,
+  waiting: Waiting[],
+  deadline: number,
+  own: OwnSignIns,
+  logs: Map<string, SignInLog>,
+  onFailure: (waiting: Waiting, logIds: string[], cause: unknown) => void,
+): Promise<void> {
+  const detectors = new Map((await activeDetectors(organizationId)).map((d) => [d.id, d]));
+  const mine = (w: Waiting) => own.get(`${w.detectorId} ${w.user}`) ?? [];
+  const failure = async (w: Waiting, error: unknown) => {
+    onFailure(w, mine(w), error);
+    if (Date.now() - w.since.getTime() < GIVE_UP_AFTER_MS) return;
+    await tellGivenUp(organizationId, Math.max(1, mine(w).length));
+    await db
+      .deleteFrom('detector_known_places')
+      .where('organization_id', '=', organizationId)
+      .where('id', '=', w.id)
+      .execute();
+  };
+
+  // A detector without incidents tells once several are judged, to say how many an address hit.
+  interface Held {
+    raised: Raised[];
+    users: Map<string, { waiting: Waiting; at: Date }>;
+  }
+  const later = new Map<ActiveDetector, Held>();
+  const tellLater = async (detector: ActiveDetector) => {
+    const held = later.get(detector)!;
+    later.delete(detector);
+    let unheard = new Set<string>();
+    let cause: unknown;
+    try {
+      await follow(detector, organizationId, held.raised);
+    } catch (error) {
+      console.error(`[Travel] Channels not told (detector ${detector.id}):`, error);
+      unheard = error instanceof NotTold ? error.users : new Set(held.users.keys());
+      cause = error;
+    }
+    for (const [user, { waiting: w, at }] of held.users) {
+      if (unheard.has(user)) await failure(w, cause);
+      else await judged(organizationId, w, at);
+    }
+  };
+
+  for (const w of waiting) {
+    if (Date.now() >= deadline) break;
+    const detector = detectors.get(w.detectorId);
+    try {
+      const startedAt = new Date();
+      // Switched off: its sign-ins stay, nobody is judged.
+      const raised = detector ? await processUser(detector, w, mine(w), logs) : [];
+      if (detector && !detector.opensIncident && raised.length > 0) {
+        const held: Held = later.get(detector) ?? { raised: [], users: new Map() };
+        later.set(detector, held);
+        held.raised.push(...raised);
+        held.users.set(w.user, { waiting: w, at: startedAt });
+        // What a run holds does not grow with the users that wait.
+        if (held.raised.length >= HELD_ALERTS) await tellLater(detector);
+        continue;
+      }
+      if (detector) await follow(detector, organizationId, raised);
+      await judged(organizationId, w, startedAt);
+    } catch (error) {
+      console.error(`[Travel] Sign-ins of one user not judged (detector ${w.detectorId}):`, error);
+      await failure(w, error);
+    }
+  }
+  for (const detector of [...later.keys()]) await tellLater(detector);
 }
 
 /** Some notices did not go out: the users they are about. */
@@ -161,23 +395,6 @@ class NotTold extends Error {
   ) {
     super('Channel notices not delivered');
   }
-}
-
-/** What waits for its turn, by organization. */
-const turns = new Map<string, Promise<unknown>>();
-
-/**
- * One judgment at a time for each organization in this process: what it holds
- * in memory does not grow with the jobs the organization has in the queue.
- */
-function inTurn<T>(organizationId: string, run: () => Promise<T>): Promise<T> {
-  const next = (turns.get(organizationId) ?? Promise.resolve()).then(run, run);
-  const settled = next.catch(() => undefined);
-  turns.set(organizationId, settled);
-  void settled.then(() => {
-    if (turns.get(organizationId) === settled) turns.delete(organizationId);
-  });
-  return next;
 }
 
 interface Raised {
@@ -204,7 +421,7 @@ async function storedSignIns(
   trx: Trx,
   detector: ActiveDetector,
   user: string,
-  range: { from: Date; to: Date; bucketSeconds: number; fresh: string[]; near?: { from: Date; to: Date } },
+  range: { from: Date; to: Date; bucketSeconds: number; fresh: string[]; near?: { from: Date; to: Date }; usual?: string[] },
 ): Promise<SignIn[]> {
   const spot = sql`ip, place, country, latitude, longitude, accuracy_km, floor(extract(epoch from log_time) / ${sql.lit(range.bucketSeconds)})`;
   const isFresh = sql`(log_id = ANY(${range.fresh}::uuid[]))`;
@@ -212,6 +429,9 @@ async function storedSignIns(
   // No term without them: a constant in ORDER BY is read as a column number.
   const nearest = range.near
     ? sql`greatest(extract(epoch FROM ${range.near.from}::timestamptz - log_time), extract(epoch FROM log_time - ${range.near.to}::timestamptz), 0),`
+    : sql``;
+  const usually = range.usual?.length
+    ? sql`(lower(coalesce(country, '') || '/' || place) = ANY(${range.usual}::text[])) DESC,`
     : sql``;
   const { rows } = await sql<{
     log_id: string;
@@ -234,7 +454,7 @@ async function storedSignIns(
         AND log_time > ${range.from} AND log_time < ${range.to}
     ) AS thinned
     WHERE first_rank = 1 OR last_rank = 1
-    ORDER BY fresh DESC, ${nearest} log_time DESC
+    ORDER BY fresh DESC, ${usually} ${nearest} log_time DESC
     LIMIT ${MAX_ROWS}
   `.execute(trx);
   return rows.map((r) => ({
@@ -248,42 +468,36 @@ async function storedSignIns(
 
 async function processUser(
   detector: ActiveDetector,
-  batch: SignInBatch,
-  user: string,
-  fresh: ExtractedSignIn[],
+  waiting: Waiting,
+  own: string[],
+  logs: Map<string, SignInLog>,
 ): Promise<Raised[]> {
-  const { organizationId, projectId } = batch;
+  const { organizationId } = detector;
   const detectorId = detector.id;
+  const user = waiting.user;
   let busy = 0;
   let crowded = false;
 
   const raised = await db.transaction().execute(async (trx) => {
     await sql`SELECT set_config('lock_timeout', '30s', true)`.execute(trx);
-    // Two workers storing one half each would otherwise both see nothing.
+    // An analyst confirming or erasing meanwhile is not to be overwritten.
     await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`travel:${detectorId}:${user}`}, 0))`.execute(trx);
 
-    for (let i = 0; i < fresh.length; i += INSERT_ROWS) {
-      await trx
-        .insertInto('detector_logins')
-        .values(
-          fresh.slice(i, i + INSERT_ROWS).map((s) => ({
-            organization_id: organizationId,
-            project_id: projectId,
-            detector_id: detectorId,
-            user_key: user,
-            ip: s.ip,
-            place: s.place.city!,
-            country: s.place.countryCode,
-            latitude: s.place.lat,
-            longitude: s.place.lon,
-            accuracy_km: s.place.accuracyKm ?? 0,
-            log_id: s.logId,
-            log_time: s.at,
-          })),
-        )
-        .onConflict((oc) => oc.columns(['detector_id', 'log_id']).doNothing())
-        .execute();
-    }
+    const fresh = await trx
+      .selectFrom('detector_logins')
+      .select(['log_id', 'log_time', 'project_id'])
+      .where('organization_id', '=', organizationId)
+      .where('detector_id', '=', detectorId)
+      .where('user_key', '=', user)
+      .where((eb) =>
+        eb.or([eb('created_at', '>=', waiting.since), eb('log_id', '=', sql<string>`ANY(${own}::uuid[])`)]),
+      )
+      .orderBy('log_time', 'desc')
+      .limit(MAX_ROWS)
+      .execute();
+    if (fresh.length === 0) return [];
+    // Detections are of the project of the latest new sign-in.
+    const projectId = fresh[0].project_id;
 
     // How busy the account is, without reading its sign-ins.
     const since = new Date(Date.now() - HISTORY_DAYS * DAY_MS);
@@ -301,16 +515,40 @@ async function processUser(
     // Only sign-ins this close in time to a new one can make an impossible pair with it.
     const reachMs = Math.max(DAY_MS, (HALF_EARTH_KM / detector.config.maxSpeedKmh) * 3_600_000);
     const times = fresh.reduce(
-      (range, s) => ({ min: Math.min(range.min, s.at.getTime()), max: Math.max(range.max, s.at.getTime()) }),
+      (range, s) => {
+        const at = new Date(s.log_time).getTime();
+        return { min: Math.min(range.min, at), max: Math.max(range.max, at) };
+      },
       { min: Infinity, max: -Infinity },
     );
-    const freshIds = fresh.map((s) => s.logId);
+    const freshIds = fresh.map((s) => s.log_id);
+    // Where the user usually is, and was last, before these: read first and never left out.
+    const before = () =>
+      trx
+        .selectFrom('detector_logins')
+        .select(sql<string>`lower(coalesce(country, '') || '/' || place)`.as('key'))
+        .where('organization_id', '=', organizationId)
+        .where('detector_id', '=', detectorId)
+        .where('user_key', '=', user)
+        .where('log_time', '>', since)
+        .where('log_id', '!=', sql<string>`ALL(${freshIds}::uuid[])`)
+        .groupBy(sql`1`)
+        .limit(USUAL_PLACES);
+    const usual = [
+      ...new Set(
+        [
+          ...(await before().orderBy(sql`count(*)`, 'desc').execute()),
+          ...(await before().where('log_time', '<', new Date(times.min)).orderBy(sql`max(log_time)`, 'desc').execute()),
+        ].map((r) => r.key),
+      ),
+    ];
     const signIns = await storedSignIns(trx, detector, user, {
       from: new Date(Math.max(since.getTime(), times.min - reachMs)),
       to: new Date(times.max + reachMs),
       bucketSeconds: JUDGE_BUCKET_S,
       fresh: freshIds,
       near: { from: new Date(times.min), to: new Date(times.max) },
+      usual,
     });
     if (signIns.length === 0) return [];
 
@@ -383,6 +621,7 @@ async function processUser(
     const input = {
       userKey: user,
       ipUses,
+      usualPlaces: usual,
       firstUses: firstUses.map((row) => ({ ip: row.ip!, at: new Date(row.first) })),
       confirmedPairs: places
         .filter((p) => p.status === 'confirmed' && p.expires_at)
@@ -441,6 +680,7 @@ async function processUser(
       if (inserted) made.add(proposal.ip);
     }
 
+    const batch = { organizationId, projectId, logs: [...logs.values()] };
     return raise(trx, detector, batch, result, { addresses: marked('attack'), user: userAttacked }, made);
   });
 
@@ -660,11 +900,27 @@ async function raise(
     addresses.push(addressFor(alert));
     toTell.push(await channelsFor(addresses[addresses.length - 1]));
   }
+  // The logs of sign-ins another batch brought, so that exceptions read the same fields.
+  const inHand = new Map(batch.logs.map((l) => [l.id, l]));
+  const missing = [...new Set(alerts.map((a) => a.to.id).filter((id) => !inHand.has(id)))];
+  if (missing.length > 0) {
+    for (const log of await reservoir.getByIds({ ids: missing, projectId: batch.projectId })) {
+      inHand.set(log.id, {
+        id: log.id,
+        service: log.service,
+        level: log.level,
+        message: log.message,
+        metadata: log.metadata,
+        trace_id: log.traceId,
+        time: log.time as never,
+      });
+    }
+  }
   const matches: RecordedMatch[] = alerts.map((alert, i) => {
     const { from, to } = alert;
     // The sign-in that made the pair impossible can be an older, stored one.
     logs.push(
-      batch.logs.find((l) => l.id === to.id) ?? {
+      inHand.get(to.id) ?? {
         id: to.id,
         time: to.at as never,
         service: 'sign-in',

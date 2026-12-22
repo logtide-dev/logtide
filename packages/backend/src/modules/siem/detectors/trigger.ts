@@ -6,9 +6,11 @@ import { db } from '../../../database/connection.js';
 import { createQueue } from '../../../queue/connection.js';
 import { travelConfigSchema } from './travel/config.js';
 import { createLogMatcher, type SignInLog } from './travel/signins.js';
+import { SIGN_IN_QUEUE } from './travel/queue.js';
 import type { SignInBatch } from './travel/service.js';
 
-export const SIGN_IN_QUEUE = 'signin-detection';
+export { SIGN_IN_QUEUE };
+
 const CACHE_MS = 30_000;
 const MAX_CACHED = 10_000;
 

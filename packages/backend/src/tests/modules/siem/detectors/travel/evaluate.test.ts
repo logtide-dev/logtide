@@ -370,3 +370,36 @@ describe('an account seen in very many places', () => {
     expect(await evaluateTravelInTurns(input(signIns))).toEqual(evaluateTravel(input(signIns)));
   });
 });
+
+describe('a burst of new places in one go', () => {
+  const town = (i: number, hours: number) => {
+    const at = new Date(time(0, '00:00').getTime() + hours * 3_600_000 + i);
+    return signIn('milan', 0, '00:00', {
+      id: `t${String(i).padStart(5, '0')}`,
+      at,
+      recordedAt: at,
+      ip: null,
+      place: { countryCode: 'NG', city: `town ${i}`, lat: 6 + (i % 50) / 100, lon: 3 + Math.floor(i / 50) / 100, accuracyKm: 5 },
+    });
+  };
+
+  it('does not push out where the user was before it', () => {
+    // Home, seen once, then far more towns near the attacker than are compared.
+    const home = signIn('milan', 0, '00:00', { id: 'home' });
+    const burst = Array.from({ length: MAX_PLACES * 3 }, (_, i) => town(i, 0.5));
+    const result = evaluateTravel({
+      userKey: 'mario',
+      signIns: [home, ...burst],
+      fresh: burst.map((s) => s.id),
+      ipUses: [],
+      confirmedPairs: [],
+      alertedPairs: [],
+      excludedUsers: [],
+      pendingAddresses: [],
+      attackAddresses: [],
+      userAttacked: false,
+    });
+    expect(result.crowded).toBe(true);
+    expect(result.alerts.some((a) => a.from.id === 'home')).toBe(true);
+  });
+});
