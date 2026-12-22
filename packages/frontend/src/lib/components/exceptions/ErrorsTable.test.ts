@@ -53,7 +53,7 @@ function setup(over: Record<string, unknown> = {}, state: Partial<ErrorsListStat
     selected: [] as string[],
     sort: { key: 'last_seen', dir: 'desc' as const },
     state: { ...DEFAULT_ERRORS_LIST_STATE, ...state },
-    rangeLabel: 'Last 24 hours',
+    rangePhrase: 'in the last 24 hours',
     scopeSearch: '?range=24h',
     ...handlers,
     ...over,
@@ -123,8 +123,8 @@ describe('ErrorsTable', () => {
   });
 
   it('no results state offers 24h, 7d, 30d and Show all statuses and each calls the right handler', async () => {
-    const { handlers } = setup({ groups: [], trends: {}, rangeLabel: 'Last 15 minutes' });
-    expect(screen.getByText('No errors match in Last 15 minutes')).toBeInTheDocument();
+    const { handlers } = setup({ groups: [], trends: {}, rangePhrase: 'in the last 15 minutes' });
+    expect(screen.getByText('No errors match in the last 15 minutes')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Last 24 hours' }));
     expect(handlers.onWidenRange).toHaveBeenLastCalledWith('24h');
     await fireEvent.click(screen.getByRole('button', { name: 'Last 7 days' }));
