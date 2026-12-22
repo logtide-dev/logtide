@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PatternsBusyError, runPatterns } from './run.js';
+import { PatternsBusyError, PatternsCancelledError, runPatterns, withPatternSlot } from './run.js';
 import type { PatternPeriod } from './types.js';
 
 const period: PatternPeriod = {
@@ -63,14 +63,60 @@ describe('runPatterns', () => {
     });
   });
 
-  it('turns away a search when too many are waiting', async () => {
-    const small: PatternPeriod = { ...period, logs: period.logs.slice(0, 1), total: 1 };
-    const all = Array.from({ length: 23 }, () => runPatterns({ current: small, engine: 'timescale' }));
-    const outcomes = await Promise.allSettled(all);
-    const refused = outcomes.filter((o) => o.status === 'rejected');
-    // 2 run and 20 wait.
-    expect(refused).toHaveLength(1);
-    expect((refused[0] as PromiseRejectedResult).reason).toBeInstanceOf(PatternsBusyError);
-    expect((refused[0] as PromiseRejectedResult).reason.statusCode).toBe(429);
-  }, 60_000);
+  const gate = () => {
+    let open!: () => void;
+    const promise = new Promise<void>((resolve) => (open = resolve));
+    return { promise, open };
+  };
+
+  it('runs two searches at once, lets four wait and turns the next away before it reads anything', async () => {
+    const hold = gate();
+    let started = 0;
+    const work = async () => {
+      started++;
+      await hold.promise;
+    };
+    const taken = Array.from({ length: 6 }, (_, i) => withPatternSlot({ owner: `org-${i}` }, work));
+    await expect(withPatternSlot({ owner: 'org-x' }, work)).rejects.toMatchObject({ statusCode: 429 });
+    expect(started).toBe(2);
+    hold.open();
+    await Promise.all(taken);
+    expect(started).toBe(6);
+  });
+
+  it('keeps one organization from taking every place', async () => {
+    const hold = gate();
+    const work = () => hold.promise;
+    const taken = Array.from({ length: 3 }, () => withPatternSlot({ owner: 'loud' }, work));
+    await expect(withPatternSlot({ owner: 'loud' }, work)).rejects.toBeInstanceOf(PatternsBusyError);
+    const other = withPatternSlot({ owner: 'quiet' }, work);
+    hold.open();
+    await Promise.all([...taken, other]);
+  });
+
+  it('forgets a waiting search whose client left, and one that left before', async () => {
+    const hold = gate();
+    const running = [1, 2].map((i) => withPatternSlot({ owner: `r${i}` }, () => hold.promise));
+    const leaving = new AbortController();
+    let ran = false;
+    const waiting = withPatternSlot({ owner: 'gone', signal: leaving.signal }, async () => {
+      ran = true;
+    });
+    leaving.abort();
+    await expect(waiting).rejects.toBeInstanceOf(PatternsCancelledError);
+    await expect(withPatternSlot({ owner: 'gone', signal: leaving.signal }, async () => {})).rejects.toBeInstanceOf(
+      PatternsCancelledError,
+    );
+    hold.open();
+    await Promise.all(running);
+    expect(ran).toBe(false);
+    await withPatternSlot({ owner: 'after' }, async () => {});
+  });
+
+  it('stops the grouping thread when the client leaves', async () => {
+    const leaving = new AbortController();
+    const grouping = runPatterns({ current: period, engine: 'timescale' }, { signal: leaving.signal });
+    setTimeout(() => leaving.abort(), 5);
+    await expect(grouping).rejects.toBeInstanceOf(PatternsCancelledError);
+  });
 });

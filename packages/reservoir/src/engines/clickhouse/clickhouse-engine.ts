@@ -139,7 +139,7 @@ import { ANALYTICS_TIMEOUT_MS, FACETS_DEFAULT_LIMIT, LATENCY_HISTOGRAM_BOUNDS_MS
 import { asQueryTimeout } from '../../core/errors.js';
 import { expressionRegexes, guardRegexRead, readLimitMs } from '../../core/log-expression.js';
 import { usesHyperscan } from '../../core/regex-dialect.js';
-import { runLogSample, sampleScope, type SampleWindow } from '../../core/log-sample.js';
+import { runLogSample, sampleScope, sampleTimeLimit, type SampleWindow } from '../../core/log-sample.js';
 import {
   assertTimeRange,
   normalizeDiscoverParams,
@@ -1171,22 +1171,29 @@ export class ClickHouseEngine extends StorageEngine {
 
   async sampleLogs(params: LogSampleParams): Promise<LogSampleResult> {
     const scope = sampleScope(params);
-    const read = (windows: SampleWindow[] | undefined, sample?: { size: number; seed: number }) =>
-      this.runNativeTimed(this.translator.translateLogSample(params, windows, sample), 'log-sample');
+    const ms = readLimitMs(this.options.analyticsTimeoutMs, params.expression);
+    const read = (windows: SampleWindow[] | undefined, limitMs: number | undefined, sample?: { size: number; seed: number }) =>
+      this.runNativeTimed(this.translator.translateLogSample(params, windows, sample), 'log-sample', {
+        ...this.analyticsSettings(params).clickhouse_settings,
+        ...(limitMs ? { max_execution_time: Math.ceil(limitMs / 1000) } : {}),
+      });
     return this.regexRead(params, () =>
-      runLogSample(params, {
-        // Exact and cheap: the minute projection answers it.
-        volume: async () => ({ rows: (await this.count(scope)).count, exact: true }),
-        count: async (windows) => Number((await read(windows))[0]?.count ?? 0),
-        rows: async (windows, size, seed) =>
-          (await read(windows, { size, seed })).map((row) => ({
-            id: String(row.id),
-            time: new Date(Number(row.time_ms)),
-            service: String(row.service),
-            level: String(row.level) as LogLevel,
-            message: String(row.excerpt),
-          })),
-      }),
+      runLogSample(
+        { ...params, timeoutMs: sampleTimeLimit(params.timeoutMs, ms) },
+        {
+          // Exact and cheap: the minute projection answers it.
+          volume: async () => ({ rows: (await this.count(scope)).count, exact: true }),
+          count: async (windows, limitMs) => Number((await read(windows, limitMs))[0]?.count ?? 0),
+          rows: async (windows, size, seed, limitMs) =>
+            (await read(windows, limitMs, { size, seed })).map((row) => ({
+              id: String(row.id),
+              time: new Date(Number(row.time_ms)),
+              service: String(row.service),
+              level: String(row.level) as LogLevel,
+              message: String(row.excerpt),
+            })),
+        },
+      ),
     );
   }
 

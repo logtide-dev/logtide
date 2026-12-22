@@ -21,7 +21,11 @@
 
   let open = $state<string | null>(null);
 
-  const compared = $derived(result.comparison?.status === 'ok');
+  /** A large period where nothing could be compared needs no column for it. */
+  const compared = $derived(
+    result.comparison?.status === 'ok' &&
+      (!result.comparison.windowed || result.patterns.some((pattern) => pattern.change)),
+  );
   const shares = $derived(result.sampled >= MIN_LOGS_FOR_SHARE);
 
   function shareText(share: number): string {
@@ -100,7 +104,7 @@
                 {/if}
                 {#if pattern.previousCount !== undefined && compared}
                   <span class="text-xs text-muted-foreground">
-                    Other period: {countText(pattern.previousCount, result.exact)}
+                    Other period: {countText(pattern.previousCount, result.comparison?.exact ?? result.exact)}
                   </span>
                 {/if}
               </div>
@@ -120,7 +124,12 @@
                 </div>
                 {#if pattern.approximate}
                   <p class="text-xs text-warning-text">
-                    Approximate: this search can also match logs outside the pattern.
+                    Approximate: this search can also match logs outside the pattern, so Exclude can hide more than it.
+                  </p>
+                {/if}
+                {#if !result.exact}
+                  <p class="text-xs text-muted-foreground">
+                    Checked against the sampled logs only: others may match too.
                   </p>
                 {/if}
               {:else}

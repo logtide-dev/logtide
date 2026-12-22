@@ -1,4 +1,4 @@
-import type { SampleWindow } from '../../core/log-sample.js';
+import { sampleOrderAt, type SampleWindow } from '../../core/log-sample.js';
 import { LOG_SAMPLE_MESSAGE_CHARS } from '../../core/constants.js';
 import { QueryTranslator, type NativeQuery } from '../../core/query-translator.js';
 import { GLOBAL_SCOPE } from '../../core/types.js';
@@ -256,11 +256,12 @@ export class TimescaleQueryTranslator extends QueryTranslator {
       where = all.conditions.join(' AND ');
     }
     if (!sample) return { query: `SELECT COUNT(*) AS count FROM ${from} WHERE ${where}`, parameters: values };
-    values.push(sample.seed, LOG_SAMPLE_MESSAGE_CHARS, sample.size);
+    values.push(sampleOrderAt(sample.seed), LOG_SAMPLE_MESSAGE_CHARS, sample.size);
     return {
       query:
         `SELECT id, time, service, level, left(message, $${idx + 1}) AS message FROM ${from} WHERE ${where} ` +
-        `ORDER BY hashtextextended(id::text, $${idx}), id LIMIT $${idx + 2}`,
+        // The id rotated: the same order as the other engines (byte order).
+        `ORDER BY (substr(id::text, $${idx}::int + 1) || substr(id::text, 1, $${idx}::int)) COLLATE "C" LIMIT $${idx + 2}`,
       parameters: values,
     };
   }

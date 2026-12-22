@@ -143,3 +143,96 @@ describe('analyzePatterns', () => {
     expect(run(period([]))).toMatchObject({ patterns: [], other: null, total: 0, sampled: 0 });
   });
 });
+
+/** A period read from time windows: `hits` of each message go to the strata `at` gives. */
+function windowed(spec: [message: string, n: number, stratum?: (i: number) => number][], from = 10 * HOUR): PatternPeriod {
+  let id = 0;
+  const logs = spec.flatMap(([message, n, stratum = (i) => i % 200]) =>
+    Array.from({ length: n }, (_, i) => ({
+      id: `${String((id * 7919) % 100_003).padStart(6, '0')}-${id++}`,
+      time: from + Math.floor(((stratum(i) + 0.5) * HOUR) / 200),
+      service: 'api',
+      level: 'info',
+      message: message.replace('#', String(i)),
+    })),
+  );
+  return {
+    logs,
+    total: logs.length * 100,
+    exact: false,
+    totalEstimated: false,
+    from,
+    to: from + HOUR - 1,
+    windows: { strata: 200, coverage: 0.01, matched: logs.length },
+  };
+}
+
+describe('analyzePatterns on logs read from time windows', () => {
+  const change = (result: ReturnType<typeof run>, start: string) =>
+    result.patterns.find((p) => p.template.startsWith(start))?.change;
+
+  it('says so, and never calls a pattern new or gone', () => {
+    const current = windowed([['tick #', 2000], ['payment # rejected', 300]]);
+    const previous = windowed([['tick #', 2000], ['cron # skipped', 300]], 9 * HOUR);
+    const result = run(current, previous);
+    expect(result.windowed).toBe(true);
+    expect(result.comparison).toMatchObject({ status: 'ok', windowed: true });
+    expect(change(result, 'payment')).toBeUndefined();
+    expect(result.patterns.some((p) => p.template.startsWith('cron'))).toBe(false);
+    expect(result.patterns.every((p) => p.change?.kind !== 'new' && p.change?.kind !== 'gone')).toBe(true);
+  });
+
+  it('labels a pattern spread over the windows', () => {
+    const current = windowed([['tick #', 2000], ['timeout #', 900]]);
+    const previous = windowed([['tick #', 2000], ['timeout #', 200]], 9 * HOUR);
+    const result = run(current, previous);
+    expect(change(result, 'tick')).toEqual({ kind: 'steady', ratio: 1 });
+    expect(change(result, 'timeout')).toEqual({ kind: 'up', ratio: 4.5 });
+  });
+
+  it('labels nothing that a burst in a few windows could explain', () => {
+    const current = windowed([['tick #', 2000], ['refused #', 900, (i) => i % 3]]);
+    const previous = windowed([['tick #', 2000], ['refused #', 100, () => 7]], 9 * HOUR);
+    expect(change(run(current, previous), 'refused')).toBeUndefined();
+    // A steady pattern plus one burst in one window.
+    const burst = windowed([['tick #', 2000, (i) => (i < 1200 ? 5 : i % 200)]]);
+    expect(change(run(burst, previous), 'tick')).toBeUndefined();
+  });
+});
+
+describe('analyzePatterns, comparisons it must not get wrong', () => {
+  it('compares nothing with a period only covered in part', () => {
+    const current = period([['tick #', 1200]]);
+    const previous = period([['tick #', 300]], { partial: true }, 9 * HOUR);
+    const result = run(current, previous);
+    expect(result.comparison!.status).toBe('not_enough_data');
+    expect(result.patterns[0].change).toBeUndefined();
+  });
+
+  it('shows what stopped when nothing is logged now', () => {
+    const result = run(period([]), period([['tick #', 30], ['job # done', 2]], {}, 9 * HOUR));
+    expect(result.comparison!.status).toBe('ok');
+    expect(result.patterns.map((p) => [p.template, p.count, p.previousCount, p.change?.kind])).toEqual([
+      ['tick <num>', 0, 30, 'gone'],
+      ['job <num> done', 0, 2, 'gone'],
+    ]);
+    // Too little before to call anything gone: still listed.
+    const few = run(period([]), period([['tick #', 3]], {}, 9 * HOUR));
+    expect(few.patterns).toHaveLength(1);
+    expect(few.patterns[0].change).toBeUndefined();
+  });
+
+  it('says a search is approximate when it finds any other sampled log of the service', () => {
+    const current = period([
+      ['load # done', 30],
+      ['load balancer all done', 3],
+    ]);
+    // The other pattern is past the limit, so it is in Other: still checked.
+    const [first] = analyzePatterns({ current, engine: 'timescale' }, { maxPatterns: 1 }).patterns;
+    expect(first).toMatchObject({ regex: '^load .* done$', approximate: true });
+    // And one only the comparison period holds.
+    const now = period([['load # done', 30]]);
+    const before = period([['load balancer all done', 30]], {}, 9 * HOUR);
+    expect(run(now, before).patterns.find((p) => p.template === 'load <num> done')!.approximate).toBe(true);
+  });
+});

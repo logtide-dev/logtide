@@ -20,7 +20,7 @@ function cluster(messages: string[], extra: Partial<PatternSearchInput> = {}): P
     seps,
     lines: lines.map((l) => l.line),
     complete: lines.every((l) => l.complete),
-    others: [],
+    findsOther: () => false,
     engine: 'timescale',
     ...extra,
   };
@@ -78,7 +78,7 @@ describe('buildPatternSearch', () => {
   });
 
   it('says it is approximate when the regex also finds another pattern', () => {
-    const search = buildPatternSearch(cluster(['load 1 done', 'load 2 done'], { others: ['load balancer all done'] }));
+    const search = buildPatternSearch(cluster(['load 1 done', 'load 2 done'], { findsOther: (matcher) => matcher.test('load balancer all done') }));
     expect(search.approximate).toBe(true);
   });
 

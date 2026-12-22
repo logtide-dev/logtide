@@ -117,11 +117,19 @@
   const comparisonNote = $derived.by(() => {
     const comparison = result?.comparison;
     if (!comparison) return null;
+    if (comparison.status === 'not_enough_data' && comparison.partial) {
+      return 'The other period is only partly covered by data (new project or past the retention), so changes are not shown.';
+    }
     if (comparison.status === 'not_enough_data') {
       return `Too few logs to compare: ${countText(comparison.total, !comparison.totalEstimated)} in the other period.`;
     }
     if (comparison.status === 'incomplete') {
       return 'The comparison did not finish in time. Narrow the time range to see changes.';
+    }
+    if (comparison.windowed) {
+      return result!.patterns.some((pattern) => pattern.change)
+        ? 'Changes are shown only for patterns spread evenly over the period; new and gone patterns cannot be told at this size. Add a filter or pick a shorter range to compare them all.'
+        : 'This period is too large to compare: logs were read from time windows. Add a filter or pick a shorter range.';
     }
     return `Compared with ${countText(comparison.total, !comparison.totalEstimated)} logs.`;
   });
@@ -175,6 +183,14 @@
     {/if}
     {#if result.truncated}
       <p class="text-xs text-warning-text">Grouping stopped at its time limit. The logs it did not reach are in Other.</p>
+    {/if}
+    {#if result.windowed}
+      <p class="text-xs text-muted-foreground">
+        Logs were read from time windows spread over the range: short bursts can be missed.
+      </p>
+    {/if}
+    {#if result.total === 0}
+      <p class="text-sm">Nothing logged in this period. Below is what the other period logged.</p>
     {/if}
     {#if !result.exact}
       <p class="text-xs text-muted-foreground">Counts marked ~ are estimates from a random sample.</p>

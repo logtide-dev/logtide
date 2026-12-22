@@ -15,6 +15,18 @@ describe('addCondition', () => {
     expect(parseLogQuery(expected).ok).toBe(true);
   });
 
+  it.each(['service:api', 'service:api level:error', 'service:(api OR worker)', 'service:ap*', '-service:db'])(
+    'adds to "%s", which already filters by service',
+    (q) => {
+      for (const add of [clause, `-(${clause})`]) {
+        const next = addCondition(q, add);
+        expect(next).not.toBeNull();
+        expect(next!.endsWith(add)).toBe(true);
+        expect(parseLogQuery(next!).ok).toBe(true);
+      }
+    },
+  );
+
   it('gives null when the result would not parse', () => {
     const five = Array.from({ length: 5 }, (_, i) => `~("x${i}")`).join(' ');
     expect(addCondition(five, clause)).toBeNull();

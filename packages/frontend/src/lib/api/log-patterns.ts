@@ -30,6 +30,8 @@ export interface PatternsResponse {
   exact: boolean;
   totalEstimated: boolean;
   truncated: boolean;
+  /** The period was too large to read in full: its logs come from time windows. */
+  windowed?: boolean;
   from: string;
   to: string;
   comparison?: {
@@ -37,6 +39,9 @@ export interface PatternsResponse {
     sampled: number;
     total: number;
     totalEstimated: boolean;
+    exact?: boolean;
+    windowed?: boolean;
+    partial?: boolean;
     from: string;
     to: string;
   };

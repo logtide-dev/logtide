@@ -3,11 +3,13 @@
 // honouring every filter. Sampled logs differ between engines (each hashes its
 // own way), so the expectations are on properties, not on rows.
 
+import { createHash } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { parseLogQuery } from '@logtide/shared';
 import type { ConformanceContext } from '../harness.js';
 import { compileLogSearch, mergeCompiledSearch } from '../../core/log-search.js';
 import type { LogRecord, LogSampleParams } from '../../core/types.js';
+import { createReferenceReservoir } from '../reference-engine.js';
 
 const PROJECT = '00000000-0000-4000-8000-00000000da01';
 const OTHER = '00000000-0000-4000-8000-00000000da02';
@@ -17,7 +19,14 @@ const range = { from: new Date(BASE), to: new Date(BASE + HOUR - 1) };
 /** 400 logs over the first 50 minutes, 200 in the last one. */
 const TOTAL = 600;
 
+/** Ids that look random, the same for every engine. */
+const uuid = (n: number): string => {
+  const hex = createHash('sha1').update(String(n)).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+};
+
 const records: LogRecord[] = Array.from({ length: TOTAL }, (_, i) => ({
+  id: uuid(i),
   time: new Date(i < 400 ? BASE + i * 7_500 : BASE + 59 * 60_000 + (i - 400) * 290),
   projectId: PROJECT,
   service: i % 3 === 0 ? 'db' : 'api',
@@ -36,7 +45,7 @@ export function describeLogSampleConformance(ctx: ConformanceContext): void {
     const seed = () =>
       (seeded ??= (async () => {
         const result = await ctx.subject().ingest(
-          structuredClone([...records, { ...records[0], projectId: OTHER, message: LONG_MESSAGE }]),
+          structuredClone([...records, { ...records[0], id: uuid(TOTAL), projectId: OTHER, message: LONG_MESSAGE }]),
         );
         expect(result.failed).toBe(0);
       })());
@@ -118,6 +127,17 @@ export function describeLogSampleConformance(ctx: ConformanceContext): void {
       const result = await sample({ projectId: OTHER, textQuery: { all: [{ kind: 'phrase', value: 'é😀 tail-marker' }], anyOf: [], none: [] } });
       expect(result.total).toBe(1);
       expect(result.logs[0].message).not.toContain('tail-marker');
+    });
+
+    it('LS12 every engine picks the same logs', async () => {
+      const reference = await createReferenceReservoir();
+      await reference.ingest(structuredClone(records));
+      for (const extra of [{}, { scanLimit: 200, size: 50 }, { level: 'error' as const, size: 20 }]) {
+        const expected = await reference.sampleLogs({ projectId: PROJECT, ...range, size: 100, seed: 1, ...extra });
+        const actual = await sample(extra);
+        expect(actual.logs.map((l) => l.id).sort()).toEqual(expected.logs.map((l) => l.id).sort());
+        expect(actual.windows).toEqual(expected.windows);
+      }
     });
 
     it('LS09 several projects share one sample', async () => {

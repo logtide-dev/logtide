@@ -24,6 +24,15 @@ export const TREND_BUCKETS = 24;
 const SEARCH_BUDGET_MS = 3_000;
 const EXAMPLES = 3;
 
+// Logs read from time windows come in clumps: a label needs the pattern in
+// many windows, none holding much of it, and a difference well beyond how much
+// it varies from window to window. What no window caught cannot be told apart
+// from what is not there, so nothing is new or gone then.
+const MIN_STRATA_HIT = 20;
+const MAX_STRATUM_SHARE = 0.2;
+/** Largest relative standard error for saying that nothing changed. */
+const MAX_STEADY_ERROR = 0.15;
+
 // A comparison is only shown when the data can carry it: enough logs in both
 // periods and in the pattern, and a difference well beyond sampling noise.
 const MIN_PERIOD_LOGS = 20;
@@ -44,24 +53,71 @@ interface Line {
 interface Tally {
   cluster: Cluster;
   current: Line[];
-  previous: number;
+  previous: Line[];
 }
 
 /** Logs of the period per sampled log. */
 const scaleOf = (period: PatternPeriod): number => (period.exact ? 1 : period.total / Math.max(1, period.logs.length));
 
-function changeOf(
-  a: number,
-  b: number,
-  sides: { scale: number; ms: number }[],
-): LogPattern['change'] {
-  // Sampled logs expected per unit of rate on each side.
-  const [now, before] = sides.map((side) => side.ms / side.scale);
-  const q = now / (now + before);
+/** One period of a comparison. */
+interface Side {
+  /** Sampled logs expected per unit of rate. */
+  exposure: number;
+  period: PatternPeriod;
+}
+
+function sideOf(period: PatternPeriod): Side {
+  const ms = period.to - period.from + 1;
+  const { windows, logs } = period;
+  const rate = windows ? (windows.coverage * logs.length) / Math.max(1, windows.matched) : 1 / scaleOf(period);
+  return { exposure: ms * rate, period };
+}
+
+/**
+ * Relative variance of a pattern's count: from how it varies between the
+ * windows when the period was read that way, else that of independent logs.
+ * Undefined when the windows cannot carry a statement.
+ */
+function relativeVariance(lines: Line[], { period }: Side): number | undefined {
+  const { windows, from, to } = period;
+  const hits = lines.length;
+  if (!windows) return 1 / hits;
+  const span = to - from + 1;
+  const strata = new Map<number, number>();
+  for (const { log } of lines) {
+    const at = Math.floor(((log.time - from) * windows.strata) / span);
+    strata.set(at, (strata.get(at) ?? 0) + 1);
+  }
+  const most = Math.max(...strata.values());
+  if (strata.size < MIN_STRATA_HIT || most > hits * MAX_STRATUM_SHARE) return undefined;
+  const mean = hits / windows.strata;
+  let squares = (windows.strata - strata.size) * mean * mean;
+  for (const y of strata.values()) squares += (y - mean) ** 2;
+  return ((1 - windows.coverage) * (windows.strata / (windows.strata - 1)) * squares) / (hits * hits);
+}
+
+function changeOf(current: Line[], previous: Line[], [now, before]: Side[]): LogPattern['change'] {
+  const a = current.length;
+  const b = previous.length;
+  const ratio = a / now.exposure / (b / before.exposure);
+
+  if (now.period.windows || before.period.windows) {
+    if (a === 0 || b === 0 || a + b < MIN_PATTERN_HITS) return undefined;
+    const va = relativeVariance(current, now);
+    const vb = relativeVariance(previous, before);
+    if (va === undefined || vb === undefined) return undefined;
+    const error = Math.sqrt(va + vb);
+    if (Math.abs(Math.log(ratio)) >= MIN_Z * error && (ratio >= MIN_RATIO || ratio <= 1 / MIN_RATIO)) {
+      return { kind: ratio > 1 ? 'up' : 'down', ratio: round(ratio) };
+    }
+    const enough = a >= MIN_STEADY_HITS && b >= MIN_STEADY_HITS && error <= MAX_STEADY_ERROR;
+    return enough ? { kind: 'steady', ratio: round(ratio) } : undefined;
+  }
+
+  const q = now.exposure / (now.exposure + before.exposure);
   if (b === 0) return a >= MIN_NEW_HITS && q ** a <= NEW_CHANCE ? { kind: 'new', ratio: null } : undefined;
   if (a === 0) return b >= MIN_NEW_HITS && (1 - q) ** b <= NEW_CHANCE ? { kind: 'gone', ratio: null } : undefined;
   if (a + b < MIN_PATTERN_HITS) return undefined;
-  const ratio = a / now / (b / before);
   const z = Math.abs(a - q * (a + b)) / Math.sqrt((a + b) * q * (1 - q));
   if (z >= MIN_Z && (ratio >= MIN_RATIO || ratio <= 1 / MIN_RATIO)) {
     return { kind: ratio > 1 ? 'up' : 'down', ratio: round(ratio) };
@@ -107,11 +163,11 @@ export function analyzePatterns(input: PatternsInput, options: PatternsOptions =
       .digest('hex')
       .slice(0, 16);
     let tally = byId.get(id);
-    if (!tally) byId.set(id, (tally = { cluster: { ...cluster, members: [] }, current: [], previous: 0 }));
+    if (!tally) byId.set(id, (tally = { cluster: { ...cluster, members: [] }, current: [], previous: [] }));
     for (const member of cluster.members) {
       tally.cluster.members.push(member);
       if (lines[member].current) tally.current.push(lines[member]);
-      else tally.previous++;
+      else tally.previous.push(lines[member]);
     }
   }
 
@@ -121,34 +177,40 @@ export function analyzePatterns(input: PatternsInput, options: PatternsOptions =
   const previousScale = previous ? scaleOf(previous) : 1;
   const total = current.exact ? current.logs.length : current.total;
 
+  // A period with no log at all, read in full: a fact, whatever the other one holds.
+  const silent = current.logs.length === 0 && total === 0;
+  const windowed = current.windows !== undefined || previous?.windows !== undefined;
+  const previousTotal = previous ? (previous.exact ? previous.logs.length : previous.total) : 0;
+
   let status: NonNullable<PatternsResult['comparison']>['status'] | undefined;
   if (previous) {
     if (truncated) status = 'incomplete';
-    else if (Math.min(total, previous.exact ? previous.logs.length : previous.total) < MIN_PERIOD_LOGS) {
+    else if (previous.partial || previousTotal < MIN_PERIOD_LOGS || (!silent && total < MIN_PERIOD_LOGS)) {
       status = 'not_enough_data';
     } else status = 'ok';
   }
-  const sides = previous
-    ? [
-        { scale, ms: current.to - current.from + 1 },
-        { scale: previousScale, ms: previous.to - previous.from + 1 },
-      ]
-    : [];
+  const sides = previous ? [sideOf(current), sideOf(previous)] : [];
 
   const listed = [...byId]
     .sort(
       ([a, x], [b, y]) =>
-        y.current.length - x.current.length || y.previous - x.previous || (a < b ? -1 : 1),
+        y.current.length - x.current.length || y.previous.length - x.previous.length || (a < b ? -1 : 1),
     )
-    .filter(([, tally]) => tally.current.length > 0 || status === 'ok');
+    // A pattern with no log now is listed when its absence means something.
+    .filter(([, tally]) => tally.current.length > 0 || silent || (status === 'ok' && !windowed));
   const kept = listed.slice(0, maxPatterns);
-  // Example lines of each pattern, for telling whether a search also finds others.
-  const samples = new Map<string, string[]>();
-  for (const [, { cluster }] of kept) {
-    let of = samples.get(cluster.service);
-    if (!of) samples.set(cluster.service, (of = []));
-    of.push(lines[cluster.members[0]].line.line);
-  }
+  // One message of each shape of each service, to tell whether a search finds
+  // logs outside its pattern: every sampled log counts, not only the examples.
+  const owner = new Map<number, string>();
+  for (const [id, { cluster }] of byId) for (const member of cluster.members) owner.set(member, id);
+  const shapes = new Map<string, Map<string, { message: string; id: string | undefined }>>();
+  queue.forEach(({ log }, i) => {
+    let of = shapes.get(log.service);
+    if (!of) shapes.set(log.service, (of = new Map()));
+    // `lines` and `queue` share their positions up to the deadline.
+    const id = owner.get(i);
+    of.set(`${id ?? ''}\u0000${log.message.replace(/\d+/g, '0')}`, { message: log.message, id });
+  });
 
   const bucketMs = Math.max(1, (current.to - current.from + 1) / TREND_BUCKETS);
   const searchDeadline = performance.now() + SEARCH_BUDGET_MS;
@@ -167,17 +229,26 @@ export function analyzePatterns(input: PatternsInput, options: PatternsOptions =
     }
     for (const level of Object.keys(levels)) levels[level] = Math.round(levels[level] * scale);
 
-    const others = samples.get(cluster.service)!.filter((line) => line !== lines[cluster.members[0]].line.line);
+    const findsOther = (matcher: RegExp): boolean => {
+      let seen = 0;
+      for (const shape of shapes.get(cluster.service)!.values()) {
+        // Out of time: not known, so not claimed to be exact.
+        if (++seen % 200 === 0 && performance.now() >= searchDeadline) return true;
+        if (shape.id !== id && matcher.test(shape.message)) return true;
+      }
+      return false;
+    };
     const search = buildPatternSearch({
       service: cluster.service,
       words: cluster.words,
       seps: cluster.seps,
       lines: members.map((m) => m.line.line),
       complete: members.every((m) => m.line.complete),
-      others,
+      findsOther,
       engine,
     }, problemOf);
-    const change = status === 'ok' ? changeOf(tally.current.length, tally.previous, sides) : undefined;
+    let change = status === 'ok' ? changeOf(tally.current, tally.previous, sides) : undefined;
+    if (status === 'ok' && silent) change = { kind: 'gone', ratio: null };
     return {
       id,
       template: templateOf(cluster.words, cluster.seps),
@@ -190,7 +261,10 @@ export function analyzePatterns(input: PatternsInput, options: PatternsOptions =
       trend: trend.map((value) => Math.round(value * scale)),
       ...search,
       ...(change ? { change } : {}),
-      ...(previous && status !== 'incomplete' ? { previousCount: Math.round(tally.previous * previousScale) } : {}),
+      // Nothing in the windows of the other period is not zero there.
+      ...(previous && status !== 'incomplete' && (tally.previous.length > 0 || !previous.windows)
+        ? { previousCount: Math.round(tally.previous.length * previousScale) }
+        : {}),
     };
   });
 
@@ -206,13 +280,17 @@ export function analyzePatterns(input: PatternsInput, options: PatternsOptions =
     exact: current.exact,
     totalEstimated: current.totalEstimated,
     truncated,
+    windowed: current.windows !== undefined,
     ...(previous
       ? {
           comparison: {
             status: status!,
             sampled: previous.logs.length,
-            total: previous.exact ? previous.logs.length : previous.total,
+            total: previousTotal,
             totalEstimated: previous.totalEstimated,
+            exact: previous.exact,
+            windowed,
+            partial: previous.partial === true,
             from: new Date(previous.from).toISOString(),
             to: new Date(previous.to).toISOString(),
           },
