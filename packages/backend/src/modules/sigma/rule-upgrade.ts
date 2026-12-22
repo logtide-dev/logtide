@@ -58,7 +58,8 @@ export function planRuleUpgrade(row: StoredRuleRow): RuleUpgradePlan {
   if (!evaluatedBefore) changes.push('not evaluated before');
 
   return {
-    detection,
+    // The stored value itself when nothing had to change, however broken it is.
+    detection: rewritten ? detection : (row.detection as Record<string, any>),
     rawYaml: rewritten && row.raw_yaml ? rewriteYaml(row.raw_yaml) : null,
     support,
     changes,

@@ -187,7 +187,16 @@ export class SigmaDetectionEngine {
     const now = Date.now();
     return rules.map((rule) => {
       // A rule the upgrade pass has not reached yet behaves as the pass will leave it.
-      const upgrade = isStale(rule) ? planRuleUpgrade(rule) : null;
+      // Only rules with a "success" or "partial" status are loaded here.
+      // One rule that cannot even be read must not stop the others from loading.
+      let upgrade: ReturnType<typeof planRuleUpgrade> | null = null;
+      if (isStale(rule)) {
+        try {
+          upgrade = planRuleUpgrade({ ...rule, conversion_status: rule.conversion_status ?? 'success' });
+        } catch (error) {
+          console.error('[SigmaDetectionEngine] Error checking rule %s:', rule.id, error);
+        }
+      }
       const quiet = upgrade
         ? upgrade.quiet
         : !!rule.quiet_until && new Date(rule.quiet_until).getTime() > now;
