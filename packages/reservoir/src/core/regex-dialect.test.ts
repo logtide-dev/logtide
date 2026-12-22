@@ -171,3 +171,23 @@ describe('engineRegexProblem', () => {
     expect(engineRegexProblem('mongodb', [regex('a'), regex('x(a+)+$')])).toMatch(/MongoDB/);
   });
 });
+
+describe('PostgreSQL optional positions', () => {
+  it.each(['(?:a?b?c?d?){249}z', '(?:a?){255}(?:a?){255}z', '(?:[^a]{0,9}b?){100}z', '(?:a?b?c?d?){100}z', '(?:a|){249}(?:b|){249}z'])(
+    'refuses %j',
+    (source) => {
+      expect(engineRegexProblem('timescale', [regex(source)])).toMatch(/PostgreSQL/);
+    },
+  );
+
+  it.each(['(?:a?b?c?d?){50}z', 'a.{0,255}c', '[ab]{255}[ab]{255}c', '(?:\\w+\\s?){1,50}z', 'x(a+)+$', 'error.{0,200}timeout'])(
+    'runs %j',
+    (source) => {
+      expect(engineRegexProblem('timescale', [regex(source)])).toBeNull();
+    },
+  );
+
+  it('counts them over the whole query', () => {
+    expect(engineRegexProblem('timescale', [regex('a.{0,200}b'), regex('c.{0,200}d')])).toMatch(/PostgreSQL/);
+  });
+});

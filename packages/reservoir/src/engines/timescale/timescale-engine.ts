@@ -107,7 +107,7 @@ import type {
 import { metricAttrLabel } from '../../core/types.js';
 import { ANALYTICS_TIMEOUT_MS, FACETS_DEFAULT_LIMIT, LATENCY_HISTOGRAM_BOUNDS_MS, OPERATION_STATS_DEFAULT_LIMIT, TRACE_FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
 import { asQueryTimeout, QueryTimeoutError } from '../../core/errors.js';
-import { guardRegexRead } from '../../core/log-expression.js';
+import { ESTIMATE_COUNT_TIMEOUT_MS, guardRegexRead, readLimitMs } from '../../core/log-expression.js';
 import {
   assertTimeRange,
   normalizeDiscoverParams,
@@ -760,34 +760,46 @@ export class TimescaleEngine extends StorageEngine {
     };
   }
 
+  /**
+   * The total shown next to a page of results. The rows do not wait for it: an
+   * exact count gets a short time, past which the planner's estimate stands,
+   * marked as one.
+   */
   async countEstimate(params: CountParams): Promise<CountResult> {
     const start = Date.now();
     const native = this.translator.translateCountEstimate(params);
-    const result = await this.runQuery(
-      `EXPLAIN (FORMAT JSON) ${native.query}`,
-      native.parameters,
-    );
-    const plan = (result.rows[0] as Record<string, unknown>)['QUERY PLAN'] as Array<{ Plan: { 'Plan Rows': number } }>;
-    const estimate = Math.round(plan[0]?.Plan?.['Plan Rows'] ?? 0);
+    let estimate: number;
+    try {
+      // The planner compiles a regex to plan it: under the same guard as the read.
+      const result = await this.logRead(params, `EXPLAIN (FORMAT JSON) ${native.query}`, native.parameters);
+      const plan = (result.rows[0] as Record<string, unknown>)['QUERY PLAN'] as Array<{ Plan: { 'Plan Rows': number } }>;
+      estimate = Math.round(plan[0]?.Plan?.['Plan Rows'] ?? 0);
+    } catch (err) {
+      if (!asQueryTimeout(err, 0, 'timescale')) throw err;
+      return { count: 0, accuracy: 'lowerBound', executionTimeMs: Date.now() - start };
+    }
 
     // The planner estimate is unreliable at small scale (stale ANALYZE stats, few rows
     // per chunk): it can be wrong in both directions, which users notice as a displayed
     // total that disagrees with the visible logs. Below a threshold an exact COUNT is
-    // cheap, so return it; above it keep the fast estimate for large datasets.
+    // usually cheap, so try it; above it keep the fast estimate for large datasets.
     if (estimate < EXACT_COUNT_THRESHOLD) {
+      const exact = this.translator.translateCount(params);
+      const limit = readLimitMs(this.options.analyticsTimeoutMs, params.expression);
+      const ms = limit > 0 ? Math.min(limit, ESTIMATE_COUNT_TIMEOUT_MS) : ESTIMATE_COUNT_TIMEOUT_MS;
       try {
-        const exact = await this.count(params);
-        return { count: exact.count, executionTimeMs: Date.now() - start };
+        const result = await this.withTimedClient(
+          (run) => run(exact.query as string, exact.parameters),
+          'BEGIN',
+          ms,
+        );
+        return { count: Number(result.rows[0]?.count ?? 0), executionTimeMs: Date.now() - start };
       } catch (err) {
-        // A regex too slow to count in full: the estimate stands, the page itself can still load.
-        if (!params.expression || !(err instanceof QueryTimeoutError)) throw err;
+        if (!(err instanceof QueryTimeoutError)) throw err;
       }
     }
 
-    return {
-      count: estimate,
-      executionTimeMs: Date.now() - start,
-    };
+    return { count: estimate, accuracy: 'estimate', executionTimeMs: Date.now() - start };
   }
 
   async histogram(params: LogHistogramParams): Promise<LogHistogramResult> {
@@ -1093,9 +1105,9 @@ export class TimescaleEngine extends StorageEngine {
    * time limit: statement_timeout stops PostgreSQL inside a value too.
    */
   private logRead(params: LogFilterParams, sql: string, values?: unknown[]): Promise<pg.QueryResult> {
-    const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
+    const ms = readLimitMs(this.options.analyticsTimeoutMs, params.expression);
     return guardRegexRead('timescale', params.expression, ms, (hasRegex) =>
-      hasRegex ? this.withTimedClient((run) => run(sql, values)) : this.runQuery(sql, values),
+      hasRegex ? this.withTimedClient((run) => run(sql, values), 'BEGIN', ms) : this.runQuery(sql, values),
     );
   }
 
@@ -1138,8 +1150,11 @@ export class TimescaleEngine extends StorageEngine {
    * affected; 0 lifts the limit of the pool as well. A statement timeout
    * rejects with QueryTimeoutError.
    */
-  private async withTimedClient<T>(read: (run: TimedRun) => Promise<T>, begin = 'BEGIN'): Promise<T> {
-    const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
+  private async withTimedClient<T>(
+    read: (run: TimedRun) => Promise<T>,
+    begin = 'BEGIN',
+    ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS,
+  ): Promise<T> {
     const client = await this.getPool().connect();
     let broken: Error | undefined;
     try {

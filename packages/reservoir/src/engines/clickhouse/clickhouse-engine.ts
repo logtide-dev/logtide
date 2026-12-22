@@ -125,7 +125,7 @@ import type {
 } from '../../core/types.js';
 import { ANALYTICS_TIMEOUT_MS, FACETS_DEFAULT_LIMIT, LATENCY_HISTOGRAM_BOUNDS_MS, TRACE_FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
 import { asQueryTimeout } from '../../core/errors.js';
-import { guardRegexRead } from '../../core/log-expression.js';
+import { guardRegexRead, readLimitMs } from '../../core/log-expression.js';
 import {
   assertTimeRange,
   normalizeDiscoverParams,
@@ -884,7 +884,7 @@ export class ClickHouseEngine extends StorageEngine {
         format: 'JSONEachRow' as const,
       };
       const resultSet = hasRegex
-        ? await this.runAnalyticsQuery({ ...args, ...this.analyticsSettings() }, 'query')
+        ? await this.runAnalyticsQuery({ ...args, ...this.analyticsSettings(params) }, 'query')
         : await this.runQuery(args);
       const rows = await resultSet.json() as Record<string, unknown>[];
       const hasMore = rows.length > limit;
@@ -989,7 +989,7 @@ export class ClickHouseEngine extends StorageEngine {
         query: native.query as string,
         query_params: (native.parameters as Record<string, unknown>[])[0],
         format: 'JSONEachRow',
-        ...this.analyticsSettings(),
+        ...this.analyticsSettings(params),
       }, 'count');
       const rows = await resultSet.json() as Record<string, unknown>[];
       return {
@@ -1022,14 +1022,16 @@ export class ClickHouseEngine extends StorageEngine {
   }
 
   async countEstimate(params: CountParams): Promise<CountResult> {
-    // ClickHouse COUNT is already fast, but for massive datasets (>100M rows)
-    // using a SAMPLE clause provides instant statistical estimates.
-    // NOTE: SAMPLE requires the table to be created with SAMPLE BY.
-    // Since we didn't define SAMPLE BY in the schema, we'll rely on 
-    // ClickHouse's native speed, but we can avoid final deduplication
-    // or complex filtering if possible.
-    // For now, exact count is fast enough for ClickHouse on index keys.
-    return this.count(params);
+    // ClickHouse counts fast enough to be exact, without SAMPLE BY there is no cheap
+    // estimate. A count that runs out of time must not fail a page whose rows are
+    // ready: nothing was counted, and the caller knows the rows it has.
+    const start = Date.now();
+    try {
+      return await this.count(params);
+    } catch (err) {
+      if (!asQueryTimeout(err, 0, 'clickhouse')) throw err;
+      return { count: 0, accuracy: 'lowerBound', executionTimeMs: Date.now() - start };
+    }
   }
 
   async histogram(params: LogHistogramParams): Promise<LogHistogramResult> {
@@ -1055,7 +1057,7 @@ export class ClickHouseEngine extends StorageEngine {
           query: native.query as string,
           query_params: (native.parameters as Record<string, unknown>[])[0],
           format: 'JSONEachRow',
-          ...this.analyticsSettings(),
+          ...this.analyticsSettings(normalized),
         },
         'histogram',
       );
@@ -1076,7 +1078,7 @@ export class ClickHouseEngine extends StorageEngine {
           query: native.query as string,
           query_params: (native.parameters as Record<string, unknown>[])[0],
           format: 'JSONEachRow',
-          ...this.analyticsSettings(),
+          ...this.analyticsSettings(normalized),
         },
         'facets',
       );
@@ -1453,7 +1455,7 @@ export class ClickHouseEngine extends StorageEngine {
    * value are refused, see engineRegexProblem).
    */
   private regexRead<T>(params: LogFilterParams, run: (hasRegex: boolean) => Promise<T>): Promise<T> {
-    return guardRegexRead('clickhouse', params.expression, this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS, run);
+    return guardRegexRead('clickhouse', params.expression, readLimitMs(this.options.analyticsTimeoutMs, params.expression), run);
   }
 
   /**
@@ -1461,8 +1463,8 @@ export class ClickHouseEngine extends StorageEngine {
    * `max_execution_time` (TIMEOUT_EXCEEDED) instead of finishing a scan the
    * client has already timed out on.
    */
-  private analyticsSettings(): { clickhouse_settings?: { max_execution_time: number } } {
-    const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
+  private analyticsSettings(params?: LogFilterParams): { clickhouse_settings?: { max_execution_time: number } } {
+    const ms = readLimitMs(this.options.analyticsTimeoutMs, params?.expression);
     if (!(ms > 0)) return {};
     return { clickhouse_settings: { max_execution_time: Math.ceil(ms / 1000) } };
   }

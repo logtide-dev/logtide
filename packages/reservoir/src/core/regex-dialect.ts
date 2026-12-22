@@ -696,13 +696,53 @@ const CLICKHOUSE_REFUSED =
   'This regex is too expensive for ClickHouse, which cannot stop it inside a long value. ' +
   'Replace a counted repeat like .{0,100} with .* or use a smaller bound.';
 
+// ----------------------------------------------------------------------------
+// PostgreSQL: bounded optional positions
+// ----------------------------------------------------------------------------
+
+/**
+ * PostgreSQL builds its automaton when it plans and when it runs, and the cost
+ * grows fast with the positions that may or may not be taken: 14 seconds for
+ * `(?:a?b?c?d?){249}z` on one short value.
+ */
+const MAX_OPTIONAL_POSITIONS = 300;
+
+const mayBeEmpty = (node: RegexNode): boolean => first(node, false).empty;
+
+/** Characters of the pattern, counted repeats written out, that a match may leave out. */
+function optionalPositions(node: RegexNode, optional: boolean): number {
+  switch (node.type) {
+    case 'seq':
+      return node.nodes.reduce((sum, n) => sum + optionalPositions(n, optional), 0);
+    case 'alt': {
+      const inside = optional || node.options.some(mayBeEmpty);
+      return node.options.reduce((sum, n) => sum + optionalPositions(n, inside), 0);
+    }
+    case 'repeat': {
+      const copies = node.max ?? node.min + 1;
+      return copies * optionalPositions(node.node, optional || node.min !== node.max);
+    }
+    default:
+      return isAtom(node) && optional ? 1 : 0;
+  }
+}
+
+const POSTGRES_REFUSED =
+  'This query has too many optional parts for PostgreSQL to run it in time. ' +
+  `Keep the characters a match may leave out within ${MAX_OPTIONAL_POSITIONS}, counting each repeat, or use * and +.`;
+
 /** Most work spent finding out about the automata of one query, on the main thread. */
 const MAX_QUERY_DFA_WORK = MAX_DFA_WORK;
 
 /** Why an engine cannot run these regexes of one query within its time limit; null when it can. */
 export function engineRegexProblem(engine: EngineType, regexes: readonly LogRegex[]): string | null {
   let work = 0;
+  let optional = 0;
   for (const regex of regexes) {
+    if (engine === 'timescale') {
+      optional += optionalPositions(regex.ast, false);
+      if (optional > MAX_OPTIONAL_POSITIONS) return POSTGRES_REFUSED;
+    }
     if (engine === 'mongodb') {
       const problem = mongoRegexProblem(regex);
       if (problem !== null) return problem;

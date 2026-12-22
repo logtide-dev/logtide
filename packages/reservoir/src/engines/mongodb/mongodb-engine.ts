@@ -155,7 +155,7 @@ import {
   TRACE_FACETS_DEFAULT_LIMIT,
 } from '../../core/constants.js';
 import { asQueryTimeout, QueryTimeoutError } from '../../core/errors.js';
-import { guardRegexRead } from '../../core/log-expression.js';
+import { guardRegexRead, readLimitMs } from '../../core/log-expression.js';
 import { MongoDBQueryTranslator, INTERVAL_MS } from './query-translator.js';
 import {
   assembleFacets,
@@ -614,7 +614,7 @@ export class MongoDBEngine extends StorageEngine {
       };
       const dir: 1 | -1 = params.sortOrder === 'asc' ? 1 : -1;
 
-      const limits = hasRegex ? this.analyticsOpts() : {};
+      const limits = hasRegex ? this.analyticsOpts(params) : {};
       const docs = await this.pageByTime(col, base, keyset, dir, offset + limit + 1, limits);
       const page = docs.slice(offset, offset + limit + 1);
       const hasMore = page.length > limit;
@@ -766,14 +766,14 @@ export class MongoDBEngine extends StorageEngine {
           const parts = await Promise.all([
             this.logVolume().count(params, projects, split.aggregate),
             ...split.raw.map((r) =>
-              col.countDocuments(this.translator.translateCount({ ...params, ...r }).query as Document, { ...ctxOpts(), ...this.analyticsOpts() })),
+              col.countDocuments(this.translator.translateCount({ ...params, ...r }).query as Document, { ...ctxOpts(), ...this.analyticsOpts(params) })),
           ]);
           return { count: parts.reduce((sum, n) => sum + n, 0), executionTimeMs: Date.now() - start };
         }
       }
       const native = this.translator.translateCount(params);
       const filter = native.query as Document;
-      const count = await col.countDocuments(filter, { ...ctxOpts(), ...this.analyticsOpts() });
+      const count = await col.countDocuments(filter, { ...ctxOpts(), ...this.analyticsOpts(params) });
       return { count, executionTimeMs: Date.now() - start };
     });
   }
@@ -784,12 +784,12 @@ export class MongoDBEngine extends StorageEngine {
    * refused, see engineRegexProblem.
    */
   private regexRead<T>(params: LogFilterParams, run: (hasRegex: boolean) => Promise<T>): Promise<T> {
-    return guardRegexRead('mongodb', params.expression, this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS, run);
+    return guardRegexRead('mongodb', params.expression, readLimitMs(this.options.analyticsTimeoutMs, params.expression), run);
   }
 
   /** `maxTimeMS` of the log analytics reads (see MongoDBEngineOptions.analyticsTimeoutMs). */
-  private analyticsOpts(): { maxTimeMS?: number } {
-    const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
+  private analyticsOpts(params?: LogFilterParams): { maxTimeMS?: number } {
+    const ms = readLimitMs(this.options.analyticsTimeoutMs, params?.expression);
     return ms > 0 ? { maxTimeMS: ms } : {};
   }
 
@@ -823,10 +823,12 @@ export class MongoDBEngine extends StorageEngine {
         const count = await col.countDocuments(filter, { ...ctxOpts(), maxTimeMS: ESTIMATE_TIMEOUT_MS });
         return { count, executionTimeMs: Date.now() - start };
       } catch (err) {
-        // If it times out, return a large safe fallback or try explain()
-        if (!hasRegex) return { count: 100_000, executionTimeMs: Date.now() - start };
-        // No stand-in for a regex: how many there are is anyone's guess.
-        if (!asQueryTimeout(err, ESTIMATE_TIMEOUT_MS, 'mongodb')) throw err;
+        // No stand-in for the number: what arrives in time is what is known.
+        if (!asQueryTimeout(err, ESTIMATE_TIMEOUT_MS, 'mongodb')) {
+          // A regex read says why it failed. Any other keeps the page: nothing was counted.
+          if (hasRegex) throw err;
+          return { count: 0, accuracy: 'lowerBound', executionTimeMs: Date.now() - start };
+        }
         const found = await this.countAsFound(col, filter);
         return { ...found, executionTimeMs: Date.now() - start };
       }
@@ -952,7 +954,7 @@ export class MongoDBEngine extends StorageEngine {
             this.logVolume().histogramRows(normalized, projects, split.aggregate, bucketMs),
             ...split.raw.map((r) =>
               this.logsCol()
-                .aggregate(histogramPipeline(this.translator.buildLogFilter({ ...normalized, ...r }), bucketMs), { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true })
+                .aggregate(histogramPipeline(this.translator.buildLogFilter({ ...normalized, ...r }), bucketMs), { ...ctxOpts(), ...this.analyticsOpts(normalized), allowDiskUse: true })
                 .toArray()),
           ]);
           const rows = [...fromCounts];
@@ -964,7 +966,7 @@ export class MongoDBEngine extends StorageEngine {
       }
       const filter = this.translator.buildLogFilter(normalized);
       const rows = await this.logsCol()
-        .aggregate(histogramPipeline(filter, normalized.bucketSeconds * 1000), { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true })
+        .aggregate(histogramPipeline(filter, normalized.bucketSeconds * 1000), { ...ctxOpts(), ...this.analyticsOpts(normalized), allowDiskUse: true })
         .toArray();
       return assembleHistogram(normalized, rows as HistogramRow[]);
     });
@@ -996,7 +998,7 @@ export class MongoDBEngine extends StorageEngine {
         normalized.sampleSize ?? FACETS_SAMPLE_SIZE,
       );
       const rows = await this.logsCol()
-        .aggregate(pipeline, { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true })
+        .aggregate(pipeline, { ...ctxOpts(), ...this.analyticsOpts(normalized), allowDiskUse: true })
         .toArray();
       return assembleFacets(normalized.fields, rows as FacetRow[], limit);
     });

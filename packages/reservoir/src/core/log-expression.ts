@@ -1,6 +1,7 @@
 // What engines share about a compiled boolean expression.
 
 import type { LogRegex } from '@logtide/shared';
+import { ANALYTICS_TIMEOUT_MS } from './constants.js';
 import { asQueryTimeout, RegexNotSupportedError } from './errors.js';
 import { engineRegexProblem } from './regex-dialect.js';
 import type { CompiledNode, EngineType } from './types.js';
@@ -19,6 +20,19 @@ export function expressionRegexes(node: CompiledNode | undefined): LogRegex[] {
     default:
       return [];
   }
+}
+
+/** Longest a search waits for its total when the rows are what was asked for. */
+export const ESTIMATE_COUNT_TIMEOUT_MS = 2_000;
+
+/**
+ * The time limit of a log read, 0 for none. A deployment may lift the limit on
+ * its own reads (ANALYTICS_TIMEOUT_MS=0), never the one on a user's regex.
+ */
+export function readLimitMs(configured: number | undefined, expression: CompiledNode | undefined): number {
+  const ms = configured ?? ANALYTICS_TIMEOUT_MS;
+  if (ms > 0) return ms;
+  return expressionRegexes(expression).length > 0 ? ANALYTICS_TIMEOUT_MS : 0;
 }
 
 /**
