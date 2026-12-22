@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { notificationManager, type LogSubscriber } from '../../../modules/streaming/index.js';
+import { pool as database } from '../../../database/connection.js';
+import { GrokPool } from '../../../modules/log-pipeline/grok-pool.js';
 import { reservoir } from '../../../database/reservoir.js';
 import { queryService } from '../../../modules/query/service.js';
 import { McpToolError } from '../../../modules/mcp/access-context.js';
@@ -72,7 +74,7 @@ describe('waitForLogs', () => {
     const p = waitForLogs(params({ timeoutMs: 3000 }));
     await notify(['a'], [stored('a', { service: 'other' })]);
     await vi.advanceTimersByTimeAsync(3000);
-    expect(await p).toEqual({ logs: [], timedOut: true });
+    expect(await p).toEqual({ logs: [], timedOut: true, incomplete: false });
     expect(unsubscribe).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -82,6 +84,18 @@ describe('waitForLogs', () => {
     const p = waitForLogs(params({ filter: { q: '~("msg [ab]$")' }, limit: 2 }));
     await notify(['a', 'b', 'c'], [stored('a'), stored('b'), stored('c')]);
     expect((await p).logs.map((l) => l.id).sort()).toEqual(['a', 'b']);
+  });
+
+  it('says incomplete instead of a plain timeout when rows were left out', async () => {
+    vi.useRealTimers();
+    // No thread took the batch and the database does not answer either.
+    vi.spyOn(GrokPool.prototype, 'run').mockImplementation(async (req) => ({
+      outcome: 'overload', groups: req.values.map(() => undefined), elapsedMs: 0, waitedMs: 0,
+    }));
+    vi.spyOn(database, 'connect').mockImplementation((async () => { throw new Error('no connection'); }) as never);
+    const p = waitForLogs(params({ filter: { q: '~("msg [ab]$")' }, timeoutMs: 200 }));
+    await notify(['a'], [stored('a')]);
+    expect(await p).toEqual({ logs: [], timedOut: false, incomplete: true });
   });
 
   it('stops early once limit logs are collected', async () => {
@@ -97,7 +111,7 @@ describe('waitForLogs', () => {
     const ac = new AbortController();
     const p = waitForLogs(params({ signal: ac.signal }));
     ac.abort();
-    expect(await p).toEqual({ logs: [], timedOut: true });
+    expect(await p).toEqual({ logs: [], timedOut: true, incomplete: false });
     expect(unsubscribe).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -105,7 +119,7 @@ describe('waitForLogs', () => {
   it('unsubscribes when the signal is already aborted', async () => {
     const ac = new AbortController();
     ac.abort();
-    expect(await waitForLogs(params({ signal: ac.signal }))).toEqual({ logs: [], timedOut: true });
+    expect(await waitForLogs(params({ signal: ac.signal }))).toEqual({ logs: [], timedOut: true, incomplete: false });
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -223,7 +237,7 @@ describe('waitForLogs', () => {
       vi.spyOn(queryService, 'queryLogs').mockResolvedValue({ logs: [] } as never);
       const p = waitForLogs(params({ timeoutMs: 5000 }));
       await vi.advanceTimersByTimeAsync(5000);
-      expect(await p).toEqual({ logs: [], timedOut: true });
+      expect(await p).toEqual({ logs: [], timedOut: true, incomplete: false });
       expect(vi.getTimerCount()).toBe(0);
     });
   });

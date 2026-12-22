@@ -1,8 +1,9 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import request from 'supertest';
 import type { FastifyInstance } from 'fastify';
 import { build } from '../../../server.js';
 import { notificationManager, type LogNotificationEvent } from '../../../modules/streaming/index.js';
+import { reservoir } from '../../../database/reservoir.js';
 import { createTestContext, createTestSession } from '../../helpers/index.js';
 import { seedLogs } from './seed.js';
 
@@ -300,6 +301,49 @@ describe('WebSocket live tail with groups and regex', () => {
     await notify(projectId, seeded.map((log) => log.id));
     const msg = await conn.next(10_000);
     expect(msg.logs.map((log: any) => log.message).sort()).toEqual(['cache miss', 'user 7 failed']);
+    conn.ws.terminate();
+  });
+
+  it('delivers the rows of a regex that is too slow for the server threads, without a warning', async () => {
+    const ctx = await createTestContext();
+    const projectId = ctx.project.id;
+    const token = (await createTestSession(ctx.user.id)).token;
+    const seeded = await seedLogs(projectId, [
+      { message: 'only words here' },
+      { message: 'the quick brown fox jumps over the lazy dog and runs away!' },
+      { message: 'words again' },
+    ]);
+    const qs = new URLSearchParams({ projectId, token, q: '~("^(\\w+\\s?)*$")' });
+    const conn = await connect(app, `/api/v1/logs/ws?${qs.toString()}`);
+    expect((await conn.next()).type).toBe('connected');
+
+    for (let batch = 0; batch < 2; batch++) {
+      await notify(projectId, seeded.map((log) => log.id));
+      const msg = await conn.next(10_000);
+      expect(msg.type).toBe('logs');
+      expect(msg.logs.map((log: any) => log.message).sort()).toEqual(['only words here', 'words again']);
+    }
+    conn.ws.terminate();
+  });
+
+  it('warns once when new logs could not be read, and goes on', async () => {
+    const ctx = await createTestContext();
+    const projectId = ctx.project.id;
+    const token = (await createTestSession(ctx.user.id)).token;
+    const [log] = await seedLogs(projectId, [{ message: 'user 1' }]);
+    const conn = await connect(app, `/api/v1/logs/ws?${new URLSearchParams({ projectId, token, q: '~("^user")' })}`);
+    expect((await conn.next()).type).toBe('connected');
+
+    const read = vi.spyOn(reservoir, 'getByIds').mockRejectedValue(new Error('connection lost'));
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await notify(projectId, [log.id]);
+    await notify(projectId, [log.id]);
+    expect(await conn.next()).toEqual({ type: 'warning', error: expect.stringContaining('may be missing') });
+    read.mockRestore();
+    logged.mockRestore();
+
+    await notify(projectId, [log.id]);
+    expect((await conn.next()).type).toBe('logs');
     conn.ws.terminate();
   });
 });

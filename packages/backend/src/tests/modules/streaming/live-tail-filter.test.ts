@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { parseLogQuery, type LogSearchQuery } from '@logtide/shared';
 import {
   createLiveTailBatchFilter,
@@ -6,7 +6,7 @@ import {
   toMatchableLog,
   type LiveTailLog,
 } from '../../../modules/streaming/live-tail-filter.js';
-import { GrokPool } from '../../../modules/log-pipeline/grok-pool.js';
+import { GrokPool, grokPool } from '../../../modules/log-pipeline/grok-pool.js';
 
 function query(input: string): LogSearchQuery {
   const parsed = parseLogQuery(input);
@@ -169,5 +169,38 @@ describe('createLiveTailBatchFilter', () => {
     } finally {
       await pool.close();
     }
+  });
+
+  it('delivers every row when a value is too slow for the threads, now and in the next batches', async () => {
+    const pool = new GrokPool({ size: 2, valueBudgetMs: 50 });
+    try {
+      const filter = createLiveTailBatchFilter({ query: query('~("^(\\w+\\s?)*$")') }, org, pool);
+      const slow = 'the quick brown fox jumps over the lazy dog and runs away!';
+      const first = await filter([log({ message: 'all words' }), log({ message: slow }), log({ message: 'more words' })]);
+      expect(messages(first.matched)).toEqual(['all words', 'more words']);
+      expect(first.incomplete).toBe(false);
+      const second = await filter([log({ message: 'still here' }), log({ message: 'no, not this' })]);
+      expect(messages(second.matched)).toEqual(['still here']);
+      expect(second.incomplete).toBe(false);
+    } finally {
+      await pool.close();
+    }
+  });
+
+  it('asks for the organization again after a failed lookup', async () => {
+    const lookup = vi.fn().mockRejectedValueOnce(new Error('connection lost')).mockResolvedValue('org-1');
+    const filter = createLiveTailBatchFilter({ query: query('~("^user")') }, lookup);
+    await expect(filter([log({ message: 'user 1' })])).rejects.toThrow('connection lost');
+    expect(messages((await filter([log({ message: 'user 2' })])).matched)).toEqual(['user 2']);
+    await filter([log({ message: 'user 3' })]);
+    expect(lookup).toHaveBeenCalledTimes(2);
+  });
+
+  it('never uses the threads that parse pipelines', async () => {
+    const parsing = vi.spyOn(grokPool, 'run');
+    const filter = createLiveTailBatchFilter({ query: query('~("^user")') }, org);
+    expect((await filter([log({ message: 'user 1' })])).matched).toHaveLength(1);
+    expect(parsing).not.toHaveBeenCalled();
+    parsing.mockRestore();
   });
 });
