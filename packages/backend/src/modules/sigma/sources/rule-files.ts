@@ -6,7 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import { isReservedPackSigmaId, SigmaParser } from '../parser.js';
-import { loadYaml, writtenOutBytes } from '../../../utils/document-size.js';
+import { DocumentTooLargeError, loadYaml, writtenOutBytes } from '../../../utils/document-size.js';
 import { loadedBytes, MAX_RULE_BYTES, MAX_SOURCE_BYTES } from '../rule-size.js';
 import { isTooLarge } from '../support-check.js';
 import type { SigmaRule } from '../types.js';
@@ -159,6 +159,8 @@ export function splitDocuments(text: string): string[] {
   return documents.length === 1 && !separatorAfterContent ? [text] : documents;
 }
 
+const TOO_LARGE = `It is too large once its YAML aliases are written out: more than ${MAX_RULE_BYTES / 1024} KB, or nested too deeply`;
+
 function readDocuments(path: string, documents: string[]): FileContent {
   const found: FileContent = { rules: [], invalid: 0, listed: [] };
   const refuse = (position: number, sigmaId: string | null, title: string | null, message: string) => {
@@ -173,7 +175,7 @@ function readDocuments(path: string, documents: string[]): FileContent {
       // Not the limit of one rule: repositories hold other YAML too, which is skipped.
       raw = loadYaml(document, { maxWrittenBytes: MAX_SOURCE_BYTES });
     } catch (error) {
-      refuse(position, null, null, yamlMessage(error));
+      refuse(position, null, null, error instanceof DocumentTooLargeError ? TOO_LARGE : yamlMessage(error));
       continue;
     }
     if (!looksLikeRule(raw)) continue;
@@ -216,7 +218,7 @@ function looksLikeRule(value: unknown): value is SigmaRule & Record<string, unkn
 function problemOf(raw: SigmaRule & Record<string, unknown>, sigmaId: string | null): string | null {
   // The same limit as for a rule written in the editor or sent to the API.
   if (writtenOutBytes(raw, MAX_RULE_BYTES) > MAX_RULE_BYTES) {
-    return `It is too large once its YAML aliases are written out: more than ${MAX_RULE_BYTES / 1024} KB, or nested too deeply`;
+    return TOO_LARGE;
   }
   if (holdsUnstorableText(raw)) return 'It holds characters that cannot be stored';
   if (isTooLarge(raw.detection)) return 'It has too many selections, values or regular expressions';
