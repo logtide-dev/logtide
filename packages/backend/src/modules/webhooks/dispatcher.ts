@@ -321,7 +321,8 @@ export const webhookDispatcher = {
         ruleId: params.ruleId ?? null,
         ...(params.metadata ?? {}),
         // Looked at again when it is sent: the label can be raised meanwhile.
-        ...(about ? { incidentRefs: about } : {}),
+        // Always written: a row without it is older than the TLP label.
+        incidentRefs: about ?? {},
         ...(out.restricted ? { restricted: true } : {}),
       },
     });

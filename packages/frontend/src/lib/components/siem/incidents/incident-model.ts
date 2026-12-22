@@ -1,10 +1,19 @@
-import { quoteFieldValue } from '@logtide/shared';
+import {
+  INCIDENT_PRIORITIES,
+  INCIDENT_SORT_KEYS,
+  TLP_LEVELS,
+  outgoingView,
+  quoteFieldValue,
+} from '@logtide/shared';
 import type {
   DetectionEvent,
   IncidentComment,
   IncidentHistoryEntry,
   IncidentListItem,
+  IncidentPriority,
+  IncidentSortKey,
   IncidentSourceEvent,
+  Tlp,
   IncidentStatus,
   Severity,
 } from '@logtide/shared';
@@ -77,6 +86,16 @@ export interface InboxUrlState {
   service?: string;
   technique?: string;
   ruleId?: string;
+  priority?: IncidentPriority[];
+  /** `none` = no label. */
+  tlp?: (Tlp | 'none')[];
+  /** Part of the title. */
+  q?: string;
+  /** Days, `YYYY-MM-DD` in the viewer's time zone. */
+  from?: string;
+  to?: string;
+  sort?: IncidentSortKey;
+  order?: 'asc' | 'desc';
   page: number;
 }
 
@@ -93,6 +112,13 @@ function listParam<T extends string>(url: URL, key: string, allowed: readonly T[
 
 function sameSet(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((x) => b.includes(x));
+}
+
+/** Local midnight of a `YYYY-MM-DD` day, null when it is not one. */
+export function dayStart(day: string): Date | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  const date = new Date(`${day}T00:00:00`);
+  return Number.isNaN(date.getTime()) ? null : date;
 }
 
 export function parseInboxUrl(url: URL, currentUserId: string | null): InboxUrlState {
@@ -126,6 +152,21 @@ export function parseInboxUrl(url: URL, currentUserId: string | null): InboxUrlS
   if (service) state.service = service;
   if (technique) state.technique = technique;
   if (ruleId) state.ruleId = ruleId;
+  const priority = listParam(url, 'priority', INCIDENT_PRIORITIES);
+  if (priority.length > 0) state.priority = priority;
+  const tlp = listParam<Tlp | 'none'>(url, 'tlp', [...TLP_LEVELS, 'none']);
+  if (tlp.length > 0) state.tlp = tlp;
+  const q = p.get('q')?.trim();
+  if (q) state.q = q.slice(0, 200);
+  const from = p.get('from');
+  const to = p.get('to');
+  if (from && dayStart(from)) state.from = from;
+  if (to && dayStart(to)) state.to = to;
+  const sort = p.get('sort') as IncidentSortKey | null;
+  if (sort && INCIDENT_SORT_KEYS.includes(sort)) {
+    state.sort = sort;
+    state.order = p.get('order') === 'asc' ? 'asc' : 'desc';
+  }
   return state;
 }
 
@@ -141,6 +182,13 @@ export function serializeInboxUrl(state: InboxUrlState, base: URL): URL {
     'service',
     'technique',
     'ruleId',
+    'priority',
+    'tlp',
+    'q',
+    'from',
+    'to',
+    'sort',
+    'order',
     'page',
   ]) {
     next.searchParams.delete(key);
@@ -155,6 +203,15 @@ export function serializeInboxUrl(state: InboxUrlState, base: URL): URL {
   if (state.service) p.set('service', state.service);
   if (state.technique) p.set('technique', state.technique);
   if (state.ruleId) p.set('ruleId', state.ruleId);
+  if (state.priority?.length) p.set('priority', state.priority.join(','));
+  if (state.tlp?.length) p.set('tlp', state.tlp.join(','));
+  if (state.q) p.set('q', state.q);
+  if (state.from) p.set('from', state.from);
+  if (state.to) p.set('to', state.to);
+  if (state.sort) {
+    p.set('sort', state.sort);
+    p.set('order', state.order ?? 'desc');
+  }
   if (state.page > 1) p.set('page', String(state.page));
   return next;
 }
@@ -178,6 +235,20 @@ export function toInboxFilters(
   if (state.service) filters.service = state.service;
   if (state.technique) filters.technique = state.technique;
   if (state.ruleId) filters.ruleId = state.ruleId;
+  if (state.priority?.length) filters.priority = state.priority;
+  if (state.tlp?.length) filters.tlp = state.tlp;
+  if (state.q) filters.q = state.q;
+  const from = state.from ? dayStart(state.from) : null;
+  const to = state.to ? dayStart(state.to) : null;
+  if (from) filters.from = from.toISOString();
+  if (to) {
+    to.setHours(23, 59, 59, 999);
+    filters.to = to.toISOString();
+  }
+  if (state.sort) {
+    filters.sort = state.sort;
+    filters.order = state.order ?? 'desc';
+  }
   return filters;
 }
 
@@ -284,18 +355,20 @@ export function buildTraceUrl(traceId: string, projectId: string | null): string
 export function buildPublishToStatusPageUrl(
   incident: Pick<
     IncidentListItem,
-    'id' | 'projectId' | 'title' | 'severity' | 'description' | 'monitorId'
+    'id' | 'projectId' | 'title' | 'severity' | 'description' | 'monitorId' | 'tlp'
   >
 ): string {
+  // A status page is public: nothing of a TLP:RED incident is filled in for it.
+  const view = outgoingView(incident, 'external');
   const severity =
     incident.severity === 'critical' ? 'critical' : incident.severity === 'high' ? 'major' : 'minor';
   const p = new URLSearchParams();
   p.set('tab', 'status-updates');
   p.set('create', '1');
   if (incident.projectId) p.set('project', incident.projectId);
-  p.set('title', incident.title);
+  p.set('title', view.restricted ? '' : view.title);
   p.set('severity', severity);
-  p.set('message', incident.description ?? '');
+  p.set('message', view.restricted ? '' : (view.description ?? ''));
   if (incident.monitorId) p.set('monitorIds', incident.monitorId);
   p.set('sourceIncidentId', incident.id);
   return `/dashboard/uptime?${p.toString()}`;
@@ -333,6 +406,12 @@ export function describeHistoryEntry(entry: Pick<IncidentHistoryEntry, 'action' 
     case 'severity_change':
     case 'severity_changed':
       return `Severity changed from ${humanize(entry.oldValue)} to ${humanize(entry.newValue)}`;
+    case 'priority_change':
+      return `Priority changed from ${entry.oldValue ?? 'automatic'} to ${entry.newValue ?? 'automatic'}`;
+    case 'tlp_change':
+      return `TLP changed from ${entry.oldValue ? `TLP:${entry.oldValue}` : 'not set'} to ${entry.newValue ? `TLP:${entry.newValue}` : 'not set'}`;
+    case 'reference_change':
+      return entry.newValue ? 'Case reference changed' : 'Case reference removed';
     case 'field_changed': {
       const name = humanize(entry.fieldName);
       return `${name.charAt(0).toUpperCase()}${name.slice(1)} updated`;

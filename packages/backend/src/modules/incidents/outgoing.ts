@@ -3,10 +3,11 @@
  * this finds the incident a message is about, at the moment it leaves, and
  * cuts the message down to it.
  *
- * Every queued delivery passes through `restrictDelivery` twice, when it is
- * stored and again when it is sent, so a label raised in between still holds,
- * also for retries and for a replay from the delivery log. Emails are sent by
- * their jobs, which call `restrictedIncident` right before writing them.
+ * Every queued delivery is looked at twice: `restrictDelivery` when it is
+ * stored and `restrictStored` whenever it is sent, so a label raised in between
+ * still holds, also for retries and for sending it again from the delivery log.
+ * Emails are sent by their jobs, which call `restrictedIncident` right before
+ * writing them.
  */
 import { createHash } from 'node:crypto';
 import { sql, type Kysely, type Transaction } from 'kysely';
@@ -31,7 +32,8 @@ export interface IncidentRefs {
 }
 
 export interface RestrictedIncident {
-  incidentId: string;
+  /** Null when a stored message can no longer be tied to one incident. */
+  incidentId: string | null;
 }
 
 const SOURCE_COLUMNS = [
@@ -112,7 +114,7 @@ export async function restrictedIncident(
 }
 
 /** All that may be said about a RED incident, ready for any channel. */
-export function restrictedNotice(incidentId: string) {
+export function restrictedNotice(incidentId: string | null) {
   const view = outgoingView({ id: incidentId, tlp: 'RED', title: '' }, 'external');
   return {
     title: view.title,
@@ -137,7 +139,7 @@ export function deliveryRefs(about: IncidentRefs | undefined, payload: unknown):
   return about ?? refsInPayload(payload);
 }
 
-function cutPayload(payload: unknown, url: string | undefined, incidentId: string): unknown {
+function cutPayload(payload: unknown, url: string | undefined, incidentId: string | null): unknown {
   const notice = restrictedNotice(incidentId);
   const body = (payload ?? {}) as Record<string, unknown>;
 
@@ -168,7 +170,7 @@ function cutPayload(payload: unknown, url: string | undefined, incidentId: strin
       message: notice.message,
       severity: 'unknown',
       tlp: 'RED',
-      incident_id: incidentId,
+      ...(incidentId && { incident_id: incidentId }),
       link: notice.link,
       // The receiver's own organization.
       ...(data.organization ? { organization: data.organization } : {}),
@@ -187,7 +189,7 @@ export async function restrictDelivery<T extends OutgoingDelivery>(
   return { ...cutDelivery(delivery, found.incidentId), restricted: true };
 }
 
-function cutDelivery<T extends OutgoingDelivery>(delivery: T, incidentId: string): T {
+function cutDelivery<T extends OutgoingDelivery>(delivery: T, incidentId: string | null): T {
   if (delivery.render) {
     const { message } = delivery.render;
     const notice = restrictedNotice(incidentId);
@@ -211,34 +213,133 @@ function cutDelivery<T extends OutgoingDelivery>(delivery: T, incidentId: string
 }
 
 /**
- * For a RED incident about to be deleted: what is still waiting to be sent, or
- * can be replayed from the delivery log, is cut down now, while it is known.
+ * For a RED incident about to be deleted: every delivery that names it, sent or
+ * not, is marked while that is still known. Sending one of them, now or again
+ * from the delivery log, says no more than for any RED incident.
  */
 export async function restrictDeliveriesOfDeleted(
   executor: Kysely<Database> | Transaction<Database>,
   organizationId: string,
   incidentId: string
 ): Promise<void> {
-  const rows = await executor
-    .selectFrom('webhook_deliveries')
-    .select(['id', 'url', 'metadata'])
+  await executor
+    .updateTable('webhook_deliveries')
+    .set({
+      metadata: sql`metadata || jsonb_build_object('deletedRed', ${incidentId}::text)` as never,
+    })
     .where('organization_id', '=', organizationId)
-    .where('status', '!=', 'delivered')
-    .where(sql<boolean>`(metadata #> '{incidentRefs,incidentIds}') ? ${incidentId}`)
+    .where(sql<boolean>`metadata::text LIKE ${`%${incidentId}%`}`)
     .execute();
-  for (const row of rows) {
-    const meta = row.metadata as Record<string, unknown>;
-    const render = meta.render as OutgoingDelivery['render'];
-    const cut = cutDelivery({ url: row.url, payload: meta.payload, render }, incidentId);
-    await executor
-      .updateTable('webhook_deliveries')
-      .set({
-        metadata: { ...meta, ...(cut.render ? { render: cut.render } : { payload: cut.payload }), restricted: true },
-      })
-      .where('id', '=', row.id)
-      .where('organization_id', '=', organizationId)
-      .execute();
-  }
+}
+
+/** Event types whose content can come from an incident. */
+const MAY_BE_ABOUT_INCIDENTS = /^(incident\.|alert\.|monitor\.|hardware\.|channel\.notification$)/;
+
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+
+/**
+ * A row stored before deliveries said what they are about: everything its
+ * content names. A link or a dedup key may name an incident, or the rule,
+ * monitor or host whose incidents it is about.
+ */
+function namedByContent(metadata: Record<string, unknown>) {
+  const text = JSON.stringify([metadata.payload ?? null, metadata.render ?? null]);
+  const found = (before: string) =>
+    [...text.matchAll(new RegExp(`(?:${before})(${UUID})`, 'gi'))].map((match) => match[1]);
+  return {
+    incidentIds: found('"incident_id":"|"incidents":\\[\\{"id":"|\\},\\{"id":"|/dashboard/incidents/|incident:|hardware:'),
+    alertRuleIds: found('"alert_rule_id":"|alert:'),
+    sigmaRuleIds: found('/dashboard/security/rules/|alert:'),
+    monitorIds: found('"monitor_id":"|/dashboard/uptime/|monitor:'),
+    hardwareHostIds: found('"host_id":"|/dashboard/hardware/|hardware:'),
+  };
+}
+
+/**
+ * The RED incident an old row may be about. What it names is checked against
+ * every incident of the organization, not only the newest: the message can be
+ * old. A row that names nothing cannot be cleared while any RED incident exists.
+ */
+async function restrictedLegacy(
+  organizationId: string,
+  eventType: string,
+  metadata: Record<string, unknown>
+): Promise<RestrictedIncident | null> {
+  if (!MAY_BE_ABOUT_INCIDENTS.test(eventType)) return null;
+  const anyRed = await db
+    .selectFrom('incidents')
+    .select('id')
+    .where('organization_id', '=', organizationId)
+    .where('tlp', '=', 'RED')
+    .limit(1)
+    .executeTakeFirst();
+  if (!anyRed) return null;
+
+  const named = namedByContent(metadata);
+  if (Object.values(named).every((ids) => ids.length === 0)) return { incidentId: null };
+
+  const direct = await restrictedIncident(organizationId, { incidentIds: named.incidentIds });
+  if (direct) return direct;
+
+  const row = await db
+    .selectFrom('incidents')
+    .select('id')
+    .where('organization_id', '=', organizationId)
+    .where('tlp', '=', 'RED')
+    .where((eb) =>
+      eb.or([
+        sql<boolean>`alert_rule_id = ANY(${named.alertRuleIds}::uuid[])`,
+        sql<boolean>`monitor_id = ANY(${named.monitorIds}::uuid[])`,
+        sql<boolean>`hardware_host_id = ANY(${named.hardwareHostIds}::uuid[])`,
+        sql<boolean>`EXISTS (SELECT 1 FROM detection_events d WHERE d.incident_id = incidents.id
+          AND d.organization_id = incidents.organization_id AND d.sigma_rule_id = ANY(${named.sigmaRuleIds}::uuid[]))`,
+      ])
+    )
+    .limit(1)
+    .executeTakeFirst();
+  return row ? { incidentId: row.id } : null;
+}
+
+export interface StoredDelivery {
+  organization_id: string;
+  url: string;
+  event_type: string;
+  metadata: unknown;
+}
+
+/**
+ * A stored delivery as it may leave right now: first try, retry or sent again.
+ * `replaced` is the metadata to store when this cut something for the first
+ * time, so that the delivery log shows what was really sent.
+ */
+export async function restrictStored(delivery: StoredDelivery) {
+  const organizationId = delivery.organization_id;
+  const meta = (delivery.metadata ?? {}) as Record<string, unknown>;
+  const stored: OutgoingDelivery = {
+    url: delivery.url,
+    payload: meta.payload,
+    render: meta.render as OutgoingDelivery['render'],
+  };
+
+  const about = meta.incidentRefs as IncidentRefs | undefined;
+  const found =
+    typeof meta.deletedRed === 'string'
+      ? { incidentId: meta.deletedRed }
+      : about
+        ? await restrictedIncident(organizationId, about)
+        : await restrictedLegacy(organizationId, delivery.event_type, meta);
+
+  let outgoing = found ? cutDelivery(stored, found.incidentId) : stored;
+  if (found || meta.restricted) outgoing = await restrictDedupKey(organizationId, outgoing);
+  const replaced =
+    found && !meta.restricted
+      ? {
+          ...meta,
+          ...(outgoing.render ? { render: outgoing.render } : { payload: outgoing.payload }),
+          restricted: true,
+        }
+      : null;
+  return { render: outgoing.render, payload: outgoing.payload, replaced };
 }
 
 /** A dedup key of a metric alert group spells the group, service names included. */
@@ -249,7 +350,7 @@ const GROUP_KEY = /^(alert:[0-9a-f-]{36}):(?![0-9a-f]{64}$)(.+)$/i;
  * the group values, unless a trigger already left with them: then the resolve
  * has to use the same key, and hiding it would hide nothing.
  */
-export async function restrictDedupKey<T extends OutgoingDelivery>(organizationId: string, delivery: T): Promise<T> {
+async function restrictDedupKey<T extends OutgoingDelivery>(organizationId: string, delivery: T): Promise<T> {
   const payload = delivery.payload as { dedup_key?: unknown } | undefined;
   const raw = delivery.render?.message.dedupKey ?? (typeof payload?.dedup_key === 'string' ? payload.dedup_key : null);
   const parts = raw ? GROUP_KEY.exec(raw) : null;
