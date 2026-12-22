@@ -248,6 +248,17 @@ describe.skipIf(!engines.includes('mongodb'))('MongoDB', () => {
     }
   });
 
+  it.each([['a message of 16 MB', { message: ' w'.padEnd(16_000_000, 'word ') }], ['metadata nested 185 levels', { metadata: nested(185) }]])(
+    '%s costs only itself, not the logs after it in the bucket',
+    async (_name, bad) => {
+      const p = randomUUID();
+      const batch = Array.from({ length: 20 }, (_, i) => log(p, `m${i}`, i === 7 ? bad : {}));
+      expect(await engine.ingestReturning(batch)).toMatchObject({ ingested: 19, unstored: [{ index: 7, refused: true }] });
+      expect(await messages(engine, p)).toEqual(batch.filter((_, i) => i !== 7).map((l) => l.message).sort());
+    },
+    60_000,
+  );
+
   it('waits for the journal before it confirms, and keeps the w of the server', async () => {
     const p = randomUUID();
     const db = (engine as any).getDb();

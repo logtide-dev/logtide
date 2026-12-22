@@ -2,7 +2,7 @@ import { MongoClient, type BulkWriteOptions, type Db, type Collection, type Docu
 import { randomUUID } from 'crypto';
 import { currentOrNull } from '@logtide/shared/context';
 import { StorageEngine } from '../../core/storage-engine.js';
-import { notStored, storedExcept } from '../../core/ingest-outcome.js';
+import { MAX_ROW_CHECKS, notStored, storedExcept } from '../../core/ingest-outcome.js';
 import { cleanJson, inspectJson } from '../../core/storable.js';
 import type {
   LogRecord,
@@ -548,7 +548,7 @@ export class MongoDBEngine extends StorageEngine {
     }
 
     try {
-      const unstored = await insertDocs(col, logs.map((log) => toMongoLogDoc(log, log.id ?? randomUUID())), this.durable);
+      const unstored = await insertLogDocs(col, logs.map((log) => toMongoLogDoc(log, log.id ?? randomUUID())), this.durable);
       await this.afterVolumeInsert(logs, token);
       return storedExcept(logs.length, unstored, start);
     } catch (err) {
@@ -583,7 +583,7 @@ export class MongoDBEngine extends StorageEngine {
       return { ...notStored(logs.length, token, start), rows: [] };
     }
     try {
-      const unstored = await insertDocs(col, logsWithIds.map((log) => toMongoLogDoc(log, log.id)), this.durable);
+      const unstored = await insertLogDocs(col, logsWithIds.map((log) => toMongoLogDoc(log, log.id)), this.durable);
       await this.afterVolumeInsert(logsWithIds, token);
 
       // Only the rows that landed, so that what comes after the storage runs for these.
@@ -3251,6 +3251,54 @@ async function insertDocs(col: Collection<Document>, docs: Document[], durable: 
       ...missing.map((row) => ({ ...row, index: sendable[row.index] })),
     ].sort((x, y) => x.index - y.index);
   }
+}
+
+/** A document this large or this deep is likely to be the refused one. */
+const SUSPECT_BYTES = 1024 * 1024;
+function isSuspect(doc: Document): boolean {
+  if (Object.values(doc).some((value) => inspectJson(value) === 'too_deep')) return true;
+  return BSON.calculateObjectSize(doc) > SUSPECT_BYTES;
+}
+
+/**
+ * insertDocs for the logs, a time-series collection: one log its bucket cannot
+ * hold (from about 16 MB, or nested too deep) is reported, and every log after
+ * it in the bucket with it. So only a log that is refused first, or alone, is
+ * refused; the others are inserted again.
+ */
+async function insertLogDocs(col: Collection<Document>, docs: Document[], durable: DurableOptions): Promise<UnstoredRow[]> {
+  const first = await insertDocs(col, docs, durable);
+  let open = first.filter((row) => row.refused).map((row) => row.index);
+  if (open.length < 2) return first;
+
+  const unstored = first.filter((row) => !row.refused);
+  let tries = 0;
+  /** Inserts the logs at these positions and returns the ones reported as refused. */
+  const again = async (positions: number[]): Promise<number[]> => {
+    tries++;
+    try {
+      const rows = await insertDocs(col, positions.map((i) => docs[i]), durable);
+      for (const row of rows) if (!row.refused) unstored.push({ index: positions[row.index], refused: false });
+      return rows.filter((row) => row.refused).map((row) => positions[row.index]);
+    } catch {
+      // The rest of the batch is stored: these are reported one by one, not asked for again with it.
+      unstored.push(...positions.map((index) => ({ index, refused: false })));
+      return [];
+    }
+  };
+
+  const suspects = open.filter((i) => isSuspect(docs[i]));
+  open = open.filter((i) => !suspects.includes(i));
+  while (open.length > 0 && tries < MAX_ROW_CHECKS) {
+    const [guilty, ...after] = await again(open);
+    if (guilty !== undefined) unstored.push({ index: guilty, refused: true });
+    open = after;
+  }
+  while (suspects.length > 0 && tries < MAX_ROW_CHECKS) {
+    for (const index of await again([suspects.shift()!])) unstored.push({ index, refused: true });
+  }
+  for (const index of [...open, ...suspects]) unstored.push({ index, refused: false, reason: 'unsearched' });
+  return unstored.sort((x, y) => x.index - y.index);
 }
 
 function reportedErrors(err: MongoServerError): WriteError[] {

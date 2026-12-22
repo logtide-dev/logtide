@@ -558,6 +558,52 @@ describe('MongoDB', () => {
     expect(whole.stored.logs.map((d: any) => d.message)).toEqual(['a', 'b']);
   });
 
+  describe('a time-series collection reports every log after a refused one with it', () => {
+    /** Refuses the messages that start with BAD, and what comes after them. */
+    const timeSeries = (onInsert: (nth: number) => void = () => undefined) => {
+      const inserts: number[] = [];
+      const stored: string[] = [];
+      const s = setup(() => undefined);
+      (s.engine as any).logsCol = () => ({
+        insertMany: async (docs: any[]) => {
+          inserts.push(docs.length);
+          onInsert(inserts.length);
+          const at = docs.findIndex((d) => d.message.startsWith('BAD'));
+          const taken = at < 0 ? docs : docs.slice(0, at);
+          stored.push(...taken.map((d) => d.message));
+          if (at >= 0) throw bulk(at, docs.slice(at).map((_, i) => ({ index: at + i, code: 10334 })));
+          return { insertedCount: docs.length };
+        },
+      });
+      return { engine: s.engine, inserts, stored };
+    };
+
+    it('only the guilty one is refused, the others are stored once', async () => {
+      const { engine, inserts, stored } = timeSeries();
+      const names = Array.from({ length: 20 }, (_, i) => (i === 7 ? `BAD${'x'.repeat(2_000_000)}` : `m${i}`));
+      const result = await engine.ingestReturning(logs(...names));
+      expect(result).toMatchObject({ ingested: 19, unstored: [{ index: 7, refused: true }] });
+      expect(result.rows).toHaveLength(19);
+      expect(stored.sort()).toEqual(names.filter((_, i) => i !== 7).sort());
+      expect(inserts).toEqual([20, 12, 1]);
+    });
+
+    it('several of them, none of which stands out', async () => {
+      const { engine, stored } = timeSeries();
+      const result = await engine.ingest(logs('BAD0', 'a', 'BAD1', 'BAD2', 'b', 'c', 'BAD3'));
+      expect(result.unstored).toEqual([0, 2, 3, 6].map((index) => ({ index, refused: true })));
+      expect(stored.sort()).toEqual(['a', 'b', 'c']);
+    });
+
+    it('a connection lost meanwhile: the logs that are not in are reported, not as refused', async () => {
+      const { engine, stored } = timeSeries((nth) => { if (nth === 2) throw new Error('connection lost'); });
+      const result = await engine.ingest(logs('a', 'BAD', 'b', 'c'));
+      expect(stored).toEqual(['a']);
+      expect(isWriteFailed(result)).toBe(false);
+      expect(result.unstored).toEqual([1, 2, 3].map((index) => ({ index, refused: false })));
+    });
+  });
+
   it('trace summaries: one refused for its content is counted, a failure rejects', async () => {
     const trace = (traceId: string): TraceRecord => ({ traceId, projectId: 'p', serviceName: 's', startTime: new Date(), endTime: new Date(), durationMs: 1, spanCount: 1, error: false });
     const { engine } = setup(() => undefined);
