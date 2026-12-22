@@ -17,11 +17,13 @@ const MAX_STEPS = 1_000_000;
 /** One value on a thread. A loaded server must not make an ordinary rule look slow. */
 const VALUE_MS = 250;
 /** The same for a rule that was slow a short time ago. */
-const LEASHED_VALUE_MS = 50;
+const LEASHED_VALUE_MS = 100;
 const LEASH_MS = 5 * 60_000;
 const MAX_LEASHED = 1_000;
-/** All the expressions of one batch, waiting for a thread excluded. */
-const BATCH_MS = 3_000;
+/** What one batch may spend on values that do not finish. After it the others that need a thread are not tried. */
+const WASTED_MS = 3_000;
+/** All the expressions of one batch, waiting for a thread excluded. Large batches of ordinary logs stay far below. */
+const BATCH_MS = 30_000;
 /** A longer batch goes back in line after this, so that those of the others are never far. */
 const TURN_MS = 500;
 /** Work on the event loop before it is given back... */
@@ -105,6 +107,7 @@ export class RegexRun {
   private readonly pool: GrokPool;
   private readonly asked = new Map<string, Asked>();
   private spentMs = 0;
+  private wastedMs = 0;
   /** There was no thread once: the rest of the batch does not wait for one again. */
   private busy = false;
   private startedAt = performance.now();
@@ -240,7 +243,8 @@ export class RegexRun {
       if (this.busy) throw new RegexBusyError();
       const values = [...wanted];
       const leftMs = BATCH_MS - this.spentMs;
-      if (leftMs <= 0) return notFinished(values);
+      if (leftMs <= 0 || this.wastedMs >= WASTED_MS) return notFinished(values);
+      const valueBudgetMs = (leashed.get(key) ?? 0) > Date.now() ? LEASHED_VALUE_MS : VALUE_MS;
       const result = await this.pool.run({
         organizationId: this.organizationId,
         source: regex.source,
@@ -248,7 +252,7 @@ export class RegexRun {
         find: regex.find,
         values,
         budgetMs: Math.min(TURN_MS, leftMs),
-        valueBudgetMs: (leashed.get(key) ?? 0) > Date.now() ? LEASHED_VALUE_MS : VALUE_MS,
+        valueBudgetMs,
       });
       this.spentMs += result.elapsedMs;
       result.found!.forEach((found, i) => {
@@ -260,6 +264,7 @@ export class RegexRun {
       if (result.outcome === 'timeout') {
         if (result.slowIndex === undefined) continue;
         leash(key);
+        this.wastedMs += valueBudgetMs;
         const value = values[result.slowIndex];
         if (wanted.has(value)) notFinished([value]);
         continue;
