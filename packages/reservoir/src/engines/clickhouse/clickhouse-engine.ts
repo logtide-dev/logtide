@@ -3402,12 +3402,14 @@ function parseJsonArrayField(value: unknown): Array<Record<string, unknown>> | u
 }
 
 /**
- * duration_ms of spans is a stored UInt32: a longer span than 49.7 days was
- * cut to its low 32 bits on insert. Its start and end still tell.
+ * duration_ms of spans is a stored UInt32: a longer span than 49.7 days is
+ * stored as the most it holds, and up to 1.9 was cut to its low 32 bits. Its
+ * start and end still tell.
  */
 function spanRowDurationMs(row: Record<string, unknown>): number {
   const stored = Number(row.duration_ms);
   const elapsed = parseClickHouseTime(row.end_time).getTime() - parseClickHouseTime(row.start_time).getTime();
+  if (stored === UINT32_MAX && elapsed > stored) return elapsed;
   const wraps = Math.round((elapsed - stored) / 2 ** 32);
   // The sender's duration may differ from end minus start by its rounding.
   if (wraps > 0 && Math.abs(elapsed - stored - wraps * 2 ** 32) <= 1) return wraps * 2 ** 32 + stored;
