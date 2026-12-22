@@ -29,13 +29,13 @@ services:
       - "--entryPoints.web.address=:80"
       # OTLP over gRPC: uncomment this, the port below and the otlp-grpc labels
       # of the backend.
-      # - "--entryPoints.otlp-grpc.address=:4317"
+      # - "--entryPoints.otlp-grpc.address=:${OTLP_GRPC_PORT:-4317}"
       - "--ping=true"
       - "--accesslog=true"
     ports:
       - "${LOGTIDE_PORT:-3080}:80"
       - "8081:8080"  # Traefik dashboard (remove in production)
-      # - "4317:4317"  # OTLP over gRPC
+      # - "${OTLP_GRPC_PORT:-4317}:${OTLP_GRPC_PORT:-4317}"  # OTLP over gRPC
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     healthcheck:
@@ -72,7 +72,7 @@ services:
       # - "traefik.http.routers.otlp-grpc.rule=PathPrefix(`/opentelemetry.proto.collector.`)"
       # - "traefik.http.routers.otlp-grpc.entrypoints=otlp-grpc"
       # - "traefik.http.routers.otlp-grpc.service=otlp-grpc"
-      # - "traefik.http.services.otlp-grpc.loadbalancer.server.port=4317"
+      # - "traefik.http.services.otlp-grpc.loadbalancer.server.port=${OTLP_GRPC_PORT:-4317}"
       # - "traefik.http.services.otlp-grpc.loadbalancer.server.scheme=h2c"
     deploy:
       replicas: ${BACKEND_REPLICAS:-1}
