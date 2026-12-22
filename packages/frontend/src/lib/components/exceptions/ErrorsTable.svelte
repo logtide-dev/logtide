@@ -270,7 +270,9 @@
                 <ErrorStatusBadges group={g} />
                 {#if g.issue}<IssueBadge issue={g.issue} link={false} />{/if}
                 {#each g.affectedServices ?? [] as service (service)}
-                  <Badge variant="secondary" class="max-w-full truncate font-mono font-normal">{service}</Badge>
+                  <Badge variant="secondary" class="max-w-full font-mono font-normal" title={service}>
+                    <span class="truncate">{service}</span>
+                  </Badge>
                 {/each}
               </span>
               <span class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">

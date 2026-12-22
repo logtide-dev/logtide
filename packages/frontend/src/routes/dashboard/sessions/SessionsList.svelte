@@ -252,7 +252,7 @@
     <a
       href={sessionHref(s)}
       data-session-link
-      class="font-mono text-sm text-primary hover:underline"
+      class="font-mono text-sm text-primary-text hover:underline"
       title={s.sessionId}>{shortId(s.sessionId)}</a
     >
     <CopyButton value={s.sessionId} ariaLabel="Copy session ID" />

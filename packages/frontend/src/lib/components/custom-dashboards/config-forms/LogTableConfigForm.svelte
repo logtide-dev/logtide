@@ -163,7 +163,7 @@
         <button
           type="button"
           class="rounded-md border px-2 py-1 text-xs {config.levels.includes(level)
-            ? 'border-primary bg-primary/10 text-primary'
+            ? 'border-primary bg-primary/10 text-primary-text'
             : 'border-border text-muted-foreground'}"
           onclick={() => toggleLevel(level)}
         >
@@ -208,7 +208,7 @@
           type="button"
           aria-label={`Toggle ${BUILTIN_LABELS[col]} column`}
           class="rounded-md border px-2 py-1 text-xs {config.builtinColumns.includes(col)
-            ? 'border-primary bg-primary/10 text-primary'
+            ? 'border-primary bg-primary/10 text-primary-text'
             : 'border-border text-muted-foreground'}"
           onclick={() => toggleBuiltin(col)}
         >

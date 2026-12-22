@@ -12,7 +12,7 @@
   <div class="container mx-auto px-4 sm:px-6 py-3 sm:py-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between text-sm text-muted-foreground">
     <div class="flex items-center gap-2">
       <span class="font-medium text-foreground/80">LogTide</span>
-      <span class="text-[10px] sm:text-xs px-2 py-0.5 rounded-full bg-primary/10 text-primary font-semibold whitespace-nowrap">
+      <span class="text-[10px] sm:text-xs px-2 py-0.5 rounded-full bg-primary/10 text-primary-text font-semibold whitespace-nowrap">
         {version}
       </span>
     </div>

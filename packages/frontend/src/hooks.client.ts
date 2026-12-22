@@ -1,8 +1,17 @@
 import { hub } from '@logtide/core';
 import { initLogtide, logtideHandleError } from '@logtide/sveltekit';
 import { env } from '$env/dynamic/public';
+import { isStoppedNavigation } from '$lib/utils/navigation-noise';
 
 // Initialize client-side logging with full browser SDK features
+// A navigation stopped by a guard, or replaced by a newer one, rejects the goto() that started it.
+// Added before the SDK so that it is neither printed nor reported.
+window.addEventListener('unhandledrejection', (event) => {
+  if (!isStoppedNavigation(event.reason)) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+});
+
 const dsn = env.PUBLIC_LOGTIDE_DSN || '';
 if (dsn) {
   initLogtide({

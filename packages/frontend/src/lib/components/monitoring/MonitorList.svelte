@@ -161,7 +161,7 @@
   <div class="min-w-0">
     <a
       href="/dashboard/uptime/{m.id}"
-      class="font-medium hover:text-primary hover:underline"
+      class="font-medium hover:text-primary-text hover:underline"
     >
       {monitorTitle(m)}
     </a>
@@ -208,6 +208,21 @@
       -
     {/if}
   </span>
+{/snippet}
+
+{#snippet mobileRow(m: Monitor)}
+  <div class="space-y-1.5">
+    <div class="flex items-center justify-between gap-2">
+      {@render statusCell(m)}
+      <span class="text-sm font-medium tabular-nums">
+        {m.type === 'domain'
+          ? daysLeftLabel(m.status?.detail?.daysRemaining)
+          : formatResponseTime(m.status?.responseTimeMs)}
+      </span>
+    </div>
+    <div class="break-words">{@render nameCell(m)}</div>
+    {#if canManage}{@render actionsCell(m)}{/if}
+  </div>
 {/snippet}
 
 {#snippet actionsCell(m: Monitor)}
@@ -288,8 +303,15 @@
         {/snippet}
       </EmptyState>
     {:else}
-      <div class="rounded-lg border bg-card">
-        <DataTable {columns} rows={filtered} rowKey={(m: Monitor) => m.id} {loading} />
+      <div class="md:rounded-lg md:border md:bg-card">
+        <DataTable
+          {columns}
+          rows={filtered}
+          rowKey={(m: Monitor) => m.id}
+          {loading}
+          mobileRow={mobileRow as unknown as Cell}
+          mobileSkeletonClass="h-32"
+        />
       </div>
     {/if}
   </div>

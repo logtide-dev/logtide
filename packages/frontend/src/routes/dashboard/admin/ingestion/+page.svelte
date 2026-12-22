@@ -214,7 +214,7 @@
                             {#if project.name === null}
                               <span class="text-muted-foreground">Deleted project</span>
                             {:else}
-                              <a class="text-primary hover:underline" href="/dashboard/admin/projects/{project.id}">{project.name}</a>
+                              <a class="text-primary-text hover:underline" href="/dashboard/admin/projects/{project.id}">{project.name}</a>
                             {/if}
                             <span class="tabular-nums text-muted-foreground">{formatCompact(project.count)}</span>
                           </span>

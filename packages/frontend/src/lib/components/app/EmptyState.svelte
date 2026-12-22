@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Component, Snippet } from 'svelte';
+  import { readableError } from '$lib/utils/load-error';
   import Inbox from '@lucide/svelte/icons/inbox';
   import SearchX from '@lucide/svelte/icons/search-x';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
@@ -35,9 +36,9 @@
     aria-hidden="true"
   />
   <div class="space-y-1">
-    <h3 class="text-base font-semibold">{title}</h3>
+    <h2 class="text-base font-semibold">{title}</h2>
     {#if description}
-      <p class="mx-auto max-w-md text-sm text-muted-foreground">{description}</p>
+      <p class="mx-auto max-w-md text-sm text-muted-foreground">{isError ? readableError(description) : description}</p>
     {/if}
   </div>
   {#if actions}

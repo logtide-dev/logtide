@@ -352,3 +352,16 @@ describe('host page', () => {
     expect(await screen.findByRole('tablist')).toBeTruthy();
   });
 });
+
+describe('host page when the projects cannot be loaded', () => {
+  it('says so on the logs tab instead of claiming there is no project', async () => {
+    h.getProjects.mockRejectedValue(new Error('Internal Server Error'));
+    setUrl('?tab=logs');
+    render(Page);
+    expect(await screen.findByText('Could not load projects')).toBeInTheDocument();
+    expect(screen.queryByText(/reports to no project/)).toBeNull();
+    h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'production' }] });
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.queryByText('Could not load projects')).toBeNull());
+  });
+});

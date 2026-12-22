@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Input from '$lib/components/ui/input/input.svelte';
+	import { stateTone } from '$lib/utils/severity';
 	import Label from '$lib/components/ui/label/label.svelte';
 	import { Checkbox } from '$lib/components/ui/checkbox';
 	import { MESSAGING_FIELDS, type MessagingTypeId } from './messaging-fields';
@@ -12,6 +13,8 @@
 		hasSavedToken: boolean;
 		removeToken?: boolean;
 		disabled?: boolean;
+		/** What is wrong, by the id of the field. */
+		errors?: Record<string, string>;
 	}
 
 	let {
@@ -21,6 +24,7 @@
 		hasSavedToken,
 		removeToken = $bindable(false),
 		disabled = false,
+		errors = {},
 	}: Props = $props();
 </script>
 
@@ -38,7 +42,12 @@
 			value={values[field.key] ?? ''}
 			oninput={(e) => (values = { ...values, [field.key]: (e.currentTarget as HTMLInputElement).value })}
 			disabled={disabled || (field.key === 'token' && removeToken)}
+			aria-invalid={!!errors[`messaging-${field.key}`]}
+			aria-describedby={errors[`messaging-${field.key}`] ? `messaging-${field.key}-error` : undefined}
 		/>
+		{#if errors[`messaging-${field.key}`]}
+			<p id="messaging-{field.key}-error" class="text-xs {stateTone('failed').text}">{errors[`messaging-${field.key}`]}</p>
+		{/if}
 		{#if field.hint}
 			<p class="text-xs text-muted-foreground">{field.hint}</p>
 		{/if}

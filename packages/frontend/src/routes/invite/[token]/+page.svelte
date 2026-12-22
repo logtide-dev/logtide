@@ -255,7 +255,7 @@
             </Button>
             <p class="text-sm text-center text-muted-foreground">
               Don't have an account?{' '}
-              <a href="/register?redirect=/invite/{token}" class="text-primary hover:underline">
+              <a href="/register?redirect=/invite/{token}" class="text-primary-text hover:underline">
                 Register here
               </a>
             </p>

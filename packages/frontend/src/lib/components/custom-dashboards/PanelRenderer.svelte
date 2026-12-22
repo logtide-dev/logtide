@@ -156,7 +156,7 @@
   {#if editMode}
     <button
       type="button"
-      class="absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize text-muted-foreground hover:text-primary z-20"
+      class="absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize text-muted-foreground hover:text-primary-text z-20"
       title="Drag to resize"
       onpointerdown={handleResizePointerDown}
       aria-label="Resize panel"

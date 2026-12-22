@@ -69,3 +69,38 @@ describe('monitor detail page', () => {
     expect(screen.getByTestId('refresh-interval')).toHaveTextContent('30s');
   });
 });
+
+describe('monitor detail page when a section cannot be loaded', () => {
+  it('shows the errors instead of no outages or no response times', async () => {
+    h.getMonitor.mockResolvedValue({
+      monitor: {
+        id: 'm1',
+        organizationId: 'org-1',
+        projectId: 'p1',
+        name: 'API',
+        type: 'http',
+        target: 'https://example.com',
+        enabled: true,
+        intervalSeconds: 60,
+        timeoutSeconds: 10,
+        failureThreshold: 3,
+        gracePeriodSeconds: null,
+        httpConfig: null,
+        checkConfig: null,
+        severity: 'high',
+        status: null,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    });
+    h.getResponseTimes.mockRejectedValue(new Error('down'));
+    h.getOutages.mockRejectedValue(new Error('down'));
+    render(Page);
+    expect(await screen.findByText('Could not load response times')).toBeInTheDocument();
+    expect(screen.getByText('Could not load outages')).toBeInTheDocument();
+    expect(screen.queryByText(/No outages/i)).toBeNull();
+    h.getOutages.mockResolvedValue({ outages: [] });
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Try again' })[1]);
+    await waitFor(() => expect(screen.queryByText('Could not load outages')).toBeNull());
+  });
+});

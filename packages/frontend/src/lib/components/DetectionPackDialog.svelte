@@ -334,7 +334,7 @@
 											href={rule.references[0]}
 											target="_blank"
 											rel="noopener noreferrer"
-											class="text-xs text-muted-foreground hover:text-primary flex items-center gap-1"
+											class="text-xs text-muted-foreground hover:text-primary-text flex items-center gap-1"
 										>
 											<ExternalLink class="w-3 h-3" />
 											{referenceLabel(rule.references[0])}

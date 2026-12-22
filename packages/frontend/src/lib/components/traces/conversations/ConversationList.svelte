@@ -186,7 +186,7 @@
 </script>
 
 {#snippet conversationCell(row: ConversationRow)}
-  <a href={conversationUrl(page.url, row.id, row.projectIds)} class="block min-w-0 max-w-[36rem] rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+  <a href={conversationUrl(page.url, row.id, row.projectIds)} class="block min-w-0 max-w-[18rem] max-md:max-w-none xl:max-w-[24rem] 2xl:max-w-[36rem] rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
     <span class="block truncate text-sm {row.preview ? '' : 'text-muted-foreground'}">{row.preview ?? 'No message recorded'}</span>
     <span class="block truncate font-mono text-[11px] text-muted-foreground" title={row.id}>{row.id}</span>
     {#if showProjects && row.projectIds.length > 0}
@@ -283,7 +283,9 @@
   <section aria-label="Results" class="rounded-lg border bg-card text-card-foreground">
     <div class="flex min-h-12 items-center gap-3 border-b px-3 py-2 text-sm">
       <span class="font-medium tabular-nums">
-        {#if totalAtLeast && total === 0}
+        {#if loading && rows.length === 0}
+          Loading conversations
+        {:else if totalAtLeast && total === 0}
           {noMatch}
         {:else}
           {totalAtLeast ? 'At least ' : ''}{fmt(total)} {total === 1 ? 'conversation' : 'conversations'}
@@ -313,6 +315,7 @@
         bind:sort={() => ({ key: view.sortBy, dir: view.sortOrder }), (next) => patch(next ? { sortBy: next.key as ConversationSortBy, sortOrder: next.dir } : { sortBy: 'lastAt', sortOrder: 'desc' })}
         rowHref={(r) => conversationUrl(page.url, r.id, r.projectIds)}
         mobileRow={mobileSnippet}
+        mobileSkeletonClass="h-24"
         dense
         framed
       >
@@ -321,7 +324,7 @@
       {#if unpriced.length > 0}
         <p class="mt-2 text-xs text-muted-foreground" data-testid="cost-reason">
           {costExplanation({ usd: null, partial: true, missingModels: unpriced, unpricedTokens: false, missingUsage: false, sampled: false, cacheOutsideInput: false })}
-          <a href={AI_PRICES_URL} class="text-primary-text hover:underline">Set price</a>
+          <a href={AI_PRICES_URL} class="text-primary-text underline underline-offset-2">Set price</a>
         </p>
       {/if}
       {#if rows.some((r) => r.sampled)}
