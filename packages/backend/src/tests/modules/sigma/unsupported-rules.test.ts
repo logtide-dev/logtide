@@ -168,7 +168,7 @@ describe('unsupported rules', () => {
       detection: { selection: [{ 'message|contains': 'boom' }], condition: 'selection' },
     });
     const same = await createTestSigmaRule({ organizationId: orgId, title: 'Same' });
-    const off = await createTestSigmaRule({ organizationId: orgId, title: 'Off', enabled: false, detection: AGGREGATION });
+    const off = await createTestSigmaRule({ organizationId: orgId, title: 'Disabled earlier', enabled: false, detection: AGGREGATION });
 
     expect(await recheckRuleBatch(2)).toBe(2);
     // nothing is announced while rules are left to check
@@ -187,7 +187,7 @@ describe('unsupported rules', () => {
     expect(notices[0].user_id).toBe(userId);
     expect(notices[0].message).toContain('Broken');
     expect(notices[0].message).toContain('Changed');
-    expect(notices[0].message).not.toContain('Off');
+    expect(notices[0].message).not.toContain('Disabled earlier');
   });
 
   it('records detections of a quiet rule without notifying or grouping them', async () => {
