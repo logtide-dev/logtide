@@ -7,6 +7,7 @@ import nodemailer, { type TransportOptions } from 'nodemailer';
 import { db } from '../../database/connection.js';
 import { config, isSmtpConfigured } from '../../config/index.js';
 import { createQueue } from '../connection.js';
+import { instrumentTransport } from '../../lib/email-status.js';
 
 export const SIGMA_NOTICE_QUEUE = 'sigma-notice-email';
 /** Waits before the second and following attempts. */
@@ -37,14 +38,14 @@ export async function processSigmaNoticeEmail(job: { data: SigmaNoticeEmailData 
   if (!admin) return;
 
   try {
-    const transporter = nodemailer.createTransport({
+    const transporter = instrumentTransport(nodemailer.createTransport({
       host: config.SMTP_HOST,
       port: config.SMTP_PORT,
       secure: config.SMTP_SECURE,
       ...(config.SMTP_USER && config.SMTP_PASS
         ? { auth: { user: config.SMTP_USER, pass: config.SMTP_PASS } }
         : {}),
-    } as TransportOptions);
+    } as TransportOptions));
     await transporter.sendMail({ from: config.SMTP_FROM, to: admin.email, subject, text });
   } catch (error) {
     const delay = SIGMA_NOTICE_RETRY_MS[attempt];

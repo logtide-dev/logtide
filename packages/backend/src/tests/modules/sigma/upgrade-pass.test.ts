@@ -8,6 +8,7 @@ import { runSupportRecheck, sendSupportNotices } from '../../../modules/sigma/su
 import { SigmaSyncService } from '../../../modules/sigma/sync-service.js';
 import { detectionPacksService } from '../../../modules/detection-packs/service.js';
 import { duplicateAsCustom } from '../../../modules/sigma/override-service.js';
+import { getEmailStatus, resetEmailStatusThrottle } from '../../../lib/email-status.js';
 import { computeProjectReadiness, readinessForProject } from '../../../modules/sigma/logsource/readiness.js';
 import { processSigmaDetection } from '../../../queue/jobs/sigma-detection.js';
 import {
@@ -188,7 +189,10 @@ describe('the upgrade pass', () => {
 
     sendMail.mockRejectedValueOnce(new Error('smtp down'));
     queueAdd.mockClear();
+    resetEmailStatusThrottle();
     await processSigmaNoticeEmail({ data: queued.data });
+    // The failure shows in System health like any other email's.
+    await expect.poll(async () => (await getEmailStatus()).lastError).toBe('smtp down');
     const [retry] = emailsQueued();
     expect(retry.data.attempt).toBe(1);
     expect(retry.options).toEqual({ delay: SIGMA_NOTICE_RETRY_MS[0] });
