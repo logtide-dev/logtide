@@ -1,8 +1,6 @@
-import yaml from 'js-yaml';
 import { sql } from 'kysely';
 import { db } from '../../database/index.js';
-import { stepSchema } from './step-schema.js';
-import { z } from 'zod';
+import { parsePipelineYaml } from './yaml.js';
 import type { Pipeline, CreatePipelineInput, UpdatePipelineInput, PipelineStep } from './types.js';
 
 /** Logs a pipeline could not process, by reason: a log counts once per step that failed on it. */
@@ -87,8 +85,13 @@ export class PipelineService {
     return rows.map((r) => this.mapRow(r as unknown as Record<string, unknown>));
   }
 
-  /** Failures of the last 24 hours, by pipeline id. */
-  async failures24h(organizationId: string): Promise<Map<string, PipelineFailures>> {
+  /**
+   * Failures of the last 24 hours, by pipeline id. `unreadableLogs` are the logs
+   * for which not even the configuration could be read: no pipeline to blame.
+   */
+  async failures24h(
+    organizationId: string
+  ): Promise<{ byPipeline: Map<string, PipelineFailures>; unreadableLogs: number }> {
     const pipelineId = sql<string | null>`metadata->>'pipelineId'`;
     const reason = sql<string | null>`metadata->>'reason'`;
     const rows = await db
@@ -101,14 +104,18 @@ export class PipelineService {
       .execute();
 
     const byPipeline = new Map<string, PipelineFailures>();
+    let unreadableLogs = 0;
     for (const row of rows) {
-      // Without a pipeline id the configuration itself could not be read.
-      if (!row.pipeline_id || !(row.reason === 'error' || row.reason === 'timeout' || row.reason === 'overload')) continue;
+      if (!row.pipeline_id) {
+        unreadableLogs += Number(row.total);
+        continue;
+      }
+      if (!(row.reason === 'error' || row.reason === 'timeout' || row.reason === 'overload')) continue;
       const counts = byPipeline.get(row.pipeline_id) ?? { error: 0, timeout: 0, overload: 0 };
       counts[row.reason] += Number(row.total);
       byPipeline.set(row.pipeline_id, counts);
     }
-    return byPipeline;
+    return { byPipeline, unreadableLogs };
   }
 
   async countForOrg(organizationId: string): Promise<number> {
@@ -168,24 +175,8 @@ export class PipelineService {
   }
 
   async importFromYaml(yamlText: string, organizationId: string, projectId: string | null): Promise<Pipeline> {
-    let doc: unknown;
-    try {
-      doc = yaml.load(yamlText);
-    } catch (e: unknown) {
-      throw new Error(`Invalid YAML: ${e instanceof Error ? e.message : String(e)}`);
-    }
-    if (!doc || typeof doc !== 'object') throw new Error('YAML must be a mapping object');
-    const docObj = doc as Record<string, unknown>;
-    if (!docObj.name) throw new Error('Pipeline YAML must have a "name" field');
-    if (!Array.isArray(docObj.steps)) throw new Error('Pipeline YAML must have a "steps" array');
-
-    // Validate the steps with the same schema as the create route before touching anything.
-    const parsedSteps = z.array(stepSchema).safeParse(docObj.steps);
-    if (!parsedSteps.success) {
-      const issue = parsedSteps.error.issues[0];
-      const where = issue.path.length ? ` (steps.${issue.path.join('.')})` : '';
-      throw new Error(`Invalid pipeline steps: ${issue.message}${where}`);
-    }
+    const parsed = parsePipelineYaml(yamlText);
+    if (!parsed.name) throw new Error('Pipeline YAML must have a "name" field');
 
     // Replace atomically: if the insert fails the existing pipeline is kept.
     const row = await db.transaction().execute(async (trx) => {
@@ -202,10 +193,10 @@ export class PipelineService {
         .values({
           organization_id: organizationId,
           project_id: projectId,
-          name: String(docObj.name),
-          description: typeof docObj.description === 'string' ? docObj.description : null,
-          enabled: typeof docObj.enabled === 'boolean' ? docObj.enabled : true,
-          steps: JSON.stringify(parsedSteps.data) as unknown as Record<string, unknown>[],
+          name: parsed.name!,
+          description: parsed.description ?? null,
+          enabled: parsed.enabled ?? true,
+          steps: JSON.stringify(parsed.steps) as unknown as Record<string, unknown>[],
         })
         .returningAll()
         .executeTakeFirstOrThrow();

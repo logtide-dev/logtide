@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { authStore } from '$lib/stores/auth';
   import { organizationStore } from '$lib/stores/organization';
@@ -39,6 +40,9 @@
 
   let token: string | null = null;
   let organizationId = $state<string | null>(null);
+  /** The organization of the draft. It only follows the switcher while there is nothing to lose. */
+  let pageOrgId = $state<string | null>(null);
+  let currentRole: string | null = null;
   let role = $state<string | null>(null);
   let canEdit = $derived(role === 'owner' || role === 'admin');
   let projects = $state<Project[]>([]);
@@ -77,15 +81,25 @@
 
   organizationStore.subscribe((s) => {
     organizationId = s.currentOrganization?.id ?? null;
-    role = s.currentOrganization?.role ?? null;
+    currentRole = s.currentOrganization?.role ?? null;
+    if (!pageOrgId || organizationId === pageOrgId) role = currentRole;
   });
 
   $effect(() => {
     if (!token) { goto('/login'); return; }
-    if (organizationId) {
-      loadProjects(organizationId);
-      pipelineStore.load(organizationId);
-    }
+    const current = organizationId;
+    if (!current) return;
+    untrack(() => {
+      if (pageOrgId && current !== pageOrgId && dirty && !leaving) {
+        // Asks first. Staying keeps the page on the organization of the draft.
+        goto('/dashboard/settings/pipelines');
+        return;
+      }
+      pageOrgId = current;
+      role = currentRole;
+      loadProjects(current);
+      pipelineStore.load(current);
+    });
   });
 
   async function loadProjects(orgId: string) {
@@ -99,7 +113,7 @@
   }
 
   async function handleCreate() {
-    if (!organizationId) return;
+    if (!pageOrgId) return;
     if (!name.trim()) {
       toastStore.error('Enter a pipeline name');
       return;
@@ -107,7 +121,7 @@
     saving = true;
     saveError = null;
     try {
-      const created = await pipelineStore.create(organizationId, {
+      const created = await pipelineStore.create(pageOrgId, {
         name: name.trim(),
         description: description.trim() || undefined,
         steps,
@@ -126,10 +140,10 @@
   }
 
   async function handleImport() {
-    if (!organizationId || !importYaml.trim()) return;
+    if (!pageOrgId || !importYaml.trim()) return;
     importing = true;
     try {
-      await logPipelineAPI.importYaml(organizationId, projectId, importYaml);
+      await logPipelineAPI.importYaml(pageOrgId, projectId, importYaml);
       toastStore.success('Pipeline imported');
       importDialogOpen = false;
       leaving = true;
@@ -233,11 +247,11 @@
         {#if scopeTaken}
           <p class="text-xs text-warning-text">Choose a project without a pipeline to create this one.</p>
         {/if}
-        {#if projectsFailed && organizationId}
-          <LoadError message="Could not load projects." onRetry={() => loadProjects(organizationId!)} />
+        {#if projectsFailed && pageOrgId}
+          <LoadError message="Could not load projects." onRetry={() => loadProjects(pageOrgId!)} />
         {/if}
-        {#if $pipelineStore.error && organizationId}
-          <LoadError message={$pipelineStore.error} onRetry={() => pipelineStore.load(organizationId!)} />
+        {#if $pipelineStore.error && pageOrgId}
+          <LoadError message={$pipelineStore.error} onRetry={() => pipelineStore.load(pageOrgId!)} />
         {/if}
       </div>
       <div class="flex items-center gap-3">
@@ -261,8 +275,8 @@
   </Card>
 
   <!-- Preview -->
-  {#if organizationId}
-    <PipelinePreview {organizationId} {steps} {projectId} />
+  {#if pageOrgId}
+    <PipelinePreview organizationId={pageOrgId} {steps} {projectId} />
   {/if}
 
   {#if saveError}

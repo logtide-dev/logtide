@@ -59,4 +59,24 @@ describe('logPipelineAPI', () => {
     );
     await expect(logPipelineAPI.create('org1', { name: 'x', steps: [] })).rejects.toThrow('Step 1: hit.hostField: Too long');
   });
+
+  it('says so when the preview is run too often', async () => {
+    fetchMock.mockReturnValue(fail({ statusCode: 429, error: 'Rate limit exceeded, retry in 1 minute' }, 429));
+    await expect(logPipelineAPI.previewRows('org1', 'proj1', [], 20)).rejects.toThrow(
+      'Too many runs. Wait a minute and try again.'
+    );
+  });
+
+  it('list gives the pipelines and the logs no pipeline could be read for', async () => {
+    fetchMock.mockReturnValue(ok({ pipelines: [], unreadableLogs24h: 3 }));
+    expect(await logPipelineAPI.list('org1')).toEqual({ pipelines: [], unreadableLogs24h: 3 });
+  });
+
+  it('parseYaml posts the text and returns what it holds', async () => {
+    fetchMock.mockReturnValue(ok({ steps: [] }));
+    expect(await logPipelineAPI.parseYaml('org1', 'steps: []')).toEqual({ steps: [] });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain('/log-pipelines/parse-yaml?organizationId=org1');
+    expect(JSON.parse(init.body)).toEqual({ yaml: 'steps: []' });
+  });
 });

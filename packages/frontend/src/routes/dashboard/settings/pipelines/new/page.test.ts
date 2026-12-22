@@ -7,18 +7,19 @@ const h = vi.hoisted(() => ({
   getProjects: vi.fn(),
   list: vi.fn(),
   create: vi.fn(),
+  previewRows: vi.fn(),
 }));
 
 vi.mock('$app/navigation', () => ({ goto: h.goto, beforeNavigate: h.beforeNavigate }));
 vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: h.getProjects } }));
 vi.mock('$lib/api/log-pipeline', () => ({
-  logPipelineAPI: { list: h.list, create: h.create, preview: vi.fn(), previewRows: vi.fn(), importYaml: vi.fn() },
+  logPipelineAPI: { list: h.list, create: h.create, preview: vi.fn(), previewRows: h.previewRows, importYaml: vi.fn() },
 }));
 
 import Page from './+page.svelte';
 import { authStore } from '$lib/stores/auth';
 import { organizationStore } from '$lib/stores/organization';
-import { openSelect } from '$lib/test-utils/select-field';
+import { chooseSelectOption, openSelect } from '$lib/test-utils/select-field';
 
 const org = {
   id: 'org-1',
@@ -54,7 +55,10 @@ describe('new pipeline page', () => {
         { id: 'p2', name: 'Billing' },
       ],
     });
-    h.list.mockResolvedValue([{ id: 'x', projectId: 'p1', name: 'Old', steps: [], enabled: true }]);
+    h.list.mockResolvedValue({
+      pipelines: [{ id: 'x', projectId: 'p1', name: 'Old', steps: [], enabled: true }],
+      unreadableLogs24h: 0,
+    });
     h.create.mockResolvedValue({ id: 'new-1', projectId: null, name: 'n', steps: [], enabled: true });
     authStore.setAuth({ id: 'user-1', email: 'a@b.c', name: 'Test User' }, 'token-1');
     organizationStore.clear();
@@ -71,7 +75,10 @@ describe('new pipeline page', () => {
   });
 
   it('does not create a second organization-wide pipeline', async () => {
-    h.list.mockResolvedValue([{ id: 'o', projectId: null, name: 'Org', steps: [], enabled: true }]);
+    h.list.mockResolvedValue({
+      pipelines: [{ id: 'o', projectId: null, name: 'Org', steps: [], enabled: true }],
+      unreadableLogs24h: 0,
+    });
     render(Page);
     await screen.findByRole('link', { name: 'Organization-wide' });
     await fireEvent.input(nameInput(), { target: { value: 'n' } });
@@ -111,5 +118,37 @@ describe('new pipeline page', () => {
     await screen.findByText('Could not load projects.');
     await fireEvent.click(screen.getAllByRole('button', { name: 'Try again' })[0]);
     await waitFor(() => expect(screen.queryByText('Could not load projects.')).toBeNull());
+  });
+
+  it('keeps a draft on its organization when the user switches and stays', async () => {
+    h.list.mockResolvedValue({ pipelines: [], unreadableLogs24h: 0 });
+    render(Page);
+    await fireEvent.input(nameInput(), { target: { value: 'n' } });
+
+    organizationStore.setCurrentOrganization({ ...org, id: 'org-2', role: 'member' } as never);
+    await waitFor(() => expect(h.goto).toHaveBeenCalledWith('/dashboard/settings/pipelines'));
+    // The navigation is stopped by the guard: the page is still here.
+    await fireEvent.click(screen.getByRole('button', { name: 'Create pipeline' }));
+
+    await waitFor(() => expect(h.create).toHaveBeenCalledWith('org-1', expect.anything()));
+    expect(h.getProjects).not.toHaveBeenCalledWith('org-2');
+  });
+
+  it('tries the draft on logs of its organization', async () => {
+    h.previewRows.mockResolvedValue({ rows: [], steps: [] });
+    render(Page);
+    await screen.findByRole('link', { name: 'Checkout' });
+    await fireEvent.click(screen.getByRole('button', { name: /add step/i }));
+    await chooseSelectOption(screen.getByRole('combobox', { name: 'Project' }), 'Billing');
+    await fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    expect(h.previewRows).toHaveBeenCalledWith('org-1', 'p2', expect.anything(), 20);
+  });
+
+  it('follows the organization when there is no draft', async () => {
+    render(Page);
+    await screen.findByRole('link', { name: 'Checkout' });
+    organizationStore.setCurrentOrganization({ ...org, id: 'org-2' } as never);
+    await waitFor(() => expect(h.getProjects).toHaveBeenCalledWith('org-2'));
+    expect(h.goto).not.toHaveBeenCalled();
   });
 });

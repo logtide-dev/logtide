@@ -33,6 +33,18 @@ export interface PipelineFailures {
   overload: number;
 }
 
+export interface PipelineList {
+  pipelines: Pipeline[];
+  /** Logs of the last 24 hours for which the pipeline configuration could not be read. */
+  unreadableLogs24h: number;
+}
+
+export interface PipelineYaml {
+  name?: string;
+  description?: string;
+  steps: PipelineStep[];
+}
+
 export interface PreviewRow {
   id: string;
   time: string;
@@ -107,7 +119,7 @@ export const logPipelineAPI = {
   /**
    * List all pipelines for an organization
    */
-  async list(organizationId: string, projectId?: string): Promise<Pipeline[]> {
+  async list(organizationId: string, projectId?: string): Promise<PipelineList> {
     const params = new URLSearchParams({ organizationId });
     if (projectId) params.set('projectId', projectId);
 
@@ -119,7 +131,7 @@ export const logPipelineAPI = {
     }
 
     const data = await response.json();
-    return data.pipelines;
+    return { pipelines: data.pipelines, unreadableLogs24h: data.unreadableLogs24h ?? 0 };
   },
 
   /**
@@ -233,9 +245,28 @@ export const logPipelineAPI = {
       body: JSON.stringify({ projectId, steps, limit }),
     });
 
+    if (response.status === 429) throw new Error('Too many runs. Wait a minute and try again.');
     if (!response.ok) {
       const error = await response.json().catch(() => ({ error: 'Failed to preview pipeline' }));
       throw new Error(extractErrorMessage(error, 'Failed to preview pipeline'));
+    }
+
+    return response.json();
+  },
+
+  /**
+   * Read a YAML file without storing anything
+   */
+  async parseYaml(organizationId: string, yaml: string): Promise<PipelineYaml> {
+    const params = new URLSearchParams({ organizationId });
+    const response = await fetchWithAuth(`${getApiUrl()}/api/v1/log-pipelines/parse-yaml?${params}`, {
+      method: 'POST',
+      body: JSON.stringify({ yaml }),
+    });
+
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({ error: 'Failed to read the YAML' }));
+      throw new Error(extractErrorMessage(error, 'Failed to read the YAML'));
     }
 
     return response.json();

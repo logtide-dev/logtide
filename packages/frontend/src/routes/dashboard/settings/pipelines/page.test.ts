@@ -46,10 +46,10 @@ describe('pipelines list page', () => {
     h.getProjects.mockReset();
     h.list.mockReset();
     h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'Checkout' }] });
-    h.list.mockResolvedValue([
-      pipe({ id: 'a', name: 'Org pipe' }),
-      pipe({ id: 'b', name: 'Proj pipe', projectId: 'p1' }),
-    ]);
+    h.list.mockResolvedValue({
+      pipelines: [pipe({ id: 'a', name: 'Org pipe' }), pipe({ id: 'b', name: 'Proj pipe', projectId: 'p1' })],
+      unreadableLogs24h: 0,
+    });
     authStore.setAuth({ id: 'user-1', email: 'a@b.c', name: 'Test User' }, 'token-1');
     organizationStore.clear();
     organizationStore.setCurrentOrganization(org('owner') as never);
@@ -106,10 +106,13 @@ describe('pipelines list page', () => {
   });
 
   it('shows the failures of the last 24 hours only when there are some', async () => {
-    h.list.mockResolvedValue([
-      pipe({ id: 'a', name: 'Bad', failures24h: { error: 2, timeout: 1, overload: 0 } }),
-      pipe({ id: 'b', name: 'Good', projectId: 'p1', failures24h: { error: 0, timeout: 0, overload: 0 } }),
-    ]);
+    h.list.mockResolvedValue({
+      pipelines: [
+        pipe({ id: 'a', name: 'Bad', failures24h: { error: 2, timeout: 1, overload: 0 } }),
+        pipe({ id: 'b', name: 'Good', projectId: 'p1', failures24h: { error: 0, timeout: 0, overload: 0 } }),
+      ],
+      unreadableLogs24h: 0,
+    });
     render(Page);
     await screen.findByText('Bad');
     const lines = screen.getAllByTestId('pipeline-failures');
@@ -133,5 +136,16 @@ describe('pipelines list page', () => {
     for (const button of screen.getAllByRole('button', { name: 'Try again' })) await fireEvent.click(button);
     await screen.findByText('Org pipe');
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull());
+  });
+
+  it('says for how many logs pipelines could not be read, only when there are some', async () => {
+    const view = render(Page);
+    await screen.findByText('Org pipe');
+    expect(screen.queryByText(/Pipelines could not be read/)).toBeNull();
+    view.unmount();
+
+    h.list.mockResolvedValue({ pipelines: [], unreadableLogs24h: 12 });
+    render(Page);
+    expect(await screen.findByText('Pipelines could not be read for 12 logs in the last 24 hours')).toBeInTheDocument();
   });
 });

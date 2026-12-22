@@ -12,12 +12,14 @@ import {
 
 export interface PipelineStoreState {
   pipelines: Pipeline[];
+  unreadableLogs24h: number;
   loading: boolean;
   error: string | null;
 }
 
 const initialState: PipelineStoreState = {
   pipelines: [],
+  unreadableLogs24h: 0,
   loading: false,
   error: null,
 };
@@ -39,11 +41,11 @@ function createPipelineStore() {
       update((s) => ({ ...s, loading: true, error: null }));
 
       try {
-        const pipelines = await logPipelineAPI.list(organizationId, projectId);
-        update((s) => ({ ...s, pipelines, loading: false }));
+        const list = await logPipelineAPI.list(organizationId, projectId);
+        update((s) => ({ ...s, ...list, loading: false }));
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Failed to load pipelines';
-        update((s) => ({ ...s, pipelines: [], loading: false, error: errorMessage }));
+        update((s) => ({ ...s, pipelines: [], unreadableLogs24h: 0, loading: false, error: errorMessage }));
       }
     },
 

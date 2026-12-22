@@ -5,6 +5,7 @@ import { OrganizationsService } from '../organizations/service.js';
 import { projectsService } from '../projects/service.js';
 import { pipelineService } from './service.js';
 import { previewRows } from './preview-rows.js';
+import { parsePipelineYaml } from './yaml.js';
 import type { Pipeline, PipelineStep } from './types.js';
 import { stepSchema } from './step-schema.js';
 import { PipelineExecutor } from './pipeline-executor.js';
@@ -46,6 +47,19 @@ const previewRowsSchema = z.object({
   limit: z.number().int().min(1).max(50).default(20),
 });
 
+// Each run reads logs and runs the steps over them.
+const PREVIEW_ROWS_RATE_LIMIT = {
+  max: 20,
+  timeWindow: '1 minute',
+  // Per user, whatever session they use. Authentication runs before this.
+  keyGenerator: (request: { user?: { id: string }; ip: string }) => `pipeline-preview:${request.user?.id ?? request.ip}`,
+};
+
+const parseYamlSchema = z.object({
+  organizationId: z.string().guid(),
+  yaml: z.string().min(1),
+});
+
 const importYamlSchema = z.object({
   organizationId: z.string().guid(),
   projectId: z.string().guid().optional().nullable(),
@@ -68,11 +82,14 @@ async function projectInOrg(projectId: string | null | undefined, organizationId
 }
 
 async function withFailures(pipelines: Pipeline[], organizationId: string) {
-  const failures = await pipelineService.failures24h(organizationId);
-  return pipelines.map((pipeline) => ({
-    ...pipeline,
-    failures24h: failures.get(pipeline.id) ?? { error: 0, timeout: 0, overload: 0 },
-  }));
+  const { byPipeline, unreadableLogs } = await pipelineService.failures24h(organizationId);
+  return {
+    pipelines: pipelines.map((pipeline) => ({
+      ...pipeline,
+      failures24h: byPipeline.get(pipeline.id) ?? { error: 0, timeout: 0, overload: 0 },
+    })),
+    unreadableLogs24h: unreadableLogs,
+  };
 }
 
 async function checkMembership(userId: string, orgId: string): Promise<boolean> {
@@ -89,7 +106,7 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
     if (!orgId) return reply.status(400).send({ error: 'organizationId required' });
     if (!await checkMembership(request.user.id, orgId)) return reply.status(403).send({ error: 'Forbidden' });
     const pipelines = await pipelineService.listForOrg(orgId);
-    return reply.send({ pipelines: await withFailures(pipelines, orgId) });
+    return reply.send(await withFailures(pipelines, orgId));
   });
 
   // Preview (before /:id routes to avoid conflict)
@@ -108,7 +125,7 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
   });
 
   // What the steps would do to the latest logs of a project. Members can use it.
-  fastify.post('/preview-rows', async (request: any, reply) => {
+  fastify.post('/preview-rows', { config: { rateLimit: PREVIEW_ROWS_RATE_LIMIT } }, async (request: any, reply) => {
     try {
       const orgIdFromQuery = (request.query as any).organizationId;
       const body = previewRowsSchema.parse({ organizationId: orgIdFromQuery, ...request.body });
@@ -126,6 +143,22 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
       return reply.send(result);
     } catch (e) {
       if (e instanceof z.ZodError) return reply.status(400).send({ error: 'Validation error', details: e.issues });
+      throw e;
+    }
+  });
+
+  // What a YAML file holds, to load it into the edit form. Writes nothing.
+  fastify.post('/parse-yaml', async (request: any, reply) => {
+    try {
+      const orgIdFromQuery = (request.query as any).organizationId;
+      const body = parseYamlSchema.parse({ organizationId: orgIdFromQuery, ...request.body });
+      if (!await checkMembership(request.user.id, body.organizationId)) return reply.status(403).send({ error: 'Forbidden' });
+      if (!await organizationsService.isOwnerOrAdmin(body.organizationId, request.user.id)) return reply.status(403).send({ error: 'Only organization owners and admins can change log pipelines' });
+      const { name, description, steps } = parsePipelineYaml(body.yaml);
+      return reply.send({ name, description, steps });
+    } catch (e) {
+      if (e instanceof z.ZodError) return reply.status(400).send({ error: 'Validation error', details: e.issues });
+      if (e instanceof Error) return reply.status(400).send({ error: e.message });
       throw e;
     }
   });
@@ -195,7 +228,7 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
     if (!await checkMembership(request.user.id, orgId)) return reply.status(403).send({ error: 'Forbidden' });
     const pipeline = await pipelineService.getById((request.params as any).id, orgId);
     if (!pipeline) return reply.status(404).send({ error: 'Not found' });
-    const [withCounts] = await withFailures([pipeline], orgId);
+    const { pipelines: [withCounts] } = await withFailures([pipeline], orgId);
     return reply.send({ pipeline: withCounts });
   });
 

@@ -107,6 +107,13 @@
 
   <PipelineNotes />
 
+  {#if $pipelineStore.unreadableLogs24h > 0}
+    {@const count = $pipelineStore.unreadableLogs24h}
+    <p class="text-sm text-warning-text">
+      Pipelines could not be read for {count} {count === 1 ? 'log' : 'logs'} in the last 24 hours
+    </p>
+  {/if}
+
   {#if projectsFailed && organizationId}
     <LoadError message="Could not load projects." onRetry={() => loadProjects(organizationId!)} />
   {/if}

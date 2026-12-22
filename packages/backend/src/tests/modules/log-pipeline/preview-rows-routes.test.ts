@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
+import rateLimit from '@fastify/rate-limit';
 import { db } from '../../../database/index.js';
 import { reservoirReady } from '../../../database/reservoir.js';
 import { pipelineRoutes } from '../../../modules/log-pipeline/routes.js';
@@ -142,5 +143,80 @@ describe('failures of the last 24 hours', () => {
     expect(list.json().pipelines[0].failures24h).toEqual(expected);
     const one = await get(`${PREFIX}/${row.id}?organizationId=${ctx.organization.id}`);
     expect(one.json().pipeline.failures24h).toEqual(expected);
+  });
+
+  it('counts apart the logs for which no pipeline could be read', async () => {
+    const other = await createTestContext();
+    const event = (quantity: number, organizationId: string) => ({
+      organization_id: organizationId,
+      type: 'ingestion.pipeline_failed',
+      quantity,
+      time: new Date(),
+      metadata: { pipelineId: null, stepIndex: null, reason: 'error' },
+    });
+    await db
+      .insertInto('metering_events')
+      .values([event(7, ctx.organization.id), event(100, other.organization.id)])
+      .execute();
+
+    const list = await get(`${PREFIX}?organizationId=${ctx.organization.id}`);
+    expect(list.json().unreadableLogs24h).toBe(7);
+  });
+});
+
+describe('POST /parse-yaml', () => {
+  const parse = (yaml: string, sessionToken = token) =>
+    app.inject({
+      method: 'POST',
+      url: `${PREFIX}/parse-yaml?organizationId=${ctx.organization.id}`,
+      headers: { Authorization: `Bearer ${sessionToken}` },
+      payload: { yaml },
+    });
+
+  it('returns the pipeline of the file without storing it', async () => {
+    const res = await parse('name: n\nsteps:\n  - type: parser\n    parser: nginx');
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ name: 'n', steps: [{ type: 'parser', parser: 'nginx' }] });
+    expect(await db.selectFrom('log_pipelines').selectAll().execute()).toEqual([]);
+  });
+
+  it('names the step of a validation error', async () => {
+    const res = await parse('steps:\n  - type: grok');
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toContain('Step 1: pattern is required');
+  });
+
+  it('is for owners and admins of the organization', async () => {
+    const other = await createTestContext();
+    const session = await createTestSession(other.user.id);
+    expect((await parse('steps: []', session.token)).statusCode).toBe(403);
+  });
+});
+
+describe('rate limit of the preview', () => {
+  it('is per user, and only for this route', async () => {
+    const limited = Fastify();
+    await limited.register(rateLimit, { max: 1000, timeWindow: '1 minute' });
+    await limited.register(pipelineRoutes, { prefix: PREFIX });
+    await limited.ready();
+    const call = (sessionToken: string, organizationId: string, projectId: string) =>
+      limited.inject({
+        method: 'POST',
+        url: `${PREFIX}/preview-rows`,
+        headers: { Authorization: `Bearer ${sessionToken}` },
+        payload: { organizationId, projectId, steps: [] },
+      });
+
+    for (let i = 0; i < 20; i++) {
+      expect((await call(token, ctx.organization.id, ctx.project.id)).statusCode).toBe(200);
+    }
+    expect((await call(token, ctx.organization.id, ctx.project.id)).statusCode).toBe(429);
+    // Another session of the same user is the same user.
+    const again = await createTestSession(ctx.user.id);
+    expect((await call(again.token, ctx.organization.id, ctx.project.id)).statusCode).toBe(429);
+    const other = await createTestContext();
+    const session = await createTestSession(other.user.id);
+    expect((await call(session.token, other.organization.id, other.project.id)).statusCode).toBe(200);
+    await limited.close();
   });
 });

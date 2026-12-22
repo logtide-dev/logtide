@@ -8,13 +8,20 @@ const h = vi.hoisted(() => ({
   get: vi.fn(),
   update: vi.fn(),
   previewRows: vi.fn(),
+  parseYaml: vi.fn(),
 }));
 
 vi.mock('$app/navigation', () => ({ goto: h.goto, beforeNavigate: h.beforeNavigate }));
 vi.mock('$app/state', () => ({ page: { params: { id: 'a' }, url: new URL('http://localhost/') } }));
 vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: h.getProjects } }));
 vi.mock('$lib/api/log-pipeline', () => ({
-  logPipelineAPI: { get: h.get, update: h.update, preview: vi.fn(), previewRows: h.previewRows },
+  logPipelineAPI: {
+    get: h.get,
+    update: h.update,
+    preview: vi.fn(),
+    previewRows: h.previewRows,
+    parseYaml: h.parseYaml,
+  },
 }));
 
 import Page from './+page.svelte';
@@ -123,5 +130,53 @@ describe('edit pipeline page', () => {
     render(Page);
     await nameInput();
     expect(screen.getByTestId('pipeline-failures').textContent).toContain('3 timeouts');
+  });
+
+  async function importYaml(text: string) {
+    await fireEvent.click(screen.getByRole('button', { name: 'Import YAML' }));
+    await fireEvent.input(await screen.findByLabelText('Pipeline YAML'), { target: { value: text } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Load into form' }));
+  }
+
+  it('loads a YAML file into the form as unsaved changes', async () => {
+    h.parseYaml.mockResolvedValue({ name: 'From file', steps: [{ type: 'grok', pattern: '%{INT:n}' }] });
+    render(Page);
+    await nameInput();
+    await importYaml('the yaml');
+
+    await waitFor(() => expect(screen.getByLabelText('Name *')).toHaveValue('From file'));
+    expect(h.parseYaml).toHaveBeenCalledWith('org-1', 'the yaml');
+    expect(screen.getByLabelText('Grok pattern')).toHaveValue('%{INT:n}');
+    expect(h.update).not.toHaveBeenCalled();
+    expect(leave()).toBe(true);
+  });
+
+  it('leaves the form as it is when the YAML is wrong', async () => {
+    h.parseYaml.mockRejectedValue(new Error('Invalid pipeline steps: Step 1: pattern is required'));
+    render(Page);
+    await nameInput();
+    await importYaml('bad');
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Step 1: pattern is required');
+    expect(screen.getByLabelText('Grok pattern')).toHaveValue('%{WORD:x}');
+    expect(leave()).toBe(false);
+  });
+
+  it('keeps working on its organization when the user switches and stays', async () => {
+    h.previewRows.mockResolvedValue({ rows: [], steps: [] });
+    render(Page);
+    await fireEvent.input(await nameInput(), { target: { value: 'Renamed' } });
+
+    organizationStore.setCurrentOrganization({ ...org('member'), id: 'org-2' } as never);
+    await waitFor(() => expect(h.goto).toHaveBeenCalledWith('/dashboard/settings/pipelines'));
+    // The navigation is stopped by the guard: the page is still here, with its own role.
+    await fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    expect(h.previewRows).toHaveBeenCalledWith('org-1', 'p1', expect.anything(), 20);
+    await save();
+    await waitFor(() => expect(h.update).toHaveBeenCalledWith('a', 'org-1', expect.anything()));
+
+    // Coming back does not reload over the draft.
+    organizationStore.setCurrentOrganization(org('owner') as never);
+    expect(h.get).toHaveBeenCalledTimes(1);
   });
 });
