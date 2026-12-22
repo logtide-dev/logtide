@@ -77,7 +77,7 @@ function bounded(value: unknown, depth = 0): unknown {
     Object.entries(value)
       .slice(0, MAX_ITEMS)
       .filter(([key]) => key !== '__proto__')
-      .map(([key, item]) => [clean(key, MAX_NAME), bounded(item, depth + 1)])
+      .map(([key, item]): [string, unknown] => [clean(key, MAX_NAME), bounded(item, depth + 1)])
   );
 }
 
@@ -114,7 +114,10 @@ function windowsFields(win: Fields): Fields {
   const system = record(win.system);
   const event = Object.entries(record(win.eventdata))
     .slice(0, MAX_ITEMS)
-    .map(([key, value]) => [clean(key.charAt(0).toUpperCase() + key.slice(1), MAX_NAME), text(value, MAX_TEXT)]);
+    .map(([key, value]): [string, string | undefined] => [
+      clean(key.charAt(0).toUpperCase() + key.slice(1), MAX_NAME),
+      text(value, MAX_TEXT),
+    ]);
   return compact({
     ...Object.fromEntries(event.filter(([key]) => key !== '__proto__')),
     EventID: text(system.eventID),
