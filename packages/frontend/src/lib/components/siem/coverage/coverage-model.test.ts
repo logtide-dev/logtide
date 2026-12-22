@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { TechniqueCoverage } from '@logtide/shared';
-import { cellLabel, filterTechniques, matchText, tacticColumns } from './coverage-model';
+import { cellLabel, exceptionText, filterTechniques, listRows, matchText, tacticColumns } from './coverage-model';
 
 function technique(id: string, over: Partial<TechniqueCoverage> = {}): TechniqueCoverage {
   return {
@@ -49,8 +49,40 @@ describe('coverage model', () => {
     );
   });
 
+  const rule = {
+    id: 'r',
+    title: 'R',
+    level: 'high',
+    state: 'production' as const,
+    supported: true,
+    missing: ['user'],
+    matchingProjects: 0,
+    projects: 1,
+    activeExceptions: 0,
+    suppressed: 0,
+    muted: false,
+  };
+
+  it('lists sub-techniques under their technique, filtered like it', () => {
+    const rows = (filter: Parameters<typeof filterTechniques>[1]) => listRows(all, filter).map((t) => t.id);
+    expect(rows({ state: '', platform: '', text: '' })).toEqual(['T1059', 'T1059.001', 'T1190', 'T1078']);
+    expect(rows({ state: 'covered', platform: '', text: '' })).toEqual(['T1059', 'T1059.001', 'T1190']);
+    expect(rows({ state: 'limited', platform: '', text: '' })).toEqual(['T1059']);
+  });
+
+  it('says when only some projects match, and what exceptions hide', () => {
+    expect(matchText({ ...rule, readiness: 'can_match', matchingProjects: 1, projects: 3 })).toBe(
+      'Can match in 1 of 3 projects'
+    );
+    expect(matchText({ ...rule, readiness: 'can_match', matchingProjects: 1 })).toBe('Can match');
+    expect(exceptionText(rule)).toBe('');
+    expect(exceptionText({ ...rule, activeExceptions: 1, suppressed: 1 })).toBe('1 active exception, 1 match suppressed');
+    expect(exceptionText({ ...rule, activeExceptions: 2, suppressed: 1500, muted: true })).toBe(
+      '2 active exceptions, 1,500 matches suppressed, one of them catches everything'
+    );
+  });
+
   it('says why a rule cannot match', () => {
-    const rule = { id: 'r', title: 'R', level: 'high', state: 'production' as const, supported: true, missing: ['user'] };
     expect(matchText({ ...rule, readiness: 'missing_fields' })).toBe('Missing fields: user');
     expect(matchText({ ...rule, readiness: null })).toBe('Not checked yet');
     expect(matchText({ ...rule, supported: false, readiness: 'can_match' })).toBe('Not supported');

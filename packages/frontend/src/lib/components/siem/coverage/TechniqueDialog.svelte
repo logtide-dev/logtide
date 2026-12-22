@@ -6,7 +6,7 @@
 	import { getRecentDetections, type DetectionEvent } from '$lib/api/siem';
 	import { detectionLink, incidentsLink } from '../shared/security-links';
 	import { getMitreUrl, type CoverageRuleInfo, type TechniqueCoverage } from '@logtide/shared';
-	import { REASON_TEXT, RULE_STATE_LABEL, STATE_STYLE, matchText } from './coverage-model';
+	import { REASON_TEXT, RULE_STATE_LABEL, STATE_STYLE, exceptionText, matchText } from './coverage-model';
 
 	interface Props {
 		technique: TechniqueCoverage | null;
@@ -108,6 +108,9 @@
 							<li class="py-2 text-sm">
 								<a class="font-medium hover:underline" href="/dashboard/security/rules/{rule.id}">{rule.title}</a>
 								<div class="text-xs text-muted-foreground">{RULE_STATE_LABEL[rule.state]}. {matchText(rule)}</div>
+								{#if exceptionText(rule)}
+									<div class="text-xs {rule.muted ? 'text-warning-text' : 'text-muted-foreground'}">{exceptionText(rule)}</div>
+								{/if}
 							</li>
 						{/each}
 					</ul>

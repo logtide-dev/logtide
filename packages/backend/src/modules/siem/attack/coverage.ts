@@ -31,6 +31,8 @@ export interface CoverageRule {
   readiness: 'can_match' | 'missing_fields' | 'no_logs' | 'not_supported' | null;
   /** As stored, old identifiers too. */
   techniques: readonly string[];
+  /** A permanent exception suppresses everything the rule finds. */
+  muted?: boolean;
 }
 
 /** Detections that carry the same techniques. */
@@ -64,7 +66,9 @@ function ruleCoverage(rule: CoverageRule): { state: CoverageState; reason?: Cove
   if (!rule.supported || rule.readiness === 'not_supported') return { state: 'not_covered' };
   if (rule.state === 'draft' || rule.state === 'off') return { state: 'available' };
   if (rule.state === 'test') return { state: 'limited', reason: 'test_only' };
-  if (rule.readiness === 'can_match') return { state: 'covered' };
+  if (rule.readiness === 'can_match') {
+    return rule.muted ? { state: 'limited', reason: 'excepted' } : { state: 'covered' };
+  }
   return { state: 'limited', reason: rule.readiness ?? 'readiness_unknown' };
 }
 
@@ -207,8 +211,11 @@ const LAYER: Record<CoverageState, { score: number; color: string; label: string
 /** A layer file for MITRE ATT&CK Navigator. */
 export function navigatorLayer(
   result: CoverageResult,
-  meta: { organization: string; project?: string; platforms?: readonly string[] }
+  meta: { organization: string; project?: string; platforms?: readonly string[]; from: string; to: string }
 ) {
+  const day = (instant: string) => instant.slice(0, 10);
+  const period = `${day(meta.from)} to ${day(meta.to)}`;
+  const exported = day(new Date().toISOString());
   const listed = (t: TechniqueCoverage) => t.state !== 'not_covered' || t.detections > 0;
   const entry = (t: TechniqueCoverage, showSubtechniques: boolean) => ({
     techniqueID: t.id,
@@ -223,7 +230,11 @@ export function navigatorLayer(
     name: `LogTide coverage: ${meta.project ?? meta.organization}`,
     versions: { attack: ATTACK_VERSION.split('.')[0], navigator: '5.1.0', layer: '4.5' },
     domain: 'enterprise-attack',
-    description: `${COVERAGE_NOTE} ${ATTACK_NOTICE}`,
+    description: `${COVERAGE_NOTE} Detections from ${period} (UTC). ${ATTACK_NOTICE}`,
+    metadata: [
+      { name: 'Exported', value: exported },
+      { name: 'Detections', value: period },
+    ],
     ...(meta.platforms?.length ? { filters: { platforms: [...meta.platforms] } } : {}),
     techniques: result.techniques.flatMap((t) => {
       const subs = t.subtechniques.filter(listed);
