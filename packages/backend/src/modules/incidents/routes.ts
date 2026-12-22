@@ -172,7 +172,9 @@ const falsePositiveBodySchema = z.object({
   organizationId: z.string().guid(),
   /** Empty = just mark: the rules of the incident stay silent for its keys for 24 hours. */
   exceptions: z
-    .array(createExceptionSchema.extend({ ruleId: z.string().guid() }))
+    .array(
+      createExceptionSchema.extend({ ruleId: z.string().guid() })
+    )
     .max(PROPOSED_RULES)
     .default([]),
 });

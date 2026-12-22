@@ -367,9 +367,10 @@ const proposal = {
   services: [{ name: 'auth', count: 12 }],
   entities: [{ type: 'ip', value: '81.2.69.160', count: 12 }],
   conditions: [
-    { field: 'service', operator: 'in', values: ['auth'] },
     { field: 'entity.ip', operator: 'in', values: ['81.2.69.160'] },
+    { field: 'service', operator: 'in', values: ['auth'] },
   ],
+  noProposal: null,
   estimate: { scanned: 40, excluded: 12, unknown: 0, truncated: false, days: 30 },
 };
 
@@ -394,15 +395,24 @@ describe('false positive dialog', () => {
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Mark and add 1 exception' }));
     await waitFor(() =>
       expect(h.markFalsePositive).toHaveBeenCalledWith('i1', 'org-1', [
-        { ruleId: 'rule-7', conditions: proposal.conditions },
+        { ruleId: 'rule-7', conditions: proposal.conditions, expiresAt: expect.any(String) },
       ])
     );
+    const [[, , [sent]]] = h.markFalsePositive.mock.calls as [[string, string, { expiresAt: string }[]]];
+    expect(Math.round((Date.parse(sent.expiresAt) - Date.now()) / 86_400_000)).toBe(30);
+  });
+
+  it('adds no exception by itself when only a host or a crowd is known', async () => {
+    h.proposals.mockResolvedValue({ proposals: [{ ...proposal, conditions: [], noProposal: 'many', estimate: null }] });
+    const dialog = await openDialog();
+    expect(await within(dialog).findByText(/Too many addresses or users/)).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Mark and add exceptions' })).toBeDisabled();
   });
 
   it('counts again when a condition is removed', async () => {
     const dialog = await openDialog();
     await fireEvent.click(await within(dialog).findByRole('button', { name: 'Remove condition 2, Failed logins' }));
-    expect(await within(dialog).findByText(/About 40 of 40/, undefined, { timeout: 3000 })).toBeTruthy();
+    expect(await within(dialog).findByText(/About 40 of 40.*the rule would be silent/, undefined, { timeout: 3000 })).toBeTruthy();
     expect(h.estimate).toHaveBeenCalledWith('org-1', 'rule-7', [proposal.conditions[0]]);
   });
 

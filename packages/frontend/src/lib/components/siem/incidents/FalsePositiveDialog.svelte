@@ -6,10 +6,11 @@
 	import { Checkbox } from '$lib/components/ui/checkbox';
 	import { Label } from '$lib/components/ui/label';
 	import { Textarea } from '$lib/components/ui/textarea';
-	import { SelectField } from '$lib/components/ui/select';
 	import Spinner from '$lib/components/Spinner.svelte';
 	import { detectionsAPI, type FalsePositiveExceptionInput } from '$lib/api/detections';
 	import { count } from '$lib/components/siem/detections/detections-model';
+	import ExceptionExpiry from '$lib/components/siem/shared/ExceptionExpiry.svelte';
+	import { DEFAULT_EXPIRY, expiresAtOf, expiryIsValid, type ExpiryChoice } from '$lib/components/siem/shared/exception-expiry';
 	import ExceptionConditions from './ExceptionConditions.svelte';
 
 	interface Props {
@@ -41,7 +42,8 @@
 	let loadError = $state('');
 	let error = $state('');
 	let reason = $state('');
-	let days = $state('0');
+	let expiry = $state<ExpiryChoice>(DEFAULT_EXPIRY);
+	let expiryDate = $state('');
 	let submitting = $state(false);
 	let seq = 0;
 	const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -62,7 +64,8 @@
 			if (mine !== seq) return;
 			drafts = proposals.map((proposal) => ({
 				proposal,
-				include: !proposal.deleted,
+				// Without a proposal somebody has to choose what to leave out.
+				include: !proposal.deleted && proposal.conditions.length > 0,
 				conditions: proposal.conditions.map((c) => ({ ...c, values: [...c.values] })),
 				estimate: proposal.estimate,
 				estimating: false,
@@ -80,7 +83,8 @@
 			stop();
 			drafts = [];
 			reason = '';
-			days = '0';
+			expiry = DEFAULT_EXPIRY;
+			expiryDate = '';
 			error = '';
 			if (canAddExceptions) void load();
 		});
@@ -119,20 +123,20 @@
 	}
 
 	const chosen = $derived(drafts.filter((d) => d.include && !d.proposal.deleted));
-	const ready = $derived(chosen.length > 0 && chosen.every((d) => complete(d.conditions)));
+	const ready = $derived(chosen.length > 0 && chosen.every((d) => complete(d.conditions)) && expiryIsValid(expiry, expiryDate));
 
 	async function mark(withExceptions: boolean) {
 		if (submitting || (withExceptions && !ready)) return;
 		submitting = true;
 		error = '';
 		try {
-			const expiresAt = days === '0' ? undefined : new Date(Date.now() + Number(days) * 86_400_000).toISOString();
+			const expiresAt = withExceptions ? expiresAtOf(expiry, expiryDate) : null;
 			const exceptions: FalsePositiveExceptionInput[] = withExceptions
 				? chosen.map((d) => ({
 						ruleId: d.proposal.ruleId,
 						conditions: clean(d.conditions),
 						...(reason.trim() && { reason: reason.trim() }),
-						...(expiresAt && { expiresAt }),
+						expiresAt,
 					}))
 				: [];
 			const result = await detectionsAPI.markFalsePositive(incidentId, organizationId, exceptions);
@@ -149,6 +153,7 @@
 		if (e.scanned === 0) return `No detections of this rule are stored for the last ${e.days} days.`;
 		const among = e.truncated ? `the newest ${e.scanned.toLocaleString('en-US')}` : e.scanned.toLocaleString('en-US');
 		const base = `About ${e.excluded.toLocaleString('en-US')} of ${among} detections of this rule in the last ${e.days} days would have been excluded.`;
+		if (e.excluded === e.scanned) return `${base} That is all of them: the rule would be silent.`;
 		return e.unknown > 0
 			? `${base} ${e.unknown.toLocaleString('en-US')} could not be checked, a field is not stored with them.`
 			: base;
@@ -194,8 +199,15 @@
 							<p class="text-xs text-muted-foreground">{count(p.count, 'detection')} in this incident</p>
 							{#if p.deleted}
 								<p class="text-sm text-muted-foreground">This rule was deleted, it needs no exception.</p>
+							{:else if p.noProposal && !draft.include}
+								<p class="text-sm text-muted-foreground">
+									{p.noProposal === 'many'
+										? 'Too many addresses or users to except one by one. An exception for all of them would hide new attackers too.'
+										: 'Only a host or a service is known. An exception for it would hide everybody who uses it.'}
+									Tick the box to choose the conditions yourself.
+								</p>
 							{:else if draft.include}
-								<ExceptionConditions conditions={draft.conditions} rule={p.ruleTitle} onChange={(next) => edit(draft, next)} />
+								<ExceptionConditions conditions={draft.conditions} rule={p.ruleTitle} warnShared onChange={(next) => edit(draft, next)} />
 								<p class="text-sm text-muted-foreground" role="status">
 									{#if !complete(draft.conditions)}
 										Each condition needs a field and a value.
@@ -218,22 +230,7 @@
 							<Label for="{uid}-reason">Reason</Label>
 							<Textarea id="{uid}-reason" rows={2} maxlength={500} bind:value={reason} placeholder="Why is this safe to ignore?" />
 						</div>
-						<div class="space-y-1">
-							<Label for="{uid}-expires">Exceptions expire</Label>
-							<SelectField
-								id="{uid}-expires"
-								aria-label="Exceptions expire"
-								class="h-10 w-48"
-								value={days}
-								onValueChange={(v) => (days = v)}
-								options={[
-									{ value: '0', label: 'Never' },
-									{ value: '7', label: 'In 7 days' },
-									{ value: '30', label: 'In 30 days' },
-									{ value: '90', label: 'In 90 days' },
-								]}
-							/>
-						</div>
+						<ExceptionExpiry label="Exceptions expire" bind:choice={expiry} bind:date={expiryDate} />
 					{/if}
 				{/if}
 			</div>

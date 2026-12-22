@@ -9,6 +9,8 @@
   import type { Detector } from '$lib/api/detectors';
   import { toastStore } from '$lib/stores/toast';
   import ExceptionConditions from '$lib/components/siem/incidents/ExceptionConditions.svelte';
+  import ExceptionExpiry from '$lib/components/siem/shared/ExceptionExpiry.svelte';
+  import { DEFAULT_EXPIRY, expiresAtOf, expiryIsValid, type ExpiryChoice } from '$lib/components/siem/shared/exception-expiry';
   import EditExceptionDialog from '$lib/components/siem/rules/EditExceptionDialog.svelte';
   import { describeCondition } from '$lib/components/siem/shared/exception-text';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
@@ -16,7 +18,6 @@
   import { Button } from '$lib/components/ui/button';
   import { Label } from '$lib/components/ui/label';
   import { Textarea } from '$lib/components/ui/textarea';
-  import { SelectField } from '$lib/components/ui/select';
 
   let { organizationId, detector, canManage }: { organizationId: string; detector: Detector; canManage: boolean } =
     $props();
@@ -45,7 +46,8 @@
   let adding = $state(false);
   let conditions = $state<ExceptionCondition[]>([]);
   let reason = $state('');
-  let days = $state('0');
+  let expiry = $state<ExpiryChoice>(DEFAULT_EXPIRY);
+  let expiryDate = $state('');
   let saving = $state(false);
   let saveError = $state('');
 
@@ -53,7 +55,8 @@
     const field = detector.type === 'log_volume' ? 'service' : 'entity.user';
     conditions = [{ field, operator: 'equals', values: [] }];
     reason = '';
-    days = '0';
+    expiry = DEFAULT_EXPIRY;
+    expiryDate = '';
     saveError = '';
     adding = true;
   }
@@ -68,7 +71,7 @@
       await sigmaAPI.createException(detector.id, organizationId, {
         conditions: conditions.map((c) => ({ field: c.field.trim(), operator: c.operator, values: c.values })),
         ...(reason.trim() && { reason: reason.trim() }),
-        ...(days !== '0' && { expiresAt: new Date(Date.now() + Number(days) * 86_400_000).toISOString() }),
+        expiresAt: expiresAtOf(expiry, expiryDate),
       });
       adding = false;
       toastStore.success('Exception added. It applies from now on.');
@@ -178,23 +181,10 @@
         <Label for="{uid}-reason">Reason</Label>
         <Textarea id="{uid}-reason" rows={2} maxlength={500} bind:value={reason} />
       </div>
-      <div class="space-y-1">
-        <Label for="{uid}-expires">Expires</Label>
-        <SelectField
-          id="{uid}-expires"
-          class="w-48"
-          bind:value={days}
-          options={[
-            { value: '0', label: 'Never' },
-            { value: '7', label: 'In 7 days' },
-            { value: '30', label: 'In 30 days' },
-            { value: '90', label: 'In 90 days' },
-          ]}
-        />
-      </div>
+      <ExceptionExpiry bind:choice={expiry} bind:date={expiryDate} />
       {#if saveError}<p role="alert" class="text-sm text-destructive-text">{saveError}</p>{/if}
       <div class="flex gap-2">
-        <Button type="submit" disabled={!valid || saving}>Save exception</Button>
+        <Button type="submit" disabled={!valid || !expiryIsValid(expiry, expiryDate) || saving}>Save exception</Button>
         <Button type="button" variant="ghost" onclick={() => (adding = false)}>Cancel</Button>
       </div>
     </form>

@@ -34,14 +34,16 @@ const MAX_DEPTH = 6;
 const MAX_ADDRESSES_PER_FIELD = 50;
 
 // Names are compared by normalized(): lowercase, without _ and -. Order counts:
-// the first public address wins.
+// the first public address wins. The headers a proxy only passes on
+// (X-Real-IP, True-Client-IP) come after X-Forwarded-For, to which it appends
+// the address it saw: a client can write any of them.
 const IP_FIELDS = [
   'clientip', 'client.ip', 'client.address', 'cip', 'srcip', 'source.ip', 'sourceip', 'source.address', 'src',
   'sourceaddress', 'ipaddress', 'sourceipaddress', 'callerip', 'calleripaddress', 'httprequest.remoteip',
   'http.clientip', 'remoteip', 'remoteaddr', 'remoteaddress', 'remote.address',
-  'trueclientip', 'cfconnectingip', 'xrealip', 'realip',
   'xforwardedfor', 'http.xforwardedfor', 'headers.xforwardedfor', 'http.request.header.xforwardedfor',
   'http.headers.xforwardedfor', 'forwardedfor', 'xff', 'forwarded',
+  'cfconnectingip', 'trueclientip', 'xrealip', 'realip',
   'net.sock.peer.addr', 'network.peer.address', 'net.peer.ip', 'peer.address',
   'userip', 'user.ip', 'attackerip', 'attacker.ip', 'ipaddr', 'ip',
 ];
