@@ -1,5 +1,6 @@
 import { db } from '../../database/connection.js';
 import { formatEmailDate, generateAlertChecksEmail, getFrontendUrl } from '../../lib/email-templates.js';
+import { countToldFailing, forgetChecksMessage } from '../../modules/alerts/rule-health.js';
 import type { AlertChecksNotificationData } from '../../modules/alerts/types.js';
 import { notifyMessagingTargets, notifyOnCallTargets } from '../../modules/notification-channels/dispatch.js';
 import { notificationChannelsService } from '../../modules/notification-channels/index.js';
@@ -28,6 +29,11 @@ type SendMail = (mail: { to: string[]; subject: string; text: string; html: stri
 
 const ALERTS_PATH = '/dashboard/alerts';
 const MAX_LISTED = 20;
+/**
+ * Messages can lie in the queue while an older version runs, which does not read it. After
+ * this long they say nothing true any more.
+ */
+const TOO_OLD_MS = 60 * 60_000;
 
 /** A destination and the rules that go there. */
 interface Destination<T> {
@@ -81,6 +87,32 @@ function listed(rules: CheckedRule[], line: (rule: CheckedRule) => string): stri
 const inOneText = (copy: ChecksCopy, rules: CheckedRule[]) =>
   rules.length === 1 ? copy.message : [copy.message, ...copy.lines].join('\n');
 
+const incidentKey = (organizationId: string) => `alert-checks:${organizationId}`;
+
+/** Closes the incident on every on-call channel of the organization. */
+async function closeIncident(organizationId: string, copy: ChecksCopy, message: string): Promise<void> {
+  const all = await notificationChannelsService.getChannels(organizationId, { enabledOnly: true });
+  await notifyOnCallTargets(toDeliveryTargets(all).onCall, {
+    organizationId,
+    action: 'resolve',
+    dedupKey: incidentKey(organizationId),
+    eventType: 'channel.notification',
+    summary: copy.title,
+    severity: 'low',
+    link: `${getFrontendUrl()}${ALERTS_PATH}`,
+    details: { message, rules: copy.lines },
+  });
+}
+
+/** Tells nobody. Rules that still fail are told anew, and an incident nothing justifies any more is closed. */
+async function dropOld(data: AlertChecksNotificationData): Promise<void> {
+  console.warn(`Alert checks message of ${data.offered_at} is too old, not sent`);
+  await forgetChecksMessage(data);
+  if (data.kind === 'checks_failing' || (await countToldFailing(data.organization_id)) > 0) return;
+  const copy = checksCopy(data.kind, data.rules);
+  await closeIncident(data.organization_id, copy, inOneText(copy, data.rules));
+}
+
 export async function processAlertChecks(data: AlertChecksNotificationData, sendMail: SendMail): Promise<void> {
   const organizationId = data.organization_id;
   const organization = await db
@@ -91,6 +123,11 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
     .executeTakeFirst();
   // Queued before the organization was deleted: nobody is left to tell.
   if (!organization) return;
+
+  if (Date.now() - Date.parse(data.offered_at) > TOO_OLD_MS) {
+    await dropOld(data);
+    return;
+  }
 
   const emails = new Map<string, Destination<string>>();
   const webhooks = new Map<string, Destination<DeliveryTargets['webhooks'][number]>>();
@@ -125,25 +162,24 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
 
   const failing = data.kind === 'checks_failing';
   const action = failing ? 'trigger' : 'resolve';
-  const dedupKey = `alert-checks:${organizationId}`;
-  const page = (targets: DeliveryTargets['onCall'], rules: CheckedRule[]) => {
-    const copy = checksCopy(data.kind, rules);
-    return notifyOnCallTargets(targets, {
-      organizationId,
-      action,
-      dedupKey,
-      eventType: 'channel.notification',
-      summary: copy.title,
-      severity: 'low',
-      link,
-      details: { message: inOneText(copy, rules), rules: copy.lines },
-    });
-  };
+  const dedupKey = incidentKey(organizationId);
   if (failing) {
-    for (const { target, rules } of onCall.values()) await page([target], rules);
+    for (const { target, rules } of onCall.values()) {
+      const copy = checksCopy(data.kind, rules);
+      await notifyOnCallTargets([target], {
+        organizationId,
+        action,
+        dedupKey,
+        eventType: 'channel.notification',
+        summary: copy.title,
+        severity: 'low',
+        link,
+        details: { message: inOneText(copy, rules), rules: copy.lines },
+      });
+    }
   } else if (data.still_failing === 0) {
-    const all = await notificationChannelsService.getChannels(organizationId, { enabledOnly: true });
-    await page(toDeliveryTargets(all).onCall, data.rules);
+    const copy = checksCopy(data.kind, data.rules);
+    await closeIncident(organizationId, copy, inOneText(copy, data.rules));
   }
   if (data.kind === 'checks_stopped') return;
 

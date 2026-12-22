@@ -2,6 +2,7 @@ import { sql, type Selectable, type Transaction, type Updateable } from 'kysely'
 import { RegexNotSupportedError, asQueryTimeout } from '@logtide/reservoir';
 import { db } from '../../database/connection.js';
 import type { AlertRulesTable, Database } from '../../database/types.js';
+import { untilHandedOver } from './query-limit.js';
 import type { AlertChecksNotificationData } from './types.js';
 
 /**
@@ -14,8 +15,8 @@ import type { AlertChecksNotificationData } from './types.js';
  * - People are told once when a rule was not checked for 15 of the last 60 minutes, in a
  *   row or not, and once when it has worked again for a while (longer for a rule that
  *   already came back and failed again). What was told is in `alert_rules.metadata.checks`.
- * - A message counts as told only once the queue has taken it (`confirmChecksMessage`);
- *   until then the same one is offered again every minute.
+ * - A message counts as told once the queue has taken it (`settleChecksMessage`). One it
+ *   refused is offered again every minute, for as long as it is true.
  *
  * Never one message per rule: an engine that is down fails every rule of an
  * organization, so the rules due at the same time share a message.
@@ -77,6 +78,28 @@ export function evaluatedThisMinute(rule: Pick<Rule, 'last_evaluated_at'>, now: 
   return ahead === 0 || ahead === 1;
 }
 
+/**
+ * How much earlier than a whole number of minutes after its last attempt a rule may start:
+ * its place in a pass differs from one to the next. The rest of a minute is more than half
+ * of it, so two workers any number of seconds apart settle at one evaluation a minute.
+ */
+const EARLY_MS = 25_000;
+
+/**
+ * Whether a log or metric rule may be evaluated again, by the time since the start of its
+ * own last attempt: a minute, or the pause after timeouts. Never by calendar minutes: a pass
+ * that crosses one would make the next pass skip its rules.
+ */
+export function mayRunAgain(
+  rule: Pick<Rule, 'last_evaluated_at' | 'last_error_at' | 'consecutive_timeouts'>,
+  now: Date,
+  longest?: number
+): boolean {
+  const time = now.getTime();
+  if (ageOf(timeOf(rule.last_evaluated_at), time) < MINUTE_MS - EARLY_MS) return false;
+  return ageOf(timeOf(rule.last_error_at), time) >= pauseMinutes(rule.consecutive_timeouts, longest) * MINUTE_MS - EARLY_MS;
+}
+
 /** Whether the pause after the last failure is over. Whole minutes, so timer jitter skips no run. */
 export function pauseIsOver(
   rule: Pick<Rule, 'last_error_at' | 'consecutive_timeouts'>,
@@ -121,8 +144,8 @@ interface Checks {
   /** Last message saying that it fails, and how many there were within a day of each other. */
   toldAt?: string;
   tells?: number;
-  /** A message offered to the queue at `at` and not known to be taken. */
-  sending?: { kind: MessageKind; at: string };
+  /** A message offered to the queue, first at `at`. It stays until its outcome is known, whatever the rule does. */
+  sending?: { kind: MessageKind; at: string; refused?: boolean };
 }
 
 function checksOf(rule: Pick<Rule, 'metadata'>): Checks {
@@ -135,6 +158,9 @@ function withChecks(metadata: Rule['metadata'], checks: Checks): Record<string, 
   const next = Object.keys(checks).length > 0 ? { ...rest, checks } : rest;
   return Object.keys(next).length > 0 ? next : null;
 }
+
+/** Epoch milliseconds of the first failure in a row, 0 when the last evaluation worked. */
+export const failingSince = (rule: Pick<Rule, 'metadata'>): number => timeOf(checksOf(rule).failingSince);
 
 /** Whether something about this rule may still have to be told. */
 export function hasOpenChecks(rule: Pick<Rule, 'metadata'>): boolean {
@@ -162,6 +188,9 @@ export function sustainedChecks(rule: Pick<Rule, 'metadata'>): SustainedChecks |
   return kept && typeof kept.count === 'number' && typeof kept.lastCheck === 'number' ? kept : null;
 }
 
+/** `metadata` without the count, for a rule whose definition changes. */
+export const WITHOUT_SUSTAINED = sql<Record<string, unknown> | null>`CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata - 'sustained' ELSE metadata END`;
+
 /** Keeps the count on the rule, or forgets it with null. */
 export async function keepSustainedChecks(rule: Pick<Rule, 'id' | 'organization_id' | 'metadata'>, next: SustainedChecks | null): Promise<void> {
   if (!next && !sustainedChecks(rule)) return;
@@ -183,7 +212,7 @@ function addBlind(ranges: Array<[number, number]>, from: number, to: number, min
   const oldest = minute - BLIND_WINDOW_MINUTES;
   const merged: Array<[number, number]> = [];
   for (const [first, last] of [...ranges, [from, to] as [number, number]].sort((a, b) => a[0] - b[0])) {
-    if (last < oldest) continue;
+    if (last < oldest || last < first) continue;
     const previous = merged[merged.length - 1];
     if (previous && first <= previous[1] + 1) previous[1] = Math.max(previous[1], last);
     else merged.push([Math.max(first, oldest), last]);
@@ -191,9 +220,15 @@ function addBlind(ranges: Array<[number, number]>, from: number, to: number, min
   return merged;
 }
 
-/** Minutes without a check in the window that ends before `minute`. */
-function blindMinutes(checks: Checks, minute: number): number {
-  return (checks.blind ?? []).reduce((sum, [first, last]) => {
+/**
+ * Minutes without a check in the window that ends before `minute`. While a rule fails, all
+ * the time since its last attempt counts: in a pause, or waiting in line for its turn.
+ */
+function blindMinutes(rule: Pick<Rule, 'metadata' | 'last_error_at'>, minute: number): number {
+  const checks = checksOf(rule);
+  const since = checks.failingSince ? timeOf(rule.last_error_at) || timeOf(checks.failingSince) : 0;
+  const ranges = since > 0 ? addBlind(checks.blind ?? [], minuteOf(since), minute - 1, minute) : (checks.blind ?? []);
+  return ranges.reduce((sum, [first, last]) => {
     const from = Math.max(first, minute - BLIND_WINDOW_MINUTES);
     return sum + Math.max(0, Math.min(last, minute - 1) - from + 1);
   }, 0);
@@ -254,7 +289,6 @@ export async function recordRuleFailure(
       const from = checks.failingSince && row.last_error_at ? Math.min(minute, minuteOf(timeOf(row.last_error_at))) : minute;
       checks.failingSince ??= now.toISOString();
       checks.blind = addBlind(checks.blind ?? [], from, minute + pauseMinutes(timeouts, longestPause) - 1, minute);
-      if (checks.sending?.kind === 'checks_recovered') delete checks.sending;
       return {
         last_error: message,
         last_error_at: now,
@@ -273,7 +307,6 @@ export async function recordRuleSuccess(rule: Rule, now: Date): Promise<void> {
     await changeRule(rule, (row) => {
       const { failingSince: _failed, ...checks } = checksOf(row);
       if (checks.told) checks.okSince ??= now.toISOString();
-      if (checks.sending?.kind === 'checks_failing') delete checks.sending;
       return {
         last_evaluated_at: now,
         last_error: null,
@@ -289,11 +322,11 @@ export async function recordRuleSuccess(rule: Rule, now: Date): Promise<void> {
 
 type ToldRule = Pick<
   Rule,
-  'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'state' | 'snoozed_until' | 'last_error' | 'metadata'
+  'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'state' | 'snoozed_until' | 'last_error' | 'last_error_at' | 'metadata'
 >;
 
 /** Which rules of one organization are due in a new message now. */
-export function dueMessages<T extends Pick<Rule, 'metadata' | 'last_error' | 'snoozed_until'>>(
+export function dueMessages<T extends Pick<Rule, 'metadata' | 'last_error' | 'last_error_at' | 'snoozed_until'>>(
   rules: T[],
   now: Date
 ): { failing: T[]; recovered: T[] } {
@@ -308,7 +341,7 @@ export function dueMessages<T extends Pick<Rule, 'metadata' | 'last_error' | 'sn
       !checks.sending &&
       rule.last_error !== null &&
       timeOf(rule.snoozed_until) <= time &&
-      blindMinutes(checks, minuteOf(time)) >= TELL_AFTER_MINUTES &&
+      blindMinutes(rule, minuteOf(time)) >= TELL_AFTER_MINUTES &&
       age(checks.toldAt) >= TELL_AGAIN_MS
   );
   const justTold = all.some(
@@ -331,6 +364,7 @@ export function dueMessages<T extends Pick<Rule, 'metadata' | 'last_error' | 'sn
 function message(
   kind: AlertChecksNotificationData['kind'],
   rules: ToldRule[],
+  now: Date,
   at: string,
   stillFailing: number
 ): AlertChecksNotificationData {
@@ -340,6 +374,7 @@ function message(
     rule_name: rules[0].name,
     organization_id: rules[0].organization_id,
     at,
+    offered_at: now.toISOString(),
     still_failing: stillFailing,
     rules: rules.map((rule) => ({
       id: rule.id,
@@ -354,7 +389,7 @@ function message(
 }
 
 const TOLD_COLUMNS = [
-  'id', 'organization_id', 'project_id', 'name', 'alert_type', 'state', 'snoozed_until', 'last_error', 'metadata',
+  'id', 'organization_id', 'project_id', 'name', 'alert_type', 'state', 'snoozed_until', 'last_error', 'last_error_at', 'metadata',
 ] as const;
 
 /** Rows of an organization with something in `metadata.checks`, locked: of two workers one at a time. */
@@ -378,78 +413,154 @@ async function writeChecks(trx: Transaction<Database>, rule: ToldRule, checks: C
     .execute();
 }
 
+/** What is remembered once people have the message `kind` of `at`. The rule may have changed since. */
+function afterMessage({ sending: _sent, ...checks }: Checks, kind: MessageKind, at: string, now: Date): Checks {
+  if (kind === 'checks_recovered') {
+    const { told: _told, okSince: _worked, ...rest } = checks;
+    return rest;
+  }
+  const recent = ageOf(timeOf(checks.toldAt), timeOf(at)) < TELLS_FORGOTTEN_MS;
+  const works = checks.failingSince === undefined;
+  return {
+    ...checks,
+    told: true,
+    toldAt: at,
+    tells: (recent ? (checks.tells ?? 0) : 0) + 1,
+    // It works again already: that is told too, once it has lasted.
+    ...(works ? { okSince: checks.okSince ?? now.toISOString() } : {}),
+  };
+}
+
+const stillTrue = (checks: Checks, kind: MessageKind) => (kind === 'checks_failing') === (checks.failingSince !== undefined);
+
+/** Messages handed over by this process whose outcome is not known yet. */
+const inFlight = new Set<string>();
+const messageKey = (organizationId: string, { kind, at }: { kind: string; at: string }) => `${organizationId} ${kind} ${at}`;
+
 /**
  * The messages about the rules of one organization to offer to the queue now: the new
  * ones, and those it did not take before (the same rules and the same `at`, so that the
- * queue drops one it had taken after all). Call confirmChecksMessage once it took one.
+ * queue drops one it had taken after all).
  */
 export async function claimChecksMessages(organizationId: string, now: Date): Promise<AlertChecksNotificationData[]> {
   return db.transaction().execute(async (trx) => {
     const rules = await lockedRules(trx, organizationId);
-    const stillFailing = (also: ToldRule[]) =>
-      rules.filter((rule) => (checksOf(rule).told || also.includes(rule)) && checksOf(rule).failingSince !== undefined).length;
-    const messages: AlertChecksNotificationData[] = [];
+    const keep = async (rule: ToldRule, checks: Checks) => {
+      await writeChecks(trx, rule, checks);
+      rule.metadata = withChecks(rule.metadata, checks);
+    };
 
     const offered = new Map<string, { kind: MessageKind; at: string; rules: ToldRule[] }>();
     for (const rule of rules) {
-      const { sending } = checksOf(rule);
+      const { sending, ...checks } = checksOf(rule);
       if (!sending || ageOf(timeOf(sending.at), now.getTime()) < OFFER_AGAIN_MS) continue;
-      const key = `${sending.kind} ${sending.at}`;
+      const key = messageKey(organizationId, sending);
+      if (inFlight.has(key)) continue;
+      if (!stillTrue(checks, sending.kind)) {
+        // Refused: nobody has it, and it is no longer true. Not known (the worker went away): as if they had it.
+        await keep(rule, sending.refused ? checks : afterMessage(checks, sending.kind, sending.at, now));
+        continue;
+      }
       const group = offered.get(key);
       if (group) group.rules.push(rule);
-      else offered.set(key, { ...sending, rules: [rule] });
-    }
-    for (const again of offered.values()) {
-      messages.push(message(again.kind, again.rules, again.at, stillFailing(again.kind === 'checks_failing' ? again.rules : [])));
+      else offered.set(key, { kind: sending.kind, at: sending.at, rules: [rule] });
     }
 
     const due = dueMessages(rules, now);
     const at = now.toISOString();
     for (const [kind, wanted] of [['checks_failing', due.failing], ['checks_recovered', due.recovered]] as const) {
       if (wanted.length === 0) continue;
-      for (const rule of wanted) await writeChecks(trx, rule, { ...checksOf(rule), sending: { kind, at } });
-      messages.push(message(kind, wanted, at, stillFailing(due.failing)));
+      for (const rule of wanted) await keep(rule, { ...checksOf(rule), sending: { kind, at } });
+      offered.set(messageKey(organizationId, { kind, at }), { kind, at, rules: wanted });
     }
-    return messages;
+
+    const stillFailing = rules.filter((rule) => {
+      const checks = checksOf(rule);
+      return checks.failingSince !== undefined && (checks.told || checks.sending?.kind === 'checks_failing');
+    }).length;
+    return [...offered.values()].map((m) => message(m.kind, m.rules, now, m.at, stillFailing));
   });
 }
 
-/** The queue took the message: its rules are told, unless their situation changed meanwhile. */
-export async function confirmChecksMessage(told: AlertChecksNotificationData): Promise<void> {
-  const about = new Set(told.rules.map((rule) => rule.id));
+/** The queue took the message or refused it. */
+export async function settleChecksMessage(about: AlertChecksNotificationData, taken: boolean, now: Date): Promise<void> {
+  const ids = new Set(about.rules.map((rule) => rule.id));
   await db.transaction().execute(async (trx) => {
-    for (const rule of await lockedRules(trx, told.organization_id)) {
-      const { sending, ...checks } = checksOf(rule);
-      if (!about.has(rule.id) || sending?.kind !== told.kind || sending.at !== told.at) continue;
-      if (told.kind === 'checks_failing') {
-        const recent = ageOf(timeOf(checks.toldAt), Date.parse(told.at)) < TELLS_FORGOTTEN_MS;
-        await writeChecks(trx, rule, { ...checks, told: true, toldAt: told.at, tells: (recent ? (checks.tells ?? 0) : 0) + 1 });
-      } else {
-        const { told: _told, okSince: _worked, ...rest } = checks;
-        await writeChecks(trx, rule, rest);
-      }
+    for (const rule of await lockedRules(trx, about.organization_id)) {
+      const checks = checksOf(rule);
+      const { sending } = checks;
+      if (!ids.has(rule.id) || !sending || sending.kind !== about.kind || sending.at !== about.at) continue;
+      await writeChecks(
+        trx,
+        rule,
+        taken ? afterMessage(checks, sending.kind, sending.at, now) : { ...checks, sending: { ...sending, refused: true } }
+      );
     }
   });
 }
+
+/** Longest wait for the queue; a message it takes later still counts, in the background. */
+const HAND_OVER_WAIT_MS = 10_000;
 
 /**
  * Offers the due messages of an organization to `offer`, which says whether the queue took
- * them, and returns those that were. `inPlace` bounds the database work of the caller; the
- * wait for the queue stays out of it.
+ * them, and returns those it took in time. `inPlace` bounds the database work of the caller;
+ * the wait for the queue stays out of it.
  */
 export async function tellAboutChecks(
   organizationId: string,
-  now: Date,
+  clock: () => Date,
   offer: (message: AlertChecksNotificationData) => Promise<boolean>,
   inPlace: <T>(work: () => Promise<T>) => Promise<T> = (work) => work()
 ): Promise<AlertChecksNotificationData[]> {
   const taken: AlertChecksNotificationData[] = [];
-  for (const next of await inPlace(() => claimChecksMessages(organizationId, now))) {
-    if (!(await offer(next))) continue;
-    await inPlace(() => confirmChecksMessage(next));
-    taken.push(next);
+  for (const next of await inPlace(() => claimChecksMessages(organizationId, clock()))) {
+    const key = messageKey(organizationId, next);
+    inFlight.add(key);
+    const outcome = untilHandedOver(async () => {
+      try {
+        const accepted = await offer(next);
+        await inPlace(() => settleChecksMessage(next, accepted, clock()));
+        return accepted;
+      } catch (err) {
+        console.error(`[Alerts] Failed to settle a message about the rules of organization ${organizationId}:`, err);
+        return false;
+      } finally {
+        inFlight.delete(key);
+      }
+    });
+    let timer: NodeJS.Timeout | undefined;
+    const waited = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), HAND_OVER_WAIT_MS);
+    });
+    if (await Promise.race([outcome, waited])) taken.push(next);
+    clearTimeout(timer);
   }
   return taken;
+}
+
+/** Rules of an organization people were told about and that still fail, without `exceptId`. */
+export async function countToldFailing(organizationId: string, exceptId?: string): Promise<number> {
+  let query = db
+    .selectFrom('alert_rules')
+    .select((eb) => eb.fn.countAll().as('count'))
+    .where('organization_id', '=', organizationId)
+    .where('enabled', '=', true)
+    .where(sql<boolean>`metadata->'checks'->>'told' = 'true' AND metadata->'checks'->>'failingSince' IS NOT NULL`);
+  if (exceptId) query = query.where('id', '!=', exceptId);
+  return Number((await query.executeTakeFirstOrThrow()).count);
+}
+
+/** A message was dropped before anybody got it: rules that still fail are told again. */
+export async function forgetChecksMessage(dropped: AlertChecksNotificationData): Promise<void> {
+  if (dropped.kind !== 'checks_failing') return;
+  const ids = new Set(dropped.rules.map((rule) => rule.id));
+  await db.transaction().execute(async (trx) => {
+    for (const rule of await lockedRules(trx, dropped.organization_id)) {
+      const { told, toldAt, okSince: _worked, ...checks } = checksOf(rule);
+      if (ids.has(rule.id) && told && toldAt === dropped.at) await writeChecks(trx, rule, checks);
+    }
+  });
 }
 
 /**
@@ -457,17 +568,10 @@ export async function tellAboutChecks(
  * Returns the message that closes what the failure opened (on-call services), or null.
  */
 export async function checksStopped(
-  rule: Omit<ToldRule, 'snoozed_until' | 'last_error'>,
+  rule: Omit<ToldRule, 'snoozed_until' | 'last_error' | 'last_error_at'>,
   now: Date
 ): Promise<AlertChecksNotificationData | null> {
   if (!checksOf(rule).told) return null;
-  const others = await db
-    .selectFrom('alert_rules')
-    .select('id')
-    .where('organization_id', '=', rule.organization_id)
-    .where('enabled', '=', true)
-    .where('id', '!=', rule.id)
-    .where(sql<boolean>`metadata->'checks'->>'told' = 'true' AND metadata->'checks'->>'failingSince' IS NOT NULL`)
-    .execute();
-  return message('checks_stopped', [{ ...rule, snoozed_until: null, last_error: null }], now.toISOString(), others.length);
+  const others = await countToldFailing(rule.organization_id, rule.id);
+  return message('checks_stopped', [{ ...rule, snoozed_until: null, last_error: null, last_error_at: null }], now, now.toISOString(), others);
 }

@@ -81,8 +81,10 @@ export interface AlertChecksNotificationData {
   rule_id: string;
   rule_name: string;
   organization_id: string;
-  /** ISO time of the evaluation run. */
+  /** ISO time the message was first due; stays the same when it is offered again. */
   at: string;
+  /** ISO time it was handed to the queue. */
+  offered_at: string;
   /** Rules of the organization people were told about and that still fail. */
   still_failing: number;
   rules: Array<{

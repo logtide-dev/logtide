@@ -9,7 +9,8 @@ import { checksCopy, processAlertChecks } from '../../../queue/jobs/alert-checks
 import { alertNotificationJobKey } from '../../../queue/jobs/alert-evaluation.js';
 import { createTestAlertRule, createTestContext } from '../../helpers/factories.js';
 
-const AT = '2026-12-20T12:00:00.000Z';
+const AT = new Date().toISOString();
+const minutesAgo = (n: number) => new Date(Date.parse(AT) - n * 60_000).toISOString();
 const SINCE = '2026-12-20T11:40:00.000Z';
 
 type CheckedRule = AlertChecksNotificationData['rules'][number];
@@ -60,6 +61,7 @@ async function scene() {
     rule_name: a.name,
     organization_id: organization.id,
     at: AT,
+    offered_at: AT,
     still_failing,
     rules: [checked(a.id, 'Rule a'), checked(b.id, 'Rule b', { firing: true })],
   });
@@ -207,6 +209,39 @@ describe('telling the receivers of alerts about failing rules', () => {
     expect(enqueue.mock.calls.map(([job]) => job.render.message.action)).toEqual(['trigger', 'resolve', 'resolve']);
   });
 
+  it('a message that lay in the queue for hours is not sent, and its rules are told anew', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { organization, user, a, b, data } = await scene();
+    await channel(organization.id, 'email', { recipients: ['both@example.com'] }, [a.id]);
+    await channel(organization.id, 'pagerduty', { routingKey: 'k'.repeat(32) }, [a.id, b.id]);
+    const at = minutesAgo(180);
+    const checks = { failingSince: minutesAgo(200), told: true, toldAt: at, tells: 1 };
+    for (const r of [a, b]) {
+      await db.updateTable('alert_rules').set({ metadata: { checks } }).where('id', '=', r.id).where('organization_id', '=', organization.id).execute();
+    }
+    const told = async () =>
+      (await db.selectFrom('alert_rules').select('metadata').where('organization_id', '=', organization.id).execute())
+        .filter((r) => (r.metadata as { checks: { told?: boolean } }).checks.told).length;
+
+    // A stale "works again" closes nothing while rules still fail.
+    await processAlertChecks({ ...data('checks_recovered', 0), at, offered_at: at }, sendMail);
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(await told()).toBe(2);
+    await processAlertChecks({ ...data('checks_failing', 2), at, offered_at: at }, sendMail);
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(await told()).toBe(0);
+    // None fails any more as far as people know: the incident is closed, in silence.
+    await processAlertChecks({ ...data('checks_recovered', 0), at, offered_at: at }, sendMail);
+    expect(enqueue.mock.calls.map(([job]) => job.payload.event_action)).toEqual(['resolve']);
+    expect(sendMail).not.toHaveBeenCalled();
+    expect(await db.selectFrom('notifications').selectAll().where('user_id', '=', user.id).execute()).toEqual([]);
+
+    // One the queue refused for hours and took now is news.
+    enqueue.mockClear();
+    await processAlertChecks({ ...data('checks_failing', 2), at }, sendMail);
+    expect(sendMail).toHaveBeenCalledTimes(1);
+  });
+
   it('a destination that fails does not stop the others', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const { organization, a, data } = await scene();
@@ -229,7 +264,7 @@ describe('texts and keys', () => {
 
   it('has one queue key per message', () => {
     const data = (kind: AlertChecksNotificationData['kind'], id: string): AlertChecksNotificationData => ({
-      kind, rule_id: id, rule_name: 'x', organization_id: 'o', at: AT, still_failing: 1, rules: [checked(id, 'x')],
+      kind, rule_id: id, rule_name: 'x', organization_id: 'o', at: AT, offered_at: AT, still_failing: 1, rules: [checked(id, 'x')],
     });
     const key = alertNotificationJobKey(data('checks_failing', 'a'));
     expect(key).toMatch(/^alert-checks-failing-\d+-[0-9a-f]{16}$/);

@@ -218,14 +218,15 @@ export async function deliverInTime(
   }
 }
 
-/** Hands a message about failing rules over and says whether the queue took it. Never rejects. */
+/** Hands a message about failing rules over and says whether the queue took it, however long that takes. */
 export async function offerMessage(
   message: AlertChecksNotificationData,
   deliver: DeliverAlertResults | undefined
 ): Promise<boolean> {
   if (!deliver) return true;
   try {
-    return await deliverInTime({ id: message.rule_id }, [message], deliver);
+    await deliver([message]);
+    return true;
   } catch (err) {
     console.error('[Alerts] The queue refused a message about rules that cannot be checked, trying again in a minute:', err);
     return false;
@@ -332,7 +333,7 @@ export async function runSpanAlertPass(options: {
     );
     for (const organizationId of toTell) {
       try {
-        evaluated.push(await tellAboutChecks(organizationId, clock(), (message) => offerMessage(message, deliver)));
+        evaluated.push(await tellAboutChecks(organizationId, clock, (message) => offerMessage(message, deliver)));
       } catch (err) {
         console.error(`[Alerts] Failed to tell about the failing rules of organization ${organizationId}:`, err);
       }

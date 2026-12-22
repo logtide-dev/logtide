@@ -618,10 +618,11 @@ async function activeIncidentId(rule: { id: string; organization_id: string }): 
   return row?.id ?? null;
 }
 
-/** Evaluate one metric rule at `now`. Returns the notifications to enqueue. */
+/** Evaluate one metric rule at `now`; `worked` is called when the storage answered. Returns the notifications to enqueue. */
 export async function evaluateMetricRule(
   rule: Selectable<AlertRulesTable>,
-  now: Date
+  now: Date,
+  worked: () => void = () => {}
 ): Promise<AlertEvaluationResult[]> {
   const config = rule.metric_config as MetricAlertConfig | null;
   if (!config) throw new Error('Metric rule without metric_config');
@@ -631,6 +632,7 @@ export async function evaluateMetricRule(
     projectIds.length > 0
       ? await withinReadLimit((signal) => computeMetricWindow(config, rule.organization_id, projectIds, now, signal))
       : { ...metricWindowFromConfig(config), groups: [] };
+  if (projectIds.length > 0) worked();
 
   return evaluateInstances(rule, config, window, now, (instance, reason) =>
     metricInstancePayload(config, window, instance, reason)

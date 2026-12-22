@@ -44,7 +44,7 @@ import {
 } from './metric-evaluator.js';
 import { runLogAlertPass } from './log-pass.js';
 import { withinReadLimit } from './query-limit.js';
-import { checksStopped, keepSustainedChecks, sustainedChecks, WITHOUT_EVALUATION_STATE } from './rule-health.js';
+import { checksStopped, keepSustainedChecks, sustainedChecks, WITHOUT_EVALUATION_STATE, WITHOUT_SUSTAINED } from './rule-health.js';
 import { runSpanAlertPass, type DeliverAlertResults } from './span-pass.js';
 import { spanAlertSource, spanInstanceContext } from './span-evaluator.js';
 import type { AlertEvaluationResult, AlertNotificationJobData, AlertNotificationKind } from './types.js';
@@ -453,13 +453,15 @@ export class AlertsService {
 
     const redefined = [
       input.service, input.level, input.timeWindow, input.alertType, input.baselineType, input.metadataFilters,
-      input.query, input.metricConfig, input.spanConfig, input.enabled,
+      input.query, input.metricConfig, input.spanConfig, input.enabled, input.deviationMultiplier, input.minBaselineValue,
+      input.sustainedMinutes,
     ].some((value) => value !== undefined);
     if (redefined) {
       // The recorded error and its pause belong to the earlier definition.
       updateData.last_error = null;
       updateData.last_error_at = null;
       updateData.consecutive_timeouts = 0;
+      updateData.metadata = WITHOUT_SUSTAINED;
     }
 
     if (input.enabled === false) {
@@ -754,9 +756,9 @@ export class AlertsService {
   async checkAlertRules(options: { now?: Date; deliver?: DeliverAlertResults } = {}): Promise<AlertEvaluationResult[]> {
     return runLogAlertPass({
       ...options,
-      evaluate: async (rule, projectIds, now) => {
-        if (rule.alert_type === 'metric') return evaluateMetricRule(rule, now);
-        const result = await this.checkRule(rule, projectIds, now);
+      evaluate: async (rule, projectIds, now, worked) => {
+        if (rule.alert_type === 'metric') return evaluateMetricRule(rule, now, worked);
+        const result = await this.checkRule(rule, projectIds, now, worked);
         return result ? [result] : [];
       },
     });
@@ -774,16 +776,17 @@ export class AlertsService {
 
   /**
    * Evaluate a single log rule and apply its lifecycle decision. `orgProjectIds` are the
-   * projects an organization-wide rule covers.
+   * projects an organization-wide rule covers; `worked` is called when the storage answered.
    */
   private async checkRule(
     rule: Selectable<AlertRulesTable>,
     orgProjectIds: string[],
-    now: Date
+    now: Date,
+    worked: () => void
   ): Promise<AlertEvaluationResult | null> {
     // Dispatch to rate-of-change logic if applicable
     if (rule.alert_type === 'rate_of_change') {
-      return this.checkRateOfChangeRule(rule, orgProjectIds, now);
+      return this.checkRateOfChangeRule(rule, orgProjectIds, now, worked);
     }
 
     const compiled = compileAlertQuery({
@@ -812,6 +815,7 @@ export class AlertsService {
         to: now,
         ...filterToReservoirParams(compiled.filter),
       }));
+      worked();
       count = countResult.count;
     }
 
@@ -952,11 +956,12 @@ export class AlertsService {
   private async checkRateOfChangeRule(
     rule: Selectable<AlertRulesTable>,
     orgProjectIds: string[],
-    now: Date
+    now: Date,
+    worked: () => void
   ): Promise<AlertEvaluationResult | null> {
     const projectIds = rule.project_id ? [rule.project_id] : orgProjectIds;
     const { signal, currentValue, baselineMetadata } = await withinReadLimit((signal) =>
-      this.rateOfChangeSignal(rule, projectIds, now, signal)
+      this.rateOfChangeSignal(rule, projectIds, now, signal, worked)
     );
     const decision = decideRateOfChange(lifecycleSnapshot(rule), signal, now);
     return this.applyDecision(rule, decision, {
@@ -980,7 +985,8 @@ export class AlertsService {
     rule: Selectable<AlertRulesTable>,
     projectIds: string[],
     now: Date,
-    abort: AbortSignal
+    abort: AbortSignal,
+    worked: () => void
   ): Promise<{ signal: RateOfChangeSignal; currentValue: number; baselineMetadata: BaselineMetadata | null }> {
     const recovered = (currentValue = 0, baselineMetadata: BaselineMetadata | null = null) => ({
       signal: 'recovered' as const,
@@ -1024,6 +1030,7 @@ export class AlertsService {
     );
     // Given up meanwhile: a late answer must not touch the sustained counters.
     abort.throwIfAborted();
+    worked();
 
     if (!baseline || baseline.value < minBaseline) {
       // Reset sustained state - baseline too low or no data

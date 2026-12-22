@@ -163,7 +163,7 @@ describe('enqueueAlertResults', () => {
       add: vi.fn(async (_job: string, data: AlertNotificationJobData) => void added.push([name, data.kind as string])) as never,
     });
     const checks = (kind: 'checks_failing' | 'checks_recovered' | 'checks_stopped') => ({
-      kind, rule_id: RULE_ID, rule_name: 'x', organization_id: ORG_ID, at: FIRING_SINCE, still_failing: 0, rules: [],
+      kind, rule_id: RULE_ID, rule_name: 'x', organization_id: ORG_ID, at: FIRING_SINCE, offered_at: FIRING_SINCE, still_failing: 0, rules: [],
     });
     const results = [triggered, checks('checks_failing'), resolved, checks('checks_recovered'), checks('checks_stopped')];
     expect(await enqueueAlertResults(results, createQueue)).toBe(5);

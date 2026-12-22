@@ -6,7 +6,7 @@ import { alertsService } from '../../../modules/alerts/service.js';
 import { logAlertConcurrency } from '../../../modules/alerts/log-pass.js';
 import { ProcessLock } from '../../../modules/alerts/process-lock.js';
 import { withinReadLimit } from '../../../modules/alerts/query-limit.js';
-import { claimChecksMessages, confirmChecksMessage, dueMessages, recordRuleSuccess } from '../../../modules/alerts/rule-health.js';
+import { claimChecksMessages, dueMessages, forgetChecksMessage, recordRuleSuccess, settleChecksMessage } from '../../../modules/alerts/rule-health.js';
 import { Slots } from '../../../utils/slots.js';
 import { createTestAlertRule, createTestContext } from '../../helpers/factories.js';
 import { getRuleRow } from './lifecycle-test-helpers.js';
@@ -37,6 +37,7 @@ const failingFor = (minutes: number, o: Checks = {}): Checks => ({ failingSince:
 const rule = (id: string, checks: Checks, o: { last_error?: string | null; snoozed_until?: Date | null } = {}) => ({
   id,
   last_error: checks.failingSince ? 'The query failed.' : null,
+  last_error_at: checks.failingSince ? new Date(ago(1)) : null,
   snoozed_until: null,
   metadata: { packId: 'x', checks },
   ...o,
@@ -57,6 +58,13 @@ describe('which rules are due in a message', () => {
     const pieces = [...blind(8, 40), ...blind(7)];
     expect(due(rule('a', { failingSince: ago(7), blind: pieces })).failing).toEqual(['a']);
     expect(due(rule('a', { failingSince: ago(7), blind: [...blind(8, 60), ...blind(7)] })).failing).toEqual([]);
+  });
+
+  it('time spent waiting for a turn counts as well', () => {
+    const waiting = { ...rule('a', { failingSince: ago(20), blind: blind(1, 19) }), last_error_at: new Date(ago(20)) };
+    expect(due(waiting).failing).toEqual(['a']);
+    waiting.last_error_at = new Date(ago(10));
+    expect(due(waiting).failing).toEqual([]);
   });
 
   it('not while it is snoozed, nor just after an edit that has not been tried yet', () => {
@@ -129,11 +137,61 @@ describe('what is told about the rules in the database', () => {
     // Told only once the queue has it.
     expect((await getRuleRow(r.id)).metadata).toMatchObject({ checks: { sending: { kind: 'checks_failing', at: NOW.toISOString() } } });
     expect((await getRuleRow(r.id)).metadata).not.toHaveProperty('checks.told');
-    await confirmChecksMessage(offered[0]);
+    await settleChecksMessage(offered[0], true, NOW);
     expect((await getRuleRow(r.id)).metadata).toEqual({
       packId: 'x',
       checks: { ...failingFor(20), told: true, toldAt: NOW.toISOString(), tells: 1 },
     });
+  });
+
+  const later = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+  const checksNow = async (id: string) => ((await getRuleRow(id)).metadata as { checks?: Checks })?.checks ?? {};
+
+  it('a message taken after the rule works again is followed by "works again"', async () => {
+    const { organization, rule: r } = await failingRule(failingFor(20), { last_error_at: new Date(ago(1)) });
+    const [offered] = await claimChecksMessages(organization.id, NOW);
+    await recordRuleSuccess(await getRuleRow(r.id), later(1));
+    await settleChecksMessage(offered, true, later(1));
+    expect(await checksNow(r.id)).toMatchObject({ told: true, okSince: later(1).toISOString() });
+    expect((await claimChecksMessages(organization.id, later(6))).map((m) => m.kind)).toEqual(['checks_recovered']);
+  });
+
+  it('a message refused after the rule works again is dropped, and nothing follows', async () => {
+    const { organization, rule: r } = await failingRule(failingFor(20), { last_error_at: new Date(ago(1)) });
+    const [offered] = await claimChecksMessages(organization.id, NOW);
+    await settleChecksMessage(offered, false, NOW);
+    await recordRuleSuccess(await getRuleRow(r.id), later(1));
+    expect(await claimChecksMessages(organization.id, later(2))).toEqual([]);
+    expect(await checksNow(r.id)).not.toHaveProperty('sending');
+    expect(await claimChecksMessages(organization.id, later(30))).toEqual([]);
+  });
+
+  it('a rule that fails again while "works again" is on its way is told again', async () => {
+    const { organization, rule: r } = await failingRule({ told: true, toldAt: ago(70), tells: 1, okSince: ago(6) });
+    const [offered] = await claimChecksMessages(organization.id, NOW);
+    expect(offered.kind).toBe('checks_recovered');
+    await setChecks(r.id, organization.id, { ...(await checksNow(r.id)), ...failingFor(20) }, { last_error_at: NOW });
+    await settleChecksMessage(offered, true, NOW);
+    expect((await claimChecksMessages(organization.id, later(1))).map((m) => m.kind)).toEqual(['checks_failing']);
+  });
+
+  it('a message whose worker went away is offered again, or counts as told when it is no longer true', async () => {
+    const { organization, rule: r } = await failingRule(failingFor(20), { last_error_at: new Date(ago(1)) });
+    const [first] = await claimChecksMessages(organization.id, NOW);
+    const [again] = await claimChecksMessages(organization.id, later(1));
+    expect(again).toMatchObject({ kind: 'checks_failing', at: first.at, offered_at: later(1).toISOString() });
+    await recordRuleSuccess(await getRuleRow(r.id), later(2));
+    expect(await claimChecksMessages(organization.id, later(3))).toEqual([]);
+    expect((await claimChecksMessages(organization.id, later(9))).map((m) => m.kind)).toEqual(['checks_recovered']);
+  });
+
+  it('a message dropped as too old is told anew when it is still true', async () => {
+    const { organization } = await failingRule(failingFor(60), { last_error_at: new Date(ago(1)) });
+    const [offered] = await claimChecksMessages(organization.id, NOW);
+    await settleChecksMessage(offered, true, NOW);
+    expect(await claimChecksMessages(organization.id, later(5))).toEqual([]);
+    await forgetChecksMessage(offered);
+    expect((await claimChecksMessages(organization.id, later(5))).map((m) => m.kind)).toEqual(['checks_failing']);
   });
 
   it('a success of a rule that was edited meanwhile says nothing about the new query', async () => {

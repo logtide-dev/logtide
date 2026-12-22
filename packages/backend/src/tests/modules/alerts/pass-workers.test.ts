@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { QueryTimeoutError } from '@logtide/reservoir';
 import { db, pool } from '../../../database/connection.js';
 import { reservoir } from '../../../database/reservoir.js';
 import { hooks } from '../../../hooks/index.js';
@@ -47,6 +48,47 @@ describe('several workers', () => {
     expect(count).toHaveBeenCalledTimes(2);
   });
 
+  /** Evaluations of each rule, as seconds from the start, for passes that start at `starts`. */
+  async function evaluationsAt(starts: number[], rules: number, secondsEach: number): Promise<Map<string, number[]>> {
+    const { rule } = await logRule({ service: 'rule-0', timeWindow: 1 });
+    for (let i = 1; i < rules; i++) {
+      await createTestAlertRule({
+        organizationId: rule.organization_id, projectId: rule.project_id, name: `r${i}`, threshold: 1, timeWindow: 1, level: ['error'], service: `rule-${i}`,
+      });
+    }
+    const seen = new Map<string, number[]>();
+    vi.useFakeTimers({ toFake: ['Date'], now: T0 });
+    vi.spyOn(reservoir, 'count').mockImplementation(async ({ service }) => {
+      const name = String([service].flat()[0]);
+      seen.set(name, [...(seen.get(name) ?? []), (Date.now() - T0.getTime()) / 1000]);
+      vi.setSystemTime(Date.now() + secondsEach * 1000);
+      return { count: 0 };
+    });
+    for (const start of starts) {
+      vi.setSystemTime(T0.getTime() + start * 1000);
+      await alertsService.checkAlertRules({});
+    }
+    vi.useRealTimers();
+    return seen;
+  }
+  const minutes = Array.from({ length: 10 }, (_, k) => k * 60);
+
+  it.each([0, 10, 25, 40, 55])('a lane that crosses a minute does not make the next pass skip its rules (start at :%i)', async (second) => {
+    const seen = await evaluationsAt(minutes.map((m) => m + second - 30), 4, 4);
+    expect([...seen.values()].map((times) => times.length)).toEqual([10, 10, 10, 10]);
+  });
+
+  it.each([1, 10, 20, 29, 30, 31, 34, 36, 45, 59])('two workers %i seconds apart settle at one evaluation a minute', async (apart) => {
+    const seen = await evaluationsAt(minutes.flatMap((m) => [m, m + apart]).sort((a, b) => a - b), 2, 3);
+    for (const times of seen.values()) {
+      // At most one more, until they have settled.
+      expect(times.length).toBeGreaterThanOrEqual(10);
+      expect(times.length).toBeLessThanOrEqual(11);
+      const gaps = times.slice(1).map((t, i) => t - times[i]);
+      expect(Math.max(...gaps)).toBeLessThanOrEqual(65);
+    }
+  });
+
   it('the clocks of two workers may differ, a clock moved back stops nothing', () => {
     const evaluated = { last_evaluated_at: at(0) };
     expect(evaluatedThisMinute(evaluated, at(-1))).toBe(true);
@@ -91,6 +133,80 @@ describe('several workers', () => {
   });
 });
 
+describe('after an outage', () => {
+  it('healthy rules are checked again soon, whatever the number of rules that never work', async () => {
+    // One slow query is 30 s in 60 ms, and a pass starts every 120 ms: 500 times faster than real.
+    const SLOW_MS = 60;
+    const slow = await Promise.all(Array.from({ length: 10 }, () => logRule({ name: 'never works' })));
+    const healthy = await Promise.all(Array.from({ length: 3 }, () => logRule({ name: 'healthy' })));
+    const many = async (scenes: typeof slow, each: number) => {
+      for (const { rule } of scenes) {
+        for (let i = 1; i < each; i++) {
+          await createTestAlertRule({ organizationId: rule.organization_id, projectId: rule.project_id, name: `${rule.name} ${i}`, threshold: 1, timeWindow: 5, level: ['error'] });
+        }
+      }
+    };
+    await many(slow, 3);
+    await many(healthy, 20);
+    const mark = (scenes: typeof slow, failingSince: Date, workedAt: Date | null) =>
+      db.updateTable('alert_rules')
+        .set({ consecutive_timeouts: 3, last_error: 'x', last_error_at: at(-3), last_evaluated_at: workedAt, metadata: { checks: { failingSince: failingSince.toISOString() } } })
+        .where('organization_id', 'in', scenes.map((s) => s.organization.id))
+        .execute();
+    await mark(slow, at(-600), null);
+    await mark(healthy, at(-20), at(-21));
+
+    const healthyProjects = new Set(healthy.map((s) => s.project.id));
+    vi.spyOn(reservoir, 'count').mockImplementation(async ({ projectId }) => {
+      if (healthyProjects.has(projectId as string)) return { count: 0 };
+      await new Promise((r) => setTimeout(r, SLOW_MS));
+      throw new QueryTimeoutError(30_000);
+    });
+    const failing = () =>
+      db.selectFrom('alert_rules').select((eb) => eb.fn.countAll().as('n')).where('organization_id', 'in', healthy.map((s) => s.organization.id))
+        .where('last_error', 'is not', null).executeTakeFirstOrThrow().then((r) => Number(r.n));
+    const passes: Array<Promise<unknown>> = [];
+    let minute = 0;
+    while (minute < 20 && (await failing()) > 0) {
+      passes.push(alertsService.checkAlertRules({ now: at(minute++) }));
+      await new Promise((r) => setTimeout(r, 2 * SLOW_MS));
+    }
+    expect(minute).toBeLessThanOrEqual(5);
+    await Promise.all(passes);
+  }, 30_000);
+
+  it('a rule that waits for its turn for a quarter of an hour is told', async () => {
+    const holding = await logRule({ name: 'holds the only slow place' });
+    const waiting = await logRule({ name: 'waits' });
+    const count = vi.spyOn(reservoir, 'count').mockRejectedValue(new QueryTimeoutError(30_000));
+    await alertsService.checkAlertRules({ now: at(0) });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    count.mockImplementation(async () => {
+      await gate;
+      throw new QueryTimeoutError(30_000);
+    });
+    const told: Array<[number, string]> = [];
+    const passes: Array<Promise<unknown>> = [];
+    for (let minute = 1; minute <= 20; minute++) {
+      passes.push(
+        alertsService.checkAlertRules({
+          now: at(minute),
+          deliver: async (results) => {
+            for (const r of results) if (r.kind === 'checks_failing') told.push([minute, r.organization_id]);
+          },
+        })
+      );
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    expect(told).toHaveLength(2);
+    expect(told.map(([, id]) => id).sort()).toEqual([holding.organization.id, waiting.organization.id].sort());
+    expect(Math.max(...told.map(([minute]) => minute))).toBeLessThanOrEqual(16);
+    release();
+    await Promise.all(passes);
+  }, 30_000);
+});
+
 describe('what a pass leaves to everyone else', () => {
   it('asks for at most two connections a rule and one for the lock, however many reads a baseline needs', async () => {
     const filters = JSON.stringify([{ key: 'env', op: 'equals', value: 'prod' }]);
@@ -128,6 +244,48 @@ describe('what a pass leaves to everyone else', () => {
     const results = await alertsService.checkAlertRules({ now: at(0) });
     expect(results.map((r) => r.rule_name)).toEqual(['fine']);
   }, 20_000);
+});
+
+describe('messages the queue takes late', () => {
+  it('a rule that works again meanwhile gets both messages', async () => {
+    await logRule();
+    const count = vi.spyOn(reservoir, 'count').mockRejectedValue(new Error('down'));
+    const reached: string[] = [];
+    let late: Promise<void> | undefined;
+    const deliver = async (results: AlertEvaluationResult[]) => {
+      const kinds = results.map((r) => r.kind as string);
+      if (!late) {
+        late = new Promise<void>((r) => setTimeout(r, 10_500)).then(() => void reached.push(...kinds));
+        return late;
+      }
+      reached.push(...kinds);
+    };
+    for (let minute = 0; minute <= 15; minute++) await alertsService.checkAlertRules({ now: at(minute), deliver });
+    expect(reached).toEqual([]);
+    count.mockResolvedValue({ count: 0 });
+    await alertsService.checkAlertRules({ now: at(16), deliver });
+    await late;
+    await vi.waitFor(async () => {
+      const { rows } = await pool.query(`SELECT 1 FROM alert_rules WHERE metadata->'checks'->>'told' = 'true'`);
+      expect(rows).toHaveLength(1);
+    });
+    for (let minute = 17; minute <= 40; minute++) await alertsService.checkAlertRules({ now: at(minute), deliver });
+    expect(reached).toEqual(['checks_failing', 'checks_recovered']);
+  }, 30_000);
+});
+
+describe('an edited anomaly rule', () => {
+  it('starts to count again', async () => {
+    vi.spyOn(baselineCalculator, 'calculate').mockResolvedValue({ value: 10, samplesUsed: 1 });
+    vi.spyOn(baselineCalculator, 'getCurrentHourlyRate').mockResolvedValue(100);
+    const { rule, organization } = await logRule({
+      alertType: 'rate_of_change', baselineType: 'same_day_last_week', deviationMultiplier: 2, minBaselineValue: 1, sustainedMinutes: 5,
+    });
+    for (let minute = 0; minute < 4; minute++) await alertsService.checkAlertRules({ now: at(minute) });
+    await alertsService.updateAlertRule(rule.id, organization.id, { service: 'another' });
+    expect((await getRuleRow(rule.id)).metadata ?? {}).not.toHaveProperty('sustained');
+    expect(await alertsService.checkAlertRules({ now: at(4) })).toEqual([]);
+  });
 });
 
 describe('shutdown', () => {
