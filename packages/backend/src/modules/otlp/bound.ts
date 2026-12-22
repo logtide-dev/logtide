@@ -65,6 +65,8 @@ export function boundMemory(fastify: FastifyInstance, signal: OtlpSignal, memory
       try {
         // Inflated here to be measured; the route then finds it plain.
         body = request.body = await decompressGzip(body);
+        // Or the route inflates it a second time.
+        delete request.headers['content-encoding'];
       } catch (error) {
         // Too large once inflated goes to the error handler, the rest to the route.
         if (error instanceof PayloadTooLargeError) throw error;
