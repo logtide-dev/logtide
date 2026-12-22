@@ -16,17 +16,20 @@ describe('turns of the recovery job', () => {
     const before = { ...limits };
     let now = 0;
     const passes: string[][] = [];
-    // A noisy one takes all of its turn and one computation more; the others nothing to speak of.
+    // A noisy one takes all of its turn and a long computation more, so that ten of them do not fit
+    // in a pass; the others nothing to speak of.
     limits.clock = () => now;
     limits.served = (organizationId, until) => {
       passes[passes.length - 1].push(organizationId);
-      now = noisy.has(organizationId) ? until + 2_000 : now + 10;
+      now = noisy.has(organizationId) ? until + 5_000 : now + 10;
     };
     try {
       for (let pass = 0; pass < 2; pass++) {
         passes.push([]);
         await sweepRisk(new Date());
       }
+      // The first pass ran out of time before the end.
+      expect(orgs.filter((o) => !passes[0].includes(o)).length).toBeGreaterThan(0);
       const quiet = orgs.filter((o) => !noisy.has(o));
       const served = new Set(passes.flat());
       expect(quiet.filter((o) => !served.has(o))).toEqual([]);
