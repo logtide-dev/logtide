@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { HardwareEvent } from '@logtide/shared';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
+  import { keyed } from '$lib/utils/keyed';
   import { levelLabel, levelTone } from '$lib/utils/severity';
 
   interface Props {
@@ -13,7 +14,7 @@
 </script>
 
 <ul class="max-h-96 divide-y overflow-y-auto" data-testid="events">
-  {#each events as e (e.id)}
+  {#each keyed(events, (e) => e.id) as { key, item: e } (key)}
     <li class="flex flex-col gap-1 px-4 py-2 text-xs sm:flex-row sm:items-start sm:gap-3">
       <span class="shrink-0 text-muted-foreground sm:w-40">
         <Timestamp value={e.time} />
