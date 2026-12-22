@@ -41,6 +41,8 @@ export type RecordedMatch = ({ sigmaRuleId: string } | { source: DetectionSource
   test?: boolean;
   /** Fields found under another name, for the exceptions. */
   aliased?: Record<string, unknown>;
+  /** A detector that groups by something else than the usual entity. */
+  groupBy?: { entity: DetectionEntity; key: string };
 };
 
 export interface RecordInput {
@@ -224,7 +226,8 @@ export async function recordDetections(input: RecordInput): Promise<RecordOutcom
     // Grouped by user, the key holds the detector too: no address joins two users and no
     // campaign (made of addresses) takes it.
     const user = rule.perUser ? seen.all.find((e) => e.type === 'user') : undefined;
-    const found = user ? { primary: user, all: seen.all } : seen;
+    const primary = match.groupBy?.entity ?? user;
+    const found = primary ? { primary, all: seen.all } : seen;
     const category = rule.category;
     const counts = category === 'security' && !quiet[i] && rule.opens;
     return {
@@ -248,7 +251,7 @@ export async function recordDetections(input: RecordInput): Promise<RecordOutcom
       category,
       ...entityColumns(found),
       grouping_state: counts ? 'pending' : 'apart',
-      grouping_key: counts ? groupingKey(found.primary, rule.id) : null,
+      grouping_key: counts ? (match.groupBy?.key ?? groupingKey(found.primary, rule.id)) : null,
     };
   });
 

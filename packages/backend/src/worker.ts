@@ -7,6 +7,8 @@ import { loadExternalHooks } from './hooks/index.js';
 import { loadExtensionModules, startExtensionJobs, initExtensions } from './extensions/index.js';
 import { processAlertNotification, type AlertNotificationJobData } from './queue/jobs/alert-notification.js';
 import { logAlertCheckFailure, queueAlertResults, singleFlight } from './queue/jobs/alert-pass.js';
+import { createSignInWorker } from './queue/jobs/signin-detection.js';
+import { cleanTravelData } from './modules/siem/detectors/travel/retention.js';
 import { processSigmaDetection, type SigmaDetectionData } from './queue/jobs/sigma-detection.js';
 import { processIncidentAutoGrouping } from './queue/jobs/incident-autogrouping.js';
 import { processInvitationEmail, type InvitationEmailData } from './queue/jobs/invitation-email.js';
@@ -69,6 +71,9 @@ const alertWorker = createWorker<AlertNotificationJobData>('alert-notifications'
 const sigmaWorker = createWorker<SigmaDetectionData>('sigma-detection', async (job) => {
   await processSigmaDetection(job);
 });
+
+// Sign-ins for the impossible travel detectors, apart from the Sigma job
+const signInWorker = createSignInWorker();
 
 // Create worker for incident auto-grouping
 const autoGroupWorker = createWorker('incident-autogrouping', async (job) => {
@@ -627,6 +632,12 @@ async function runRetentionCleanup() {
         });
       }
 
+      try {
+        await cleanTravelData();
+      } catch (error) {
+        console.error('[Worker] Retention of sign-in data failed:', error);
+      }
+
       // Log any failures
       for (const result of summary.results.filter(r => r.error)) {
         console.error(`Retention failed for org ${result.organizationName}: ${result.error}`);
@@ -1154,6 +1165,7 @@ async function gracefulShutdown(signal: string) {
     await alertWorker.close();
     await Promise.all(extensionWorkers.map((w) => w.close()));
     await sigmaWorker.close();
+    await signInWorker.close();
     await autoGroupWorker.close();
     await invitationWorker.close();
     await incidentNotificationWorker.close();
