@@ -254,7 +254,7 @@ export class SigmaAPI {
         organizationId: string,
         ids: string[],
         action: 'enable' | 'disable' | 'delete'
-    ): Promise<{ affected: number }> {
+    ): Promise<{ affected: number; unsupported?: string[] }> {
         return this.request('/api/v1/sigma/rules/bulk', {
             method: 'POST',
             body: JSON.stringify({ organizationId, ids, action }),

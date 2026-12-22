@@ -1,0 +1,78 @@
+import type { SigmaReadinessState, SigmaRuleListItem } from '@logtide/shared';
+import { describeLogsource } from '../shared/plain-logsource';
+
+export type ReadinessKey = SigmaReadinessState | 'unchecked';
+
+export const READINESS_STATES: Array<{ value: SigmaReadinessState; label: string }> = [
+  { value: 'can_match', label: 'Can match' },
+  { value: 'missing_fields', label: 'Missing fields' },
+  { value: 'no_logs', label: 'No matching logs' },
+  { value: 'not_supported', label: 'Not supported' },
+];
+
+export interface ReadinessView {
+  key: ReadinessKey;
+  label: string;
+  /** What is going on, in one or two sentences. */
+  what: string;
+  /** What to do about it. Empty when nothing is wrong. */
+  fix: string;
+  missing: string[];
+  problems: string[];
+  /** Where the fix is, if it is on another page. */
+  link?: { href: string; label: string };
+}
+
+type Rule = Pick<SigmaRuleListItem, 'readiness' | 'supported' | 'supportProblems' | 'logsource'>;
+
+export function readinessView(rule: Rule): ReadinessView {
+  const base = { missing: [] as string[], problems: [] as string[], fix: '' };
+  const key: ReadinessKey = rule.supported === false ? 'not_supported' : (rule.readiness?.state ?? 'unchecked');
+  const label = READINESS_STATES.find((s) => s.value === key)?.label ?? 'Not checked yet';
+  const needs = describeLogsource(rule.logsource ?? {});
+
+  switch (key) {
+    case 'can_match':
+      return {
+        ...base,
+        key,
+        label,
+        what: 'Your logs of the last 7 days have what this rule reads. This is an estimate, not a promise.',
+      };
+    case 'missing_fields':
+      return {
+        ...base,
+        key,
+        label,
+        missing: rule.readiness?.missing ?? [],
+        what: 'The right kind of logs arrive, but they lack fields this rule reads.',
+        fix: 'If your logs carry these under another name, add that name under Field names. Otherwise send the fields from the source, for example with a log pipeline.',
+        link: { href: '/dashboard/security/log-sources?tab=fields', label: 'Open field names' },
+      };
+    case 'no_logs':
+      return {
+        ...base,
+        key,
+        label,
+        what: `No service is known to send what this rule reads: ${needs}.`,
+        fix: 'If one of your services sends these logs, tell LogTide which one under Log sources. If none does, the rule cannot fire.',
+        link: { href: '/dashboard/security/log-sources', label: 'Open log sources' },
+      };
+    case 'not_supported':
+      return {
+        ...base,
+        key,
+        label,
+        problems: (rule.supportProblems ?? []).map((p) => p.message),
+        what: 'LogTide cannot run this rule, so it stays off.',
+        fix: 'Edit a custom copy and remove the unsupported part, or leave the rule off.',
+      };
+    default:
+      return {
+        ...base,
+        key,
+        label,
+        what: 'This rule has not been compared with your logs yet. It happens in the background.',
+      };
+  }
+}

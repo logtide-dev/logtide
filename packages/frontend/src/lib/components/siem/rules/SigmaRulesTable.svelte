@@ -11,6 +11,8 @@
   import { Button } from '$lib/components/ui/button';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import { sourceLabel } from './rule-source';
+  import ReadinessBadge from './ReadinessBadge.svelte';
+  import { formatDateTime } from '$lib/utils/datetime';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
 
   interface Props {
@@ -57,14 +59,40 @@
   const columns = $derived.by<DataTableColumn<SigmaRuleListItem>[]>(() => [
     { key: 'title', header: 'Name', sortable: true, class: 'min-w-[16rem]', cell: snip(nameCell) },
     { key: 'level', header: 'Severity', sortable: true, cell: snip(severityCell) },
+    { key: 'readiness', header: 'Can it match', cell: snip(readinessCell) },
     { key: 'mitre', header: 'MITRE', cell: snip(mitreCell) },
     { key: 'source', header: 'Source', cell: snip(sourceCell) },
-    { key: 'enabled', header: 'Enabled', cell: snip(enabledCell) },
+    { key: 'enabled', header: 'Enabled', cell: snip(stateCell) },
     { key: 'hits7d', header: 'Hits (7d)', sortable: true, class: 'text-right', cell: snip(hitsCell) },
     { key: 'lastFiredAt', header: 'Last fired', sortable: true, cell: snip(lastFiredCell) },
     { key: 'actions', header: '', class: 'w-10', cell: snip(actionsCell) },
   ]);
 </script>
+
+{#snippet marks(rule: SigmaRuleListItem)}
+  {#if rule.override}
+    <span class="rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium">
+      Tuned
+    </span>
+  {/if}
+  {#if rule.quietUntil && new Date(rule.quietUntil).getTime() > Date.now()}
+    <span class="rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium">
+      Quiet until {formatDateTime(rule.quietUntil)}
+      <span class="sr-only">: matches are recorded, but open no incident and notify nobody</span>
+    </span>
+  {/if}
+{/snippet}
+
+{#snippet stateCell(rule: SigmaRuleListItem)}
+  <Switch
+    checked={rule.enabled}
+    disabled={togglingId === rule.id || !canManage || (!rule.supported && !rule.enabled)}
+    aria-label={rule.supported === false
+      ? `Enable ${rule.title} (not supported, stays off)`
+      : `Enable ${rule.title}`}
+    onCheckedChange={(v) => onToggle(rule, v)}
+  />
+{/snippet}
 
 {#snippet mobileRow(rule: SigmaRuleListItem)}
   {@const tactics = rule.mitreTactics ?? []}
@@ -80,12 +108,7 @@
         <p class="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{rule.description}</p>
       {/if}
     </div>
-    <Switch
-      checked={rule.enabled}
-      disabled={togglingId === rule.id || !canManage}
-      aria-label="Enable {rule.title}"
-      onCheckedChange={(v) => onToggle(rule, v)}
-    />
+    {@render stateCell(rule)}
     {@render actionsCell(rule)}
   </div>
   <div class="mt-2 flex flex-wrap items-center gap-1.5">
@@ -96,6 +119,8 @@
     {#if tactics.length > 1}
       <span class="text-xs text-muted-foreground">+{tactics.length - 1}</span>
     {/if}
+    <ReadinessBadge {rule} />
+    {@render marks(rule)}
   </div>
   <p class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
     <span>{sourceLabel(rule, packNames)}</span>
@@ -121,7 +146,14 @@
     {#if rule.description}
       <p class="max-w-md truncate text-xs text-muted-foreground">{rule.description}</p>
     {/if}
+    {#if rule.override || rule.quietUntil}
+      <div class="mt-1 flex flex-wrap gap-1">{@render marks(rule)}</div>
+    {/if}
   </div>
+{/snippet}
+
+{#snippet readinessCell(rule: SigmaRuleListItem)}
+  <ReadinessBadge {rule} />
 {/snippet}
 
 {#snippet severityCell(rule: SigmaRuleListItem)}
@@ -146,15 +178,6 @@
 
 {#snippet sourceCell(rule: SigmaRuleListItem)}
   <span class="text-sm">{sourceLabel(rule, packNames)}</span>
-{/snippet}
-
-{#snippet enabledCell(rule: SigmaRuleListItem)}
-  <Switch
-    checked={rule.enabled}
-    disabled={togglingId === rule.id || !canManage}
-    aria-label="Enable {rule.title}"
-    onCheckedChange={(v) => onToggle(rule, v)}
-  />
 {/snippet}
 
 {#snippet hitsCell(rule: SigmaRuleListItem)}

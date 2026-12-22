@@ -3,10 +3,12 @@
   import { browser } from '$app/environment';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
-  import type { SigmaLevel, SigmaRuleSortKey, SigmaRuleSource, SigmaRuleListItem } from '@logtide/shared';
+  import type { SigmaLevel, SigmaReadinessState, SigmaRuleSortKey, SigmaRuleSource, SigmaRuleListItem } from '@logtide/shared';
   import { currentOrganization } from '$lib/stores/organization';
   import { sigmaAPI, type SigmaRule } from '$lib/api/sigma';
   import { detectionPacksAPI } from '$lib/api/detection-packs';
+  import { sigmaTuningAPI } from '$lib/api/sigma-tuning';
+  import { projectsAPI } from '$lib/api/projects';
   import { toastStore } from '$lib/stores/toast';
   import { layoutStore } from '$lib/stores/layout';
   import RefreshControl from '$lib/components/app/RefreshControl.svelte';
@@ -27,6 +29,7 @@
   import Package from '@lucide/svelte/icons/package';
   import Download from '@lucide/svelte/icons/download';
   import FileUp from '@lucide/svelte/icons/file-up';
+  import { READINESS_STATES } from '$lib/components/siem/rules/readiness';
 
   const PAGE_SIZE = 25;
   const SORT_KEYS: SigmaRuleSortKey[] = ['title', 'level', 'hits7d', 'lastFiredAt', 'createdAt'];
@@ -38,6 +41,8 @@
   let selected = $state<string[]>([]);
   let togglingId = $state<string | null>(null);
   let packNames = $state<Record<string, string>>({});
+  let projects = $state<Array<{ id: string; name: string }>>([]);
+  let rechecking = $state(false);
 
   let showImport = $state(false);
   let showSync = $state(false);
@@ -67,6 +72,8 @@
     severity: list('severity'),
     tactic: list('tactic'),
     source: list('source'),
+    readiness: list('readiness').filter((v) => READINESS_STATES.some((s) => s.value === v)),
+    project: page.url.searchParams.get('project') ?? '',
     enabled: (['true', 'false'] as const).find((v) => v === page.url.searchParams.get('enabled')) ?? 'all',
   });
 
@@ -83,6 +90,8 @@
       filters.severity.length > 0 ||
       filters.tactic.length > 0 ||
       filters.source.length > 0 ||
+      filters.readiness.length > 0 ||
+      filters.project !== '' ||
       filters.enabled !== 'all',
   );
 
@@ -119,6 +128,8 @@
       severity: next.severity,
       tactic: next.tactic,
       source: next.source,
+      readiness: next.readiness,
+      project: next.project,
       enabled: next.enabled === 'all' ? null : next.enabled,
       page: null,
     });
@@ -145,6 +156,8 @@
         tactic: filters.tactic.length ? filters.tactic : undefined,
         source: filters.source.length ? (filters.source as SigmaRuleSource[]) : undefined,
         enabled: filters.enabled === 'all' ? undefined : filters.enabled === 'true',
+        readiness: filters.readiness.length ? (filters.readiness as SigmaReadinessState[]) : undefined,
+        projectId: filters.project || undefined,
         // Reliability, database and business packs are managed from Alerts.
         category: ['security'],
         sortBy: sortKey,
@@ -194,6 +207,29 @@
       });
   });
 
+  $effect(() => {
+    const org = $currentOrganization;
+    if (!browser || !org) return;
+    projectsAPI
+      .getProjects(org.id)
+      .then((res) => (projects = res.projects.map((p) => ({ id: p.id, name: p.name }))))
+      .catch(() => (projects = []));
+  });
+
+  async function recheck() {
+    const org = $currentOrganization;
+    if (!org) return;
+    rechecking = true;
+    try {
+      await sigmaTuningAPI.recheckReadiness(org.id);
+      toastStore.success('Rules are being compared with your logs again. Refresh in a few minutes.');
+    } catch (e) {
+      toastStore.error(e instanceof Error ? e.message : 'Could not ask for a new check');
+    } finally {
+      rechecking = false;
+    }
+  }
+
   async function toggle(rule: SigmaRuleListItem, enabled: boolean) {
     const org = $currentOrganization;
     if (!org) return;
@@ -223,20 +259,51 @@
     }
   }
 
+  const count = (n: number) => `${n.toLocaleString('en-US')} ${n === 1 ? 'rule' : 'rules'}`;
+
+  // The API takes at most 200 ids at once; a page holds far fewer.
   async function bulk(action: 'enable' | 'disable' | 'delete') {
     const org = $currentOrganization;
     if (!org || selected.length === 0) return;
+    // Only the rules that will change can be put back.
+    const changing =
+      action === 'delete'
+        ? []
+        : rules
+            .filter((r) => selected.includes(r.id) && r.enabled !== (action === 'enable'))
+            .filter((r) => action === 'disable' || r.supported !== false)
+            .map((r) => r.id);
     try {
       const res = await sigmaAPI.bulk(org.id, selected, action);
-      const n = res.affected.toLocaleString('en-US');
-      const noun = res.affected === 1 ? 'rule' : 'rules';
       const verb = action === 'enable' ? 'enabled' : action === 'disable' ? 'disabled' : 'deleted';
-      toastStore.success(`${n} ${noun} ${verb}`);
+      const refused = res.unsupported?.length ?? 0;
+      const message =
+        `${count(res.affected)} ${verb}` +
+        (refused > 0 ? `. ${count(refused)} not supported and left off.` : '');
+      if (changing.length > 0 && res.affected > 0) {
+        toastStore.successWithAction(
+          message,
+          { label: 'Undo', onClick: () => undo(org.id, changing, action === 'enable' ? 'disable' : 'enable') },
+          10_000,
+        );
+      } else {
+        toastStore.success(message);
+      }
       selected = [];
       await load();
     } catch (e) {
       toastStore.error(e instanceof Error ? e.message : 'Bulk action failed');
       throw e;
+    }
+  }
+
+  async function undo(organizationId: string, ids: string[], action: 'enable' | 'disable') {
+    try {
+      const res = await sigmaAPI.bulk(organizationId, ids, action);
+      toastStore.success(`${count(res.affected)} put back`);
+      await load();
+    } catch (e) {
+      toastStore.error(e instanceof Error ? e.message : 'Could not undo');
     }
   }
 
@@ -261,6 +328,9 @@
   >
     {#snippet actions()}
       <RefreshControl refresh={autoRefresh} busy={loading} disabled={!$currentOrganization} />
+      <Button variant="outline" class="max-md:flex-1" href="/dashboard/security/rules/sync-results">
+        Sync results
+      </Button>
       {#if canManage}
         <Button variant="outline" class="max-md:flex-1" onclick={() => (showImport = true)}>
           <FileUp aria-hidden="true" />
@@ -304,7 +374,16 @@
     </EmptyState>
   {:else}
     <div class="space-y-4">
-      <RuleFilters value={filters} onChange={onFiltersChange} />
+      <RuleFilters value={filters} onChange={onFiltersChange} {projects} />
+
+      <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+        <span>"Can it match" compares each rule with your logs of the last 7 days, once a day.</span>
+        {#if canManage}
+          <Button variant="link" class="h-auto p-0" disabled={rechecking} onclick={recheck}>Check again now</Button>
+        {:else}
+          <span>Only owners and admins can change rules.</span>
+        {/if}
+      </p>
 
       {#if canManage && selected.length > 0}
         <div

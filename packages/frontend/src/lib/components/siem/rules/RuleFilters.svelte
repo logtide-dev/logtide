@@ -4,7 +4,8 @@
   import { MITRE_TACTICS, SIGMA_LEVELS } from '@logtide/shared';
   import { Input } from '$lib/components/ui/input';
   import { Button } from '$lib/components/ui/button';
-  import type { RuleFilterValue } from './rule-filters';
+  import { EMPTY_RULE_FILTERS, type RuleFilterValue } from './rule-filters';
+  import { READINESS_STATES } from './readiness';
   import { isMobile } from '$lib/stores/media-query';
   import X from '@lucide/svelte/icons/x';
   import ListFilter from '@lucide/svelte/icons/list-filter';
@@ -12,9 +13,11 @@
   interface Props {
     value: RuleFilterValue;
     onChange: (value: RuleFilterValue) => void;
+    /** With more than one, a project can be chosen. */
+    projects?: Array<{ id: string; name: string }>;
   }
 
-  let { value, onChange }: Props = $props();
+  let { value, onChange, projects = [] }: Props = $props();
 
   const DEBOUNCE_MS = 300;
 
@@ -76,13 +79,20 @@
       value.severity.length > 0 ||
       value.tactic.length > 0 ||
       value.source.length > 0 ||
+      value.readiness.length > 0 ||
+      value.project !== '' ||
       value.enabled !== 'all',
   );
 
   // Phones keep the search visible and fold the rest behind a Filters button.
   let filtersOpen = $state(false);
   const filterCount = $derived(
-    value.severity.length + value.tactic.length + value.source.length + (value.enabled !== 'all' ? 1 : 0)
+    value.severity.length +
+      value.tactic.length +
+      value.source.length +
+      value.readiness.length +
+      (value.project ? 1 : 0) +
+      (value.enabled !== 'all' ? 1 : 0)
   );
 
   const chip =
@@ -129,6 +139,15 @@
       onValueChange={(v) => emit({ tactic: v ? [v] : [] })}
       options={[{ value: '', label: 'All tactics' }, ...TACTICS.map((t) => ({ value: t.key, label: t.name }))]}
     />
+    {#if projects.length > 1}
+      <SelectField
+        aria-label="Project"
+        class="h-10 w-auto max-md:h-11 max-md:w-full"
+        value={value.project}
+        onValueChange={(v) => emit({ project: v })}
+        options={[{ value: '', label: 'All projects' }, ...projects.map((p) => ({ value: p.id, label: p.name }))]}
+      />
+    {/if}
     {/if}
     {#if active}
       <Button
@@ -139,7 +158,7 @@
           clearTimeout(timer);
           text = '';
           lastEmitted = '';
-          onChange({ q: '', severity: [], tactic: [], source: [], enabled: 'all' });
+          onChange(EMPTY_RULE_FILTERS);
         }}
       >
         <X aria-hidden="true" />
@@ -186,6 +205,19 @@
           onclick={() => emit({ enabled: e.value })}
         >
           {e.label}
+        </button>
+      {/each}
+    </div>
+    <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Can it match">
+      <span class="text-xs font-medium text-muted-foreground max-md:w-full">Can it match</span>
+      {#each READINESS_STATES as s (s.value)}
+        <button
+          type="button"
+          class="{chip} {value.readiness.includes(s.value) ? chipOn : chipOff}"
+          aria-pressed={value.readiness.includes(s.value)}
+          onclick={() => emit({ readiness: toggle(value.readiness, s.value) })}
+        >
+          {s.label}
         </button>
       {/each}
     </div>
