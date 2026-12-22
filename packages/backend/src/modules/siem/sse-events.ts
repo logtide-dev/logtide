@@ -16,6 +16,7 @@ import { settingsService } from '../settings/service.js';
 import { bootstrapService } from '../bootstrap/service.js';
 import { streamTicketService } from '../streaming/stream-ticket-service.js';
 import { createSseStream } from '../streaming/bounded-stream.js';
+import { ACCESS_REMOVED, isActiveUser, watchAccess } from '../streaming/access-watch.js';
 
 const siemService = new SiemService(db);
 const organizationsService = new OrganizationsService();
@@ -313,9 +314,22 @@ export async function registerSiemSseRoutes(fastify: FastifyInstance) {
           }
         }, 2000); // Poll every 2 seconds
 
+        const readerId = user.id;
+        const unwatch = watchAccess({
+          userId: readerId,
+          stillAllowed: async () =>
+            (await isActiveUser(readerId)) && (await checkOrganizationMembership(readerId, query.organizationId)),
+          revoke: () => {
+            clearInterval(intervalId);
+            stream.send(`data: ${JSON.stringify({ type: 'stopped', reason: ACCESS_REMOVED })}\n\n`);
+            reply.raw.end();
+          },
+        });
+
         // Clean up on client disconnect
         request.raw.on('close', () => {
           clearInterval(intervalId);
+          unwatch();
           console.log('SIEM SSE client disconnected');
         });
 

@@ -112,6 +112,12 @@
       };
       socket.onclose = (ev) => {
         if (ev?.code === 1013) behind = true;
+        // Refused: access, sign-in or the query. Trying again changes nothing.
+        if (ev?.code === 1008) {
+          ws = null;
+          liveStatus = 'failed';
+          return;
+        }
         scheduleReconnect();
       };
       socket.onerror = () => socket.close();

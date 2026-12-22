@@ -17,6 +17,7 @@ import { requireFullAccess, resolveQueryProjectId } from '../auth/guards.js';
 import { auditLogService } from '../audit-log/service.js';
 import { resolveTraceLookupProjects } from '../traces/trace-scope.js';
 import { createSseStream } from '../streaming/bounded-stream.js';
+import { ACCESS_REMOVED, isActiveApiKey, isActiveUser, watchAccess } from '../streaming/access-watch.js';
 
 
 async function verifyProjectAccess(projectId: string, userId: string): Promise<boolean> {
@@ -783,9 +784,24 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
         }
       }, 1000);
 
+      const userId: string | undefined = request.user?.id;
+      const unwatch = watchAccess({
+        userId,
+        stillAllowed: async () =>
+          userId
+            ? (await isActiveUser(userId)) && (await verifyProjectAccess(projectId, userId))
+            : isActiveApiKey(request.apiKeyId, request.projectId),
+        revoke: () => {
+          clearInterval(intervalId);
+          stream.send(`data: ${JSON.stringify({ type: 'stopped', reason: ACCESS_REMOVED })}\n\n`);
+          reply.raw.end();
+        },
+      });
+
       // Clean up on client disconnect
       request.raw.on('close', () => {
         clearInterval(intervalId);
+        unwatch();
         console.log('SSE client disconnected');
       });
     },

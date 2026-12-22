@@ -2,13 +2,14 @@ import { ABSURD_DATE_MESSAGE, hasAbsurdDate } from '../../utils/date-range.js';
 import type { FastifyPluginAsync } from 'fastify';
 import { tracesService } from './service.js';
 import { requireFullAccess, resolveQueryProjectId } from '../auth/guards.js';
-import { verifyProjectAccess } from '../auth/verify-project-access.js';
+import { resolveProjectsAccess, verifyProjectAccess } from '../auth/verify-project-access.js';
 import { sendQueryError } from './query-errors.js';
 import { parseListScope, resolveScopeProjects, TRACE_FILTER_QUERY_PROPERTIES } from './list-params.js';
 import { createLiveTailPoll } from './live-tail.js';
 import { resolveTraceLookupProjects } from './trace-scope.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { createSseStream } from '../streaming/bounded-stream.js';
+import { ACCESS_REMOVED, isActiveApiKey, isActiveUser, watchAccess } from '../streaming/access-watch.js';
 
 /** Span cap of GET /api/v1/traces/:traceId/spans (also the default limit). */
 const TRACE_SPANS_MAX_LIMIT = 10000;
@@ -273,8 +274,26 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
         if (!stream.full()) void poll();
       }, 1000);
 
+      const userId: string | undefined = request.user?.id;
+      const unwatch = watchAccess({
+        userId,
+        stillAllowed: async () => {
+          if (!userId) return isActiveApiKey(request.apiKeyId, request.projectId);
+          if (!(await isActiveUser(userId))) return false;
+          return Array.isArray(scope.projectId)
+            ? (await resolveProjectsAccess(scope.projectId, userId)) !== null
+            : verifyProjectAccess(scope.projectId, userId);
+        },
+        revoke: () => {
+          clearInterval(intervalId);
+          stream.send(`data: ${JSON.stringify({ type: 'stopped', reason: ACCESS_REMOVED })}\n\n`);
+          reply.raw.end();
+        },
+      });
+
       request.raw.on('close', () => {
         clearInterval(intervalId);
+        unwatch();
       });
     },
   });

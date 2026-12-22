@@ -10,6 +10,7 @@ import {
   type LogSubscriber,
 } from '../streaming/index.js';
 import { createBoundedStream, logsMessages } from '../streaming/bounded-stream.js';
+import { isActiveUser, watchAccess } from '../streaming/access-watch.js';
 import { randomUUID } from 'crypto';
 import { verifyProjectAccess } from '../auth/verify-project-access.js';
 import { buildLogFilter, LogQueryError, type SearchMode } from './build-log-filter.js';
@@ -60,6 +61,7 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
     // log/trace/metric routes all gate on verifyProjectAccess; without the same
     // check here, any authenticated user could live-tail any project's logs by
     // passing a foreign projectId (cross-tenant leak).
+    let reader: string | undefined;
     try {
       let userId: string | undefined = (req as any).user?.id;
 
@@ -84,6 +86,7 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
         userId = session.userId;
       }
 
+      reader = userId;
       const hasAccess = await verifyProjectAccess(projectId, userId);
       if (!hasAccess) {
         socket.close(1008, 'Access denied for the requested project');
@@ -94,6 +97,8 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
       socket.close(1011, 'Internal Server Error');
       return;
     }
+
+    const userId: string = reader!;
 
     // Generate unique subscriber ID
     const subscriberId = randomUUID();
@@ -271,11 +276,22 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
     // Register subscriber with notification manager
     const unsubscribe = notificationManager.subscribe(subscriber);
 
+    // The reader can lose the project while the socket stays open.
+    const unwatch = watchAccess({
+      userId,
+      stillAllowed: async () => (await isActiveUser(userId)) && (await verifyProjectAccess(projectId, userId)),
+      revoke: () => {
+        cleanup();
+        socket.close(1008, 'Access to this project was removed');
+      },
+    });
+
     // Cleanup function to ensure proper resource release
     const cleanup = () => {
       if (!isSocketOpen) return; // Already cleaned up
       isSocketOpen = false;
       stream.close();
+      unwatch();
       unsubscribe();
     };
 
@@ -298,6 +314,9 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
         // Socket may already be closed
       }
     });
+
+    // A client that left during the checks above emits no close event any more.
+    if (socket.readyState !== 1) cleanup();
   });
 };
 

@@ -15,6 +15,7 @@ import {
   type UserOrganizationLimits,
 } from './user-limits.js';
 import type { Organization, OrganizationMember, OrganizationMemberWithUser, OrganizationWithRole, OrgRole } from '@logtide/shared';
+import { membershipRemoved } from '../streaming/access-watch.js';
 
 export interface CreateOrganizationInput {
   userId: string;
@@ -758,6 +759,7 @@ export class OrganizationsService {
     if (guardOwner) del = del.where('role', '!=', 'owner');
     const res = await del.executeTakeFirst();
     if (guardOwner && Number(res.numDeletedRows) === 0) return false;
+    membershipRemoved(targetUserId);
 
     // Notify the removed user
     const org = await db
@@ -819,6 +821,7 @@ export class OrganizationsService {
       }
       throw new Error('You are not a member of this organization');
     }
+    membershipRemoved(userId);
   }
 
   /**
