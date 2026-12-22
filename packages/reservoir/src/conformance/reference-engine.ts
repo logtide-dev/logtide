@@ -698,10 +698,11 @@ export class ReferenceEngine {
     assertNoClientOnlyParams(params, 'discoverMetadataKeys');
     const projects = asList(params.projectId)!;
     const sample = this.logs
-      .filter((log) => projects.includes(log.projectId) && inRange(log.time.getTime(), params))
+      .filter((log) => projects.includes(log.projectId) && inRange(log.time.getTime(), params)
+        && (params.service === undefined || asList(params.service)!.includes(log.service)))
       .sort((a, b) => compareLogs(b, a))
       .slice(0, params.sampleSize ?? DISCOVER_DEFAULT_SAMPLE_SIZE);
-    return countMetadataKeys(sample.map((log) => log.metadata));
+    return countMetadataKeys(sample.map((log) => log.metadata), params.depth);
   }
 
   /** Logs of the project in range with a non-empty session id (plan D6). */

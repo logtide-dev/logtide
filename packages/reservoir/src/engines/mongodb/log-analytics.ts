@@ -22,7 +22,7 @@ import type {
 } from '../../core/types.js';
 import { resolvedValueExpr, scalarTextExpr } from './json-path.js';
 import { toNumber } from './bson-number.js';
-import { DISCOVER_MAX_KEYS } from '../../core/constants.js';
+import { DISCOVER_DEFAULT_DEPTH, DISCOVER_MAX_KEYS } from '../../core/constants.js';
 
 /**
  * `(bucket start ms, level) -> count` over the filtered logs. Buckets are
@@ -198,6 +198,37 @@ export const jsonKeysExpr = (field: 'metadata' | 'attributes' | 'resource_attrib
   ],
 });
 
+/** Dotted paths of the object `input`, from `level` down to `depth` levels. */
+function jsonPaths(input: string, level: number, depth: number): Document {
+  const entries = { $objectToArray: input };
+  const e = `e${level}`;
+  if (level >= depth) return { $map: { input: entries, as: e, in: `$$${e}.k` } };
+  const child = `c${level}`;
+  return {
+    $reduce: {
+      input: entries,
+      initialValue: [],
+      in: {
+        $let: {
+          vars: { [e]: '$$this' },
+          in: {
+            $concatArrays: [
+              '$$value',
+              {
+                $cond: [
+                  { $eq: [{ $type: `$$${e}.v` }, 'object'] },
+                  { $map: { input: jsonPaths(`$$${e}.v`, level + 1, depth), as: child, in: { $concat: [`$$${e}.k`, '.', `$$${child}`] } } },
+                  [`$$${e}.k`],
+                ],
+              },
+            ],
+          },
+        },
+      },
+    },
+  };
+}
+
 /**
  * Key occurrences over the most recent `sampleSize` logs of the projects in
  * range (newest first by time; see discoverKeysPipeline for why not id), busiest
@@ -212,8 +243,13 @@ export function discoverKeysPipeline(
   // collection sorts bucket by bucket (see facetsPipeline): with id in the
   // sort, or $in over several projects, it sorted the whole window (5 s on 5
   // million logs for a 1,000 log sample).
+  const service = params.service === undefined ? {} : { service: { $in: [params.service].flat() } };
+  const depth = params.depth ?? DISCOVER_DEFAULT_DEPTH;
+  const keys = depth === DISCOVER_DEFAULT_DEPTH
+    ? jsonKeysExpr('metadata')
+    : { $setUnion: [{ $cond: [{ $eq: [{ $type: '$metadata' }, 'object'] }, jsonPaths('$metadata', 1, depth), []] }] };
   const branch = (projectId: string): Document[] => [
-    { $match: { project_id: projectId, time: { $gte: params.from, $lte: params.to } } },
+    { $match: { project_id: projectId, time: { $gte: params.from, $lte: params.to }, ...service } },
     { $sort: { time: -1 } },
     { $limit: params.sampleSize },
   ];
@@ -227,7 +263,7 @@ export function discoverKeysPipeline(
       ];
   return [
     ...sample,
-    { $project: { _id: 0, keys: jsonKeysExpr('metadata') } },
+    { $project: { _id: 0, keys } },
     { $unwind: '$keys' },
     { $group: { _id: '$keys', occurrences: { $sum: 1 } } },
     { $sort: { occurrences: -1, _id: 1 } },

@@ -19,6 +19,9 @@ export const FACETS_SCAN_LIMIT = 2_000_000;
 
 export const DISCOVER_DEFAULT_SAMPLE_SIZE = 1000;
 export const DISCOVER_MAX_SAMPLE_SIZE = 5000;
+/** Levels of nesting a key can have: `a.b` is the default, `depth` asks for more. */
+export const DISCOVER_DEFAULT_DEPTH = 2;
+export const DISCOVER_MAX_DEPTH = 6;
 /** Most keys one discoverMetadataKeys call returns (busiest first, then key byte order). */
 export const DISCOVER_MAX_KEYS = 500;
 
