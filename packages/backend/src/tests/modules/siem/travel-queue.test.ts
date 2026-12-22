@@ -108,8 +108,16 @@ describe('judging sign-ins and the worker slots', () => {
     await m.queues.createQueue('travel-test-other').add('notice', {});
     expect((await done) - asked).toBeLessThan(2_000);
 
-    await vi.waitFor(async () => expect(await waiting(s.orgId)).toEqual([]), { timeout: 90_000, interval: 500 });
-    expect(await judgedUsers(s.orgId)).toEqual(new Set(users));
+    // Crowded accounts rest and the organization has a share of each minute:
+    // play the minutes that follow, as the sweep would.
+    await vi.waitFor(
+      async () => {
+        m.travel.forgetShares();
+        await m.travel.sweepSignIns();
+        expect(await judgedUsers(s.orgId)).toEqual(new Set(users));
+      },
+      { timeout: 90_000, interval: 2_000 },
+    );
   }, 150_000);
 
   it('judges what a run that stopped left behind', async () => {

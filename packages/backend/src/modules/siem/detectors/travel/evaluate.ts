@@ -18,8 +18,9 @@ const MAX_SPOTS = 2 * MAX_PLACES;
 export const MAX_ALERTS = 500;
 /** Of the places before the new sign-ins: this many of the most used and of the latest always stay. */
 export const USUAL_PLACES = 20;
-/** Sign-ins compared before other work gets a turn. */
-const SLICE = 100;
+/** Sign-ins compared between two chances to give way, and how long to go on before taking one. */
+const SLICE = 16;
+const TURN_MS = 10;
 
 /** Shown to users next to the detector. */
 export const TRAVEL_LIMITS =
@@ -72,12 +73,13 @@ function usualPlaces(signIns: SignIn[], fresh: Set<string>, given: string[]): Se
  * and the latest.
  */
 function fewerPlaces(signIns: SignIn[], fresh: Set<string>, usual: Set<string>): SignIn[] | null {
+  // `n` counts what was there before only: what arrives now does not make a place usual.
   const places = new Map<string, { n: number; latest: number; fresh: boolean }>();
   for (const s of signIns) {
     const key = placeKey(s.place!);
     let place = places.get(key);
     if (!place) places.set(key, (place = { n: 0, latest: 0, fresh: false }));
-    place.n++;
+    if (!fresh.has(s.id)) place.n++;
     place.latest = Math.max(place.latest, s.at.getTime());
     place.fresh ||= fresh.has(s.id);
   }
@@ -235,8 +237,12 @@ export function evaluateTravel(input: TravelInput): TravelResult {
 export async function evaluateTravelInTurns(input: TravelInput): Promise<TravelResult> {
   const judging = judge(input);
   let step = judging.next();
+  let since = performance.now();
   while (!step.done) {
-    await new Promise((resolve) => setImmediate(resolve));
+    if (performance.now() - since >= TURN_MS) {
+      await new Promise((resolve) => setImmediate(resolve));
+      since = performance.now();
+    }
     step = judging.next();
   }
   return step.value;

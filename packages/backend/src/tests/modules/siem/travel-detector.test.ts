@@ -7,6 +7,7 @@ import { db } from '../../../database/index.js';
 import * as queues from '../../../queue/connection.js';
 import { processSignInJob } from '../../../queue/jobs/signin-detection.js';
 import { notificationChannelsService } from '../../../modules/notification-channels/service.js';
+import { incidentsService } from '../../../modules/incidents/service.js';
 import { updateDetector } from '../../../modules/siem/detectors/service.js';
 import { geoLite2Service } from '../../../modules/siem/geolite2-service.js';
 import { reservoir } from '../../../database/reservoir.js';
@@ -421,6 +422,80 @@ describe('impossible travel under strain', () => {
     expect(await loginsOf(s.orgId)).toHaveLength(1);
     await cleanTravelData(new Date(Date.now() + 31 * 86_400_000));
     expect(await loginsOf(s.orgId)).toHaveLength(0);
+  });
+});
+
+describe('one user from many addresses', () => {
+  beforeEach(quietConsole);
+  afterEach(() => vi.restoreAllMocks());
+
+  /** Address n is in a town of its own, unless `towns` says another. */
+  const towns = new Map<string, number>();
+  const address = (n: number) => `81.3.${n >> 8}.${n & 255}`;
+  const places: PlaceLookup = (ip) => {
+    if (ip === MILAN) return lookup(ip);
+    const [, , high, low] = ip.split('.').map(Number);
+    const n = towns.get(ip) ?? high * 256 + low;
+    return { city: `town ${n}`, countryCode: 'SG', latitude: 1 + (n % 100) / 100, longitude: 103 + n / 1000, accuracy: 5 };
+  };
+  const go = (s: Setup, ...logs: SignInLog[]) =>
+    processSignIns({ organizationId: s.orgId, projectId: s.projectId, logs }, places);
+  const from = (numbers: number[]) => [
+    login('mario', MILAN, 30),
+    ...numbers.map((n) => login('mario', address(n), 20 - n / 100)),
+  ];
+  const range = (n: number, start = 1) => Array.from({ length: n }, (_, i) => start + i);
+  const shape = async (s: Setup) =>
+    (await incidentsOf(s.orgId))
+      .map((i) => `${i.title.startsWith('Impossible travel: user') ? 'user' : 'address'} ${i.detection_count} ${i.status}`)
+      .sort();
+
+  it.each([
+    [1, 1, 0],
+    [5, 5, 0],
+    [6, 5, 1],
+    [250, 5, 245],
+  ])('%i addresses: %i incidents of an address, %i detections in one of the user', async (n, own, rest) => {
+    const s = await setup();
+    await detector(s);
+    await go(s, ...from(range(n)));
+    expect(await shape(s)).toEqual(
+      [...Array(own).fill('address 1 open'), ...(rest ? [`user ${rest} open`] : [])].sort(),
+    );
+    if (rest) {
+      const user = (await incidentsOf(s.orgId)).find((i) => i.title === 'Impossible travel: user mario')!;
+      expect(user.description).toContain(`Sign-ins from ${rest} ${rest === 1 ? 'address' : 'addresses'}: 81.3.0.`);
+    }
+    // The score reads the addresses from the entities, whatever the incident.
+    const detections = await detectionsOf(s.orgId);
+    const addresses = detections.flatMap((d) =>
+      (d.entities as { type: string; value: string }[]).filter((e) => e.type === 'ip' && e.value.startsWith('81.3.')),
+    );
+    expect(new Set(addresses.map((a) => a.value)).size).toBe(n);
+  }, 120_000);
+
+  it('does the same spread over jobs, and says that it grew at most once an hour', async () => {
+    const s = await setup();
+    await detector(s);
+    await go(s, login('mario', MILAN, 30));
+    for (const n of range(8)) await go(s, login('mario', address(n), 20 - n));
+    expect(await shape(s)).toEqual([...Array(5).fill('address 1 open'), 'user 3 open']);
+  });
+
+  it('silences after a false positive only the addresses that were in it', async () => {
+    const s = await setup();
+    await detector(s);
+    await go(s, ...from(range(7)));
+    const user = (await incidentsOf(s.orgId)).find((i) => i.title === 'Impossible travel: user mario')!;
+    await incidentsService.update(user.id, s.orgId, { status: 'false_positive' }, s.user.id);
+    // Address 6 again, from another town: the same address stays silent.
+    towns.set(address(6), 600);
+    await go(s, login('mario', MILAN, 5), login('mario', address(6), 4));
+    expect(await shape(s)).not.toContain('user 1 open');
+    // A new address is another matter.
+    await go(s, login('mario', address(9), 2));
+    expect(await shape(s)).toContain('user 1 open');
+    towns.clear();
   });
 });
 
