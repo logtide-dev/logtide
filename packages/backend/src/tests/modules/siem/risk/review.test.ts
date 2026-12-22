@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../../../../database/index.js';
 import { incidentsService } from '../../../../modules/incidents/service.js';
+import { flushNotices } from '../../../../modules/siem/grouping/notify.js';
 import { notificationChannelsService } from '../../../../modules/notification-channels/service.js';
 import { listEntities, forgetEntities, resetEntity } from '../../../../modules/siem/risk/entities.js';
 import { cleanRiskData } from '../../../../modules/siem/risk/retention.js';
@@ -82,6 +83,7 @@ describe('risk score beside rule grouping', () => {
     await batch(s, times(20, (i) => ({ rule: rules[i], metadata: { user: 'mario' } })));
     const [incident] = await riskIncidents(s.orgId);
     expect(incident.title).toBe('High risk user: mario');
+    await flushNotices(s.orgId);
 
     const channel = await notificationChannelsService.createChannel(s.orgId, {
       name: 'ops',
