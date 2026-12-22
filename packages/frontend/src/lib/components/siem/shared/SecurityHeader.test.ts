@@ -23,7 +23,7 @@ describe('SecurityHeader', () => {
     expect(tabs.filter((t) => t.getAttribute('aria-current') === 'page').map((t) => t.textContent?.trim())).toEqual(['Exceptions']);
   });
 
-  it('keeps Sources current on the pages inside it, with the way back', () => {
+  it('has no tabs on a page inside one, where the breadcrumb leads back', () => {
     at('/dashboard/security/rules/sync-results');
     render(SecurityHeader, {
       section: 'rules',
@@ -31,14 +31,22 @@ describe('SecurityHeader', () => {
       breadcrumbs: [{ label: 'Sources', href: '/dashboard/security/rules/sources' }, { label: 'Sync results' }],
     });
     expect(screen.getByRole('heading', { level: 1, name: 'Sync results' })).toBeInTheDocument();
-    const tabs = within(screen.getByRole('navigation', { name: 'Rules pages' }));
-    expect(tabs.getByRole('link', { name: 'Sources' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.queryByRole('navigation', { name: 'Rules pages' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Sources' })).toHaveAttribute('href', '/dashboard/security/rules/sources');
   });
 
   it('has no tab bar and no empty menu where there is nothing to put in them', () => {
     render(SecurityHeader, { section: 'detections' });
     expect(screen.queryByRole('navigation')).toBeNull();
     expect(screen.queryByRole('button', { name: 'More actions' })).toBeNull();
+  });
+
+  it('keeps the menu alone at the right of the title at every width', () => {
+    render(SecurityHeader, { section: 'coverage', description: 'A long line.', more: [{ label: 'Settings', href: '/x' }] });
+    const actions = screen.getByRole('button', { name: 'More actions' }).parentElement!;
+    expect(actions).not.toHaveClass('max-md:w-full');
+    const row = screen.getByRole('heading', { level: 1 }).closest('header')!.lastElementChild!;
+    expect(row).not.toHaveClass('flex-wrap');
   });
 
   it('puts the other actions in a menu, links as links', async () => {
