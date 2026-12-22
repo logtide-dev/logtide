@@ -2,6 +2,7 @@
   import ListFilter from '@lucide/svelte/icons/list-filter';
   import Ban from '@lucide/svelte/icons/ban';
   import List from '@lucide/svelte/icons/list';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn, DataTableSort } from '$lib/components/app/data-table';
   import type { SpanAggregateGroup } from '$lib/api/traces';
@@ -149,7 +150,7 @@
     { key: 'actions', header: 'Actions', class: 'w-px whitespace-nowrap text-right', cell: asCell(actionsCell) },
   ]);
 
-  const footer = $derived.by(() => {
+  const footnote = $derived.by(() => {
     if (groups.length === 0) return null;
     if (totalGroups >= API_CAP_HINT_AT) {
       return `Showing the top ${groups.length.toLocaleString('en-US')} of at least ${totalGroups.toLocaleString('en-US')} groups`;
@@ -270,10 +271,8 @@
 {#if error}
   <AnalyzeError message={error} {timedOut} {onRetry} />
 {:else}
-  <div class="min-w-0 space-y-1.5">
+  <ListPanel label="Groups" count={groups.length} noun={['group', 'groups']} {loading}>
     <DataTable
-      dense
-      framed
       {columns}
       {rows}
       rowKey={(g: SpanAggregateGroup) => groupKey(g.values)}
@@ -284,11 +283,13 @@
       rowLabel={(g: SpanAggregateGroup) => groupName(g.values)}
       onRowClick={openSpans}
     />
-    {#if footer && !loading}
-      <p class="px-1 text-xs text-muted-foreground">{footer}</p>
-    {/if}
-    {#if showEstimated && !loading}
-      <EstimatedHint {stored} />
-    {/if}
-  </div>
+    {#snippet footer()}
+      {#if footnote && !loading}
+        <p class="text-xs text-muted-foreground">{footnote}</p>
+      {/if}
+      {#if showEstimated && !loading}
+        <EstimatedHint {stored} />
+      {/if}
+    {/snippet}
+  </ListPanel>
 {/if}

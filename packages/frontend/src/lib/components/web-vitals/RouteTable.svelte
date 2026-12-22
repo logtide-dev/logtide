@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { WebVitalName } from '@logtide/shared';
   import type { WebVitalRouteRow } from '$lib/api/web-vitals';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn, DataTableSort } from '$lib/components/app/data-table';
   import { ratingTone, formatVitalValue, RATING_LABELS } from './format';
@@ -80,14 +81,18 @@
 {#snippet fcpCell(r: WebVitalRouteRow)}{@render vital(r, 'FCP')}{/snippet}
 {#snippet ttfbCell(r: WebVitalRouteRow)}{@render vital(r, 'TTFB')}{/snippet}
 
-<DataTable
-  {columns}
-  rows={sorted}
-  rowKey={(r: WebVitalRouteRow) => r.route}
-  bind:sort={() => sort, (next) => next && onSort?.(next)}
-/>
-<p class="border-t px-3 py-2 text-xs text-muted-foreground" data-testid="routes-count">
-  {fmt(sorted.length)} of {fmt(total)} {total === 1 ? 'route' : 'routes'}.
-  {#if total > rows.length}Sorted among the {fmt(rows.length)} with most samples.{/if}
-  Numbers and UUIDs in a path show as :id.
-</p>
+<ListPanel label="Routes" count={total} noun={['route', 'routes']}>
+  <DataTable
+    {columns}
+    rows={sorted}
+    rowKey={(r: WebVitalRouteRow) => r.route}
+    bind:sort={() => sort, (next) => next && onSort?.(next)}
+  />
+  {#snippet footer()}
+    <p class="text-xs text-muted-foreground" data-testid="routes-count">
+      {fmt(sorted.length)} of {fmt(total)} {total === 1 ? 'route' : 'routes'}.
+      {#if total > rows.length}Sorted among the {fmt(rows.length)} with most samples.{/if}
+      Numbers and UUIDs in a path show as :id.
+    </p>
+  {/snippet}
+</ListPanel>

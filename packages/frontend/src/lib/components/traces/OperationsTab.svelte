@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import { Button } from '$lib/components/ui/button';
@@ -107,6 +108,7 @@
   const alertColumn: DataTableColumn<OperationRow> = {
     key: 'alert',
     header: '',
+    controls: true,
     class: 'w-10 min-w-10 max-w-10 px-0 text-center',
     cell: cell(alertCell),
   };
@@ -234,21 +236,21 @@
     {/snippet}
   </EmptyState>
 {:else}
-  <div class="min-w-0 space-y-1.5">
+  <ListPanel label="Operations" count={sorted.length} noun={['operation', 'operations']} {loading}>
   <DataTable
     {columns}
     rows={sorted}
     rowKey={(r: OperationRow) => `${r.service}::${r.operation}`}
     onRowClick={onOpen}
     mobileRow={mobileSnippet}
-    dense
-    framed
     {loading}
     bind:sort
     empty={emptySnippet}
   />
-  {#if anyEstimated && !loading}
-    <EstimatedHint />
-  {/if}
-  </div>
+  {#snippet footer()}
+    {#if anyEstimated && !loading}
+      <EstimatedHint />
+    {/if}
+  {/snippet}
+  </ListPanel>
 {/if}

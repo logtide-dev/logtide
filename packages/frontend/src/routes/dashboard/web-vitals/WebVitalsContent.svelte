@@ -210,9 +210,7 @@
         {#if summary.routes.length === 0}
           <p class="text-sm text-muted-foreground">No route data in this time range.</p>
         {:else}
-          <div class="rounded-md border">
-            <RouteTable rows={summary.routes} total={summary.totalRoutes} sort={routeSort} onSort={sortRoutes} />
-          </div>
+          <RouteTable rows={summary.routes} total={summary.totalRoutes} sort={routeSort} onSort={sortRoutes} />
         {/if}
       </section>
     {/if}

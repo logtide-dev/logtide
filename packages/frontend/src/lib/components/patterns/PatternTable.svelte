@@ -1,6 +1,7 @@
 <script lang="ts">
   import { LOG_LEVELS } from '@logtide/shared';
   import type { LogPattern, PatternsResponse } from '$lib/api/log-patterns';
+  import ListFrame from '$lib/components/app/ListFrame.svelte';
   import Sparkline from '$lib/components/app/Sparkline.svelte';
   import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
@@ -41,7 +42,7 @@
   }
 </script>
 
-<div class="overflow-x-auto">
+<ListFrame>
   <table class="w-full text-sm">
     <thead>
       <tr class="border-b text-left text-xs text-muted-foreground">
@@ -90,7 +91,7 @@
         </tr>
         {#if open === pattern.id}
           <tr id="pattern-{i}" class="border-b bg-muted/40">
-            <td colspan={compared ? 5 : 4} class="space-y-3 p-3">
+            <td colspan={compared ? 5 : 4} class="space-y-3 !p-3">
               <div class="flex flex-wrap items-center gap-x-6 gap-y-2">
                 <div class="flex flex-wrap items-center gap-2">
                   {#each LOG_LEVELS.filter((level) => pattern.levels[level]) as level (level)}
@@ -155,4 +156,4 @@
       {/if}
     </tbody>
   </table>
-</div>
+</ListFrame>
