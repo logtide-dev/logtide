@@ -333,7 +333,9 @@ describe('risk score beside rule grouping', () => {
     await enable(s);
     const name = `host-${'x'.repeat(200)}`;
     const on = { metadata: { host: name } };
-    await batch(s, [{ rule: await s.rule('medium'), ...on }, { rule: await s.rule('critical'), ip: '81.2.69.10', ...on }]);
+    // An incident of the host itself, well under the threshold.
+    const five = await s.rule('medium');
+    await batch(s, times(5, () => ({ rule: five, ...on })));
     await db.updateTable('incidents').set({ pending_notice: null }).where('organization_id', '=', s.orgId).execute();
     const rules = [];
     for (let i = 0; i < 20; i++) rules.push(await s.rule('low'));
