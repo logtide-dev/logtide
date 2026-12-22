@@ -8,7 +8,7 @@ import { hookAllowsEvaluation } from './evaluation-hook.js';
 import { whileRuleEnabled } from './metric-evaluator.js';
 import { dueWindows } from './minute-windows.js';
 import { takeLock } from './process-lock.js';
-import { evaluationsStopped, StoppedError, untilHandedOver } from './query-limit.js';
+import { evaluationsStopped, RULE_CONNECTIONS, StoppedError, untilHandedOver } from './query-limit.js';
 import { hasFailure, hasOpenChecks, lastAttempt, minuteOf, pauseIsOver } from './checks-state.js';
 import { recordRuleFailure, recordRuleSuccess, tellAboutChecks } from './rule-health.js';
 import { evaluateSpanRule, isTrafficMeasure, lockLiveProject } from './span-evaluator.js';
@@ -157,12 +157,12 @@ async function pausedOrganizations(organizationIds: Iterable<string>): Promise<S
 }
 
 /**
- * Rules evaluated at once. One evaluation holds up to two connections and the
- * pass one more, so the setting is cut to a quarter of the pool: at most about
- * half of it is ever in use here.
+ * Rules evaluated at once. One holds up to RULE_CONNECTIONS connections and the pass one more:
+ * together at most 7 of a pool of 20. With the 10 of the log pass (logAlertConcurrency), which
+ * goes on at the same time, 3 are always left for the other jobs of the worker.
  */
 export function spanAlertConcurrency(setting: number, poolSize: number): number {
-  return Math.max(1, Math.min(setting, Math.floor(poolSize / 4)));
+  return Math.max(1, Math.min(setting, Math.floor((poolSize * 0.35 - 1) / RULE_CONNECTIONS)));
 }
 
 /**

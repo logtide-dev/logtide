@@ -5,7 +5,8 @@ import { reservoir } from '../../../database/reservoir.js';
 import { alertsService } from '../../../modules/alerts/service.js';
 import { logAlertConcurrency } from '../../../modules/alerts/log-pass.js';
 import { ProcessLock } from '../../../modules/alerts/process-lock.js';
-import { withinReadLimit } from '../../../modules/alerts/query-limit.js';
+import { RULE_CONNECTIONS, withinReadLimit } from '../../../modules/alerts/query-limit.js';
+import { spanAlertConcurrency } from '../../../modules/alerts/span-pass.js';
 import { afterOffer, dueMessages, nextMessage } from '../../../modules/alerts/checks-state.js';
 import { changeChecks, checksStopped, forgetChecksMessage, nobodyWaits, recordRuleSuccess } from '../../../modules/alerts/rule-health.js';
 import type { AlertChecksNotificationData } from '../../../modules/alerts/types.js';
@@ -307,6 +308,9 @@ describe('bounds of the pass', () => {
     expect(logAlertConcurrency(16, 20)).toBe(4);
     expect(logAlertConcurrency(3, 20)).toBe(3);
     expect(logAlertConcurrency(5, 5)).toBe(2);
+    // With both passes at full strength, their locks and the message being written.
+    const used = logAlertConcurrency(16, 20) * RULE_CONNECTIONS + 2 + spanAlertConcurrency(16, 20) * RULE_CONNECTIONS + 1;
+    expect(used).toBe(17);
   });
 
   it('a baseline whose first hour fails starts no further query, and none goes on behind it', async () => {
