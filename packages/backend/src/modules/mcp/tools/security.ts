@@ -8,6 +8,7 @@ import { SiemService } from '../../siem/service.js';
 import { SiemDashboardService } from '../../siem/dashboard-service.js';
 import { IncidentError } from '../../incidents/types.js';
 import { setSigmaRuleEnabledChecked } from '../../sigma/rule-commands.js';
+import { SigmaRuleUnsupportedError } from '../../sigma/support-state.js';
 import { getPackById } from '../../detection-packs/pack-definitions.js';
 import { CapabilityError } from '../../../capabilities/errors.js';
 import { ruleManagementService } from '../../sigma/rule-management-service.js';
@@ -421,7 +422,7 @@ async function asSecurityToolError<T>(body: () => Promise<T>): Promise<T> {
   try {
     return await body();
   } catch (err) {
-    if (err instanceof IncidentError || err instanceof CapabilityError) throw new McpToolError(err.message);
+    if (err instanceof IncidentError || err instanceof CapabilityError || err instanceof SigmaRuleUnsupportedError) throw new McpToolError(err.message);
     throw err;
   }
 }

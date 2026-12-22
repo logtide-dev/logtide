@@ -6,6 +6,9 @@ import type { Severity } from '../../database/types';
 
 const siemService = new SiemService(db);
 
+/** Detections of quiet rules never become part of an incident. */
+const notKeptApart = sql<boolean>`grouping_state IS DISTINCT FROM 'apart'`;
+
 /**
  * Auto-grouping job - Correlate detection events into incidents
  * Runs periodically to group ungrouped detection_events by:
@@ -63,6 +66,7 @@ async function groupByTraceId(organizationId: string): Promise<void> {
       .where('incident_id', 'is', null)
       .where('trace_id', 'is not', null)
       .where('category', '=', 'security')
+      .where(notKeptApart)
       .groupBy(['trace_id', 'project_id'])
       .having(db.fn.count('id'), '>', 1) // At least 2 events to warrant an incident
       .execute();
@@ -136,6 +140,7 @@ async function groupByTimeWindow(organizationId: string): Promise<void> {
       .where('incident_id', 'is', null)
       .where('trace_id', 'is', null) // Skip events with trace_id (already handled)
       .where('category', '=', 'security')
+      .where(notKeptApart)
       .where('time', '>', new Date(Date.now() - 60 * 60 * 1000)) // Last hour
       .orderBy('time', 'asc')
       .execute();

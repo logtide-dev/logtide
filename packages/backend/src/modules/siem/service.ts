@@ -50,6 +50,7 @@ export class SiemService {
         trace_id: input.traceId ?? null,
         matched_fields: input.matchedFields ?? null,
         category: input.category ?? 'security',
+        grouping_state: input.groupingState ?? null,
         time: new Date(),
       })
       .returningAll()

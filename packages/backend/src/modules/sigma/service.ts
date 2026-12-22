@@ -2,7 +2,10 @@ import { db } from '../../database/connection.js';
 import { SigmaParser, isReservedPackSigmaId, RESERVED_PACK_SIGMA_ID_PREFIX } from './parser.js';
 import { SigmaConverter } from './converter.js';
 import type { SigmaRuleRecord, ParsedSigmaRule } from './types.js';
+import type { SupportResult } from './support-check.js';
 import { ruleManagementService } from './rule-management-service.js';
+import { checkRuleSupport } from './support-check.js';
+import { storedRuleSupport, supportColumns, unsupportedNotes, SigmaRuleUnsupportedError } from './support-state.js';
 
 export interface ImportSigmaRuleInput {
   yaml: string;
@@ -60,6 +63,9 @@ export class SigmaService {
       webhookUrl: input.webhookUrl,
     });
 
+    // A rule the engine cannot evaluate is saved, with the reason, but off.
+    const support = checkRuleSupport(sigmaRule);
+
     // Step 3: Save Sigma Rule with notification settings
     // Sigma rules are now independent - they don't need alert rules
     const sigmaRecord = await this.saveSigmaRule(
@@ -69,15 +75,15 @@ export class SigmaService {
       input.emailRecipients || [],
       input.webhookUrl || null,
       null, // No alert_rule_id
-      'success',
-      conversionResult.conversionNotes,
+      support,
+      support.supported ? conversionResult.conversionNotes : unsupportedNotes(support),
       input.yaml
     );
 
     return {
       sigmaRule: sigmaRecord,
       alertRule: null, // We no longer create alert rules for Sigma rules
-      warnings: conversionResult.warnings,
+      warnings: [...conversionResult.warnings, ...support.problems.map((p) => p.message)],
       errors: [],
     };
   }
@@ -121,7 +127,7 @@ export class SigmaService {
     emailRecipients: string[],
     webhookUrl: string | null,
     alertRuleId: string | null,
-    conversionStatus: 'success' | 'partial' | 'failed',
+    support: SupportResult,
     conversionNotes: string,
     rawYaml: string
   ): Promise<SigmaRuleRecord> {
@@ -145,7 +151,8 @@ export class SigmaService {
         email_recipients: emailRecipients,
         webhook_url: webhookUrl,
         alert_rule_id: alertRuleId,
-        conversion_status: conversionStatus,
+        ...supportColumns(support),
+        enabled: support.supported,
         conversion_notes: conversionNotes,
         tags: rule.tags || null,
         mitre_tactics: mitre.tactics.length > 0 ? mitre.tactics : null,
@@ -174,6 +181,7 @@ export class SigmaService {
       alertRuleId: record.alert_rule_id,
       conversionStatus: record.conversion_status,
       conversionNotes: record.conversion_notes,
+      enabled: record.enabled,
       tags: record.tags,
       mitreTactics: record.mitre_tactics,
       mitreTechniques: record.mitre_techniques,
@@ -243,6 +251,7 @@ export class SigmaService {
       conversionStatus: record.conversion_status,
       conversionNotes: record.conversion_notes,
       enabled: record.enabled,
+      supportProblems: record.support_problems ?? [],
       tags: record.tags,
       mitreTactics: record.mitre_tactics,
       mitreTechniques: record.mitre_techniques,
@@ -259,6 +268,18 @@ export class SigmaService {
     organizationId: string,
     enabled: boolean
   ): Promise<SigmaRuleRecord | null> {
+    if (enabled) {
+      const current = await db
+        .selectFrom('sigma_rules')
+        .selectAll()
+        .where('id', '=', id)
+        .where('organization_id', '=', organizationId)
+        .executeTakeFirst();
+      if (!current) return null;
+      const support = storedRuleSupport(current);
+      if (!support.supported) throw new SigmaRuleUnsupportedError(support.problems);
+    }
+
     const record = await db
       .updateTable('sigma_rules')
       .set({ enabled, updated_at: new Date() })
@@ -307,9 +328,18 @@ export class SigmaService {
     rawYaml: string
   ): Promise<boolean> {
     const mitre = this.extractMitreTags(rule.tags);
+    const support = checkRuleSupport(rule);
     const res = await db
       .updateTable('sigma_rules')
       .set({
+        ...supportColumns(support),
+        // A definition the engine cannot evaluate switches the rule off.
+        ...(support.supported ? {} : { enabled: false, conversion_notes: unsupportedNotes(support) }),
+        eval_error_count: 0,
+        eval_error_message: null,
+        eval_error_at: null,
+        quiet_until: null,
+        support_notice: null,
         title: rule.title,
         description: rule.description || null,
         author: rule.author || null,

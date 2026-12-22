@@ -15,6 +15,7 @@ import { sigmaRuleRoutes } from './rule-routes.js';
 import { ruleManagementService } from './rule-management-service.js';
 import { ruleListQuerySchema } from './rule-query.js';
 import { SigmaParser } from './parser.js';
+import { SigmaRuleUnsupportedError } from './support-state.js';
 import { YamlTooLargeError, assertYamlWithinLimit } from './yaml.js';
 
 const sigmaService = new SigmaService();
@@ -367,7 +368,14 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
       // Update enabled status if provided
       if (body.enabled !== undefined) {
         // The disabled -> enabled cap check lives in the shared command.
-        rule = await setSigmaRuleEnabledChecked(params.id, body.organizationId, body.enabled);
+        try {
+          rule = await setSigmaRuleEnabledChecked(params.id, body.organizationId, body.enabled);
+        } catch (error) {
+          if (error instanceof SigmaRuleUnsupportedError) {
+            return reply.code(409).send({ error: error.message, problems: error.problems });
+          }
+          throw error;
+        }
         if (!rule) {
           return reply.code(404).send({ error: 'Sigma rule not found' });
         }

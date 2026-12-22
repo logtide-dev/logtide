@@ -2,11 +2,15 @@ import { db } from '../../database/connection.js';
 import { SigmaConditionEvaluator } from './condition-evaluator.js';
 import { SigmaFieldMatcher } from './field-matcher.js';
 import { parseFieldKey } from './modifiers.js';
+import { isStale, planRuleUpgrade } from './rule-upgrade.js';
 import type { StoredLogRecord } from '@logtide/reservoir';
 import type { ParsedSigmaRule } from './types.js';
 
 /** Matched values longer than this are cut in matched_fields. */
 const MATCHED_VALUE_MAX = 2000;
+
+/** A rule as the engine runs it. */
+export type EngineRule = ParsedSigmaRule & { quiet?: boolean };
 
 /** Told about a rule that could not be evaluated, or only in part. */
 export type OnRuleError = (ruleId: string, message: string) => void;
@@ -38,6 +42,8 @@ export interface MatchedRule {
   ruleTags?: string[];
   matchedAt: Date;
   matchedFields?: Record<string, any>; // Fields that triggered the match
+  /** The rule is in its quiet period: record, but open nothing and notify nobody. */
+  quiet?: boolean;
 }
 
 export interface LogEntry {
@@ -119,6 +125,7 @@ export class SigmaDetectionEngine {
         ruleTags: rule.tags,
         matchedAt: new Date(),
         matchedFields: this.extractMatchedFields(rule.detection, flat),
+        ...((rule as EngineRule).quiet ? { quiet: true } : {}),
       };
     } catch (error) {
       // Count or log the error, and let callers continue with other rules
@@ -157,7 +164,7 @@ export class SigmaDetectionEngine {
   private static async loadActiveRules(
     organizationId: string,
     projectId?: string
-  ): Promise<ParsedSigmaRule[]> {
+  ): Promise<EngineRule[]> {
     let query = db
       .selectFrom('sigma_rules')
       .selectAll()
@@ -177,16 +184,25 @@ export class SigmaDetectionEngine {
 
     const rules = await query.execute();
 
-    return rules.map((rule) => ({
-      id: rule.id,
-      title: rule.title,
-      description: rule.description || undefined,
-      level: (rule.level || 'medium') as 'informational' | 'low' | 'medium' | 'high' | 'critical',
-      status: (rule.status || 'stable') as 'experimental' | 'test' | 'stable' | 'deprecated' | 'unsupported',
-      logsource: rule.logsource as any,
-      detection: rule.detection as any,
-      tags: (rule as any).tags || undefined,
-    }));
+    const now = Date.now();
+    return rules.map((rule) => {
+      // A rule the upgrade pass has not reached yet behaves as the pass will leave it.
+      const upgrade = isStale(rule) ? planRuleUpgrade(rule) : null;
+      const quiet = upgrade
+        ? upgrade.quiet
+        : !!rule.quiet_until && new Date(rule.quiet_until).getTime() > now;
+      return {
+        id: rule.id,
+        title: rule.title,
+        description: rule.description || undefined,
+        level: (rule.level || 'medium') as 'informational' | 'low' | 'medium' | 'high' | 'critical',
+        status: (rule.status || 'stable') as 'experimental' | 'test' | 'stable' | 'deprecated' | 'unsupported',
+        logsource: rule.logsource as any,
+        detection: (upgrade?.detection ?? rule.detection) as any,
+        tags: (rule as any).tags || undefined,
+        ...(quiet ? { quiet: true } : {}),
+      };
+    });
   }
 
   /**

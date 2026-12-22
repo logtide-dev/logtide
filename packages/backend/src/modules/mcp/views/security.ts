@@ -214,6 +214,10 @@ export function viewSigmaRuleDetail(r: SigmaRuleDetail) {
     yamlTruncated: yamlTooLong,
     yamlReconstructed: r.yamlReconstructed,
     conversionNotes: cut(r.conversionNotes, 500),
+    supported: r.supported,
+    supportProblems: r.supportProblems.slice(0, 10).map((p) => ({ code: p.code, message: cut(p.message, 300) })),
+    evaluationErrors: r.evaluationErrors,
+    lastEvaluationError: cut(r.lastEvaluationError, 300),
   };
 }
 

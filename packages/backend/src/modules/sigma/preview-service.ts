@@ -5,6 +5,7 @@ import { reservoir } from '../../database/reservoir.js';
 import { SigmaDetectionEngine } from './detection-engine.js';
 import { isExceptionActive, matchesException, type ActiveException } from './exceptions.js';
 import type { ParsedSigmaRule } from './types.js';
+import { isStale, planRuleUpgrade } from './rule-upgrade.js';
 
 export const PREVIEW_MAX_LOGS = 50_000;
 export const PREVIEW_PAGE_SIZE = 1_000;
@@ -154,7 +155,7 @@ export async function loadPreviewTarget(ruleId: string, organizationId: string):
       level: (row.level || 'medium') as ParsedSigmaRule['level'],
       status: (row.status || 'stable') as ParsedSigmaRule['status'],
       logsource: row.logsource as any,
-      detection: row.detection as any,
+      detection: (isStale(row) ? planRuleUpgrade(row).detection : row.detection) as any,
       tags: row.tags || undefined,
     },
   };

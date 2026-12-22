@@ -8,6 +8,7 @@ import type {
 import { context } from '@logtide/shared/context';
 import { db } from '../../database/index.js';
 import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
+import { storedRuleSupport } from './support-state.js';
 import { classifySource, packIdFor, packSigmaIdPatterns, reconstructYaml } from './yaml.js';
 
 export interface SigmaRuleListResult {
@@ -116,6 +117,9 @@ export class RuleManagementService {
     }
     if (q.category?.length) query = query.where('sigma_rules.category', 'in', q.category);
     if (q.enabled !== undefined) query = query.where('sigma_rules.enabled', '=', q.enabled);
+    if (q.supported !== undefined) {
+      query = query.where('sigma_rules.support_problems', q.supported ? 'is' : 'is not', null);
+    }
     if (q.projectId && q.excludeOrgWide) {
       query = query.where('sigma_rules.project_id', '=', q.projectId);
     } else if (q.projectId) {
@@ -320,9 +324,15 @@ export class RuleManagementService {
    * Enable, disable or delete many rules at once. Ids of other organizations
    * are ignored silently. Enable is all-or-nothing against
    * `sigma.max_active_rules`; CapabilityError propagates to the caller.
-   * Returns the number of rules actually changed.
+   * Rules that are not supported are never enabled; their ids are added to
+   * `unsupported`. Returns the number of rules actually changed.
    */
-  async bulk(organizationId: string, ids: string[], action: BulkAction): Promise<number> {
+  async bulk(
+    organizationId: string,
+    ids: string[],
+    action: BulkAction,
+    unsupported: string[] = []
+  ): Promise<number> {
     const uniqueIds = [...new Set(ids)];
     const owned = await db
       .selectFrom('sigma_rules')
@@ -364,7 +374,18 @@ export class RuleManagementService {
       return enabledIds.length;
     }
 
-    const disabledIds = owned.filter((r) => !r.enabled).map((r) => r.id);
+    let disabledIds = owned.filter((r) => !r.enabled).map((r) => r.id);
+    if (disabledIds.length === 0) return 0;
+
+    const rows = await db
+      .selectFrom('sigma_rules')
+      .selectAll()
+      .where('organization_id', '=', organizationId)
+      .where('id', '=', sql<string>`ANY(${disabledIds}::uuid[])`)
+      .execute();
+    const refused = new Set(rows.filter((r) => !storedRuleSupport(r).supported).map((r) => r.id));
+    unsupported.push(...refused);
+    disabledIds = disabledIds.filter((id) => !refused.has(id));
     if (disabledIds.length === 0) return 0;
 
     await withLimitLock(organizationId, 'sigma.max_active_rules', async () => {

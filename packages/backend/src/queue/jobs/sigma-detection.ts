@@ -43,6 +43,7 @@ export interface SigmaDetectionMatch {
   mitreTactics?: string[];
   mitreTechniques?: string[];
   matchedFields?: Record<string, any>;
+  quiet?: boolean;
 }
 
 /** A rule that fails is counted on the rule, where its owner can see it. */
@@ -111,6 +112,7 @@ export async function processSigmaDetection(job: any) {
             mitreTactics,
             mitreTechniques,
             matchedFields: matchedRule.matchedFields,
+            quiet: matchedRule.quiet,
           });
         });
       }
@@ -195,6 +197,8 @@ export async function processSigmaDetection(job: any) {
           traceId: log.trace_id || null,
           matchedFields: match.matchedFields || null,
           category: (sigmaRule.category as any) || 'security',
+          // A quiet rule's detections are kept apart from incidents for good.
+          ...(match.quiet ? { groupingState: 'apart' as const } : {}),
         });
       }
 
@@ -248,6 +252,11 @@ export async function processSigmaDetection(job: any) {
         console.log(
           `[SigmaDetection] Sigma rule matched: ${firstMatch.ruleTitle} (${matches.length} matches, level: ${firstMatch.ruleLevel})`
         );
+
+        if (firstMatch.quiet) {
+          console.log(`[SigmaDetection] Rule "${firstMatch.ruleTitle}" is in its quiet period, no notification`);
+          continue;
+        }
 
         // Destinations: the rule's own channels, else the organization
         // defaults for sigma, else the owners and admins fallback (when SMTP
