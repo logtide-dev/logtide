@@ -189,3 +189,21 @@ describe('routing page', () => {
 		expect(screen.queryByText('No destinations yet')).toBeNull();
 	});
 });
+
+describe('routing page while loading', () => {
+	beforeEach(() => {
+		for (const fn of Object.values(api)) fn.mockReset();
+		api.list.mockResolvedValue([]);
+		api.getDefaults.mockReturnValue(new Promise(() => {}));
+		api.getOverrides.mockResolvedValue([]);
+		notificationChannelsStore.reset();
+		organizationStore.clear();
+	});
+
+	it('keeps the room of the event cards', async () => {
+		organizationStore.setCurrentOrganization({ ...baseOrg });
+		render(Page);
+		const skeleton = await screen.findByTestId('page-skeleton');
+		expect(skeleton.querySelectorAll('[aria-hidden="true"]')).toHaveLength(7);
+	});
+});

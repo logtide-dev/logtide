@@ -25,6 +25,7 @@
   import LoadError from '$lib/components/pipelines/LoadError.svelte';
   import TimeRangeButtons from '$lib/components/TimeRangeButtons.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
+  import Skeleton from '$lib/components/ui/skeleton/skeleton.svelte';
   import QuotaStateBadge from '$lib/components/QuotaStateBadge.svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import { CAPABILITY_LABELS, nextQuotaReset, isMonthlyQuota } from '$lib/utils/quota';
@@ -51,7 +52,8 @@
   let currentOrg = $state<OrganizationWithRole | null>(null);
   let selectedDays = $state<RangeDays>(30);
 
-  let loading = $state(false);
+  // True until the first answer, so no zeros or empty texts show before it.
+  let loading = $state(true);
   let error = $state('');
 
   // Raw API data per groupBy
@@ -228,6 +230,12 @@
   let resetsAt = $derived(nextQuotaReset());
 </script>
 
+{#snippet statSkeleton()}
+  <!-- Same height as the figure and the line under it. -->
+  <Skeleton height="2rem" width="6rem" />
+  <Skeleton height="1rem" width="8rem" class="mt-1" />
+{/snippet}
+
 <svelte:head>
   <title>Usage - LogTide</title>
 </svelte:head>
@@ -293,7 +301,7 @@
       </CardHeader>
       <CardContent>
         {#if loading}
-          <Spinner size="sm" />
+          {@render statSkeleton()}
         {:else}
           <div class="text-2xl font-bold">{formatCount(totalEvents)}</div>
           <p class="text-xs text-muted-foreground mt-1">
@@ -310,7 +318,7 @@
       </CardHeader>
       <CardContent>
         {#if loading}
-          <Spinner size="sm" />
+          {@render statSkeleton()}
         {:else}
           <div class="text-2xl font-bold">{formatBytes(totalBytes)}</div>
           <p class="text-xs text-muted-foreground mt-1">
@@ -327,7 +335,7 @@
       </CardHeader>
       <CardContent>
         {#if loading}
-          <Spinner size="sm" />
+          {@render statSkeleton()}
         {:else}
           <div class="text-2xl font-bold">{storage ? formatBytes(storage.current) : '-'}</div>
           <p class="text-xs text-muted-foreground mt-1">
@@ -351,8 +359,12 @@
     </CardHeader>
     <CardContent>
       {#if loading}
-        <div class="flex justify-center py-10">
-          <Spinner />
+        <!-- Taller than the screen is better than shorter: what follows must not jump. -->
+        <div class="grid grid-cols-1 gap-x-8 gap-y-4 sm:grid-cols-2" aria-busy="true" data-testid="limits-skeleton">
+          <span class="sr-only">Loading limits</span>
+          {#each Array(20) as _, i (i)}
+            <Skeleton height="2.625rem" />
+          {/each}
         </div>
       {:else if capabilitiesFailed}
         <LoadError message="Could not load limits" onRetry={load} />
@@ -367,12 +379,12 @@
             This instance has no limits.
           </p>
         {/if}
-        <div class="grid gap-x-8 gap-y-4 sm:grid-cols-2">
+        <div class="grid grid-cols-1 gap-x-8 gap-y-4 sm:grid-cols-2">
           {#each sortedCapabilities as cap (cap.capability)}
             {@const pct = capPercent(cap)}
             <div class="space-y-1.5">
               <div class="flex items-center justify-between gap-2 text-sm">
-                <span class="font-medium truncate" title={cap.description}>{capLabel(cap)} <QuotaStateBadge state={cap.state} resetsAt={isMonthlyQuota(cap) ? resetsAt : null} /></span>
+                <span class="min-w-0 font-medium truncate" title={cap.description}>{capLabel(cap)} <QuotaStateBadge state={cap.state} resetsAt={isMonthlyQuota(cap) ? resetsAt : null} /></span>
                 <span class="text-muted-foreground whitespace-nowrap">
                   {capFormat(cap, cap.current)} / {cap.limit === null ? '∞' : capFormat(cap, cap.limit)}
                   {#if pct !== null}

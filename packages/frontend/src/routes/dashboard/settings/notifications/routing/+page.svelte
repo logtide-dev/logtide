@@ -105,7 +105,7 @@
 		appliesTo="organization"
 	/>
 
-	{#if !canManage}
+	{#if currentOrg && !canManage}
 		<p class="text-sm text-muted-foreground">
 			Only organization admins and owners can change routing.
 		</p>

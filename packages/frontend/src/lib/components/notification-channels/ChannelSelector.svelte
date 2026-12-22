@@ -98,6 +98,8 @@
 				</Badge>
 			{/each}
 		</div>
+	{:else if loading && selectedIds.length > 0}
+		<div class="h-6" aria-hidden="true"></div>
 	{/if}
 
 	<!-- Selector popover -->

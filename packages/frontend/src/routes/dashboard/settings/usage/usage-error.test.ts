@@ -73,3 +73,12 @@ describe('usage page partial and full failures', () => {
     expect(screen.queryByText('No capability data available.')).toBeNull();
   });
 });
+
+describe('usage page while loading', () => {
+  it('keeps the room of the cards and shows no empty texts', () => {
+    h.getUsage.mockReturnValue(new Promise(() => {}));
+    render(Page);
+    expect(screen.getByTestId('limits-skeleton')).toBeInTheDocument();
+    expect(screen.queryByText('No capability data available.')).toBeNull();
+  });
+});
