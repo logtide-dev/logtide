@@ -9,6 +9,7 @@ import { fetchPanelData, applyTimeRangeOverride } from './panel-data-service.js'
 import { viewerZoneSchema } from '../../utils/time-zone-param.js';
 import { PANEL_TIME_RANGES, type PanelInstance } from '@logtide/shared';
 import { createWithinLimit } from './create-limit.js';
+import { settlePanels } from './panel-slots.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 import { auditLogService } from '../audit-log/service.js';
 import { listDashboardTemplates } from './templates.js';
@@ -599,19 +600,17 @@ export async function customDashboardsRoutes(fastify: FastifyInstance) {
         timeZone: body.timezone,
       };
       const project = selectedProject(dashboard.variables, variables);
-      const settled = await Promise.allSettled(
-        panelsToFetch.map((panel) =>
-          fetchPanelData(
-            applyProjectVariable(
-              body.timeRange ? applyTimeRangeOverride(panel.config, body.timeRange) : panel.config,
-              project,
-            ),
-            ctx
-          ).then((data) => ({
-            id: panel.id,
-            data,
-          }))
-        )
+      const settled = await settlePanels(body.organizationId, panelsToFetch, (panel) =>
+        fetchPanelData(
+          applyProjectVariable(
+            body.timeRange ? applyTimeRangeOverride(panel.config, body.timeRange) : panel.config,
+            project,
+          ),
+          ctx
+        ).then((data) => ({
+          id: panel.id,
+          data,
+        }))
       );
 
       const results: Record<string, { data: unknown; error?: string }> = {};
