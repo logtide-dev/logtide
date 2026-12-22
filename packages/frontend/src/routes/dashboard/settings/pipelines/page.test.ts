@@ -1,3 +1,4 @@
+import { openRowMenu } from '$lib/test-utils/row-menu';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
 
@@ -78,7 +79,7 @@ describe('pipelines list page', () => {
     render(Page);
     await screen.findByText('Org pipe');
     expect(screen.queryByRole('button', { name: /New pipeline/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Delete Org pipe' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Actions for Org pipe' })).toBeNull();
     expect(screen.getByTestId('read-only-notice').textContent).toContain('log pipelines');
   });
 
@@ -86,7 +87,7 @@ describe('pipelines list page', () => {
     organizationStore.setCurrentOrganization(org('member') as never);
     render(Page);
     await screen.findByText('Org pipe');
-    expect(screen.queryByRole('button', { name: 'Edit Org pipe' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Actions for Org pipe' })).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'View Org pipe' }));
     expect(h.goto).toHaveBeenCalledWith('/dashboard/settings/pipelines/a');
   });
@@ -95,14 +96,14 @@ describe('pipelines list page', () => {
     render(Page);
     await screen.findByText('Org pipe');
     expect(screen.queryByRole('button', { name: 'View Org pipe' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Edit Org pipe' })).toBeInTheDocument();
+    expect(await openRowMenu('Org pipe')).toEqual(['Edit', 'Delete']);
   });
 
   it('owner sees New pipeline and delete asks for confirmation', async () => {
     render(Page);
     await screen.findByText('Org pipe');
     expect(screen.getByRole('button', { name: /New pipeline/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Delete Org pipe' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Actions for Org pipe' })).toBeInTheDocument();
   });
 
   it('shows the failures of the last 24 hours only when there are some', async () => {

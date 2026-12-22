@@ -41,6 +41,7 @@
   import ShieldAlert from '@lucide/svelte/icons/shield-alert';
   import Plus from '@lucide/svelte/icons/plus';
   import Pencil from '@lucide/svelte/icons/pencil';
+  import MoreActions from '$lib/components/app/MoreActions.svelte';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import FlaskConical from '@lucide/svelte/icons/flask-conical';
   import Lock from '@lucide/svelte/icons/lock';
@@ -630,30 +631,16 @@
         onCheckedChange={() => handleToggleEnabled(rule)}
       />
       {#if canEdit}
-        <div class="flex items-center gap-1">
-          <Button
-            variant="ghost"
-            size="icon"
-            class="h-8 w-8"
-            onclick={() => openEditDialog(rule)}
-            title="Edit rule"
-            aria-label={`Edit ${rule.displayName}`}
-          >
-            <Pencil class="w-4 h-4" />
-          </Button>
-          {#if !rule.id.startsWith('builtin:') && !isInherited(rule)}
-            <Button
-              variant="ghost"
-              size="icon"
-              class="h-8 w-8 text-destructive-text hover:text-destructive-text"
-              onclick={() => openDeleteDialog(rule)}
-              title="Delete rule"
-              aria-label={`Delete ${rule.displayName}`}
-            >
-              <Trash2 class="w-4 h-4" />
-            </Button>
-          {/if}
-        </div>
+        <MoreActions
+          row
+          label={`Actions for ${rule.displayName}`}
+          actions={[
+            { label: 'Edit', icon: Pencil, onSelect: () => openEditDialog(rule) },
+            ...(!rule.id.startsWith('builtin:') && !isInherited(rule)
+              ? [{ label: 'Delete', icon: Trash2, destructive: true, onSelect: () => openDeleteDialog(rule) }]
+              : []),
+          ]}
+        />
       {/if}
     </div>
   </div>

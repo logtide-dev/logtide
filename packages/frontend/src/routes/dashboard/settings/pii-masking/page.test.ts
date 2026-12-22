@@ -1,3 +1,4 @@
+import { chooseRowAction, openRowMenu } from '$lib/test-utils/row-menu';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
@@ -142,8 +143,7 @@ describe('PII masking page', () => {
     await screen.findByText('Custom ID');
     expect(screen.getByTestId('read-only-notice').textContent).toContain('PII masking rules');
     expect(screen.queryByRole('button', { name: /Add rule/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Edit Custom ID' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Delete Custom ID' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Actions for Custom ID' })).toBeNull();
     // The test panel stays usable.
     expect(screen.getByRole('button', { name: 'Test masking' })).not.toBeDisabled();
   });
@@ -159,7 +159,8 @@ describe('PII masking page', () => {
 
   it('delete uses ConfirmDialog and calls deleteRule on confirm', async () => {
     render(Page);
-    await fireEvent.click(await screen.findByRole('button', { name: 'Delete Custom ID' }));
+    await screen.findByRole('button', { name: 'Actions for Custom ID' });
+    await chooseRowAction('Custom ID', 'Delete');
     expect(h.deleteRule).not.toHaveBeenCalled();
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog.textContent).toContain('Delete rule');
@@ -170,17 +171,16 @@ describe('PII masking page', () => {
     await waitFor(() => expect(h.deleteRule).toHaveBeenCalledWith('org-1', 'r1'));
   });
 
-  it('icon buttons expose aria-labels', async () => {
+  it('a rule has one menu with its actions in words', async () => {
     render(Page);
     await screen.findByText('Custom ID');
-    expect(screen.getByRole('button', { name: 'Edit Custom ID' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Delete Custom ID' })).toBeInTheDocument();
+    expect(await openRowMenu('Custom ID')).toEqual(['Edit', 'Delete']);
   });
 
   it('titles the edit dialog in sentence case', async () => {
     render(Page);
     await screen.findByText('Custom ID');
-    await fireEvent.click(screen.getByRole('button', { name: 'Edit Custom ID' }));
+    await chooseRowAction('Custom ID', 'Edit');
     expect(await screen.findByText('Edit rule')).toBeInTheDocument();
     expect(screen.queryByText('Edit Rule')).toBeNull();
   });
@@ -227,13 +227,18 @@ describe('PII masking page', () => {
       expect(input).toMatchObject({ name: 'email', projectId: 'p1', enabled: false });
     });
 
-    it('hides the delete button on inherited rows and tests masking with the project', async () => {
+    it('tests masking with the project', async () => {
       await selectProject();
-      expect(screen.queryByRole('button', { name: 'Delete Email' })).toBeNull();
-      expect(screen.getByRole('button', { name: 'Delete Other rule' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Actions for Email' })).toBeInTheDocument();
       await fireEvent.click(screen.getByRole('button', { name: 'Test masking' }));
       await waitFor(() => expect(h.testMasking).toHaveBeenCalledTimes(1));
       expect(h.testMasking.mock.calls[0][3]).toBe('p1');
+      expect(await openRowMenu('Other rule')).toEqual(['Edit', 'Delete']);
+    });
+
+    it('an inherited row cannot be deleted', async () => {
+      await selectProject();
+      expect(await openRowMenu('Email')).toEqual(['Edit']);
     });
 
     it('shows only the project row when it shadows an organization row of the same name', async () => {
@@ -259,7 +264,8 @@ describe('PII masking page', () => {
   it('edits a field name rule, and says stored logs do not change', async () => {
     h.listRules.mockResolvedValue([fieldRule()]);
     render(Page);
-    await fireEvent.click(await screen.findByRole('button', { name: 'Edit My tokens' }));
+    await screen.findByRole('button', { name: 'Actions for My tokens' });
+    await chooseRowAction('My tokens', 'Edit');
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).toContain('Logs already stored do not change');
     await fireEvent.input(screen.getByLabelText('Field names'), { target: { value: 'my_token, other' } });
@@ -272,7 +278,8 @@ describe('PII masking page', () => {
   it('does not save a field name rule with no field names', async () => {
     h.listRules.mockResolvedValue([fieldRule()]);
     render(Page);
-    await fireEvent.click(await screen.findByRole('button', { name: 'Edit My tokens' }));
+    await screen.findByRole('button', { name: 'Actions for My tokens' });
+    await chooseRowAction('My tokens', 'Edit');
     await fireEvent.input(await screen.findByLabelText('Field names'), { target: { value: ' ' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     expect(h.updateRule).not.toHaveBeenCalled();
@@ -282,7 +289,8 @@ describe('PII masking page', () => {
   it('deletes a field name rule, and says stored logs do not change', async () => {
     h.listRules.mockResolvedValue([fieldRule()]);
     render(Page);
-    await fireEvent.click(await screen.findByRole('button', { name: 'Delete My tokens' }));
+    await screen.findByRole('button', { name: 'Actions for My tokens' });
+    await chooseRowAction('My tokens', 'Delete');
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog.textContent).toContain('Logs already stored do not change');
     const confirm = Array.from(dialog.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Delete rule')!;
@@ -293,8 +301,8 @@ describe('PII masking page', () => {
   it('offers no delete on a built-in field rule that has no settings of its own', async () => {
     h.listRules.mockResolvedValue([fieldRule({ id: 'builtin:secrets' })]);
     render(Page);
-    await screen.findByRole('button', { name: 'Edit My tokens' });
-    expect(screen.queryByRole('button', { name: 'Delete My tokens' })).toBeNull();
+    await screen.findByRole('button', { name: 'Actions for My tokens' });
+    expect(await openRowMenu('My tokens')).toEqual(['Edit']);
   });
 
   it('keeps the list of the last project chosen when an older answer arrives later', async () => {
@@ -318,7 +326,8 @@ describe('PII masking page', () => {
   it('warns when names are removed from a rule', async () => {
     h.listRules.mockResolvedValue([names()]);
     render(Page);
-    await fireEvent.click(await screen.findByRole('button', { name: 'Edit My tokens' }));
+    await screen.findByRole('button', { name: 'Actions for My tokens' });
+    await chooseRowAction('My tokens', 'Edit');
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).not.toContain('will be stored unmasked');
     await fireEvent.input(screen.getByLabelText('Field names'), { target: { value: 'a_token' } });
@@ -359,19 +368,20 @@ describe('PII masking page', () => {
       await screen.findByText('My tokens');
       await chooseSelectOption(screen.getByLabelText('Applies to:'), 'Checkout');
       await waitFor(() => expect(h.listRules).toHaveBeenLastCalledWith('org-1', 'p1'));
-      await screen.findByRole('button', { name: 'Edit My tokens' });
+      await screen.findByRole('button', { name: 'Actions for My tokens' });
     }
 
     it('says that switching it off leaves the organization rule masking', async () => {
       await openProject([org(), override({ enabled: false })]);
       expect(await screen.findByText(/still masked by the organization rule/i)).toBeInTheDocument();
-      await fireEvent.click(screen.getByRole('button', { name: 'Edit My tokens' }));
+      await chooseRowAction('My tokens', 'Edit');
       expect((await screen.findByRole('dialog')).textContent).toContain('the organization rule still masks this project');
     });
 
     it('says what deleting it does', async () => {
       await openProject([org(), override()]);
-      await fireEvent.click(await screen.findByRole('button', { name: 'Delete My tokens' }));
+      await screen.findByRole('button', { name: 'Actions for My tokens' });
+    await chooseRowAction('My tokens', 'Delete');
       const dialog = await screen.findByRole('alertdialog');
       expect(dialog.textContent).toContain('goes back to the organization rule');
       expect(dialog.textContent).not.toContain('no longer be masked');
@@ -381,7 +391,8 @@ describe('PII masking page', () => {
   it('sends only what was changed, with the rule as it was opened', async () => {
     h.listRules.mockResolvedValue([names()]);
     render(Page);
-    await fireEvent.click(await screen.findByRole('button', { name: 'Edit My tokens' }));
+    await screen.findByRole('button', { name: 'Actions for My tokens' });
+    await chooseRowAction('My tokens', 'Edit');
     await fireEvent.input(await screen.findByLabelText('Display name *'), { target: { value: 'Tokens' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(h.updateRule).toHaveBeenCalledTimes(1));
@@ -402,7 +413,8 @@ describe('PII masking page', () => {
   it('writes nothing when nothing was changed', async () => {
     h.listRules.mockResolvedValue([names()]);
     render(Page);
-    await fireEvent.click(await screen.findByRole('button', { name: 'Edit My tokens' }));
+    await screen.findByRole('button', { name: 'Actions for My tokens' });
+    await chooseRowAction('My tokens', 'Edit');
     await fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(h.updateRule).not.toHaveBeenCalled();
@@ -412,7 +424,8 @@ describe('PII masking page', () => {
     h.listRules.mockResolvedValue([names()]);
     h.updateRule.mockRejectedValue(new Error('This rule was changed since you opened it. Now: action hash.'));
     render(Page);
-    await fireEvent.click(await screen.findByRole('button', { name: 'Edit My tokens' }));
+    await screen.findByRole('button', { name: 'Actions for My tokens' });
+    await chooseRowAction('My tokens', 'Edit');
     await fireEvent.input(await screen.findByLabelText('Display name *'), { target: { value: 'Tokens' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     const dialog = await screen.findByRole('dialog');
@@ -426,7 +439,8 @@ describe('PII masking page', () => {
     await screen.findByText('My tokens');
     await chooseSelectOption(screen.getByLabelText('Applies to:'), 'Checkout');
     await waitFor(() => expect(h.listRules).toHaveBeenLastCalledWith('org-1', 'p1'));
-    await fireEvent.click(await screen.findByRole('button', { name: 'Edit My tokens' }));
+    await screen.findByRole('button', { name: 'Actions for My tokens' });
+    await chooseRowAction('My tokens', 'Edit');
     h.listRules.mockImplementation(async () => [names({ id: 'o1', fieldNames: ['a_token', 'b_token', 'new_token'] })]);
     await fireEvent.input(await screen.findByLabelText('Display name *'), { target: { value: 'Tokens' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));

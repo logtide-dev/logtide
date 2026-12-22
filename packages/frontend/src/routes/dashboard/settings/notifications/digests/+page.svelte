@@ -36,6 +36,7 @@
   import type { DigestSectionKey, OrganizationWithRole } from '@logtide/shared';
   import Save from '@lucide/svelte/icons/save';
   import Mail from '@lucide/svelte/icons/mail';
+  import MoreActions from '$lib/components/app/MoreActions.svelte';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import Plus from '@lucide/svelte/icons/plus';
@@ -474,28 +475,16 @@
                     {/if}
                   </div>
                   {#if canManage}
-                    <div class="flex items-center gap-1">
-                      {#if !recipient.subscribed}
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          class="gap-1"
-                          onclick={() => resubscribeRecipient(recipient)}
-                        >
-                          <RotateCcw class="w-4 h-4" />
-                          Resubscribe
-                        </Button>
-                      {/if}
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        class="text-destructive-text"
-                        aria-label={`Remove ${recipient.email}`}
-                        onclick={() => removeRecipient(recipient)}
-                      >
-                        <Trash2 class="w-4 h-4" aria-hidden="true" />
-                      </Button>
-                    </div>
+                    <MoreActions
+                      row
+                      label={`Actions for ${recipient.email}`}
+                      actions={[
+                        ...(recipient.subscribed
+                          ? []
+                          : [{ label: 'Resubscribe', icon: RotateCcw, onSelect: () => resubscribeRecipient(recipient) }]),
+                        { label: 'Remove', icon: Trash2, destructive: true, onSelect: () => removeRecipient(recipient) },
+                      ]}
+                    />
                   {/if}
                 </div>
               {/each}

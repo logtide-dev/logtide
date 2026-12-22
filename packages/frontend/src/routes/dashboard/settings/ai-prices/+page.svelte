@@ -22,6 +22,7 @@
   import Pencil from '@lucide/svelte/icons/pencil';
   import Plus from '@lucide/svelte/icons/plus';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
+  import MoreActions from '$lib/components/app/MoreActions.svelte';
   import Trash2 from '@lucide/svelte/icons/trash-2';
 
   const orgId = $derived($organizationStore.currentOrganization?.id ?? null);
@@ -249,27 +250,29 @@
 </svelte:head>
 
 {#snippet actions(row: ModelPrice)}
-  {#if row.price}
-    <Button variant="ghost" size="icon" class="size-8" aria-label="Edit price of {row.model}" onclick={() => open(row)}>
-      <Pencil class="size-4" aria-hidden="true" />
-    </Button>
-  {:else}
+  {#if !row.price}
     <Button variant="outline" size="sm" aria-label="Set price for {row.model}" onclick={() => open(row)}>Set price</Button>
   {/if}
-  {#if row.custom}
-    <Button
-      variant="ghost"
-      size="icon"
-      class="size-8"
-      aria-label="Remove your price of {row.model}"
-      onclick={() => {
-        removing = row;
-        removeOpen = true;
-      }}
-    >
-      <RotateCcw class="size-4" aria-hidden="true" />
-    </Button>
-  {/if}
+  <MoreActions
+    row
+    label="Actions for {row.model}"
+    actions={[
+      ...(row.price ? [{ label: 'Edit price', icon: Pencil, onSelect: () => open(row) }] : []),
+      ...(row.custom
+        ? [
+            {
+              label: 'Remove your price',
+              icon: RotateCcw,
+              destructive: true,
+              onSelect: () => {
+                removing = row;
+                removeOpen = true;
+              },
+            },
+          ]
+        : []),
+    ]}
+  />
 {/snippet}
 
 {#snippet source(row: ModelPrice)}
