@@ -27,38 +27,90 @@ const plainKeywords = new Map<string, string | null>();
 
 /** Keywords and fields do not look deeper than this into a log. */
 const MAX_TEXT_DEPTH = 64;
-/** Elements of a list compared one by one. */
-const MAX_LIST_VALUES = 10_000;
 /**
- * What one rule may compare on one log. A comparison of a short text counts
- * one, more for long texts and regular expressions. The largest SigmaHQ rules
- * hold some 4,500 values, so this is reached only with long lists.
+ * What one rule may do on one log. It gives up only when it has both run for
+ * longer than the limit and done more work than any healthy rule does, so that
+ * a loaded server does not cost a healthy rule its turn. Work is counted in
+ * units of about a nanosecond. Regular expressions and large wildcard searches
+ * cannot be counted that way: their own time is measured.
  */
-export const MAX_COMPARISONS = 2_000_000;
-const REGEX_COST = 100;
-const WILDCARD_COST = 4;
+export const RULE_LOG_LIMIT_MS = 250;
+export const MIN_GIVE_UP_WORK = 100_000_000;
+/** The clock is read this often, in work units. */
+const CHECK_EVERY = 1_000_000;
+/** What a selection may still do after its rule gave up, so a cheap one still answers. */
+export const GRACE_WORK = 1_000_000;
 
 /** Thrown, never answered as "no match": the rule could not be evaluated. */
 export class ComparisonBudgetError extends Error {
   constructor() {
-    super('The rule needs too many comparisons on this log and was not evaluated on it: use fewer values');
+    super('The rule needs too many comparisons on this log and could not be evaluated: use fewer or simpler values');
     this.name = 'ComparisonBudgetError';
   }
 }
 
-/** What is left of one rule's comparisons on one log. */
+/** What one rule has done on one log. */
 export interface Budget {
-  left: number;
+  limitMs: number;
+  started: number;
+  work: number;
+  nextCheck: number;
+  heavyMs: number;
+  heavyRuns: number;
+  exhausted: boolean;
+  grace: number;
+  /** A "not" filter could not be checked, so it was taken not to apply. */
+  unchecked: boolean;
 }
 
-export const newBudget = (): Budget => ({ left: MAX_COMPARISONS });
+export const newBudget = (limitMs: number = RULE_LOG_LIMIT_MS): Budget => ({
+  limitMs,
+  started: performance.now(),
+  work: 0,
+  nextCheck: CHECK_EVERY,
+  heavyMs: 0,
+  heavyRuns: 0,
+  exhausted: false,
+  grace: 0,
+  unchecked: false,
+});
+
+function giveUp(budget: Budget): never {
+  budget.exhausted = true;
+  throw new ComparisonBudgetError();
+}
 
 function spend(budget: Budget, cost: number): void {
-  budget.left -= cost;
-  if (budget.left < 0) throw new ComparisonBudgetError();
+  if (budget.exhausted) {
+    budget.grace -= cost;
+    if (budget.grace < 0) throw new ComparisonBudgetError();
+    return;
+  }
+  budget.work += cost;
+  if (budget.work < budget.nextCheck) return;
+  budget.nextCheck = budget.work + CHECK_EVERY;
+  if (budget.work > MIN_GIVE_UP_WORK && performance.now() - budget.started > budget.limitMs) giveUp(budget);
 }
 
-const textCost = (text: string) => 1 + (text.length >> 8);
+/**
+ * Runs something whose cost cannot be told in advance, once the time such
+ * things already took on this log allows it. They all share it.
+ */
+function measured<T>(budget: Budget, work: () => T): T {
+  // More than two runs: one slow call on a busy server decides nothing.
+  if (budget.heavyRuns > 2 && budget.heavyMs > budget.limitMs) giveUp(budget);
+  const started = performance.now();
+  try {
+    return work();
+  } finally {
+    budget.heavyRuns++;
+    budget.heavyMs += performance.now() - started;
+  }
+}
+
+const textCost = (text: string) => 32 + (text.length >> 3);
+/** A wildcard search over this much (text length times value length) is timed. */
+const HEAVY_SEARCH = 1_000_000;
 
 /** The values of one field of one log, prepared once however many rules read it. */
 interface Compared {
@@ -99,7 +151,8 @@ interface Wanted {
   /** Everything else, each distinct value once. */
   others: unknown[];
   matchers: Array<TextMatcher | undefined>;
-  costs: number[];
+  /** Length of a value with wildcards, else 0. */
+  wildcards: number[];
 }
 
 const wantedCache = new WeakMap<object, Map<string, Wanted>>();
@@ -108,7 +161,7 @@ function prepare(pattern: unknown[], key: ParsedKey, cased: boolean): Wanted {
   const plain: string[] = [];
   const others: unknown[] = [];
   const matchers: Wanted['matchers'] = [];
-  const costs: number[] = [];
+  const wildcards: number[] = [];
   const equality = !key.comparator && !key.windash && key.encodings.length === 0;
 
   for (const value of new Set(pattern)) {
@@ -129,9 +182,9 @@ function prepare(pattern: unknown[], key: ParsedKey, cased: boolean): Wanted {
         ? textMatcher(cased ? wanted : wanted.toLowerCase(), comparator ?? 'exact', true, key.windash)
         : undefined
     );
-    costs.push(comparator === 're' ? REGEX_COST : /[*?]/.test(wanted) ? WILDCARD_COST : 1);
+    wildcards.push(comparator !== 're' && /[*?]/.test(wanted) ? wanted.length : 0);
   }
-  return { plain, others, matchers, costs };
+  return { plain, others, matchers, wildcards };
 }
 
 function wantedFor(pattern: unknown, name: string, key: ParsedKey, cased: boolean): Wanted {
@@ -270,10 +323,18 @@ export class SigmaFieldMatcher {
     const test = (pattern: unknown, i: number) => {
       const matcher = wanted.matchers[i];
       const texts = matcher && !context.cased ? foldedTexts(found) : found.texts;
+      const wildcard = wanted.wildcards[i];
       return found.values.some((value, j) => {
-        spend(budget, wanted.costs[i] * textCost(texts[j]));
-        if (!matcher) return this.matchScalar(value, pattern, context);
-        return value !== null && value !== undefined && matcher(texts[j]);
+        spend(budget, textCost(texts[j]));
+        if (!matcher) {
+          return context.key.comparator === 're'
+            ? measured(budget, () => this.matchScalar(value, pattern, context))
+            : this.matchScalar(value, pattern, context);
+        }
+        if (value === null || value === undefined) return false;
+        return wildcard * texts[j].length > HEAVY_SEARCH
+          ? measured(budget, () => matcher(texts[j]))
+          : matcher(texts[j]);
       });
     };
     return all ? wanted.others.every(test) : wanted.others.some(test);
@@ -295,7 +356,9 @@ export class SigmaFieldMatcher {
     if (!texts) {
       const raw: string[] = [];
       this.collectText(logData, raw, 0);
-      textCache.set(logData, (texts = { raw, lower: raw.map((t) => t.toLowerCase()) }));
+      // Metadata is in a flattened log twice over, by path and by name: once is enough.
+      const distinct = [...new Set(raw)];
+      textCache.set(logData, (texts = { raw: distinct, lower: distinct.map((t) => t.toLowerCase()) }));
     }
     const context: ScalarContext = {
       key: { ...key, comparator: key.comparator ?? 'contains' },
@@ -304,7 +367,6 @@ export class SigmaFieldMatcher {
       issues,
     };
     const simple = !context.cased && !key.comparator && !key.windash && key.encodings.length === 0;
-    const cost = key.comparator === 're' ? REGEX_COST : 1;
     const found = (keyword: unknown) => {
       const literal = simple && keyword !== null ? this.plainKeyword(String(keyword)) : null;
       return literal !== null
@@ -313,8 +375,10 @@ export class SigmaFieldMatcher {
             return text.includes(literal);
           })
         : texts!.raw.some((text) => {
-            spend(budget, cost * textCost(text));
-            return this.matchScalar(text, keyword, context);
+            spend(budget, textCost(text));
+            return key.comparator === 're'
+              ? measured(budget, () => this.matchScalar(text, keyword, context))
+              : this.matchScalar(text, keyword, context);
           });
     };
     const distinct = [...new Set(keywords)];
@@ -544,8 +608,8 @@ function follow(current: any, parts: string[], index: number, depth = 0): any {
   for (const item of current) {
     const value = follow(item, parts, index, depth + 1);
     if (Array.isArray(value)) {
-      for (const inner of value) if (found.length < MAX_LIST_VALUES) found.push(inner);
-    } else if (value !== undefined && found.length < MAX_LIST_VALUES) {
+      for (const inner of value) found.push(inner);
+    } else if (value !== undefined) {
       found.push(value);
     }
   }
@@ -573,7 +637,6 @@ function candidates(value: unknown): unknown[] {
   let scalars = true;
   const add = (items: unknown[], depth: number) => {
     for (const item of items) {
-      if (out.length >= MAX_LIST_VALUES) return;
       if (Array.isArray(item)) {
         scalars = false;
         if (depth < MAX_TEXT_DEPTH) add(item, depth + 1);

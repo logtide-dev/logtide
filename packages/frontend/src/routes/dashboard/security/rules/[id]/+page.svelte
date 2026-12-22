@@ -275,6 +275,15 @@
         </p>
       {/if}
 
+      {#if rule.evaluationErrors > 0}
+        <p role="status" class="rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-sm">
+          This rule could not be evaluated on {rule.evaluationErrors.toLocaleString('en-US')}
+          {rule.evaluationErrors === 1 ? 'log' : 'logs'} since it was last changed, so it may have missed detections.
+          {rule.lastEvaluationError}
+          {#if rule.lastEvaluationErrorAt}(last on {formatDateTime(rule.lastEvaluationErrorAt)}){/if}
+        </p>
+      {/if}
+
       {#if ignoresCount(rule)}
         <section aria-labelledby="rule-count" class="space-y-1 rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-sm">
           <h2 id="rule-count" class="font-semibold">Ignores the count</h2>

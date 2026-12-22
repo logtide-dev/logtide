@@ -154,7 +154,7 @@ export async function previewRule(
         mapped
       );
       if (problem !== null) {
-        result.notEvaluated++;
+        result.notEvaluated = (result.notEvaluated ?? 0) + 1;
         result.evaluationError ??= problem;
       }
       if (!matched) continue;

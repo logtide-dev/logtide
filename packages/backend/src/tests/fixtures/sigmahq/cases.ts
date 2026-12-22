@@ -345,4 +345,12 @@ export const SIGMAHQ_CASES: Record<string, RuleCase> = {
     match: [{"verb":"create","objectRef":{"resource":"pods"},"capabilities":["SYS_ADMIN","NET_ADMIN"]}],
     noMatch: [{}],
   },
+  proc_creation_lnx_mal_shai_hulud_malicious_npm_package_installation: {
+    match: [{ Image: '/usr/bin/node', CommandLine: 'npm install 02-echo@0.0.7' }],
+    noMatch: [{ Image: '/usr/bin/node', CommandLine: 'npm install left-pad@1.3.0' }],
+  },
+  proc_creation_win_mal_shai_hulud_malicious_npm_package_installation: {
+    match: [{ Image: 'C:\\Program Files\\nodejs\\node.exe', CommandLine: 'npm install 02-echo@0.0.7' }],
+    noMatch: [{ Image: 'C:\\Program Files\\nodejs\\node.exe', CommandLine: 'npm install left-pad@1.3.0' }],
+  },
 };
