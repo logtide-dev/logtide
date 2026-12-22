@@ -216,7 +216,8 @@ describe('compliance routes', () => {
     const kept = Date.now() - 180 * 86_400_000;
     expect(Math.abs(new Date(body.evidenceFrom).getTime() - kept)).toBeLessThan(60_000);
     expect(body).toMatchObject({ organizationName: mine.organization.name, projectName: null });
-    expect((await report()).evidenceFrom).toBe((await report()).from);
+    const month = await report();
+    expect(month.evidenceFrom).toBe(month.from);
 
     const csv = (
       await get(
