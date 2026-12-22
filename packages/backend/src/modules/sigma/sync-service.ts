@@ -13,14 +13,19 @@ import { sql } from 'kysely';
 import { CapabilityError } from '../../capabilities/errors.js';
 import type { SigmaRuleState } from '@logtide/shared';
 import { startingState } from './service.js';
-import { assertRoomForRules } from './rule-state.js';
+import { assertRoomForRules, setRuleState } from './rule-state.js';
 import { trySamples } from './rule-samples.js';
 import { recordVersion, yamlOf } from './rule-versions.js';
 import { isRunning } from './types.js';
 import { checkRuleSupport } from './support-check.js';
-import { canRun, supportColumns, unsupportedNotes } from './support-state.js';
-import { ignoresCount, planRuleUpgrade, UPGRADE_QUIET_MS } from './rule-upgrade.js';
+import { planSourceUpdate, supportColumns, unsupportedNotes } from './support-state.js';
+import { UPGRADE_QUIET_MS } from './rule-upgrade.js';
 import { saveSyncRun, type SyncEntry } from './sync-results.js';
+import type { SourceChange } from './sources/diff.js';
+import { textHash } from './sources/rule-files.js';
+import { storedReleases } from './sources/sigmahq-releases.js';
+import { claimSigmaHQ, sigmahqRow } from './sources/sigmahq-source.js';
+import { isFromLaterCommit } from './sources/stored-rules.js';
 
 export interface SyncOptions {
   organizationId: string;
@@ -71,9 +76,20 @@ export interface SyncStatus {
 
 export class SigmaSyncService {
   /**
-   * Sync rules from SigmaHQ repository
+   * Imports rules of the current SigmaHQ release, and updates those of the
+   * selection already imported. The nightly update of the rules an organization
+   * has is in sources/sync.ts; the two never run at once for one organization.
    */
   async syncFromSigmaHQ(options: SyncOptions): Promise<SyncResult> {
+    const claim = await claimSigmaHQ(options.organizationId);
+    try {
+      return await this.importRules({ ...options, initialState: options.initialState ?? claim.row.initial_state });
+    } finally {
+      await claim.release();
+    }
+  }
+
+  private async importRules(options: SyncOptions): Promise<SyncResult> {
     const {
       organizationId,
       projectId,
@@ -104,6 +120,7 @@ export class SigmaSyncService {
     };
     const startedAt = new Date();
     const entries: SyncEntry[] = [];
+    const changes: SourceChange[] = [];
     const saveRun = async () => {
       for (const e of result.errors) entries.push({ status: 'error', rule: e.rule, message: e.error });
       try {
@@ -117,6 +134,8 @@ export class SigmaSyncService {
           skipped: result.skipped,
           startedAt,
           entries,
+          changes,
+          startedBy: userId,
         });
       } catch (error) {
         console.error('[SigmaSync] Could not save the sync result:', error);
@@ -236,6 +255,8 @@ export class SigmaSyncService {
         }
       }
 
+      const release = (await storedReleases()).find((r) => r.tag === result.commitHash);
+
       // Process each rule
       for (let i = 0; i < ruleFiles.length; i++) {
         const ruleFile = ruleFiles[i];
@@ -254,7 +275,7 @@ export class SigmaSyncService {
             .executeTakeFirst();
 
           // Skip if already imported with same commit
-          if (existing && existing.sigmahq_commit === result.commitHash) {
+          if (existing && (existing.sigmahq_commit === result.commitHash || isFromLaterCommit(existing, release?.publishedAt ?? null))) {
             console.log(`[SigmaSync] Skipping (already synced): ${ruleFile.name}`);
             result.skipped++;
             continue;
@@ -294,20 +315,9 @@ export class SigmaSyncService {
           // all Sigma features, so no need to distinguish simple vs complex.
           let alertRuleId: string | undefined;
           let conversionNotes = '';
-          // A rule the upgrade pass has not seen changes engine here instead,
-          // and one kept running with its count ignored stays that way.
-          const unchecked = !!existing && existing.support_version === null;
-          const counting = !!existing && ignoresCount(existing.support_problems);
-          const plan =
-            unchecked || counting
-              ? planRuleUpgrade({
-                  logsource: sigmaRule.logsource,
-                  detection: sigmaRule.detection,
-                  sigmahq_path: ruleFile.path,
-                  conversion_status: counting ? 'partial' : existing!.conversion_status,
-                  support_version: null,
-                })
-              : null;
+          const plan = existing
+            ? planSourceUpdate({ ...existing, sigmahq_path: ruleFile.path }, sigmaRule)
+            : null;
           const support = plan?.support ?? checkRuleSupport(sigmaRule);
 
           // A rule that already has an alert rule keeps it untouched (recipients,
@@ -359,10 +369,6 @@ export class SigmaSyncService {
             }
           }
 
-          const running = !!existing && isRunning(existing.state);
-          const switchedOff = running && !canRun(support);
-          const quiet = running && unchecked && !switchedOff && !!plan?.quiet;
-          const startsIgnoring = running && unchecked && !!plan?.ignoresCount;
           const alertPaused = !!alertRuleId && state !== 'production';
           let sigmaRuleId: string;
 
@@ -388,19 +394,19 @@ export class SigmaSyncService {
                   sigmahq_path: ruleFile.path,
                   sigmahq_commit: result.commitHash,
                   raw_yaml: yamlContent,
+                  source_hash: textHash(yamlContent),
+                  source_removed_at: null,
                   last_synced_at: new Date(),
                   ...supportColumns(support),
                   // Notes describe the alert rule: keep them when it was not re-created.
                   ...(hasAlertRule ? {} : { conversion_notes: conversionNotes || null }),
                   ...(hasAlertRule && existing.support_problems ? { conversion_notes: null } : {}),
                   ...(support.supported ? {} : { conversion_notes: unsupportedNotes(support) }),
-                  ...(switchedOff
-                    ? { state: 'off' as const, state_changed_at: new Date(), support_notice: 'disabled' as const }
-                    : {}),
-                  ...(quiet
+                  ...(plan?.switchOff ? { support_notice: 'disabled' as const } : {}),
+                  ...(plan?.quiet
                     ? { quiet_until: new Date(Date.now() + UPGRADE_QUIET_MS), support_notice: 'quiet' as const }
                     : {}),
-                  ...(startsIgnoring ? { support_notice: 'ignores_count' as const } : {}),
+                  ...(plan?.startsIgnoring ? { support_notice: 'ignores_count' as const } : {}),
                   // Only set alert_rule_id when we just created one; otherwise
                   // leave the existing value alone (don't clobber with the
                   // sigma_rule's own id — that column is a FK to alert_rules).
@@ -420,6 +426,8 @@ export class SigmaSyncService {
                 previous: { yaml: yamlOf(existing), updatedAt: existing.updated_at },
               });
             });
+            // Its linked alert rule is paused with it.
+            if (plan?.switchOff) await setRuleState([existing.id], 'off', { organizationId, userId: null });
             const { failing, total } = await trySamples(existing.id, organizationId);
             if (failing > 0) {
               entries.push({
@@ -456,6 +464,7 @@ export class SigmaSyncService {
                   sigmahq_path: ruleFile.path,
                   sigmahq_commit: result.commitHash,
                   raw_yaml: yamlContent,
+                  source_hash: textHash(yamlContent),
                   last_synced_at: new Date(),
                   ...supportColumns(support),
                   state,
@@ -493,6 +502,18 @@ export class SigmaSyncService {
             });
           }
 
+          changes.push({
+            kind: existing ? 'changed' : 'added',
+            path: ruleFile.path,
+            previousPath: null,
+            position: 0,
+            sigmaId: sigmaRule.id || null,
+            title: sigmaRule.title,
+            ruleId: sigmaRuleId,
+            beforeYaml: existing ? yamlOf(existing) : null,
+            afterYaml: yamlContent,
+            message: null,
+          });
           result.imported++;
         } catch (error) {
           console.error('[SigmaSync] Error processing %s:', ruleFile.name, error);
@@ -539,7 +560,8 @@ export class SigmaSyncService {
       .selectFrom('sigma_rules')
       .select([
         db.fn.count('id').as('total_rules'),
-        db.fn.max('last_synced_at').as('last_synced_at'),
+        sql<number>`count(*) FILTER (WHERE sigmahq_path IS NOT NULL)`.as('sigmahq_rules'),
+        sql<Date | null>`max(last_synced_at) FILTER (WHERE repository_id IS NULL)`.as('last_synced_at'),
       ])
       .where('organization_id', '=', organizationId)
       .executeTakeFirst();
@@ -551,16 +573,17 @@ export class SigmaSyncService {
       .where('conversion_status', '=', 'failed')
       .executeTakeFirst();
 
-    // Calculate next scheduled sync (daily at 2:00 AM)
-    const nextSync = this.calculateNextSyncTime();
+    // Real dates: when SigmaHQ was last read for this organization, and when it will be.
+    const source = Number(stats?.sigmahq_rules ?? 0) > 0 ? await sigmahqRow(organizationId) : null;
+    const lastSynced = source?.last_success_at ?? stats?.last_synced_at;
 
     return {
       organizationId,
-      lastSyncedAt: stats?.last_synced_at ? new Date(stats.last_synced_at) : null,
+      lastSyncedAt: lastSynced ? new Date(lastSynced) : null,
       totalRules: Number(stats?.total_rules || 0),
       syncedRules: Number(stats?.total_rules || 0) - Number(failedCount?.count || 0),
       failedRules: Number(failedCount?.count || 0),
-      nextScheduledSync: nextSync,
+      nextScheduledSync: source?.enabled && source.next_check_at ? new Date(source.next_check_at) : null,
     };
   }
 
@@ -610,26 +633,6 @@ export class SigmaSyncService {
       .execute();
 
     return rules;
-  }
-
-  /**
-   * Calculate next scheduled sync time
-   * Default: Daily at 2:00 AM local time
-   * For production: store schedule config in database
-   */
-  private calculateNextSyncTime(): Date {
-    const now = new Date();
-    const next = new Date(now);
-
-    // Set to 2:00 AM
-    next.setHours(2, 0, 0, 0);
-
-    // If 2:00 AM has already passed today, schedule for tomorrow
-    if (next <= now) {
-      next.setDate(next.getDate() + 1);
-    }
-
-    return next;
   }
 }
 

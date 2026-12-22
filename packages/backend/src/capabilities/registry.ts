@@ -133,6 +133,11 @@ export const CAPABILITIES = {
     defaultLimit: null,
     description: 'Maximum exceptions per detection rule',
   },
+  'sigma.repositories.max': {
+    kind: 'limit',
+    defaultLimit: null,
+    description: 'Maximum git repositories of detection rules per organization',
+  },
   'dashboards.max_custom': {
     kind: 'limit',
     defaultLimit: null,

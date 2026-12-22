@@ -29,6 +29,7 @@
     { value: 'custom', label: 'Custom' },
     { value: 'sigmahq', label: 'SigmaHQ' },
     { value: 'pack', label: 'Packs' },
+    { value: 'repository', label: 'Repositories' },
   ];
   const ENABLED = [
     { value: 'all', label: 'All' },

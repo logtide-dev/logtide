@@ -89,7 +89,7 @@ export async function setOverride(
 ): Promise<SigmaRuleOverride | null> {
   const rule = await ownRule(ruleId, organizationId);
   if (classifySource(rule) === 'custom') {
-    throw new OverrideError('Only SigmaHQ and pack rules are tuned this way: edit a custom rule directly', 409);
+    throw new OverrideError('Only synchronized and pack rules are tuned this way: edit a custom rule directly', 409);
   }
 
   const projectIds = input.projectIds ? [...new Set(input.projectIds)] : null;

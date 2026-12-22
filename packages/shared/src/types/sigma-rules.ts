@@ -19,7 +19,7 @@ export const MAX_RULE_SAMPLES = 20;
 /** Versions kept per rule. */
 export const MAX_RULE_VERSIONS = 50;
 
-export type SigmaRuleSource = 'custom' | 'sigmahq' | 'pack';
+export type SigmaRuleSource = 'custom' | 'sigmahq' | 'pack' | 'repository';
 
 export type SigmaRuleSortKey = 'title' | 'level' | 'hits7d' | 'lastFiredAt' | 'createdAt';
 
@@ -87,6 +87,11 @@ export interface SigmaRuleListItem {
   mitreTactics: string[] | null;
   mitreTechniques: string[] | null;
   sigmahqPath?: string | null;
+  /** The git repository it is synchronized from, and its file there. */
+  repositoryId?: string | null;
+  repositoryPath?: string | null;
+  /** The source no longer has the rule since then. */
+  sourceRemovedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   source: SigmaRuleSource;
