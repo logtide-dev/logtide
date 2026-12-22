@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import type { SigmaPreviewSample } from '@logtide/shared';
   import { sigmaTestingAPI } from '$lib/api/sigma-testing';
   import { toastStore } from '$lib/stores/toast';
@@ -68,7 +69,7 @@
       Run this rule against recent logs to see what it would have matched.
       {#if draftYaml}Unsaved YAML edits are used for the preview.{/if}
     </p>
-    <RulePreviewPanel {organizationId} {ruleId} getDraftYaml={() => draftYaml} actions={matchActions} />
+    <RulePreviewPanel {organizationId} {ruleId} getDraftYaml={() => draftYaml} actions={matchActions as unknown as Snippet<[SigmaPreviewSample]>} />
   </div>
 
   <div class="space-y-3">
