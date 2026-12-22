@@ -46,6 +46,7 @@ import { EmailProvider } from '../../../modules/notification-channels/providers/
 import { notifyVolume } from '../../../modules/siem/detectors/volume/notify.js';
 import { createFromDetections, deleteIncident, mergeIncidents } from '../../../modules/siem/incident-actions.js';
 import { hiddenNames } from '../../../modules/incidents/hidden-names.js';
+import { saveRiskSettings } from '../../../modules/siem/risk/settings.js';
 import { inheritedLabel } from '../../../modules/incidents/inherited-label.js';
 import { entitiesOf } from '../../../modules/siem/grouping/entity.js';
 import { groupDetections } from '../../../modules/siem/grouping/group.js';
@@ -770,6 +771,48 @@ describe('first notice of an incident that goes on from a labelled one', () => {
     for (let i = 0; i < 20; i++) found.push(...(await detect('low', { client_ip: '203.0.113.78', host })).opened);
     const mine = await Promise.all(found.map(row));
     expect(mine.map((i) => i.title)).toEqual(['High risk address: 203.0.113.78']);
+  });
+
+  it('a labelled risk incident without detections still hides its host', async () => {
+    await scoreOn();
+    const host = `${CANARY}-host`.toLowerCase();
+    // Twenty attackers, each far from its own threshold.
+    const found: string[] = [];
+    for (let i = 1; i <= 20; i++) found.push(...(await detect('low', { client_ip: `198.51.100.${i}`, host }, 'probe')).opened);
+    const [risk] = await Promise.all(found.map(row));
+    expect(risk).toMatchObject({ title: `High risk host: ${host}`, detection_count: 0, tlp: null });
+    const said = [`Login on ${host}`];
+    expect(await hiddenNames(orgId, said)).toEqual([]);
+    await incidentsService.update(risk.id, orgId, { tlp: 'RED' }, ctx.user.id);
+    expect(await hiddenNames(orgId, said)).toEqual([host]);
+  });
+
+  it('the risk score of a user names nobody outside, whatever the notice and the channel', async () => {
+    await saveRiskSettings(orgId, { users: true }, ctx.user.id);
+    const found: string[] = [];
+    for (let i = 0; i < 20; i++) found.push(...(await detect('low', { user: 'mario.rossi' }, 'probe')).opened);
+    const [risk] = await Promise.all(found.map(row));
+    expect(risk).toMatchObject({ title: 'High risk user: mario.rossi', tlp: null });
+
+    const expectNobody = async () => {
+      await deliver();
+      const hosts = net.requests.map((r) => new URL(r.url).host);
+      for (const host of ALL_HOSTS) expect(hosts).toContain(host);
+      expect(net.mails.length).toBeGreaterThan(0);
+      expect(sent()).toContain('High risk user');
+      expect(sent()).not.toMatch(/mario/i);
+      net.requests.length = 0;
+      net.mails.length = 0;
+    };
+    await firstNotice(risk.id);
+    await expectNobody();
+    const base = { organizationId: orgId, title: risk.title, description: 'Now critical', severity: 'critical', affectedServices: null };
+    await processIncidentNotification(job({ ...base, kind: 'updated', noticeId: 'n1', incidentId: risk.id }));
+    await expectNobody();
+    await processIncidentNotification(
+      job({ ...base, title: '1 more incident', kind: 'summary', noticeId: 'n2', incidentId: null, incidents: [{ id: risk.id, title: risk.title }] })
+    );
+    await expectNobody();
   });
 
   it('a host of the labelled one joins another incident: nobody outside reads its name', async () => {

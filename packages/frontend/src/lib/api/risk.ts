@@ -95,7 +95,8 @@ export const riskAPI = {
   ): Promise<RiskSettings> {
     return securityRequest('PUT', 'risk/settings', { body: { organizationId, ...change } });
   },
-  entities(query: EntityQuery): Promise<{ entities: EntitySummary[]; total: number }> {
+  /** `truncated`: the busiest organizations are scored on their newest detections only. */
+  entities(query: EntityQuery): Promise<{ entities: EntitySummary[]; total: number; truncated: boolean }> {
     const { includeExcluded, ...rest } = query;
     return securityRequest('GET', 'risk/entities', {
       query: { ...rest, includeExcluded: includeExcluded ? 'true' : undefined },
