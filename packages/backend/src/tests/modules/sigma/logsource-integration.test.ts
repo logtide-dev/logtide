@@ -210,7 +210,7 @@ describe('logsource mappings', () => {
       logsource: { product: 'linux', service: 'auditd' },
       detection: { selection: { type: 'EXECVE', a0: 'arecord' }, condition: 'selection' },
     });
-    await createTestLog({ projectId: s.projectId, service: 'auditd', metadata: { type: 'SYSCALL', a0: 'x' }, time: minutesAgo(5000) });
+    await createTestLog({ projectId: s.projectId, service: 'auditd', metadata: { product: 'linux', type: 'SYSCALL', a0: 'x' }, time: minutesAgo(5000) });
     await db.insertInto('logs').values(
       Array.from({ length: 1500 }, (_, i) => ({
         project_id: s.projectId, service: 'api', level: 'info' as const, message: 'busy', metadata: { user_id: i }, time: minutesAgo(1),
