@@ -42,7 +42,7 @@ export const logPatternsRoutes: FastifyPluginAsync = async (fastify) => {
       try {
         result = await logPatternsService.getPatterns({ ...read.params, compare, compareFrom: from, compareTo: to });
       } catch (err) {
-        if (err instanceof PatternsBusyError) return reply.code(503).send({ error: err.message });
+        if (err instanceof PatternsBusyError) return reply.code(err.statusCode).send({ error: err.message });
         return handleQueryError(reply, err);
       }
 

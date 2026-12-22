@@ -13,10 +13,12 @@ const MAX_WAITING = 20;
 /** Past the budget: starting the thread, copying the sample and building the result. */
 const GRACE_MS = 15_000;
 
+/** 429 when too many are waiting, 503 when one took too long. */
 export class PatternsBusyError extends Error {
-  readonly statusCode = 503;
-
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly statusCode: 429 | 503,
+  ) {
     super(message);
     this.name = 'PatternsBusyError';
   }
@@ -31,7 +33,7 @@ async function acquire(): Promise<void> {
     return;
   }
   if (waiting.length >= MAX_WAITING) {
-    throw new PatternsBusyError('Too many pattern searches are running. Try again in a moment.');
+    throw new PatternsBusyError('Too many pattern searches are running. Try again in a moment.', 429);
   }
   // The slot is handed over by release, `running` stays.
   await new Promise<void>((resolve) => waiting.push(resolve));
@@ -69,7 +71,7 @@ export async function runPatterns(
         settle();
       };
       const timer = setTimeout(
-        () => done(() => reject(new PatternsBusyError('Grouping the logs took too long. Narrow the time range and try again.'))),
+        () => done(() => reject(new PatternsBusyError('Grouping the logs took too long. Narrow the time range and try again.', 503))),
         hardLimitMs,
       );
       worker.once('message', (result: PatternsResult) => done(() => resolve(result)));

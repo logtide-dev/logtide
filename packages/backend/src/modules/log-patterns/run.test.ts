@@ -57,8 +57,20 @@ describe('runPatterns', () => {
   );
 
   it('rejects when the thread does not come back in time', async () => {
-    await expect(runPatterns({ current: period, engine: 'timescale' }, { hardLimitMs: 1 })).rejects.toBeInstanceOf(
-      PatternsBusyError,
-    );
+    await expect(runPatterns({ current: period, engine: 'timescale' }, { hardLimitMs: 1 })).rejects.toMatchObject({
+      name: 'PatternsBusyError',
+      statusCode: 503,
+    });
   });
+
+  it('turns away a search when too many are waiting', async () => {
+    const small: PatternPeriod = { ...period, logs: period.logs.slice(0, 1), total: 1 };
+    const all = Array.from({ length: 23 }, () => runPatterns({ current: small, engine: 'timescale' }));
+    const outcomes = await Promise.allSettled(all);
+    const refused = outcomes.filter((o) => o.status === 'rejected');
+    // 2 run and 20 wait.
+    expect(refused).toHaveLength(1);
+    expect((refused[0] as PromiseRejectedResult).reason).toBeInstanceOf(PatternsBusyError);
+    expect((refused[0] as PromiseRejectedResult).reason.statusCode).toBe(429);
+  }, 60_000);
 });
