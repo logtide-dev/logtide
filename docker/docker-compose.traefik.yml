@@ -76,10 +76,11 @@ services:
       # - "traefik.http.services.otlp-grpc.loadbalancer.server.scheme=h2c"
     deploy:
       replicas: ${BACKEND_REPLICAS:-1}
+      # One large OTLP export takes about 500 MB while it is stored.
       resources:
         limits:
           cpus: '1'
-          memory: 512M
+          memory: 1G
 
   # Override worker for scaling
   worker:
