@@ -11,7 +11,7 @@
  */
 import { createHash } from 'node:crypto';
 import { sql, type Kysely, type Transaction } from 'kysely';
-import { outgoingView, type Severity } from '@logtide/shared';
+import { outgoingView, type NotificationContext, type Severity } from '@logtide/shared';
 import { db } from '../../database/connection.js';
 import type { Database } from '../../database/types.js';
 import { getFrontendUrl } from '../../lib/email-templates.js';
@@ -120,6 +120,23 @@ export function restrictedNotice(incidentId: string | null) {
     title: view.title,
     message: view.description!,
     link: `${getFrontendUrl()}${view.link}`,
+  };
+}
+
+/** The same for a message handed to the channel providers. Not even its severity or its kind is told. */
+export function restrictedContext(
+  organization: { id: string; name: string },
+  incidentId: string | null
+): NotificationContext {
+  const { title, message, link } = restrictedNotice(incidentId);
+  return {
+    organizationId: organization.id,
+    organizationName: organization.name,
+    eventType: 'incident',
+    title,
+    message,
+    link,
+    restricted: true,
   };
 }
 

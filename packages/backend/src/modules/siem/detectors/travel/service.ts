@@ -7,7 +7,7 @@ import { isIP } from 'node:net';
 import type { Severity } from '@logtide/shared';
 import { db } from '../../../../database/connection.js';
 import { geoLite2Service } from '../../geolite2-service.js';
-import { restrictedIncident, restrictedNotice } from '../../../incidents/outgoing.js';
+import { restrictedContext, restrictedIncident } from '../../../incidents/outgoing.js';
 import { notificationChannelsService } from '../../../notification-channels/service.js';
 import { afterGrouping } from '../../grouping/after.js';
 import { groupDetections } from '../../grouping/group.js';
@@ -548,13 +548,17 @@ async function tellChannels(detector: ActiveDetector, organizationId: string, ra
     const to = alert.to.place!;
     // An analyst may have put it in a TLP:RED incident already.
     const held = await restrictedIncident(organizationId, { detectionIds: [id] });
-    const notice = held && restrictedNotice(held.incidentId);
+    if (held) {
+      const cut = restrictedContext({ id: organizationId, name: organization?.name ?? '' }, held.incidentId);
+      await notificationChannelsService.sendToChannels(detector.channelIds, organizationId, cut);
+      continue;
+    }
     await notificationChannelsService.sendToChannels(detector.channelIds, organizationId, {
       organizationId,
       organizationName: organization?.name ?? '',
       eventType: 'sigma',
-      title: notice ? notice.title : `${RULE_TITLE}: user ${alert.userKey}`,
-      message: notice ? `${notice.message}\n${notice.link}` : `Sign-ins from ${from.city}, ${from.countryCode} and ${to.city}, ${to.countryCode}, ${Math.round(alert.distanceKm)} km apart.`,
+      title: `${RULE_TITLE}: user ${alert.userKey}`,
+      message: `Sign-ins from ${from.city}, ${from.countryCode} and ${to.city}, ${to.countryCode}, ${Math.round(alert.distanceKm)} km apart.`,
       severity: detector.severity,
     });
   }

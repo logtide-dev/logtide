@@ -136,6 +136,85 @@ describe('ATT&CK coverage routes', () => {
     expect(technique(body, 'T1133').state).toBe('not_covered');
   });
 
+  const secondProject = async () =>
+    db
+      .insertInto('projects')
+      .values({
+        organization_id: mine.organization.id,
+        user_id: mine.user.id,
+        name: 'Other',
+        slug: `other-${crypto.randomUUID()}`,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+  const deleteProject = (id: string) =>
+    db
+      .updateTable('projects')
+      .set({ deleted_at: new Date() })
+      .where('id', '=', id)
+      .where('organization_id', '=', mine.organization.id)
+      .execute();
+
+  it('forgets what was seen in a deleted project', async () => {
+    const second = await secondProject();
+    const orgWide = await rule(mine, ['T1190']);
+    await canMatch(mine, orgWide.id, second.id);
+    const ofSecond = await rule(mine, ['T1133'], { projectId: second.id });
+    await canMatch(mine, ofSecond.id, second.id);
+    expect(technique(await coverage(), 'T1190').state).toBe('covered');
+
+    await deleteProject(second.id);
+
+    const body = await coverage();
+    expect(technique(body, 'T1190')).toMatchObject({ state: 'limited', reasons: ['readiness_unknown'] });
+    expect(technique(body, 'T1133').state).toBe('not_covered');
+    expect(body.rules.map((r: any) => r.id)).not.toContain(ofSecond.id);
+  });
+
+  it('says in how many projects a rule can match', async () => {
+    const second = await secondProject();
+    const r = await rule(mine, ['T1190']);
+    await canMatch(mine, r.id);
+    await db
+      .insertInto('sigma_rule_readiness')
+      .values({ sigma_rule_id: r.id, project_id: second.id, organization_id: mine.organization.id, state: 'no_logs' })
+      .execute();
+
+    expect((await coverage()).rules[0]).toMatchObject({ readiness: 'can_match', matchingProjects: 1, projects: 2 });
+  });
+
+  it('shows exceptions, and does not call covered what they silence completely', async () => {
+    const narrow = await rule(mine, ['T1190']);
+    const all = await rule(mine, ['T1133']);
+    const temporary = await rule(mine, ['T1078']);
+    for (const r of [narrow, all, temporary]) await canMatch(mine, r.id);
+    const except = (ruleId: string, conditions: unknown[], expiresAt: Date | null, hits: number) =>
+      db
+        .insertInto('sigma_rule_exceptions')
+        .values({
+          organization_id: mine.organization.id,
+          sigma_rule_id: ruleId,
+          conditions: JSON.stringify(conditions),
+          expires_at: expiresAt,
+          hit_count: String(hits),
+          created_by: mine.user.id,
+        })
+        .execute();
+    const everyLevel = [{ field: 'level', operator: 'in', values: ['debug', 'info', 'warn', 'error', 'critical'] }];
+    await except(narrow.id, [{ field: 'service', operator: 'equals', values: ['ci'] }], null, 7);
+    await except(narrow.id, [{ field: 'service', operator: 'equals', values: ['old'] }], new Date(Date.now() - 1000), 100);
+    await except(all.id, everyLevel, null, 3);
+    await except(temporary.id, everyLevel, new Date(Date.now() + 3_600_000), 0);
+
+    const body = await coverage();
+    const info = (id: string) => body.rules.find((r: any) => r.id === id);
+    expect(info(narrow.id)).toMatchObject({ activeExceptions: 1, suppressed: 7, muted: false });
+    expect(info(all.id)).toMatchObject({ activeExceptions: 1, suppressed: 3, muted: true });
+    expect(technique(body, 'T1190').state).toBe('covered');
+    expect(technique(body, 'T1133')).toMatchObject({ state: 'limited', reasons: ['excepted'] });
+    expect(technique(body, 'T1078').state).toBe('covered');
+  });
+
   it('ignores rules that are not security rules and keeps to the window', async () => {
     const reliability = await rule(mine, ['T1499'], { category: 'reliability' });
     await canMatch(mine, reliability.id);

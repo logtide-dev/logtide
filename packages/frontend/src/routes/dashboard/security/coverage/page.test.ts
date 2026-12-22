@@ -138,6 +138,28 @@ describe('ATT&CK coverage page', () => {
     });
   });
 
+  it('marks what an external source saw, and can show only that', async () => {
+    api.getCoverage.mockResolvedValue({
+      ...coverage,
+      techniques: coverage.techniques.map((t) => ({ ...t, externalDetections: t.id === 'T1133' ? 3 : 0 })),
+    });
+    render(Page);
+    const seen = await screen.findByRole('button', { name: /^T1133 External Remote Services.*3 seen from Wazuh/ });
+    expect(within(seen).getByTestId('external-mark')).toHaveTextContent('External 3');
+    expect(
+      within(screen.getByRole('button', { name: /^T1190/ })).queryByTestId('external-mark')
+    ).toBeNull();
+
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Seen by external sources' }));
+    expect(screen.queryByRole('button', { name: /^T1190/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /^T1133 / })).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'List' }));
+    const table = screen.getByRole('table');
+    expect(within(table).queryByText(/T1190/)).toBeNull();
+    expect(within(table).getByTestId('external-mark')).toHaveTextContent('External 3');
+  });
+
   it('has a table view with the same states', async () => {
     render(Page);
     await screen.findByText('Covered 0 of 2 techniques in scope');

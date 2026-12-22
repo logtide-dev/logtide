@@ -10,7 +10,9 @@ export type CoverageReason =
   | 'missing_fields'
   | 'no_logs'
   | 'readiness_unknown'
-  | 'some_subtechniques';
+  | 'some_subtechniques'
+  /** Every match of its rules in production is excepted, for good. */
+  | 'excepted';
 
 export interface TechniqueCoverage {
   id: string;
@@ -46,6 +48,14 @@ export interface CoverageRuleInfo {
   supported: boolean;
   readiness: 'can_match' | 'missing_fields' | 'no_logs' | 'not_supported' | null;
   missing: string[];
+  /** Out of the projects checked, those where it can match. */
+  matchingProjects: number;
+  projects: number;
+  activeExceptions: number;
+  /** Matches the active exceptions have suppressed so far. */
+  suppressed: number;
+  /** An exception that never expires catches everything the rule finds. */
+  muted: boolean;
 }
 
 /** What the organization counts in its coverage. */

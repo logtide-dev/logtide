@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { TechniqueCoverage } from '@logtide/shared';
+	import ExternalMark from './ExternalMark.svelte';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import { STATE_STYLE, cellLabel, type TacticColumn } from './coverage-model';
@@ -61,6 +62,7 @@
 			<span class="block text-muted-foreground">
 				{t.id}{#if t.ruleCount}, {t.ruleCount} {t.ruleCount === 1 ? 'rule' : 'rules'}{/if}{#if t.detections}, {t.detections.toLocaleString('en-US')} det.{/if}
 			</span>
+			<ExternalMark count={t.externalDetections} />
 		</span>
 	</button>
 {/snippet}

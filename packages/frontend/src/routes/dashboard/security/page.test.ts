@@ -26,6 +26,11 @@ vi.mock('$lib/api/siem', async (importOriginal) => ({
   getRecentDetections: api.getRecentDetections,
   getCoverage: api.getCoverage,
 }));
+vi.mock('$lib/utils/auth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('$lib/utils/auth')>()),
+  getAuthToken: () => 'token',
+}));
+vi.mock('$lib/api/stream-tickets', () => ({ requestStreamTicket: vi.fn().mockResolvedValue('ticket') }));
 vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: api.getProjects } }));
 vi.mock('$lib/components/DetectionPacksGalleryDialog.svelte', async () => ({
   default: (await import('$lib/components/siem/rules/test-stub.svelte')).default,
@@ -196,5 +201,57 @@ describe('security overview refresh control', () => {
     expect(screen.queryByTestId('refresh-interval')).toBeNull();
     await fireEvent.keyDown(screen.getByRole('button', { name: 'Auto-refresh options' }), { key: 'Enter' });
     expect(await screen.findByTestId('refresh-note')).toHaveTextContent('Not updating by itself');
+  });
+});
+
+describe('security overview live updates', () => {
+  let stream: { onmessage: ((event: { data: string }) => void) | null } | null = null;
+  const send = (type: string) => stream!.onmessage!({ data: JSON.stringify({ type, data: { id: 'i1' } }) });
+
+  async function connect() {
+    vi.mocked(siemStore.startRealtimeUpdates).mockRestore();
+    vi.mocked(siemStore.stopRealtimeUpdates).mockRestore();
+    stream = null;
+    vi.stubGlobal(
+      'EventSource',
+      class {
+        onmessage: ((event: { data: string }) => void) | null = null;
+        onerror: (() => void) | null = null;
+        constructor() {
+          stream = this;
+        }
+        close() {}
+      }
+    );
+    render(Page);
+    await screen.findByText('Brute force login');
+    await waitFor(() => expect(stream?.onmessage).toBeTruthy());
+    send('connected');
+  }
+
+  it('says Live on a range that reaches now, and never on one that is over', async () => {
+    await connect();
+    expect(await screen.findByText('Live')).toBeTruthy();
+
+    scopeStore.set({
+      projectIds: [],
+      range: { kind: 'custom', from: '2026-01-01T00:00:00.000Z', to: '2026-01-02T00:00:00.000Z' },
+    });
+    await waitFor(() => expect(screen.queryByText('Live')).toBeNull());
+  });
+
+  it('still reloads while events keep coming', async () => {
+    await connect();
+    api.getDashboardStats.mockClear();
+    vi.useFakeTimers();
+    try {
+      for (let i = 0; i < 20; i++) {
+        send('incident_updated');
+        await vi.advanceTimersByTimeAsync(500);
+      }
+      expect(api.getDashboardStats.mock.calls.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
