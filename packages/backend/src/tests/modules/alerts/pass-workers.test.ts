@@ -224,6 +224,41 @@ describe('after an outage', () => {
   }, 30_000);
 });
 
+describe('telling people while every place is taken', () => {
+  it('a quarter of an hour is a quarter of an hour, however many organizations time out', async () => {
+    const DAY = 5 * 24 * 60;
+    const orgs: string[] = [];
+    for (let i = 0; i < 12; i++) orgs.push((await logRule({ name: `rule ${i}` })).organization.id);
+    let end = false;
+    // Two places for twelve organizations: a query holds one for much longer than a pass.
+    vi.spyOn(reservoir, 'count').mockImplementation(async () => {
+      if (!end) await new Promise((r) => setTimeout(r, 100));
+      throw new QueryTimeoutError(30_000);
+    });
+    const told = new Map<string, number>();
+    const triedFirst = new Map<string, number>();
+    const passes: Array<Promise<unknown>> = [];
+    for (let minute = 0; minute < 40; minute++) {
+      passes.push(
+        alertsService.checkAlertRules({
+          now: at(DAY + minute),
+          deliver: async (results) => {
+            for (const r of results) if (r.kind === 'checks_failing' && !told.has(r.organization_id)) told.set(r.organization_id, minute);
+          },
+        })
+      );
+      await new Promise((r) => setTimeout(r, 60));
+      for (const row of await db.selectFrom('alert_rules').select('organization_id').where('organization_id', 'in', orgs).where('last_error', 'is not', null).execute()) {
+        if (!triedFirst.has(row.organization_id)) triedFirst.set(row.organization_id, minute);
+      }
+    }
+    end = true;
+    await Promise.all(passes);
+    expect(told.size).toBe(12);
+    for (const id of orgs) expect(told.get(id)! - triedFirst.get(id)!).toBeLessThanOrEqual(17);
+  }, 40_000);
+});
+
 describe('what a pass leaves to everyone else', () => {
   it('asks for at most two connections a rule and one for the lock, however many reads a baseline needs', async () => {
     const filters = JSON.stringify([{ key: 'env', op: 'equals', value: 'prod' }]);

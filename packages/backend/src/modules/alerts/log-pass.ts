@@ -107,6 +107,12 @@ const concurrency = logAlertConcurrency(config.LOG_ALERT_CONCURRENCY, pool.optio
 const places = new Slots(concurrency);
 const slowPlaces = new SlowLine(Math.floor(concurrency / 2));
 
+/**
+ * Telling people has a place of its own, for a few short statements: when every query times out,
+ * and all places are taken, is when it matters.
+ */
+const tellPlace = new Slots(1);
+
 /** How long a lane goes on in the same place, and a slow turn as long as its rules work. */
 const LANE_HOLD_MS = 5_000;
 const SLOW_HOLD_MS = 30_000;
@@ -326,7 +332,7 @@ async function runOrganization(
   if (mayTell && !evaluationsStopped()) {
     try {
       const offer = (message: AlertChecksNotificationData) => offerMessage(message, deliver);
-      results.push(...(await tellAboutChecks(organizationId, clock, offer, (step) => places.run(step))));
+      results.push(...(await tellAboutChecks(organizationId, clock, offer, (step) => tellPlace.run(step))));
     } catch (err) {
       console.error(`[Alerts] Failed to tell about the failing rules of organization ${organizationId}:`, err);
     }

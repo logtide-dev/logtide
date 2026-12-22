@@ -73,11 +73,11 @@ describe('which rules are due in a message', () => {
     expect(due(rule('a', failingFor(60), { last_error: null })).failing).toEqual([]);
   });
 
-  it('the rules of the half hour after a message share the next one', () => {
-    const told = rule('a', failingFor(60, { told: true, toldAt: ago(29) }));
+  it('the rules of the ten minutes after a message share the next one', () => {
+    const told = rule('a', failingFor(60, { told: true, toldAt: ago(9) }));
     const late = [rule('b', failingFor(20)), rule('c', failingFor(40))];
     expect(due(told, ...late).failing).toEqual([]);
-    told.metadata.checks.toldAt = ago(30);
+    told.metadata.checks.toldAt = ago(10);
     expect(due(told, ...late).failing).toEqual(['b', 'c']);
     // Nor while one is on its way.
     expect(due(rule('d', failingFor(20, { sending: { kind: 'checks_failing', at: ago(1) } })), ...late).failing).toEqual([]);

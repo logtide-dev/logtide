@@ -29,7 +29,7 @@ const MINUTE_MS = 60_000;
 export const TELL_AFTER_MINUTES = 15;
 const BLIND_WINDOW_MINUTES = 60;
 /** Between two messages about failing rules of one organization; the rules of the meantime share the next one. */
-export const TELL_GAP_MS = 30 * MINUTE_MS;
+export const TELL_GAP_MS = 10 * MINUTE_MS;
 /** Before the same rule is told as failing again after it was told as working. */
 export const TELL_AGAIN_MS = 60 * MINUTE_MS;
 /** How long a rule works again before that is told: the first time in a day, the second, then every other. */
