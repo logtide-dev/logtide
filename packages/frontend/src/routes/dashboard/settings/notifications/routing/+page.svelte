@@ -8,6 +8,7 @@
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
 	import Button from '$lib/components/ui/button/button.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
+	import ListPanel from '$lib/components/app/ListPanel.svelte';
 	import DataTable from '$lib/components/app/DataTable.svelte';
 	import type { DataTableColumn } from '$lib/components/app/data-table';
 	import {
@@ -134,14 +135,15 @@
 				description="Rules, monitors and error groups that pick their own destinations show up here."
 			/>
 		{:else}
-			<div class="rounded-md border">
+			<ListPanel label="Rules with their own destinations" count={overrides.length} noun={['rule', 'rules']} loading={overridesLoading}>
 				<DataTable
 					{columns}
 					rows={overrides}
 					rowKey={(r: RoutingOverride) => `${r.kind}:${r.id}`}
+					rowHref={overrideHref}
 					loading={overridesLoading}
 				/>
-			</div>
+			</ListPanel>
 		{/if}
 	</section>
 </div>

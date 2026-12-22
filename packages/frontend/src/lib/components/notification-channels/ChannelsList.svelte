@@ -13,6 +13,7 @@
 		DropdownMenuSeparator,
 		DropdownMenuTrigger,
 	} from '$lib/components/ui/dropdown-menu';
+	import ListPanel from '$lib/components/app/ListPanel.svelte';
 	import DataTable from '$lib/components/app/DataTable.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
 	import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
@@ -421,7 +422,7 @@
 			{/snippet}
 		</EmptyState>
 	{:else}
-		<div class="md:rounded-md md:border">
+		<ListPanel label="Destinations" count={channels.length} noun={['destination', 'destinations']} {loading}>
 			<DataTable
 				{columns}
 				rows={channels}
@@ -430,7 +431,7 @@
 				mobileRow={asCell(mobileRow)}
 				mobileSkeletonClass="h-48"
 			/>
-		</div>
+		</ListPanel>
 		<!-- Below the list: they appear with the data and would push it down. -->
 		{#if channels.some((c) => c.secretState === 'reconnect')}
 			<p class="text-sm text-muted-foreground">

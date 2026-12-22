@@ -28,6 +28,7 @@
   import Spinner from '$lib/components/Spinner.svelte';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import { Badge } from '$lib/components/ui/badge';
@@ -377,6 +378,7 @@
   {#if loadError}
     <div class="text-sm text-destructive-text bg-destructive/10 p-3 rounded-md" role="alert">{loadError}</div>
   {:else}
+    <ListPanel label="Access tokens" count={tokens.length} noun={['token', 'tokens']} {loading}>
     <DataTable {columns} rows={tokens} rowKey={(t: AccessTokenDto) => t.id} {loading} mobileRow={asCell<AccessTokenDto>(mobileRow)}>
       {#snippet empty()}
         <div class="space-y-1 py-4">
@@ -385,6 +387,7 @@
         </div>
       {/snippet}
     </DataTable>
+    </ListPanel>
   {/if}
 </div>
 

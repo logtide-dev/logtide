@@ -19,6 +19,8 @@
 	import Button from '$lib/components/ui/button/button.svelte';
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
+	import ListPanel from '$lib/components/app/ListPanel.svelte';
+	import ListFilters from '$lib/components/app/ListFilters.svelte';
 	import DataTable from '$lib/components/app/DataTable.svelte';
 	import Pagination from '$lib/components/app/Pagination.svelte';
 	import Timestamp from '$lib/components/app/Timestamp.svelte';
@@ -278,25 +280,26 @@
 		appliesTo="organization"
 	>
 		{#snippet actions()}
-			<div class="flex flex-wrap items-center gap-2 max-md:w-full">
-				<SelectField
-					aria-label="Filter by destination"
-					class="w-48 max-md:w-full"
-					value={destination}
-					options={destinationOptions}
-					onValueChange={(v) => navigate({ destination: v })}
-				/>
-				<SelectField
-					aria-label="Filter by status"
-					class="w-36 max-md:flex-1"
-					value={statusFilter}
-					options={STATUS_OPTIONS}
-					onValueChange={(v) => navigate({ status: v as WebhookDeliveryStatus | '' })}
-				/>
-				<RefreshControl refresh={autoRefresh} busy={storeState.loading} disabled={!currentOrg} />
-			</div>
+			<RefreshControl refresh={autoRefresh} busy={storeState.loading} disabled={!currentOrg} />
 		{/snippet}
 	</PageHeader>
+
+	<ListFilters>
+		<SelectField
+			aria-label="Filter by destination"
+			class="w-56 max-md:h-11 max-md:w-full"
+			value={destination}
+			options={destinationOptions}
+			onValueChange={(v) => navigate({ destination: v })}
+		/>
+		<SelectField
+			aria-label="Filter by status"
+			class="w-40 max-md:h-11 max-md:w-full"
+			value={statusFilter}
+			options={STATUS_OPTIONS}
+			onValueChange={(v) => navigate({ status: v as WebhookDeliveryStatus | '' })}
+		/>
+	</ListFilters>
 
 	{#if storeState.error && storeState.deliveries.length === 0 && !storeState.loading}
 		<EmptyState variant="error" title="Could not load the delivery log" description={storeState.error}>
@@ -305,11 +308,13 @@
 			{/snippet}
 		</EmptyState>
 	{:else}
+		<ListPanel label="Deliveries" noun={['delivery', 'deliveries']} loading={storeState.loading}>
 		<DataTable
 			{columns}
 			rows={storeState.deliveries}
 			rowKey={(d) => d.id}
 			loading={storeState.loading}
+			onRowClick={(d) => (detailId = d.id)}
 			mobileRow={asCell(mobileRow)}
 			mobileSkeletonClass="h-32"
 		>
@@ -321,12 +326,15 @@
 				/>
 			{/snippet}
 		</DataTable>
-		<Pagination
-			page={storeState.page}
-			pageSize={storeState.pageSize}
-			{total}
-			onPageChange={(p) => navigate({ page: p })}
-		/>
+		{#snippet footer()}
+			<Pagination
+				page={storeState.page}
+				pageSize={storeState.pageSize}
+				{total}
+				onPageChange={(p) => navigate({ page: p })}
+			/>
+		{/snippet}
+		</ListPanel>
 	{/if}
 </div>
 

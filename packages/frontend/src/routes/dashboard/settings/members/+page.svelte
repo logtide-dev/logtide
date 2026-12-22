@@ -15,6 +15,8 @@
   import type { OrganizationWithRole, OrganizationMemberWithUser, PendingInvitation, OrgRole } from '@logtide/shared';
   import { canManageMembers } from '@logtide/shared';
   import { cn } from '$lib/utils.js';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import ListFrame from '$lib/components/app/ListFrame.svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import Avatar from '$lib/components/app/Avatar.svelte';
@@ -352,7 +354,7 @@
         {/if}
       {/if}
       {#if loadingMembers}
-        <SkeletonTable rows={5} columns={4} />
+        <ListPanel label="Members" noun={['member', 'members']} loading><SkeletonTable rows={5} columns={4} /></ListPanel>
       {:else if membersError && members.length === 0}
         <!-- the error above stands in for the list -->
       {:else if members.length === 0}
@@ -361,7 +363,8 @@
           <p class="text-sm text-muted-foreground">No members found</p>
         </div>
       {:else}
-        <div class="rounded-md border">
+        <ListPanel label="Members" count={members.length} noun={['member', 'members']}>
+        <ListFrame>
           <Table>
             <TableHeader>
               <TableRow>
@@ -467,7 +470,8 @@
               {/each}
             </TableBody>
           </Table>
-        </div>
+        </ListFrame>
+        </ListPanel>
       {/if}
     </TabsContent>
 
@@ -484,7 +488,7 @@
         {/if}
       {/if}
       {#if loadingInvitations}
-        <SkeletonTable rows={3} columns={5} />
+        <ListPanel label="Pending invitations" noun={['pending invitation', 'pending invitations']} loading><SkeletonTable rows={3} columns={5} /></ListPanel>
       {:else if invitationsError && pendingInvitations.length === 0}
         <!-- the error above stands in for the list -->
       {:else if pendingInvitations.length === 0}
@@ -497,7 +501,8 @@
           </Button>
         </div>
       {:else}
-        <div class="rounded-md border">
+        <ListPanel label="Pending invitations" count={pendingInvitations.length} noun={['pending invitation', 'pending invitations']}>
+        <ListFrame>
           <Table>
             <TableHeader>
               <TableRow>
@@ -559,7 +564,8 @@
               {/each}
             </TableBody>
           </Table>
-        </div>
+        </ListFrame>
+        </ListPanel>
       {/if}
     </TabsContent>
   </Tabs>

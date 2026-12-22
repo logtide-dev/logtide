@@ -32,6 +32,7 @@
     DialogHeader,
     DialogTitle,
   } from '$lib/components/ui/dialog';
+  import ListFrame from '$lib/components/app/ListFrame.svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
@@ -365,7 +366,7 @@
             {/if}
           </div>
         {:else}
-          <div class="rounded-md border">
+          <ListFrame>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -452,7 +453,7 @@
                 {/each}
               </TableBody>
             </Table>
-          </div>
+          </ListFrame>
         {/if}
       </CardContent>
     </Card>
@@ -474,7 +475,7 @@
             <Spinner size="md" />
           </div>
         {:else}
-          <div class="rounded-md border">
+          <ListFrame>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -512,7 +513,7 @@
                 {/each}
               </TableBody>
             </Table>
-          </div>
+          </ListFrame>
         {/if}
       </CardContent>
     </Card>

@@ -21,6 +21,7 @@
     TableRow,
   } from '$lib/components/ui/table';
   import { Button } from '$lib/components/ui/button';
+  import ListFrame from '$lib/components/app/ListFrame.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import LoadError from '$lib/components/pipelines/LoadError.svelte';
   import TimeRangeButtons from '$lib/components/TimeRangeButtons.svelte';
@@ -428,7 +429,7 @@
           <p class="mt-3 text-sm text-muted-foreground">No storage data for this period.</p>
         </div>
       {:else}
-        <div class="overflow-x-auto">
+        <div class="px-3 pb-3"><ListFrame>
           <Table>
             <TableHeader>
               <TableRow>
@@ -445,7 +446,7 @@
               {/each}
             </TableBody>
           </Table>
-        </div>
+        </ListFrame></div>
       {/if}
     </CardContent>
   </Card>
@@ -465,7 +466,7 @@
           <p class="mt-3 text-sm text-muted-foreground">No data for this period.</p>
         </div>
       {:else}
-        <div class="overflow-x-auto">
+        <div class="px-3 pb-3"><ListFrame>
           <Table>
             <TableHeader>
               <TableRow>
@@ -482,7 +483,7 @@
               {/each}
             </TableBody>
           </Table>
-        </div>
+        </ListFrame></div>
       {/if}
     </CardContent>
   </Card>
@@ -504,7 +505,7 @@
           <p class="mt-3 text-sm text-muted-foreground">No usage data for this period.</p>
         </div>
       {:else}
-        <div class="overflow-x-auto">
+        <div class="px-3 pb-3"><ListFrame>
           <Table>
             <TableHeader>
               <TableRow>
@@ -523,7 +524,7 @@
               {/each}
             </TableBody>
           </Table>
-        </div>
+        </ListFrame></div>
       {/if}
     </CardContent>
   </Card>
@@ -545,7 +546,7 @@
           <p class="mt-3 text-sm text-muted-foreground">No project data for this period.</p>
         </div>
       {:else}
-        <div class="overflow-x-auto">
+        <div class="px-3 pb-3"><ListFrame>
           <Table>
             <TableHeader>
               <TableRow>
@@ -564,7 +565,7 @@
               {/each}
             </TableBody>
           </Table>
-        </div>
+        </ListFrame></div>
       {/if}
     </CardContent>
   </Card>
@@ -584,7 +585,7 @@
             <p class="text-sm text-muted-foreground">No data for this period.</p>
           </div>
         {:else}
-          <div class="overflow-x-auto">
+          <div class="px-3 pb-3"><ListFrame>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -601,7 +602,7 @@
                 {/each}
               </TableBody>
             </Table>
-          </div>
+          </ListFrame></div>
         {/if}
       </CardContent>
     </Card>
@@ -619,7 +620,7 @@
             <p class="text-sm text-muted-foreground">No data for this period.</p>
           </div>
         {:else}
-          <div class="overflow-x-auto">
+          <div class="px-3 pb-3"><ListFrame>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -636,7 +637,7 @@
                 {/each}
               </TableBody>
             </Table>
-          </div>
+          </ListFrame></div>
         {/if}
       </CardContent>
     </Card>
