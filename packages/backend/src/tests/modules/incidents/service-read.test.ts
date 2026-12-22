@@ -247,6 +247,22 @@ describe('IncidentsService read side', () => {
     expect(await incidentsService.listSourceEvents(alertId, other.organization.id)).toBeNull();
   });
 
+  it('includes sub-techniques and old identifiers when filtering by a technique', async () => {
+    const { organizationId: org, incidents } = await seedEverySource();
+    const { sigma: x, alert: y, monitor: z } = incidents;
+    await setIncident(x.id, org, { mitre_techniques: ['T1110.001'] });
+    // T1070.001 is now T1685.005: no longer a sub-technique of T1070.
+    await setIncident(y.id, org, { mitre_techniques: ['T1070.001'] });
+    await setIncident(z.id, org, { mitre_techniques: ['T1070.004'] });
+
+    const ids = async (technique: string) =>
+      (await incidentsService.list({ organizationId: org, technique })).incidents.map((i) => i.id);
+    expect(await ids('T1110')).toEqual([x.id]);
+    expect(await ids('T1070')).toEqual([z.id]);
+    expect(await ids('T1685')).toEqual([y.id]);
+    expect(await ids('T1070.001')).toEqual([y.id]);
+  });
+
   it('keeps the service and technique filters of the SIEM list', async () => {
     const ctx = await createTestContext();
     const org = ctx.organization.id;

@@ -3,7 +3,7 @@
  * what detections and incidents hold.
  */
 
-import { normalizeTactic, resolveAttack, techniqueAliases } from '@logtide/shared';
+import { ATTACK_TECHNIQUES, normalizeTactic, resolveAttack, techniqueAliases } from '@logtide/shared';
 
 /** The `mitreTactics` and `mitreTechniques` of an API object. */
 export function readAttack(
@@ -17,10 +17,15 @@ export function readAttack(
   };
 }
 
-/** What a filter on one technique has to look for. */
+/**
+ * What a filter on one technique has to look for: the technique and its
+ * sub-techniques, under every identifier stored data may use for them.
+ */
 export function techniqueFilter(raw: string): string[] {
-  const ids = techniqueAliases(raw);
-  return ids.length > 0 ? ids : [raw];
+  const [id] = techniqueAliases(raw);
+  if (!id) return [raw];
+  const subs = [...ATTACK_TECHNIQUES.values()].filter((t) => t.parentId === id).map((t) => t.id);
+  return [id, ...subs].flatMap(techniqueAliases);
 }
 
 /** Every way a stored tactic may spell the same tactic. */

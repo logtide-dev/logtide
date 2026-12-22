@@ -8,6 +8,7 @@
 	import { getAxisStyle, getTooltipStyle } from '$lib/utils/echarts-theme';
 	import { severityTone } from '$lib/utils/severity';
 	import { formatTimestamp, formatDateTime, formatDateShort } from '$lib/utils/datetime';
+	import { DAY_ZONE_LABEL, groupsByUtcDay, utcDayLabel } from '$lib/utils/security-window';
 
 	interface Props {
 		data: TimelineBucket[] | undefined;
@@ -20,7 +21,10 @@
 	let chartContainer: HTMLDivElement;
 	let chart: echarts.ECharts | null = null;
 
+	const utcDays = $derived(groupsByUtcDay(spanMs));
+
 	function formatTimeLabel(timestamp: string | Date): string {
+		if (utcDays) return utcDayLabel(timestamp);
 		if (spanMs <= 2 * 86_400_000) {
 			return formatTimestamp(timestamp, { precision: 'minute', withDate: false });
 		}
@@ -46,7 +50,8 @@
 				formatter: (params: unknown) => {
 					const p = params as echarts.DefaultLabelFormatterCallbackParams[];
 					if (p && p.length > 0) {
-						const when = formatDateTime(data?.[p[0].dataIndex]?.timestamp || '');
+						const start = data?.[p[0].dataIndex]?.timestamp || '';
+						const when = utcDays ? `${utcDayLabel(start)} (UTC)` : formatDateTime(start);
 						return `${when}<br/><strong>${Number(p[0].value).toLocaleString('en-US')}</strong> detections`;
 					}
 					return '';
@@ -147,6 +152,9 @@
 			<Activity class="w-4 h-4 text-primary" />
 			Detection timeline
 		</CardTitle>
+		{#if utcDays}
+			<span class="text-xs text-muted-foreground">{DAY_ZONE_LABEL}</span>
+		{/if}
 	</CardHeader>
 	<CardContent class="pb-3">
 		<div bind:this={chartContainer} role="img" aria-label={summary} class="h-[140px] w-full"></div>

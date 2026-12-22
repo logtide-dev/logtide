@@ -10,6 +10,7 @@ import { db } from '../../database/index.js';
 import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
 import { storedRuleSupport } from './support-state.js';
 import { classifySource, packIdFor, packSigmaIdPatterns, reconstructYaml } from './yaml.js';
+import { tacticSpellings } from '../siem/attack/read.js';
 import { readinessByRule, type RuleReadinessSummary } from './logsource/readiness.js';
 import { loadOverrides, toOverride, type OverrideRow } from './override-service.js';
 
@@ -128,7 +129,9 @@ export class RuleManagementService {
     }
     if (q.severity?.length) query = query.where(LEVEL_SQL, 'in', q.severity);
     if (q.tactic?.length) {
-      const tactics = q.tactic.map((t) => t.toLowerCase());
+      // The page says privilege_escalation, synced rules privilege-escalation,
+      // and Stealth was stored as defense-evasion.
+      const tactics = q.tactic.flatMap((t) => tacticSpellings(t.toLowerCase()));
       query = query.where(sql<boolean>`sigma_rules.mitre_tactics && ${tactics}::text[]`);
     }
     if (q.category?.length) query = query.where('sigma_rules.category', 'in', q.category);

@@ -14,7 +14,7 @@ import { IncidentError } from '../incidents/types.js';
 import { projectsService } from '../projects/service.js';
 import { coverageRoutes } from './coverage-routes.js';
 import { windowFields, windowIsValid, WINDOW_ERROR } from './time-window.js';
-import { techniqueAliases } from '@logtide/shared';
+import { techniqueFilter } from './attack/read.js';
 
 const siemService = new SiemService(db);
 const dashboardService = new SiemDashboardService(db);
@@ -191,7 +191,7 @@ export async function siemRoutes(fastify: FastifyInstance) {
           projectId: query.projectId,
           category: query.category,
           severity: query.severity,
-          techniques: query.technique ? techniqueAliases(query.technique) : undefined,
+          techniques: query.technique ? techniqueFilter(query.technique) : undefined,
           startTime: query.from,
           endTime: query.to,
           limit: query.limit,

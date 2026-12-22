@@ -73,7 +73,7 @@ export class SiemService {
     category?: string | string[];
     startTime?: Date;
     endTime?: Date;
-    /** Every identifier of a technique, old ones too. */
+    /** What `techniqueFilter` gives: sub-techniques and old identifiers too. */
     techniques?: string[];
     limit?: number;
     offset?: number;
@@ -107,14 +107,7 @@ export class SiemService {
       .where('time', '>=', effectiveStartTime);
 
     if (filters.techniques) {
-      // A technique includes its sub-techniques.
-      query = query.where(
-        sql<boolean>`EXISTS (
-          SELECT 1 FROM unnest(mitre_techniques) t
-          WHERE t = ANY(${filters.techniques}::text[])
-             OR split_part(t, '.', 1) = ANY(${filters.techniques}::text[])
-        )`
-      );
+      query = query.where(sql<boolean>`mitre_techniques && ${filters.techniques}::text[]`);
     }
 
     if (filters.category) {

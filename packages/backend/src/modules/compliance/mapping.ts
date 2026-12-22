@@ -121,7 +121,7 @@ export const CONTROLS: Record<ComplianceFrameworkId, ControlMapping[]> = {
     control('A1.2', 'Watch what threatens backups and recovery', 'availability'),
   ],
   'pci-dss': [
-    control('5.3.4', 'Keep watch on malware activity', 'malware'),
+    control('5.3.4', 'Record and keep what anti-malware reports', 'malware'),
     control('10.2.1.2', 'Record what administrators do', 'privileged'),
     control('10.2.1.4', 'Record failed access attempts', 'authentication'),
     control('10.2.1.5', 'Record changes to accounts and credentials', 'privileged'),
@@ -129,6 +129,7 @@ export const CONTROLS: Record<ComplianceFrameworkId, ControlMapping[]> = {
     control('10.3.4', 'Notice tampering with logs', 'logging'),
     control('10.4.1', 'Review security events and logs', 'monitoring'),
     control('10.7.2', 'Notice failures of security controls and respond', 'logging'),
+    control('11.5.1', 'Watch the network for intrusions and alert people', 'network'),
     control('11.5.2', 'Notice unexpected changes to critical files', 'integrity'),
     control('12.10.5', 'Respond to alerts from security monitoring', 'incident'),
   ],
