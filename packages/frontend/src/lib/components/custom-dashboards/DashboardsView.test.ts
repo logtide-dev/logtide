@@ -279,4 +279,16 @@ describe('DashboardsView refresh', () => {
       vi.useRealTimers();
     }
   });
+
+  it('says a full dashboard is full instead of opening the panel list', async () => {
+    const { toastStore } = await import('$lib/stores/toast');
+    const warning = vi.spyOn(toastStore, 'warning').mockImplementation(() => {});
+    const store = await editing();
+    for (let i = 0; i < 100; i++) store.addPanel({ ...panel, id: `p-${i}` });
+    (await screen.findAllByRole('button', { name: /Add panel/ }))[0].click();
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('it can hold 100 panels'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    warning.mockRestore();
+  });
+
 });
