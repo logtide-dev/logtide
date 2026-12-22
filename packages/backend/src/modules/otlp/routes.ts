@@ -12,12 +12,10 @@
 
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { parseOtlpRequest, detectContentType, decompressGzip, isGzipCompressed } from './parser.js';
-import { transformOtlpToLogTide } from './transformer.js';
-import { ingestionService, type IngestResult } from '../ingestion/service.js';
+import { ingestOtlpLogs } from './ingest-logs.js';
+import { findProjectOrganization } from './project.js';
 import { config } from '../../config/index.js';
-import { db } from '../../database/index.js';
-import { context } from '@logtide/shared/context';
-import { asIngestError, RETRY_AFTER_SECONDS } from '../ingestion/storage-write.js';
+import { RETRY_AFTER_SECONDS } from '../ingestion/storage-write.js';
 import { upgradeHintFor } from '../organizations/upgrade-handoff.js';
 import { CapabilityError } from '../../capabilities/index.js';
 
@@ -168,16 +166,9 @@ const otlpRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       // Get organization_id for the project so quota enforcement has org context.
-      const project = await db
-        .selectFrom('projects')
-        .select(['organization_id'])
-        .where('id', '=', projectId)
-        .executeTakeFirst()
-        .catch((err: unknown) => {
-          throw asIngestError(err);
-        });
+      const organizationId = await findProjectOrganization(projectId);
 
-      if (!project) {
+      if (!organizationId) {
         return reply.code(401).send({
           partialSuccess: {
             rejectedLogRecords: -1,
@@ -215,44 +206,12 @@ const otlpRoutes: FastifyPluginAsync = async (fastify) => {
         // Parse OTLP request
         const otlpRequest = await parseOtlpRequest(body, contentType);
 
-        // Transform to LogTide format
-        const logs = transformOtlpToLogTide(otlpRequest);
-
-        if (logs.length === 0) {
-          // Empty request is valid per OTLP spec
-          return {
-            partialSuccess: {
-              rejectedLogRecords: 0,
-              errorMessage: '',
-            },
-          };
-        }
-
-        // Ingest logs using existing service.
-        // Wrap in org context so the ingestion service quota guard can read organizationId.
-        // Convert TransformedLog to LogInput format
-        const logInputs = logs.map((log) => ({
-          time: log.time,
-          service: log.service,
-          level: log.level,
-          message: log.message,
-          metadata: log.metadata,
-          trace_id: log.trace_id,
-          span_id: log.span_id,
-        }));
-
-        let ingestResult: IngestResult = { received: 0, rejected: [] };
-        await context.runAsSystem('otlp:log-ingest', async () => {
-          await context.with({ organizationId: project.organization_id }, async () => {
-            ingestResult = await ingestionService.ingestLogs(logInputs, projectId);
-          });
-        });
-        const reasons = [...new Set(ingestResult.rejected.map((r) => r.reason))];
+        const outcome = await ingestOtlpLogs(otlpRequest, projectId, organizationId);
 
         return {
           partialSuccess: {
-            rejectedLogRecords: ingestResult.rejected.length,
-            errorMessage: reasons.join(', '),
+            rejectedLogRecords: outcome.rejected,
+            errorMessage: outcome.errorMessage,
           },
         };
       } catch (error) {
