@@ -7,6 +7,7 @@
   import Markdown from '$lib/components/app/Markdown.svelte';
   import { Button } from '$lib/components/ui/button';
   import { formatDuration } from '../format';
+  import CostValue from '../CostValue.svelte';
 
   interface Props {
     turn: ConversationTurn;
@@ -46,6 +47,7 @@
     <span class="tabular-nums" title="{fmt(turn.inputTokens)} in, {fmt(turn.outputTokens)} out">
       {fmt(turn.inputTokens + turn.outputTokens)} tokens
     </span>
+    {#if turn.cost && (turn.cost.usd !== null || turn.cost.partial)}<CostValue cost={turn.cost} />{/if}
     {#if turn.models.length > 0}<span class="font-mono">{turn.models.join(', ')}</span>{/if}
     {#if turn.errors > 0}
       <span class="font-medium text-destructive-text">{fmt(turn.errors)} {turn.errors === 1 ? 'error' : 'errors'}</span>

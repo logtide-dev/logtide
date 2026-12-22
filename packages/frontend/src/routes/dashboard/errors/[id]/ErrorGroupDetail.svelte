@@ -46,6 +46,7 @@
 		buildTraceHref,
 	} from '$lib/components/exceptions/error-group-links';
 	import { createRequestGuard } from '$lib/components/exceptions/request-guard';
+	import IssuePanel from '$lib/components/errors/IssuePanel.svelte';
 	import FileText from '@lucide/svelte/icons/file-text';
 	import Key from '@lucide/svelte/icons/key';
 	import GitMerge from '@lucide/svelte/icons/git-merge';
@@ -359,6 +360,10 @@
 			onIgnore={handleIgnore}
 			onAssign={(userId) => applyPatch({ assignedTo: userId }, 'Assignee updated')}
 		/>
+
+		{#key group.id}
+			<IssuePanel groupId={group.id} {organizationId} />
+		{/key}
 
 		{#if duplicates.length > 0}
 			<div class="mb-4 flex flex-col gap-3 rounded-lg border border-warning/40 bg-warning/10 p-4 sm:flex-row sm:items-center sm:justify-between">

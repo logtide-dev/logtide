@@ -15,6 +15,8 @@ import BellRing from '@lucide/svelte/icons/bell-ring';
 import Route from '@lucide/svelte/icons/route';
 import Newspaper from '@lucide/svelte/icons/newspaper';
 import Send from '@lucide/svelte/icons/send';
+import CircleDollarSign from '@lucide/svelte/icons/circle-dollar-sign';
+import Plug from '@lucide/svelte/icons/plug';
 import FolderKanban from '@lucide/svelte/icons/folder-kanban';
 import type { AuthConfig } from '$lib/api/auth';
 import { activeExtensions } from '$lib/extensions/registry';
@@ -52,6 +54,7 @@ export const SETTINGS_GROUPS: SettingsNavGroup[] = [
       { id: 'usage', label: 'Usage', href: '/dashboard/settings/usage', icon: ChartColumn, appliesTo: 'organization' },
       { id: 'audit-log', label: 'Audit log', href: '/dashboard/settings/audit-log', icon: ClipboardList, adminOnly: true, appliesTo: 'organization' },
       { id: 'access-tokens', label: 'Access tokens', href: '/dashboard/settings/access-tokens', icon: Bot, adminOnly: true, appliesTo: 'organization' },
+      { id: 'integrations', label: 'Integrations', href: '/dashboard/settings/integrations', icon: Plug, adminOnly: true, appliesTo: 'organization' },
     ],
   },
   {
@@ -60,6 +63,7 @@ export const SETTINGS_GROUPS: SettingsNavGroup[] = [
       { id: 'pii-masking', label: 'PII masking', href: '/dashboard/settings/pii-masking', icon: ShieldAlert, appliesTo: 'organization' },
       { id: 'pipelines', label: 'Pipelines', href: '/dashboard/settings/pipelines', icon: GitBranch, appliesTo: 'organization' },
       { id: 'patterns', label: 'Identifier extraction', href: '/dashboard/settings/patterns', icon: Fingerprint, appliesTo: 'organization' },
+      { id: 'ai-prices', label: 'AI prices', href: '/dashboard/settings/ai-prices', icon: CircleDollarSign, appliesTo: 'organization' },
     ],
   },
   {

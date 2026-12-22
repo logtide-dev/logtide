@@ -71,7 +71,11 @@ import type {
   SpanConversationsParams,
   SpanConversationsResult,
   SpanConversationTurnsParams,
-  SpanConversationTurnsResult,
+SpanConversationTurnsResult,
+  SpanModel,
+  SpanModelsParams,
+  SpanTokenUsage,
+  SpanTokenUsageParams,
   SpanAggregateParams,
   SpanAggregateResult,
   SpanHeatmapParams,
@@ -138,6 +142,8 @@ import {
   normalizeTraceVolumeParams,
   normalizeSpanConversationsParams,
   normalizeSpanConversationTurnsParams,
+  normalizeSpanModelsParams,
+  normalizeSpanTokenUsageParams,
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
@@ -193,6 +199,10 @@ import {
 } from './apm-queries.js';
 import {
   spanConversationsSql,
+  spanTokenUsageSql,
+  spanModelsSql,
+  toSpanTokenUsage,
+  toSpanModel,
   spanConversationTurnsSql,
   toSpanConversation,
   toSpanConversationSummary,
@@ -2101,6 +2111,17 @@ export class ClickHouseEngine extends StorageEngine {
       this.runNativeTimed(total, 'span-conversations-total', spill),
     ]);
     return { conversations: rows.map((row) => toSpanConversation(row, scope.projectId)), total: Number(count?.n ?? 0) };
+  }
+
+  async getSpanTokenUsage(params: SpanTokenUsageParams): Promise<SpanTokenUsage[]> {
+    const scope = normalizeSpanTokenUsageParams(params);
+    if (scope.conversationIds.length === 0) return [];
+    const spill = { max_bytes_before_external_group_by: String(CLICKHOUSE_GROUP_BY_SPILL_BYTES) };
+    return (await this.runNativeTimed(spanTokenUsageSql(scope), 'span-token-usage', spill)).map(toSpanTokenUsage);
+  }
+
+  async getSpanModels(params: SpanModelsParams): Promise<SpanModel[]> {
+    return (await this.runNativeTimed(spanModelsSql(normalizeSpanModelsParams(params)), 'span-models')).map(toSpanModel);
   }
 
   /** The turns of one conversation and their count in parallel under the analytics time limit (runNativeTimed); filters on `time`. */

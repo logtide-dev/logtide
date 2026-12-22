@@ -11,6 +11,9 @@ import {
 } from './span-params.js';
 import { spansService } from './span-service.js';
 import { conversationsService } from './conversation-service.js';
+import { tracesService } from './service.js';
+import { resolveScopeProjects } from './list-params.js';
+import { spanCosts } from '../ai-prices/service.js';
 import { parseConversationScope } from './conversation-params.js';
 
 const SPAN_LIST_MAX_LIMIT = 200;
@@ -21,6 +24,7 @@ const CONVERSATIONS_MAX_OFFSET = 10_000;
 const CONVERSATION_ID_MAX_LENGTH = 500;
 const CONVERSATION_TURNS_MAX_LIMIT = 50;
 const CONVERSATION_TURNS_MAX_OFFSET = 1000;
+const SPAN_COSTS_MAX_SPANS = 2000;
 const SPAN_RANK_PROPERTIES = {
   projectId: SPAN_FILTER_QUERY_PROPERTIES.projectId,
   from: SPAN_FILTER_QUERY_PROPERTIES.from,
@@ -98,6 +102,35 @@ const spanRoutes: FastifyPluginAsync = async (fastify) => {
           limit,
           series: series === true,
         });
+      } catch (err) {
+        if (sendQueryError(reply, err)) return;
+        throw err;
+      }
+    },
+  });
+
+  // The cost of the model calls of one trace, by span id.
+  fastify.get('/api/v1/spans/costs', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          projectId: SPAN_FILTER_QUERY_PROPERTIES.projectId,
+          traceId: { type: 'string', minLength: 1, maxLength: 128 },
+        },
+        required: ['traceId'],
+      },
+    },
+    handler: async (request: any, reply) => {
+      if (!await requireFullAccess(request, reply)) return;
+      const { projectId, traceId } = request.query as { projectId?: string; traceId: string };
+      const projectIds = await resolveScopeProjects(request, reply, projectId);
+      if (!projectIds) return;
+
+      try {
+        const spans = await tracesService.getTraceSpans(traceId, projectIds, { limit: SPAN_COSTS_MAX_SPANS });
+        const costs = await spanCosts(spans.map((s) => ({ projectId: s.project_id, spanId: s.span_id, time: s.start_time, attributes: s.attributes })));
+        return { costs: Object.fromEntries(costs) };
       } catch (err) {
         if (sendQueryError(reply, err)) return;
         throw err;

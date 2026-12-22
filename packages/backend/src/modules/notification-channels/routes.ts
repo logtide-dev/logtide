@@ -19,6 +19,7 @@ import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 import { auditLogService } from '../audit-log/service.js';
 import { serializeChannel, serializeChannels } from './serialize.js';
+import { encryptionAvailable } from '../../utils/secret-box.js';
 
 const organizationsService = new OrganizationsService();
 
@@ -51,11 +52,39 @@ const pagerDutyConfigSchema = z.object({
 // On update a blank or masked routing key means "keep the stored one".
 const pagerDutyUpdateConfigSchema = z.object({ routingKey: z.string().optional() }).strict();
 
+// Format checks live in the providers; here only the shape.
+const secret = z.string().max(500);
+const telegramConfigSchema = z.object({
+  botToken: secret.min(1, 'Bot token is required'),
+  chatId: z.string().min(1, 'Chat ID is required').max(64),
+  topicId: z.string().max(20).optional(),
+});
+const pushoverConfigSchema = z.object({
+  userKey: secret.min(1, 'User key is required'),
+  appToken: secret.min(1, 'Application token is required'),
+});
+const ntfyConfigSchema = z.object({
+  serverUrl: z.string().url('Must be a valid URL').max(500),
+  topic: z.string().min(1, 'Topic is required').max(64),
+  token: secret.nullable().optional(),
+});
+const jsmConfigSchema = z.object({ apiKey: secret.min(1, 'API key is required') });
+
 const updateChannelConfigSchema = z.union([
   emailConfigSchema,
   webhookConfigSchema,
   pagerDutyUpdateConfigSchema,
+  // On update a secret left out means "keep the stored one".
+  telegramConfigSchema.partial({ botToken: true }).strict(),
+  pushoverConfigSchema.partial().strict(),
+  ntfyConfigSchema.strict(),
+  jsmConfigSchema.partial().strict(),
 ]);
+
+const namedChannel = {
+  name: z.string().min(1, 'Name is required').max(255),
+  description: z.string().max(500).optional(),
+};
 
 // Discriminated on type so a webhook body cannot pass as pagerduty.
 const createChannelSchema = z.discriminatedUnion('type', [
@@ -77,6 +106,10 @@ const createChannelSchema = z.discriminatedUnion('type', [
     config: pagerDutyConfigSchema,
     description: z.string().max(500).optional(),
   }),
+  z.object({ ...namedChannel, type: z.literal('telegram'), config: telegramConfigSchema }),
+  z.object({ ...namedChannel, type: z.literal('pushover'), config: pushoverConfigSchema }),
+  z.object({ ...namedChannel, type: z.literal('ntfy'), config: ntfyConfigSchema }),
+  z.object({ ...namedChannel, type: z.literal('jsm'), config: jsmConfigSchema }),
 ]);
 
 const updateChannelSchema = z.object({
@@ -89,7 +122,7 @@ const updateChannelSchema = z.object({
 const testUnsavedSchema = z.object({
   organizationId: z.string().guid('organizationId must be a valid uuid'),
   channelId: z.string().guid('Invalid channel ID format').optional(),
-  type: z.enum(['email', 'webhook', 'pagerduty']),
+  type: z.enum(['email', 'webhook', 'pagerduty', 'telegram', 'pushover', 'ntfy', 'jsm']),
   config: updateChannelConfigSchema,
 });
 
@@ -158,7 +191,10 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
       });
 
       const isAdmin = await checkAdminRole(request.user.id, organizationId);
-      return reply.send({ channels: serializeChannels(channels, { isAdmin }) });
+      return reply.send({
+        channels: serializeChannels(channels, { isAdmin }),
+        encryptionAvailable: encryptionAvailable(),
+      });
     } catch (error) {
       if (error instanceof z.ZodError) {
         return reply.status(400).send({ error: 'organizationId query parameter is required' });
@@ -253,7 +289,8 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
       if (error instanceof Error && error.message.includes('unique')) {
         return reply.status(409).send({ error: 'A channel with this name already exists' });
       }
-      console.error(error, 'Failed to create notification channel');
+      // The message only: a database error object can quote the whole row.
+      console.error('Failed to create notification channel:', error instanceof Error ? error.message : error);
       return reply.status(500).send({ error: 'Failed to create channel' });
     }
   });
@@ -303,7 +340,7 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
       if (error instanceof Error && error.message === 'Channel not found') {
         return reply.status(404).send({ error: 'Channel not found' });
       }
-      console.error(error, 'Failed to update notification channel');
+      console.error('Failed to update notification channel:', error instanceof Error ? error.message : error);
       return reply.status(500).send({ error: 'Failed to update channel' });
     }
   });

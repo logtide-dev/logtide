@@ -23,7 +23,7 @@ import {
   type DeliveryTargets,
   type ResolvedRouting,
 } from '../../modules/notification-channels/resolver.js';
-import { notifyPagerDutyTargets } from '../../modules/notification-channels/dispatch.js';
+import { notifyOnCallTargets, notifyMessagingTargets } from '../../modules/notification-channels/dispatch.js';
 import { capabilities } from '../../capabilities/index.js';
 
 export interface ErrorNotificationJobData {
@@ -347,11 +347,26 @@ export async function processErrorNotification(job: IJob<ErrorNotificationJobDat
     console.log(`[ErrorNotification] Webhooks sent to ${targets.webhooks.length} URLs`);
   }
 
-  // STEP 7: PagerDuty destinations
+  // STEP 7: Telegram, Pushover, ntfy (every notification, like webhooks)
+  await notifyMessagingTargets(targets.messaging, {
+    organizationId: data.organizationId,
+    eventType: 'error.detected',
+    eventKey: errorGroup.id,
+    message: {
+      title: `${notificationKind(data)}: ${data.exceptionType}`,
+      body: data.exceptionMessage || `An error occurred in ${data.service}`,
+      severity: data.isEscalating || data.isRegression || data.isNewErrorGroup ? 'high' : 'medium',
+      link: `${getFrontendUrl()}/dashboard/errors/${errorGroup.id}`,
+      action: 'trigger',
+      dedupKey: `error:${errorGroup.id}`,
+    },
+  });
+
+  // STEP 8: PagerDuty and Jira Service Management
   // Only a new group, a regression or an escalation pages; a plain repeat
   // occurrence (after the cooldown) must not reopen a resolved incident.
-  if (targets.pagerDuty.length > 0 && (data.isNewErrorGroup || data.isRegression || data.isEscalating)) {
-    await notifyPagerDutyTargets(targets.pagerDuty, {
+  if (targets.onCall.length > 0 && (data.isNewErrorGroup || data.isRegression || data.isEscalating)) {
+    await notifyOnCallTargets(targets.onCall, {
       organizationId: data.organizationId,
       action: 'trigger',
       dedupKey: `error:${errorGroup.id}`,

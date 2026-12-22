@@ -1,0 +1,17 @@
+Domain Information: [ドメイン情報]
+a. [ドメイン名]                 GOOGLE.CO.JP
+e. [そしきめい]                 ぐーぐるごうどうかいしゃ
+f. [組織名]                     グーグル合同会社
+g. [Organization]               Google Japan G.K.
+k. [組織種別]                   合同会社
+l. [Organization Type]          GK
+p. [ネームサーバ]               ns1.google.com
+p. [ネームサーバ]               ns2.google.com
+p. [ネームサーバ]               ns3.google.com
+p. [ネームサーバ]               ns4.google.com
+s. [署名鍵]                     
+[状態]                          Connected (2027/03/31)
+[ロック状態]                    AgentChangeLocked
+[登録年月日]                    2001/03/22
+[接続年月日]                    2001/03/22
+[最終更新]                      2026/04/01 01:02:00 (JST)

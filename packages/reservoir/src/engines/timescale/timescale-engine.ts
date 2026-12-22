@@ -47,7 +47,11 @@ import type {
   SpanConversationsParams,
   SpanConversationsResult,
   SpanConversationTurnsParams,
-  SpanConversationTurnsResult,
+SpanConversationTurnsResult,
+  SpanModel,
+  SpanModelsParams,
+  SpanTokenUsage,
+  SpanTokenUsageParams,
   SpanAggregateParams,
   SpanAggregateResult,
   SpanHeatmapParams,
@@ -122,6 +126,8 @@ import {
   normalizeTraceVolumeParams,
   normalizeSpanConversationsParams,
   normalizeSpanConversationTurnsParams,
+  normalizeSpanModelsParams,
+  normalizeSpanTokenUsageParams,
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
@@ -204,6 +210,10 @@ import {
 } from './apm-queries.js';
 import {
   spanConversationsSql,
+  spanTokenUsageSql,
+  spanModelsSql,
+  toSpanTokenUsage,
+  toSpanModel,
   spanConversationTurnsSql,
   toSpanConversation,
   toSpanConversationSummary,
@@ -1801,6 +1811,18 @@ export class TimescaleEngine extends StorageEngine {
       const [count] = (await query(total.query as string, total.parameters ?? [])).rows;
       return { conversations: rows.map((row) => toSpanConversation(row, scope.projectId)), total: Number(count?.n ?? 0) };
     });
+  }
+
+  async getSpanTokenUsage(params: SpanTokenUsageParams): Promise<SpanTokenUsage[]> {
+    const scope = normalizeSpanTokenUsageParams(params);
+    if (scope.conversationIds.length === 0) return [];
+    const { query: sql, parameters } = spanTokenUsageSql(this.schema, scope);
+    return this.withTimedClient(async (query) => (await query(sql as string, parameters ?? [])).rows.map(toSpanTokenUsage));
+  }
+
+  async getSpanModels(params: SpanModelsParams): Promise<SpanModel[]> {
+    const { query: sql, parameters } = spanModelsSql(this.schema, normalizeSpanModelsParams(params));
+    return this.withTimedClient(async (query) => (await query(sql as string, parameters ?? [])).rows.map(toSpanModel));
   }
 
   /** The turns of one conversation under the analytics time limit (withTimedClient); filters on `time`. */

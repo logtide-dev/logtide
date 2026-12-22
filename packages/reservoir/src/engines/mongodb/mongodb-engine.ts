@@ -44,7 +44,11 @@ import type {
   SpanConversationsParams,
   SpanConversationsResult,
   SpanConversationTurnsParams,
-  SpanConversationTurnsResult,
+SpanConversationTurnsResult,
+  SpanModel,
+  SpanModelsParams,
+  SpanTokenUsage,
+  SpanTokenUsageParams,
   SpanAggregateParams,
   SpanAggregateResult,
   SpanFilterParams,
@@ -140,6 +144,8 @@ import {
   normalizeTraceVolumeParams,
   normalizeSpanConversationsParams,
   normalizeSpanConversationTurnsParams,
+  normalizeSpanModelsParams,
+  normalizeSpanTokenUsageParams,
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
@@ -217,6 +223,10 @@ import {
 } from './apm-queries.js';
 import {
   spanConversationsPipeline,
+  spanTokenUsagePipeline,
+  spanModelsPipeline,
+  toSpanTokenUsage,
+  toSpanModel,
   spanConversationTurnsPipeline,
   toSpanConversation,
   toSpanConversationSummary,
@@ -1392,6 +1402,20 @@ export class MongoDBEngine extends StorageEngine {
     const run = (pipeline: Document[]) => this.runTimed(() => this.spansCol().aggregate(pipeline, opts).toArray());
     const [rows, [count]] = await Promise.all([run(list), run(total)]);
     return { conversations: rows.map((row) => toSpanConversation(row, scope.projectId)), total: toNumber(count?.n ?? 0) };
+  }
+
+  async getSpanTokenUsage(params: SpanTokenUsageParams): Promise<SpanTokenUsage[]> {
+    const scope = normalizeSpanTokenUsageParams(params);
+    if (scope.conversationIds.length === 0) return [];
+    const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true };
+    const docs = await this.runTimed(() => this.spansCol().aggregate(spanTokenUsagePipeline(scope), opts).toArray());
+    return docs.map(toSpanTokenUsage);
+  }
+
+  async getSpanModels(params: SpanModelsParams): Promise<SpanModel[]> {
+    const pipeline = spanModelsPipeline(normalizeSpanModelsParams(params));
+    const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true };
+    return (await this.runTimed(() => this.spansCol().aggregate(pipeline, opts).toArray())).map(toSpanModel);
   }
 
   /** The turns of one conversation and their count in parallel under the analytics time limit (maxTimeMS); filters on `time`. */

@@ -67,6 +67,30 @@ export const DESTINATION_TYPES: DestinationTypeInfo[] = [
     description: 'Open and resolve incidents through the PagerDuty Events API v2.',
     storedType: 'pagerduty',
   },
+  {
+    id: 'telegram',
+    label: 'Telegram',
+    description: 'Send messages to a chat or group topic through a bot.',
+    storedType: 'telegram',
+  },
+  {
+    id: 'pushover',
+    label: 'Pushover',
+    description: 'Send push notifications to your devices through Pushover.',
+    storedType: 'pushover',
+  },
+  {
+    id: 'ntfy',
+    label: 'ntfy',
+    description: 'Publish to a topic on ntfy.sh or your own ntfy server.',
+    storedType: 'ntfy',
+  },
+  {
+    id: 'jsm',
+    label: 'Jira Service Management',
+    description: 'Open and close alerts for the on-call team.',
+    storedType: 'jsm',
+  },
 ];
 
 export function getDestinationType(id: DestinationTypeId): DestinationTypeInfo {

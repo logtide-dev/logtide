@@ -371,9 +371,16 @@ describe('MCP trace and span tools', () => {
       expect(second).toMatchObject({ index: 2, traceId: 't2', question: 'second', answer: null });
       expect(r.text).not.toContain('must not appear');
       expect(Object.keys(first).sort()).toEqual([
-        'answer', 'answerTruncated', 'calls', 'durationMs', 'errors', 'index', 'inputTokens', 'models', 'operation', 'outputTokens',
+        'answer', 'answerTruncated', 'calls', 'cost', 'durationMs', 'errors', 'index', 'inputTokens', 'models', 'operation', 'outputTokens',
         'question', 'questionTruncated', 'sampled', 'service', 'spanId', 'startedAt', 'tools', 'traceId',
       ]);
+      // No price is set for this model: unknown, never zero.
+      expect(first.cost).toMatchObject({ usd: null, missingModels: ['m1'] });
+      await createTestTrace({ projectId: ctx.project.id, organizationId: ctx.organization.id, traceId: 't1', startTime: new Date(now) });
+      const trace = await call('get_trace', { traceId: 't1', includeLogs: false });
+      const costed = trace.data.spans.filter((s: any) => s.cost);
+      expect(costed.length).toBeGreaterThan(0);
+      expect(costed.every((s: any) => s.cost.usd === null)).toBe(true);
     });
 
     it('pages turns, takes at most 20, and answers total 0 for an unknown id', async () => {
