@@ -23,6 +23,7 @@ import type {
   MonitorCurrentStatus,
 } from './types.js';
 import {
+  CheckNotDoneError,
   runHttpCheck,
   runTcpCheck,
   runHeartbeatCheck,
@@ -930,7 +931,7 @@ export class MonitorService {
     try {
       const allowPrivate = config.MONITOR_ALLOW_PRIVATE_TARGETS;
       if (monitor.type === 'http') {
-        result = await runHttpCheck(monitor.target!, monitor.timeoutSeconds, httpConfig, allowPrivate);
+        result = await runHttpCheck(monitor.target!, monitor.timeoutSeconds, httpConfig, allowPrivate, monitor.organizationId);
       } else if (monitor.type === 'tcp') {
         const { host, port } = parseTcpTarget(monitor.target!);
         result = await runTcpCheck(host, port, monitor.timeoutSeconds, allowPrivate);
@@ -955,7 +956,9 @@ export class MonitorService {
         // Ping-based heartbeat: client POSTs to the heartbeat endpoint
         result = await runHeartbeatCheck(monitor.id, monitor.intervalSeconds, this.db);
       }
-    } catch {
+    } catch (err) {
+      // It is still due, so the next run makes it.
+      if (err instanceof CheckNotDoneError) return;
       result = { status: 'down', responseTimeMs: null, statusCode: null, errorCode: 'unexpected' };
     }
 
