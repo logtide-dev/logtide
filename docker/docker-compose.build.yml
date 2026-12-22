@@ -43,6 +43,7 @@ x-backend-env: &backend-env
   INTERNAL_DSN: ${INTERNAL_DSN:-}
   DOCKER_CONTAINER: "true"
   # OTLP over gRPC, port 4317 inside the network (see .env.example)
+  OTLP_MAX_BODY_BYTES: ${OTLP_MAX_BODY_BYTES:-}
   OTLP_GRPC_ENABLED: ${OTLP_GRPC_ENABLED:-true}
   OTLP_GRPC_TLS_CERT: ${OTLP_GRPC_TLS_CERT:-}
   OTLP_GRPC_TLS_KEY: ${OTLP_GRPC_TLS_KEY:-}

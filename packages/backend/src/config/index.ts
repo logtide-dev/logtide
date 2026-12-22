@@ -112,6 +112,14 @@ const configSchema = z.object({
   // Address clients use when it is not the API host with OTLP_GRPC_PORT.
   OTLP_GRPC_PUBLIC_URL: z.string().optional(),
 
+  // Largest OTLP/HTTP export, on the wire and once decompressed. The default is
+  // the limit the routes always declared, 2.5 times the one the OpenTelemetry
+  // Collector's own HTTP receiver applies by default (20 MiB).
+  OTLP_MAX_BODY_BYTES: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z.coerce.number().int().positive().default(50 * 1024 * 1024)
+  ),
+
   // Database
   DATABASE_URL: z.string().url(),
 

@@ -8,7 +8,7 @@
 
 import type { SpanKind, SpanStatusCode } from '../../database/types.js';
 import { toNanos, anyValueToJs, attributesToRecord, sanitizeForPostgres, sanitizeServiceName, type OtlpKeyValue } from './transformer.js';
-import { isGzipCompressed, decompressGzip } from './parser.js';
+import { isGzipCompressed, decompressGzip, PayloadTooLargeError } from './parser.js';
 import { createRequire } from 'module';
 
 // Import the generated protobuf definitions from @opentelemetry/otlp-transformer
@@ -621,6 +621,7 @@ export async function parseOtlpTracesProtobuf(buffer: Buffer): Promise<OtlpExpor
     try {
       buffer = await decompressGzip(buffer);
     } catch (error) {
+      if (error instanceof PayloadTooLargeError) throw error;
       const errMsg = error instanceof Error ? error.message : 'Unknown error';
       console.error('[OTLP Traces] Gzip decompression failed:', errMsg);
       throw new Error(`Failed to decompress gzip data: ${errMsg}`);
