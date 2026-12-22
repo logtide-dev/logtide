@@ -24,7 +24,7 @@
 		{:else}
 			<p class="mb-2 text-sm">
 				Covered {summary.covered.toLocaleString('en-US')} of {summary.total.toLocaleString('en-US')} techniques in scope.
-				<span class="text-muted-foreground">Covered means at least one rule, not that you are protected.</span>
+				<span class="text-muted-foreground">Covered means at least one rule in production that can match your logs, not that you are protected.</span>
 			</p>
 			<CoverageSummary {summary} />
 		{/if}

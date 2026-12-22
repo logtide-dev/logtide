@@ -32,6 +32,7 @@
 		COVERAGE_STATES,
 		STATE_STYLE,
 		filterTechniques,
+		listRows,
 		tacticColumns,
 	} from '$lib/components/siem/coverage/coverage-model';
 
@@ -61,6 +62,11 @@
 	const shown = $derived(
 		coverage
 			? filterTechniques(coverage.techniques, { state: stateFilter, platform: platformFilter, text: textFilter })
+			: []
+	);
+	const rows = $derived(
+		coverage
+			? listRows(coverage.techniques, { state: stateFilter, platform: platformFilter, text: textFilter })
 			: []
 	);
 	const columns = $derived(coverage ? tacticColumns(coverage.techniques, shown) : []);
@@ -203,10 +209,10 @@
 						</tr>
 					</thead>
 					<tbody>
-						{#each shown as t (t.id)}
+						{#each rows as t (t.id)}
 							{@const style = STATE_STYLE[t.state]}
 							<tr class="border-b last:border-0">
-								<th scope="row" class="px-3 py-2 text-left font-normal">
+								<th scope="row" class="px-3 py-2 text-left font-normal {t.id.includes('.') ? 'pl-8' : ''}">
 									<button type="button" class="text-left hover:underline max-md:min-h-11" onclick={() => (selected = t)}>
 										{t.id} {t.name}
 									</button>

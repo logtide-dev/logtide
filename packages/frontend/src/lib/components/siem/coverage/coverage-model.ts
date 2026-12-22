@@ -54,6 +54,7 @@ export const REASON_TEXT: Record<CoverageReason, string> = {
   no_logs: 'Rules in production watch a kind of log no service sends.',
   readiness_unknown: 'LogTide has not checked yet whether its rules can match your logs.',
   some_subtechniques: 'Only some of its sub-techniques are covered.',
+  excepted: 'An exception that never expires catches everything a rule in production finds.',
 };
 
 export const RULE_STATE_LABEL: Record<CoverageRuleInfo['state'], string> = {
@@ -67,7 +68,9 @@ export function matchText(rule: CoverageRuleInfo): string {
   if (!rule.supported || rule.readiness === 'not_supported') return 'Not supported';
   switch (rule.readiness) {
     case 'can_match':
-      return 'Can match';
+      return rule.matchingProjects < rule.projects
+        ? `Can match in ${rule.matchingProjects} of ${rule.projects} projects`
+        : 'Can match';
     case 'missing_fields':
       return rule.missing.length ? `Missing fields: ${rule.missing.join(', ')}` : 'Missing fields';
     case 'no_logs':
@@ -75,6 +78,14 @@ export function matchText(rule: CoverageRuleInfo): string {
     default:
       return 'Not checked yet';
   }
+}
+
+/** What the active exceptions of a rule hide; empty without any. */
+export function exceptionText(rule: CoverageRuleInfo): string {
+  if (!rule.activeExceptions) return '';
+  const count = (n: number, one: string, many: string) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+  const text = `${count(rule.activeExceptions, 'active exception', 'active exceptions')}, ${count(rule.suppressed, 'match', 'matches')} suppressed`;
+  return rule.muted ? `${text}, one of them catches everything` : text;
 }
 
 /** What a screen reader says for a cell, and its tooltip. */
@@ -101,6 +112,11 @@ function matches(t: TechniqueCoverage, filter: CoverageFilter): boolean {
 /** Techniques that match, or have a sub-technique that does. */
 export function filterTechniques(list: TechniqueCoverage[], filter: CoverageFilter): TechniqueCoverage[] {
   return list.filter((t) => matches(t, filter) || t.subtechniques.some((s) => matches(s, filter)));
+}
+
+/** The rows of the list view: each technique followed by its sub-techniques that match. */
+export function listRows(all: TechniqueCoverage[], filter: CoverageFilter): TechniqueCoverage[] {
+  return filterTechniques(all, filter).flatMap((t) => [t, ...t.subtechniques.filter((s) => matches(s, filter))]);
 }
 
 export interface TacticColumn {

@@ -80,6 +80,8 @@ export async function coverageRoutes(fastify: FastifyInstance) {
       organization: organization.name,
       project: project?.name,
       platforms: platformsInScope(coverage.scope),
+      from: coverage.from,
+      to: coverage.to,
     });
   });
 

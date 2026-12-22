@@ -62,6 +62,18 @@ describe('state of one technique', () => {
   });
 });
 
+describe('exceptions', () => {
+  it('is only limited when every production rule has all its matches excepted for good', () => {
+    const found = technique(run([rule(['T1190'], { muted: true })]), 'T1190');
+    expect(found).toMatchObject({ state: 'limited', reasons: ['excepted'] });
+  });
+
+  it('is covered when another rule is not excepted, and available when the muted one is off', () => {
+    expect(technique(run([rule(['T1190'], { muted: true }), rule(['T1190'])]), 'T1190').state).toBe('covered');
+    expect(technique(run([rule(['T1190'], { muted: true, state: 'off' })]), 'T1190').state).toBe('available');
+  });
+});
+
 describe('techniques with sub-techniques', () => {
   it('is limited when only some sub-techniques are covered', () => {
     const result = run([rule(['T1110.001'])]);
@@ -153,7 +165,13 @@ describe('scope and totals', () => {
 
 describe('Navigator layer', () => {
   it('lists what has rules or detections, with its state', () => {
-    const layer = navigatorLayer(run([rule(['T1110.001'])]), { organization: 'Acme' });
+    const layer = navigatorLayer(run([rule(['T1110.001'])]), {
+      organization: 'Acme',
+      from: '2026-11-22T00:00:00.000Z',
+      to: '2026-12-22T00:00:00.000Z',
+    });
+    expect(layer.description).toContain('Detections from 2026-11-22 to 2026-12-22 (UTC).');
+    expect(layer.metadata).toContainEqual({ name: 'Exported', value: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) });
     expect(layer.domain).toBe('enterprise-attack');
     expect(layer.versions.attack).toBe('20');
     expect(layer.description).toContain('The MITRE Corporation');
