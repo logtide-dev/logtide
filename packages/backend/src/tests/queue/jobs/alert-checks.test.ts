@@ -1,0 +1,154 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { parseWebhookEvent } from '@logtide/shared';
+import { db } from '../../../database/index.js';
+import type { AlertChecksNotificationData } from '../../../modules/alerts/types.js';
+import { webhookDispatcher } from '../../../modules/webhooks/index.js';
+import { describeEvent } from '../../../modules/webhooks/formatters/event-view.js';
+import { checksCopy, processAlertChecks } from '../../../queue/jobs/alert-checks.js';
+import { alertNotificationJobKey } from '../../../queue/jobs/alert-evaluation.js';
+import { createTestAlertRule, createTestContext } from '../../helpers/factories.js';
+
+const AT = '2026-12-20T12:00:00.000Z';
+const SINCE = '2026-12-20T11:40:00.000Z';
+
+type CheckedRule = AlertChecksNotificationData['rules'][number];
+const checked = (id: string, name: string, o: Partial<CheckedRule> = {}): CheckedRule => ({
+  id,
+  name,
+  project_id: null,
+  alert_type: 'threshold',
+  firing: false,
+  since: SINCE,
+  error: 'The query took too long.',
+  ...o,
+});
+
+const enqueue = vi.fn();
+const sendMail = vi.fn();
+
+beforeEach(() => {
+  enqueue.mockReset().mockResolvedValue({ deliveryId: 'd' });
+  sendMail.mockReset().mockResolvedValue(undefined);
+  vi.spyOn(webhookDispatcher, 'enqueue').mockImplementation(enqueue as never);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+async function channel(organizationId: string, type: 'email' | 'webhook' | 'pagerduty', config: Record<string, unknown>, ruleIds: string[]) {
+  const row = await db
+    .insertInto('notification_channels')
+    .values({ organization_id: organizationId, name: type, type, config: config as never, enabled: true })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  for (const alert_rule_id of ruleIds) {
+    await db.insertInto('alert_rule_channels').values({ alert_rule_id, channel_id: row.id }).execute();
+  }
+}
+
+async function scene() {
+  const { organization, project, user } = await createTestContext();
+  const [a, b] = await Promise.all(
+    ['Rule a', 'Rule b'].map((name) => createTestAlertRule({ organizationId: organization.id, projectId: project.id, name }))
+  );
+  const data = (kind: AlertChecksNotificationData['kind'], still_failing: number): AlertChecksNotificationData => ({
+    kind,
+    rule_id: a.id,
+    rule_name: a.name,
+    organization_id: organization.id,
+    at: AT,
+    still_failing,
+    rules: [checked(a.id, 'Rule a'), checked(b.id, 'Rule b', { firing: true })],
+  });
+  return { organization, user, a, b, data };
+}
+
+describe('telling the receivers of alerts about failing rules', () => {
+  it('sends one message per destination, with the rules that go there', async () => {
+    const { organization, user, a, b, data } = await scene();
+    await channel(organization.id, 'email', { recipients: ['both@example.com'] }, [a.id, b.id]);
+    await channel(organization.id, 'webhook', { url: 'https://example.com/hook' }, [b.id]);
+    await channel(organization.id, 'pagerduty', { routingKey: 'k'.repeat(32) }, [a.id, b.id]);
+
+    await processAlertChecks(data('checks_failing', 2), sendMail);
+
+    expect(sendMail).toHaveBeenCalledTimes(1);
+    const mail = sendMail.mock.calls[0][0];
+    expect(mail).toMatchObject({ to: ['both@example.com'], subject: '[Alert] 2 alert rules cannot be checked' });
+    expect(mail.text).toContain('- Rule a: The query took too long.');
+
+    const sent = enqueue.mock.calls.map(([job]) => job);
+    const hook = sent.find((job) => job.url === 'https://example.com/hook');
+    expect(() => parseWebhookEvent(hook.payload)).not.toThrow();
+    expect(hook.payload.data).toMatchObject({ event: 'alert.checks_failing', rules: [{ alert_rule_id: b.id }] });
+    expect(describeEvent(hook.payload)?.title).toBe('Alert rule cannot be checked: Rule b');
+
+    const pages = sent.filter((job) => job.url !== 'https://example.com/hook');
+    expect(pages).toHaveLength(1);
+    expect(pages[0].payload).toMatchObject({ event_action: 'trigger', dedup_key: `alert-checks:${organization.id}` });
+
+    const inApp = await db.selectFrom('notifications').selectAll().where('user_id', '=', user.id).execute();
+    expect(inApp).toHaveLength(1);
+    expect(inApp[0]).toMatchObject({ type: 'alert', title: '2 alert rules cannot be checked', organization_id: organization.id });
+    expect(inApp[0].metadata).toMatchObject({ link: '/dashboard/alerts' });
+  });
+
+  it('keeps the PagerDuty incident open until no rule fails', async () => {
+    const { organization, a, b, data } = await scene();
+    await channel(organization.id, 'pagerduty', { routingKey: 'k'.repeat(32) }, [a.id, b.id]);
+    await processAlertChecks(data('checks_recovered', 1), sendMail);
+    expect(enqueue).not.toHaveBeenCalled();
+    await processAlertChecks(data('checks_recovered', 0), sendMail);
+    expect(enqueue.mock.calls.map(([job]) => job.payload.event_action)).toEqual(['resolve']);
+  });
+
+  it('a rule that was turned off closes the incident and writes to nobody', async () => {
+    const { organization, user, a, b, data } = await scene();
+    await channel(organization.id, 'email', { recipients: ['both@example.com'] }, [a.id]);
+    await channel(organization.id, 'pagerduty', { routingKey: 'k'.repeat(32) }, [a.id, b.id]);
+    await processAlertChecks(data('checks_stopped', 0), sendMail);
+    expect(enqueue.mock.calls.map(([job]) => job.payload.event_action)).toEqual(['resolve']);
+    expect(sendMail).not.toHaveBeenCalled();
+    expect(await db.selectFrom('notifications').selectAll().where('user_id', '=', user.id).execute()).toEqual([]);
+  });
+
+  it('never uses the channels of another organization', async () => {
+    const mine = await scene();
+    const other = await scene();
+    await channel(other.organization.id, 'webhook', { url: 'https://example.com/other' }, [other.a.id]);
+    // A job that names a rule of somebody else finds none of its channels.
+    await processAlertChecks({ ...mine.data('checks_failing', 1), rules: [checked(other.a.id, 'Rule a')] }, sendMail);
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it('a destination that fails does not stop the others', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { organization, a, data } = await scene();
+    await channel(organization.id, 'email', { recipients: ['both@example.com'] }, [a.id]);
+    await channel(organization.id, 'webhook', { url: 'https://example.com/hook' }, [a.id]);
+    sendMail.mockRejectedValue(new Error('smtp down'));
+    await processAlertChecks(data('checks_failing', 1), sendMail);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('texts and keys', () => {
+  it('says that a firing rule is not up to date, and lists at most 20 rules', () => {
+    expect(checksCopy('checks_failing', [checked('1', 'One', { firing: true })]).message).toContain('It was firing at the last check that worked');
+    expect(checksCopy('checks_failing', [checked('1', 'One')]).message).not.toContain('firing');
+    const many = checksCopy('checks_failing', Array.from({ length: 25 }, (_, i) => checked(String(i), `Rule ${i}`)));
+    expect(many.lines).toHaveLength(21);
+    expect(many.lines[20]).toBe('and 5 more');
+  });
+
+  it('has one queue key per message', () => {
+    const data = (kind: AlertChecksNotificationData['kind'], id: string): AlertChecksNotificationData => ({
+      kind, rule_id: id, rule_name: 'x', organization_id: 'o', at: AT, still_failing: 1, rules: [checked(id, 'x')],
+    });
+    const key = alertNotificationJobKey(data('checks_failing', 'a'));
+    expect(key).toMatch(/^alert-checks-failing-\d+-[0-9a-f]{16}$/);
+    expect(alertNotificationJobKey(data('checks_failing', 'b'))).not.toBe(key);
+    expect(alertNotificationJobKey(data('checks_recovered', 'a'))).not.toBe(key);
+  });
+});

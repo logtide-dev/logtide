@@ -17,6 +17,7 @@ import {
   generateSigmaDetectionEmail,
   getFrontendUrl,
 } from '../../lib/email-templates.js';
+import { processAlertChecks } from './alert-checks.js';
 import { webhookDispatcher, buildEnvelope } from '../../modules/webhooks/index.js';
 import type { MetricAlertInstancePayload, NotificationChannel, WebhookEnvelope } from '@logtide/shared';
 import { formatMetricValue } from '@logtide/shared';
@@ -47,6 +48,7 @@ export type {
  *   is configured), webhook `alert.triggered`.
  * - `kind: 'resolved'`: only webhook `alert.resolved` to the same
  *   destinations; no email, no in-app, no history row.
+ * - `kind: 'checks_*'`: rules that cannot be evaluated, see alert-checks.ts.
  * - no `kind` (Sigma detections, jobs left by a pre-1.6 worker): processed as
  *   before, triggered copy, rule channels only, markAsNotified only when
  *   historyId is set.
@@ -83,6 +85,16 @@ function getEmailTransporter() {
   }
 
   return emailTransporter;
+}
+
+async function sendMail(mail: { to: string[]; subject: string; text: string; html: string }): Promise<void> {
+  const transporter = getEmailTransporter();
+  if (!transporter) throw new Error('Email transporter not configured');
+  await transporter.sendMail({
+    ...mail,
+    from: `"LogTide" <${config.SMTP_FROM || config.SMTP_USER}>`,
+    to: mail.to.join(', '),
+  });
 }
 
 function formatNumber(value: number): string {
@@ -127,6 +139,10 @@ function alertLink(
 
 export async function processAlertNotification(job: { data: AlertNotificationJobData }): Promise<void> {
   const data = job.data;
+  if ('rules' in data) {
+    await processAlertChecks(data, sendMail);
+    return;
+  }
   if (data.kind === 'resolved') {
     await processResolvedNotification(data);
     return;
@@ -142,7 +158,9 @@ export async function processAlertNotification(job: { data: AlertNotificationJob
  * defaults. Jobs without `kind` (pre-1.6) keep rule channels only: no
  * defaults, no fallback.
  */
-export async function resolveAlertChannels(data: AlertNotificationJobData): Promise<ResolvedRouting> {
+export async function resolveAlertChannels(
+  data: AlertNotificationData | AlertResolvedNotificationData
+): Promise<ResolvedRouting> {
   if (data.kind === 'resolved' && data.channel_ids && data.channel_ids.length > 0) {
     return resolveChannelsForEvent({
       organizationId: data.organization_id,

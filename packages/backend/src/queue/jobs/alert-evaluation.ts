@@ -12,8 +12,13 @@ import type { AlertEvaluationResult, AlertNotificationJobData } from '../../modu
  * - `resolved`: `alert-resolved-<rule id>-<firing since, epoch ms>` (one per
  *   firing episode), plus `-<sha1 of the group key, 16 hex>` for a grouped
  *   metric rule instance (several instances of a rule resolve independently)
+ * - messages about failing rules: `alert-<kind>-<time>-<sha1 of the rule ids, 16 hex>`
  */
 export function alertNotificationJobKey(result: AlertEvaluationResult): string {
+  if ('rules' in result) {
+    const about = createHash('sha1').update(result.rules.map((r) => r.id).join()).digest('hex').slice(0, 16);
+    return `alert-${result.kind.replace('_', '-')}-${Date.parse(result.at)}-${about}`;
+  }
   if (result.kind === 'resolved') {
     const base = `alert-resolved-${result.rule_id}-${Date.parse(result.firing_since)}`;
     const groupKey = result.metric?.group_key;
@@ -37,7 +42,7 @@ export async function enqueueAlertNotifications(
 ): Promise<number> {
   let enqueued = 0;
   for (const result of results) {
-    const jobName = result.kind === 'resolved' ? 'send-resolved' : 'send-notification';
+    const jobName = 'rules' in result ? 'send-checks' : result.kind === 'resolved' ? 'send-resolved' : 'send-notification';
     try {
       await queue.add(jobName, result, { jobKey: alertNotificationJobKey(result) });
       enqueued++;

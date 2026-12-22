@@ -230,6 +230,51 @@ Manage notifications: ${frontendUrl}/dashboard/settings/notifications/destinatio
 }
 
 // ============================================================================
+// ALERT RULES THAT CANNOT BE CHECKED
+// ============================================================================
+
+export interface AlertChecksEmailData {
+  /** The rules started to fail, or work again. */
+  failing: boolean;
+  title: string;
+  message: string;
+  /** One line per rule, empty when the message says it all. */
+  lines: string[];
+  organizationName?: string;
+  link: string;
+}
+
+export function generateAlertChecksEmail(data: AlertChecksEmailData): { html: string; text: string } {
+  const html = renderEmail({
+    title: data.title,
+    preheader: data.message,
+    context: emailContext(data.organizationName),
+    body:
+      ui.pill(data.failing ? 'Not checked' : 'Checked again', data.failing ? 'warning' : 'success') +
+      ui.title(data.title) +
+      ui.paragraph(data.message) +
+      (data.lines.length > 0 ? ui.paragraph(data.lines.join('\n'), { muted: false, preWrap: true }) : '') +
+      ui.button('View alert rules', data.link),
+    footer: { kind: 'notifications' },
+  });
+
+  const text = `
+${data.title}
+${'='.repeat(50)}
+
+${data.message}
+${data.lines.length > 0 ? `\n${data.lines.map((line) => `- ${line}`).join('\n')}\n` : ''}
+View alert rules: ${data.link}
+
+--
+Sent by LogTide
+Manage notifications: ${getFrontendUrl()}/dashboard/settings/notifications/destinations
+`.trim();
+
+  return { html, text };
+}
+
+// ============================================================================
 // ERROR NOTIFICATION EMAIL
 // ============================================================================
 

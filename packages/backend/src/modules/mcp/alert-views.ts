@@ -40,6 +40,11 @@ export interface McpAlertRuleView {
   state: string;
   lastTriggeredAt: string | null;
   snoozedUntil: string | null;
+  /** Last evaluation that worked: `state` is as of then. */
+  lastEvaluatedAt: string | null;
+  /** Why the last evaluation failed, null when it worked. Written for people, never engine text. */
+  lastError: string | null;
+  lastErrorAt: string | null;
 }
 
 export interface McpAlertHistoryView {
@@ -121,6 +126,9 @@ export function toAlertRuleView(
     state: rule.state,
     lastTriggeredAt: iso(rule.lastTriggeredAt),
     snoozedUntil: iso(rule.snoozedUntil),
+    lastEvaluatedAt: iso(rule.lastEvaluatedAt),
+    lastError: rule.lastError ?? null,
+    lastErrorAt: iso(rule.lastErrorAt),
   };
 }
 

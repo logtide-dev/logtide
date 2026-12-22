@@ -406,18 +406,21 @@ receiverEventsWorker.on('failed', (job, err) => {
   }
 });
 
-// Log and metric alert rules, every minute. singleFlight skips a run while the
-// previous one is still going (race condition protection).
-const checkAlerts = singleFlight('Alert check', () =>
+// Log and metric alert rules, every minute. A run starts also while an earlier one is
+// still on a slow query: it leaves out the organizations that one is working on
+// (log-pass.ts). Notifications are queued rule by rule.
+const checkAlerts = () =>
   context.runAsSystem('cron:check-alerts', async () => {
     const startedAt = Date.now();
     try {
-      await queueAlertResults(await alertsService.checkAlertRules(), Date.now() - startedAt);
+      const results = await alertsService.checkAlertRules({
+        deliver: (found) => queueAlertResults(found, Date.now() - startedAt),
+      });
+      if (results.length === 0) await queueAlertResults([], Date.now() - startedAt);
     } catch (error) {
       logAlertCheckFailure(error);
     }
-  })
-);
+  });
 
 setInterval(checkAlerts, 60000);
 
