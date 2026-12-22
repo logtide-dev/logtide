@@ -1,3 +1,5 @@
+import Radar from '@lucide/svelte/icons/radar';
+import Fingerprint from '@lucide/svelte/icons/fingerprint';
 import type { Component } from 'svelte';
 import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
 import FileText from '@lucide/svelte/icons/file-text';
@@ -47,6 +49,8 @@ const ICONS: Record<string, Component<any>> = {
   'security-exceptions': ShieldOff as unknown as Component<any>,
   'security-coverage': Grid3x3 as unknown as Component<any>,
   'security-compliance': ClipboardCheck as unknown as Component<any>,
+  'security-detectors': Radar as unknown as Component<any>,
+  'security-entities': Fingerprint as unknown as Component<any>,
   projects: FolderKanban as unknown as Component<any>,
   settings: Settings as unknown as Component<any>,
   docs: Book as unknown as Component<any>,

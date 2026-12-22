@@ -139,6 +139,8 @@ export const NAV_SECTIONS: NavSection[] = [
       { id: 'security-exceptions', label: 'Exceptions', paletteLabel: 'Rule exceptions', href: '/dashboard/security/exceptions' },
       { id: 'security-coverage', label: 'Coverage', paletteLabel: 'ATT&CK coverage', href: '/dashboard/security/coverage' },
       { id: 'security-compliance', label: 'Compliance', paletteLabel: 'Compliance tags', href: '/dashboard/security/compliance' },
+      { id: 'security-detectors', label: 'Detectors', href: '/dashboard/security/detectors' },
+      { id: 'security-entities', label: 'Entities', paletteLabel: 'Entity risk scores', href: '/dashboard/security/entities' },
     ],
   },
   {

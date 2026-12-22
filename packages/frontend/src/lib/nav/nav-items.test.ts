@@ -23,6 +23,8 @@ describe('nav-items', () => {
       'security-exceptions',
       'security-coverage',
       'security-compliance',
+      'security-detectors',
+      'security-entities',
     ]);
     expect(ids('manage')).toEqual(['projects', 'settings']);
   });
@@ -53,6 +55,8 @@ describe('nav-items', () => {
       'Exceptions',
       'Coverage',
       'Compliance',
+      'Detectors',
+      'Entities',
       'Projects',
       'Settings',
       'Docs',

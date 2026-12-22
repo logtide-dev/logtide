@@ -77,7 +77,7 @@
 				</Button>
 				<Button size="sm" variant="outline" onclick={() => onAction('add', group)}>Add to incident</Button>
 				{#if sourceHref(group.sourceKind, group.ruleId)}
-					<Button size="sm" variant="ghost" href={sourceHref(group.sourceKind, group.ruleId)}>Open rule</Button>
+					<Button size="sm" variant="ghost" href={sourceHref(group.sourceKind, group.ruleId)}>{group.sourceKind === 'detector' ? 'Open detector' : 'Open rule'}</Button>
 				{/if}
 			</div>
 			{#if loading}

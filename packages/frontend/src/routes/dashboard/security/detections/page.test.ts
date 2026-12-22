@@ -55,6 +55,8 @@ class FakeEventSource {
 }
 
 const row = (extra: Record<string, unknown> = {}) => ({
+  ruleId: 'r1',
+  sourceKind: 'sigma',
   sigmaRuleId: 'r1',
   ruleTitle: '<img src=x onerror=alert(1)>',
   projectId: 'p1',
@@ -147,7 +149,7 @@ describe('detections page', () => {
       organizationId: 'org-1',
       detectionGroups: [
         {
-          sigmaRuleId: 'r1', projectId: 'p1', service: 'api', severity: 'high',
+          ruleId: 'r1', projectId: 'p1', service: 'api', severity: 'high',
           entity: { type: 'ip', value: '81.2.69.160' }, incidentId: null,
           from: '2026-12-22T10:00:00.000Z', to: '2026-12-22T10:05:00.000Z',
         },
@@ -179,7 +181,7 @@ describe('detections page', () => {
       total: 1,
       detections: [
         {
-          id: 'd1', time: '2026-12-22T10:05:00.000Z', organizationId: 'org-1', projectId: 'p1', sigmaRuleId: 'r1',
+          id: 'd1', time: '2026-12-22T10:05:00.000Z', organizationId: 'org-1', projectId: 'p1', sigmaRuleId: 'r1', ruleId: 'r1', sourceKind: 'sigma',
           logId: 'l1', severity: 'high', ruleTitle: 'Failed logins', ruleDescription: null, mitreTactics: null,
           mitreTechniques: null, service: 'api', logLevel: 'error', logMessage: '<b>bad password</b>', traceId: null,
           matchedFields: null, incidentId: null, category: 'security',

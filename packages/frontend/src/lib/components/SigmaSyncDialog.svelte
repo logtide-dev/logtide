@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { formatDateShort } from '$lib/utils/datetime';
     import { sigmaAPI, type SyncResult } from "$lib/api/sigma";
     import type { SigmaHQSource } from "@logtide/shared";
     import { toastStore } from "$lib/stores/toast";
@@ -38,9 +39,7 @@
     const noPackage = $derived(source !== null && source.releases.length === 0);
     const publishedOn = $derived.by(() => {
         const at = source?.releases[0]?.publishedAt;
-        return at
-            ? new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })
-            : null;
+        return at ? formatDateShort(at) : null;
     });
 
     $effect(() => {

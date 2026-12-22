@@ -8,7 +8,7 @@
 	import ChevronUp from '@lucide/svelte/icons/chevron-up';
 	import { logLink } from '$lib/components/siem/shared/log-link';
 	import { buildTraceUrl } from '$lib/components/siem/incidents/incident-model';
-	import { detectionsHref, ENTITY_LABEL, entityText, SOURCE_LABEL } from './detections-model';
+	import { detectionsHref, ENTITY_LABEL, entityText, SOURCE_LABEL, sourceHref, travelAnswerHref } from './detections-model';
 
 	interface Props {
 		detection: DetectionEvent;
@@ -40,7 +40,11 @@
 			{#if d.isTest}
 				<span class="rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium">Test</span>
 			{/if}
-			{#if d.sourceKind && d.sourceKind !== 'sigma'}
+			{#if d.sourceKind === 'detector'}
+				<a class="text-xs text-primary-text hover:underline" href={sourceHref('detector', d.ruleId)}>
+					{SOURCE_LABEL.detector}
+				</a>
+			{:else if d.sourceKind && d.sourceKind !== 'sigma'}
 				<span class="text-xs text-muted-foreground">{SOURCE_LABEL[d.sourceKind]}</span>
 			{/if}
 			<span class="ml-auto text-xs text-muted-foreground"><Timestamp value={at} showZone /></span>
@@ -64,6 +68,9 @@
 			<a class="text-primary-text hover:underline" href={logLink({ logId: d.logId, projectId: d.projectId, time: at })}>
 				Open log
 			</a>
+			{#if travelAnswerHref(d)}
+				<a class="text-primary-text hover:underline" href={travelAnswerHref(d)}>VPN, office or known place? Answer</a>
+			{/if}
 			<button
 				type="button"
 				class="inline-flex items-center gap-1 rounded-sm text-primary-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

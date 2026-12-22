@@ -56,6 +56,8 @@ export interface DetectionQuery {
   entityType?: 'ip' | 'user' | 'host' | 'service';
   entityValue?: string;
   withoutIncident?: boolean;
+  /** Only what rules and detectors in test found. */
+  test?: boolean;
   from?: string;
   to?: string;
   /** A detection: only those of its row of the grouped list. */
@@ -76,6 +78,7 @@ function params(q: DetectionQuery): string {
     p.set('entityValue', q.entityValue);
   }
   if (q.withoutIncident) p.set('withoutIncident', 'true');
+  if (q.test) p.set('test', 'true');
   if (q.from) p.set('from', q.from);
   if (q.to) p.set('to', q.to);
   if (q.like) p.set('like', q.like);
