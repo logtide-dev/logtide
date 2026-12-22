@@ -11,6 +11,8 @@ const OWNED_PREFIXES = [
   'src/lib/components/siem/dashboard/',
   'src/lib/components/siem/shared/',
   'src/lib/components/siem/rules/',
+  'src/lib/components/siem/log-sources/',
+  'src/routes/dashboard/security/log-sources/',
   'src/routes/dashboard/security/+page.svelte',
   'src/routes/dashboard/security/overview-links.ts',
   'src/routes/dashboard/security/rules/',

@@ -34,6 +34,7 @@ export function sectionListPath(pathname: string): string {
     const sub = segments[2];
     if (!sub) return '/dashboard/security';
     if (sub === 'rules') return '/dashboard/security/rules';
+    if (sub === 'log-sources') return '/dashboard/security/log-sources';
     if (sub === 'incidents') return '/dashboard/incidents';
     return '/dashboard/security';
   }
