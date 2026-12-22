@@ -439,7 +439,10 @@
         {#if canManage && !rule.override?.channelIds}
           <Button variant="outline" onclick={() => (showChannels = true)}>Edit destinations</Button>
         {/if}
-        <RuleNoticeField ruleId={rule.id} organizationId={loadedRuleOrgId!} notices={rule.notices} {canManage} onSaved={cooldownSaved} />
+        <!-- Missing while a server of the version before is still answering. -->
+        {#if rule.notices}
+          <RuleNoticeField ruleId={rule.id} organizationId={loadedRuleOrgId!} notices={rule.notices} {canManage} onSaved={cooldownSaved} />
+        {/if}
       </section>
     </div>
   {/if}

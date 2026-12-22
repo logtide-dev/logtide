@@ -19,6 +19,8 @@
   const uid = $props.id();
   const CHOICES = [60, 900, 1800, 3600, 14_400, 86_400];
   let saving = $state(false);
+  // The field keeps what was picked: a failed save draws it again with the stored value.
+  let failures = $state(0);
 
   function duration(seconds: number): string {
     if (seconds === 0) return 'No minimum';
@@ -45,6 +47,7 @@
       onSaved(seconds);
       toastStore.success('Time between notices saved');
     } catch (e) {
+      failures++;
       toastStore.error(e instanceof Error ? e.message : 'Could not save the time between notices');
     } finally {
       saving = false;
@@ -55,15 +58,17 @@
 <div class="space-y-1 text-sm">
   {#if canManage}
     <Label for="{uid}-cooldown">Time between notices</Label>
-    <SelectField
-      id="{uid}-cooldown"
-      class="h-10 w-full max-w-xs"
-      aria-describedby="{uid}-help"
-      value={notices.cooldownSeconds === null ? '' : String(notices.cooldownSeconds)}
-      disabled={saving}
-      {options}
-      onValueChange={(v) => save(v)}
-    />
+    {#key failures}
+      <SelectField
+        id="{uid}-cooldown"
+        class="h-10 w-full max-w-xs"
+        aria-describedby="{uid}-help"
+        value={notices.cooldownSeconds === null ? '' : String(notices.cooldownSeconds)}
+        disabled={saving}
+        {options}
+        onValueChange={(v) => save(v)}
+      />
+    {/key}
   {:else}
     <p>
       Time between notices: {notices.cooldownSeconds === null ? defaultLabel : duration(notices.cooldownSeconds)}
