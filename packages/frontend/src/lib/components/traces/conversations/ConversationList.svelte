@@ -202,7 +202,7 @@
       </DataTable>
       {#if unpriced.length > 0}
         <p class="mt-2 text-xs text-muted-foreground" data-testid="cost-reason">
-          {costExplanation({ usd: null, partial: true, missingModels: unpriced, unpricedTokens: false, missingUsage: false })}
+          {costExplanation({ usd: null, partial: true, missingModels: unpriced, unpricedTokens: false, missingUsage: false, sampled: false, cacheOutsideInput: false })}
           <a href={AI_PRICES_URL} class="text-primary-text hover:underline">Set price</a>
         </p>
       {/if}
