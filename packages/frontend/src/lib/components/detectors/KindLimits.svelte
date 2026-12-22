@@ -21,13 +21,13 @@
 </script>
 
 <div class="grid gap-3 md:grid-cols-2">
-  <section class="rounded-md border border-border p-3 text-sm">
+  <section class="rounded-md border p-3 text-sm">
     <h3 class="flex items-center gap-2 font-medium"><Eye class="size-4" aria-hidden="true" />What it sees</h3>
     <p class="mt-1">{text.sees}</p>
     <p class="mt-2 text-muted-foreground">Needs: {text.needs}</p>
     <p class="mt-2 text-muted-foreground">When it fires: {text.fires}</p>
   </section>
-  <section class="rounded-md border border-border p-3 text-sm">
+  <section class="rounded-md border p-3 text-sm">
     <h3 class="flex items-center gap-2 font-medium"><EyeOff class="size-4" aria-hidden="true" />What it cannot see</h3>
     {#if limits}<p class="mt-1">{limits}</p>{/if}
     <ul class="mt-1 list-disc space-y-1 pl-5">

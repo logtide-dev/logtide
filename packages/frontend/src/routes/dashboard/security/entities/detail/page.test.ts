@@ -62,12 +62,15 @@ describe('entity page', () => {
     expect(list).toHaveTextContent('2nd from this rule in 7 days, counts 1/2');
     expect(list).toHaveTextContent('3 smaller detections not listed');
     expect(list).toHaveTextContent('multiplied by 1.25');
+    expect(within(list).getByRole('link', { name: 'Rule a' })).toHaveAttribute('href', '/dashboard/security/rules/r');
+    expect(screen.getByText('70 points below the line that opens an incident.')).toBeInTheDocument();
   });
 
   it('can be read without the chart and with the keyboard', async () => {
     render(Page);
     const chart = await screen.findByRole('img', { name: /from 0 to 30/ });
-    expect(screen.getByRole('table')).toHaveTextContent('30');
+    // The one with a heading "Score" is the chart in numbers.
+    expect(screen.getByRole('columnheader', { name: 'Score' }).closest('table')).toHaveTextContent('30');
     await fireEvent.keyDown(chart, { key: 'Home' });
     expect(chart.parentElement!.querySelector('[aria-live]')).toHaveTextContent('0');
   });

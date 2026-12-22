@@ -11,12 +11,16 @@ const h = vi.hoisted(() => ({
   changes: vi.fn(),
   change: vi.fn(),
   decide: vi.fn(),
+  updateSigmaHQ: vi.fn(),
+  listPacks: vi.fn(),
 }));
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$lib/api/sigma-sources', () => ({ sourcesAPI: h }));
 vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: async () => ({ projects: [] }) } }));
 vi.mock('$lib/stores/toast', () => ({ toastStore: { success: vi.fn(), error: vi.fn() } }));
+
+vi.mock('$lib/api/detection-packs', () => ({ detectionPacksAPI: { listPacks: h.listPacks } }));
 
 import Sources from './+page.svelte';
 import Changes from './changes/+page.svelte';
@@ -62,9 +66,37 @@ beforeEach(() => {
   h.addRepository.mockResolvedValue({ repository: repo });
   h.updateRepository.mockResolvedValue({ repository: repo });
   h.decide.mockResolvedValue({ success: true });
+  h.updateSigmaHQ.mockResolvedValue({});
+  h.listPacks.mockResolvedValue({ packs: [{ id: 'p', enabled: true, category: 'security', generatedRulesCount: 5 }] });
 });
 
+async function choose(row: string, action: string) {
+  await fireEvent.keyDown(await screen.findByRole('button', { name: `Actions for ${row}` }), { key: 'Enter' });
+  await fireEvent.click(await screen.findByRole('menuitem', { name: action }));
+}
+
 describe('rule sources page', () => {
+  it('is one list of SigmaHQ, packs and repositories, with the last result in words', async () => {
+    h.repositories.mockResolvedValue({
+      repositories: [{ ...repo, waitingRunId: null, lastSuccessAt: '2026-12-20T10:00:00.000Z' }], encryptionAvailable: true,
+    });
+    at('/dashboard/security/rules/sources');
+    render(Sources);
+    expect(await screen.findByText('3 sources')).toBeInTheDocument();
+    expect(await screen.findByText('1 rule changes')).toBeInTheDocument();
+    expect(await screen.findByText('1 pack on')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'SigmaHQ' })).toHaveAttribute('href', '/dashboard/security/rules/sources/changes?source=sigmahq');
+  });
+
+  it('changes only what was changed in the settings of SigmaHQ', async () => {
+    at('/dashboard/security/rules/sources');
+    render(Sources);
+    await choose('SigmaHQ', 'Settings');
+    await fireEvent.input(await screen.findByLabelText('Stay on release (optional)'), { target: { value: 'r2026-12-01' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(h.updateSigmaHQ).toHaveBeenCalledWith('org-1', { pinnedRelease: 'r2026-12-01' }));
+  });
+
   const old = 'a'.repeat(40);
   const now = 'b'.repeat(40);
 
@@ -72,7 +104,7 @@ describe('rule sources page', () => {
     h.repositories.mockResolvedValue({ repositories: [{ ...repo, currentCommit: now }], encryptionAvailable: true });
     at('/dashboard/security/rules/sources');
     render(Sources);
-    await fireEvent.click(await screen.findByRole('button', { name: 'Edit Our rules' }));
+    await choose('Our rules', 'Edit');
     const field = (await screen.findByLabelText('Stay on commit (optional)')) as HTMLInputElement;
     await fireEvent.input(field, { target: { value: 'abc' } });
     expect(screen.getByText('Enter the full id of the commit, 40 characters.')).toBeTruthy();
@@ -90,7 +122,7 @@ describe('rule sources page', () => {
     });
     at('/dashboard/security/rules/sources');
     render(Sources);
-    await fireEvent.click(await screen.findByRole('button', { name: 'Our rules: follow the branch' }));
+    await choose('Our rules', 'Follow the branch again');
     await waitFor(() => expect(h.updateRepository).toHaveBeenCalledWith('repo-1', 'org-1', { pinnedCommit: null }));
   });
 
@@ -123,7 +155,7 @@ describe('rule sources page', () => {
     });
     at('/dashboard/security/rules/sources');
     render(Sources);
-    await fireEvent.click(await screen.findByRole('button', { name: 'Edit Our rules' }));
+    await choose('Our rules', 'Edit');
     const field = (await screen.findByLabelText('New token')) as HTMLInputElement;
     expect(field.value).toBe('');
     expect(field.type).toBe('password');
@@ -145,7 +177,8 @@ describe('rule sources page', () => {
     render(Sources);
     expect(await screen.findByRole('link', { name: 'See changes' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Add repository' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Sync Our rules now' })).toBeNull();
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'Actions for Our rules' }), { key: 'Enter' });
+    expect((await screen.findAllByRole('menuitem')).map((i) => i.textContent?.trim())).toEqual(['See its changes']);
   });
 });
 

@@ -3,19 +3,30 @@
   whether a pair of places is normal for someone.
 -->
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, type Snippet } from 'svelte';
   import { page } from '$app/state';
   import { detectorsAPI, type AddressDecision, type DetectorAddress, type KnownPlace } from '$lib/api/detectors';
   import { toastStore } from '$lib/stores/toast';
   import { Button } from '$lib/components/ui/button';
+  import { Skeleton } from '$lib/components/ui/skeleton';
+  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
   import { Input } from '$lib/components/ui/input';
   import Pagination from '$lib/components/app/Pagination.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import { placeName } from './detector-text';
 
-  let { organizationId, detectorId, canManage }: { organizationId: string; detectorId: string; canManage: boolean } =
-    $props();
+  interface Props {
+    organizationId: string;
+    detectorId: string;
+    canManage: boolean;
+    /** How many addresses wait, for the page to say at its top. */
+    waiting?: number;
+  }
+
+  let { organizationId, detectorId, canManage, waiting = $bindable(0) }: Props = $props();
 
   const PAGE_SIZE = 20;
 
@@ -64,6 +75,7 @@
         detectorsAPI.addresses(organizationId, detectorId),
         detectorsAPI.knownPlaces(organizationId, detectorId),
       ]);
+      waiting = addresses.filter((a) => a.status === 'pending').length;
     } catch (e) {
       error = e instanceof Error ? e.message : 'Could not load what waits for a decision';
     } finally {
@@ -126,57 +138,75 @@
   const placeOf = (p: { country: string; city: string }) => `${p.country.trim()}/${p.city.trim()}`.toLowerCase();
   const pairReady = $derived(!!(user.trim() && from.country && from.city && to.country && to.city));
 
+  const notNow = (a: DetectorAddress) =>
+    ask(`Not now: ${a.ip}`, 'Nothing is marked. The next alert asks again.', 'Set aside', () =>
+      detectorsAPI.removeAddress(organizationId, detectorId, a.id),
+    );
+
+  const asSnippet = (s: unknown) => s as Snippet;
+  const ROWS = 'divide-y divide-border rounded-md border text-sm';
+  const ROW = 'flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-3 py-1.5';
+
   // Erasing a person.
   let erase = $state('');
 </script>
 
-<section id="decisions" bind:this={section} class="space-y-4" aria-label="Decisions">
-  <h2 class="text-lg font-semibold">Waiting for your decision</h2>
+{#snippet title()}
+  <h2 class="font-medium">
+    {pending.length > 0 ? `${pending.length.toLocaleString('en-US')} ${pending.length === 1 ? 'address waits' : 'addresses wait'} for your decision` : 'Decisions about addresses and places'}
+  </h2>
+{/snippet}
+
+<div id="decisions" bind:this={section} class="scroll-mt-4">
+<ListPanel
+  label="Decisions"
+  heading={asSnippet(title)}
+  note={!canManage && (pending.length > 0 || proposed.length > 0) ? 'Only owners and admins can decide' : undefined}
+>
   {#if loading}
-    <p role="status" class="text-sm text-muted-foreground">Loading...</p>
+    <div aria-busy="true"><span role="status" class="sr-only">Loading...</span><Skeleton class="w-full" height="3rem" /></div>
   {:else if error}
     <p role="alert" class="text-sm text-destructive-text">{error} <Button variant="link" onclick={load}>Retry</Button></p>
   {:else}
-    {#if !canManage && (pending.length > 0 || proposed.length > 0)}
-      <p class="text-sm text-muted-foreground">Only owners and admins can decide.</p>
-    {/if}
+  <div class="space-y-4">
     {#if pending.length === 0}
-      <p role="status" class="text-sm">No address waits for a decision.</p>
+      <p role="status" class="px-1 text-sm text-muted-foreground">No address waits for a decision.</p>
     {:else}
-      <dl class="grid gap-1 rounded-md bg-muted/50 p-3 text-sm">
-        {#each Object.values(DECISIONS) as d (d.status)}
-          <div><dt class="inline font-medium">{d.button}:</dt> <dd class="inline">{d.consequence}</dd></div>
-        {/each}
-        <div><dt class="inline font-medium">Not now:</dt> <dd class="inline">The question goes away, and the next alert asks it again.</dd></div>
-      </dl>
-      <ul class="divide-y divide-border rounded-md border border-border" aria-label="Addresses waiting for a decision">
+      <ul class={ROWS} aria-label="Addresses waiting for a decision">
         {#each slice(pending, pendingPage) as a (a.id)}
-          <li class="flex flex-wrap items-center justify-between gap-3 px-3 py-2 text-sm">
+          <li class={ROW}>
             <span class="min-w-0">
               <span class="break-all font-mono font-medium">{a.ip}</span>
-              <span class="block text-muted-foreground">
+              <span class="block text-xs text-muted-foreground">
                 {a.users > 1 ? `Used by ${a.users} users.` : 'Behind an impossible journey.'}
                 Asked <Timestamp value={a.proposedAt} relative />.
-                {#if a.incidentId}<a class="underline" href="/dashboard/incidents/{a.incidentId}">Open the incident</a>{/if}
+                {#if a.incidentId}<a class="text-primary-text hover:underline" href="/dashboard/incidents/{a.incidentId}">Open the incident</a>{/if}
               </span>
             </span>
             {#if canManage}
-              <span class="flex flex-wrap gap-2 max-md:w-full">
-                {#each ['office', 'vpn', 'attack'] as const as status (status)}
-                  <Button variant="outline" size="sm" class="max-md:h-11 max-md:flex-1" aria-label="{DECISIONS[status].button}: {a.ip}" onclick={() => decide(a.ip, status)}>
-                    {DECISIONS[status].button}
-                  </Button>
-                {/each}
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  class="max-md:h-11 max-md:basis-full"
-                  aria-label="Not now: {a.ip}"
-                  onclick={() => ask(`Not now: ${a.ip}`, 'Nothing is marked. The next alert asks again.', 'Set aside', () => detectorsAPI.removeAddress(organizationId, detectorId, a.id))}
-                >
-                  Not now
-                </Button>
-              </span>
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger>
+                  {#snippet child({ props })}
+                    <Button {...props} variant="outline" size="sm" class="max-md:h-11 max-md:w-full" aria-label="What is {a.ip}?">
+                      What is it?
+                      <ChevronDown class="opacity-50" aria-hidden="true" />
+                    </Button>
+                  {/snippet}
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Content align="end" class="w-96 max-w-[calc(100vw-1rem)]">
+                  {#each ['office', 'vpn', 'attack'] as const as status (status)}
+                    <DropdownMenu.Item class="flex-col items-start gap-0.5" onclick={() => decide(a.ip, status)}>
+                      <span class="font-medium">{DECISIONS[status].button}</span>
+                      <span class="whitespace-normal text-xs text-muted-foreground">{DECISIONS[status].consequence}</span>
+                    </DropdownMenu.Item>
+                  {/each}
+                  <DropdownMenu.Separator />
+                  <DropdownMenu.Item class="flex-col items-start gap-0.5" onclick={() => notNow(a)}>
+                    <span class="font-medium">Not now</span>
+                    <span class="whitespace-normal text-xs text-muted-foreground">The question goes away, and the next alert asks it again.</span>
+                  </DropdownMenu.Item>
+                </DropdownMenu.Content>
+              </DropdownMenu.Root>
             {/if}
           </li>
         {/each}
@@ -185,19 +215,19 @@
     {/if}
 
     {#if proposed.length > 0}
-      <h3 class="font-medium">Pairs of places seen often</h3>
+      <h3 class="text-sm font-medium">Pairs of places seen often</h3>
       <p class="text-sm text-muted-foreground">
         Seen on three days or more and always possible in the time. Nothing is excused by itself: confirm only if this is how the person works.
       </p>
-      <ul class="divide-y divide-border rounded-md border border-border">
+      <ul class={ROWS}>
         {#each proposed.slice(0, PAGE_SIZE) as p (p.id)}
-          <li class="flex flex-wrap items-center justify-between gap-3 px-3 py-2 text-sm">
+          <li class={ROW}>
             <span>
               <span class="break-all font-medium">{p.userKey}</span>: {placeName(p.places[0])} and {placeName(p.places[1])},
               on {p.seenDays.length} days.
             </span>
             {#if canManage}
-              <Button variant="outline" size="sm" onclick={() => confirmPair(p.userKey, p.places)}>Known place</Button>
+              <Button variant="outline" size="sm" class="max-md:h-11" onclick={() => confirmPair(p.userKey, p.places)}>Known place</Button>
             {/if}
           </li>
         {/each}
@@ -206,15 +236,16 @@
     {/if}
 
     {#if decided.length > 0}
-      <h3 class="font-medium">Decided addresses</h3>
-      <ul class="divide-y divide-border rounded-md border border-border">
+      <h3 class="text-sm font-medium">Decided addresses</h3>
+      <ul class={ROWS}>
         {#each slice(decided, decidedPage) as a (a.id)}
-          <li class="flex flex-wrap items-center justify-between gap-3 px-3 py-2 text-sm">
+          <li class={ROW}>
             <span><span class="break-all font-mono">{a.ip}</span>: {DECISIONS[a.status as AddressDecision].status}</span>
             {#if canManage}
               <Button
                 variant="ghost"
                 size="sm"
+                class="max-md:h-11"
                 aria-label="Take back the decision on {a.ip}"
                 onclick={() => ask(`Take back: ${a.ip}`, 'The address is judged like any other again.', 'Take back', () => detectorsAPI.removeAddress(organizationId, detectorId, a.id))}
               >
@@ -228,10 +259,10 @@
     {/if}
 
     {#if confirmed.length > 0}
-      <h3 class="font-medium">Known places</h3>
-      <ul class="divide-y divide-border rounded-md border border-border">
+      <h3 class="text-sm font-medium">Known places</h3>
+      <ul class={ROWS}>
         {#each confirmed as p (p.id)}
-          <li class="flex flex-wrap items-center justify-between gap-3 px-3 py-2 text-sm">
+          <li class={ROW}>
             <span>
               <span class="break-all font-medium">{p.userKey}</span>: {placeName(p.places[0])} and {placeName(p.places[1])}
               {#if p.expiresAt}, until <Timestamp value={p.expiresAt} precision="minute" />{/if}
@@ -240,6 +271,7 @@
               <Button
                 variant="ghost"
                 size="sm"
+                class="max-md:h-11"
                 aria-label="Remove known place of {p.userKey}: {placeName(p.places[0])} and {placeName(p.places[1])}"
                 onclick={() => ask('Remove known place', 'This journey can raise an alert again.', 'Remove', () => detectorsAPI.removePlace(organizationId, detectorId, p.id))}
               >
@@ -252,7 +284,7 @@
     {/if}
 
     {#if canManage}
-      <details class="rounded-md border border-border p-3 text-sm" open={!!q.get('user')}>
+      <details class="rounded-md border px-3 py-2 text-sm" open={!!q.get('user')}>
         <summary class="cursor-pointer font-medium">Answer by hand, or forget a person</summary>
         <form class="mt-3 flex flex-wrap items-end gap-2" onsubmit={(e) => e.preventDefault()}>
           <label class="space-y-1">
@@ -260,7 +292,7 @@
             <Input bind:value={ip} />
           </label>
           {#each ['office', 'vpn', 'attack'] as const as status (status)}
-            <Button type="button" variant="outline" size="sm" disabled={!ip.trim()} onclick={() => decide(ip.trim(), status)}>
+            <Button type="button" variant="outline" size="sm" class="max-md:h-11" disabled={!ip.trim()} onclick={() => decide(ip.trim(), status)}>
               {DECISIONS[status].button}
             </Button>
           {/each}
@@ -275,7 +307,7 @@
             <label class="space-y-1"><span>Second country</span><Input bind:value={to.country} maxlength={2} /></label>
             <label class="space-y-1"><span>Second city</span><Input bind:value={to.city} /></label>
           </div>
-          <Button type="button" variant="outline" size="sm" disabled={!pairReady} onclick={() => confirmPair(user.trim(), [placeOf(from), placeOf(to)])}>
+          <Button type="button" variant="outline" size="sm" class="max-md:h-11" disabled={!pairReady} onclick={() => confirmPair(user.trim(), [placeOf(from), placeOf(to)])}>
             Known place
           </Button>
         </form>
@@ -288,6 +320,7 @@
             type="button"
             variant="outline"
             size="sm"
+            class="max-md:h-11"
             disabled={!erase.trim()}
             onclick={() => ask(`Forget ${erase.trim()}`, 'Deletes the stored places of their sign-ins and their known places. Detections and incidents stay until your retention removes them. It cannot be undone.', 'Delete what is stored', () => detectorsAPI.eraseUser(organizationId, detectorId, erase.trim()))}
           >
@@ -296,8 +329,10 @@
         </form>
       </details>
     {/if}
+  </div>
   {/if}
-</section>
+</ListPanel>
+</div>
 
 <ConfirmDialog
   bind:open={dialogOpen}

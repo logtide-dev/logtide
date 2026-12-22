@@ -9,10 +9,12 @@
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn } from '$lib/components/app/data-table';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import { Button } from '$lib/components/ui/button';
-  import Spinner from '$lib/components/Spinner.svelte';
+  import { Skeleton } from '$lib/components/ui/skeleton';
+  import RowMenu from '../shared/RowMenu.svelte';
   import { describeLogsource } from '../shared/plain-logsource';
   import MappingDialog from './MappingDialog.svelte';
 
@@ -182,117 +184,127 @@
     dialogOpen = true;
   }
 
+  /** The main action of the page, in its header. */
+  export function add() {
+    review(null);
+  }
+
+  const nameOf = (m: LogsourceMapping) => `${m.servicePattern}, ${describeLogsource(m)}`;
+
   const snip = (s: unknown) => s as Snippet<[LogsourceMapping]>;
+  // svelte-check sees two copies of the Snippet type.
+  const asSnippet = (s: unknown) => s as Snippet;
   const columns = $derived.by<DataTableColumn<LogsourceMapping>[]>(() => [
-    { key: 'service', header: 'Service', cell: snip(serviceCell) },
-    { key: 'sends', header: 'Sends', cell: snip(sendsCell) },
-    { key: 'project', header: 'Project', cell: snip(projectCell) },
-    { key: 'quiet', header: 'Alerts', cell: snip(quietCell) },
+    { key: 'service', header: 'Service', class: 'w-full max-w-0 min-w-52', cell: snip(serviceCell) },
+    { key: 'project', header: 'Project', class: 'whitespace-nowrap max-lg:hidden', cell: snip(projectCell) },
+    { key: 'quiet', header: 'Alerts', class: 'whitespace-nowrap', cell: snip(quietCell) },
     ...(canManage ? [{ key: 'actions', header: '', class: 'w-10', cell: snip(actionsCell) }] : []),
   ]);
+  const selecting = $derived(canManage && selected.length > 0);
 </script>
 
 {#snippet serviceCell(m: LogsourceMapping)}
-  <span class="break-all font-mono text-sm">{m.servicePattern}</span>
+  <p class="truncate font-mono text-sm font-medium max-md:whitespace-normal max-md:break-all" title={m.servicePattern}>{m.servicePattern}</p>
+  <p class="truncate text-xs text-muted-foreground max-md:whitespace-normal" title={describeLogsource(m)}>Sends {describeLogsource(m)}</p>
 {/snippet}
-{#snippet sendsCell(m: LogsourceMapping)}
-  <span class="text-sm">{describeLogsource(m)}</span>
-{/snippet}
-{#snippet projectCell(m: LogsourceMapping)}
-  <span class="text-sm">{projectName(m.projectId)}</span>
-{/snippet}
+{#snippet projectCell(m: LogsourceMapping)}{projectName(m.projectId)}{/snippet}
 {#snippet quietCell(m: LogsourceMapping)}
   {#if isQuiet(m)}
-    <div class="flex flex-wrap items-center gap-2 text-sm">
-      <span>Quiet until <Timestamp value={m.quietUntil!} precision="minute" /></span>
-      {#if canManage}
-        <Button variant="link" size="sm" class="h-auto p-0" aria-label="End quiet period for {m.servicePattern}, {describeLogsource(m)}" onclick={() => endQuiet(m)}>
-          End now
-        </Button>
-      {/if}
-    </div>
+    Quiet until <Timestamp value={m.quietUntil!} precision="minute" />
   {:else}
-    <span class="text-sm text-muted-foreground">On</span>
+    <span class="text-muted-foreground">On</span>
   {/if}
 {/snippet}
 {#snippet actionsCell(m: LogsourceMapping)}
-  <Button variant="ghost" size="sm" aria-label="Remove {m.servicePattern}, {describeLogsource(m)}" onclick={() => askRemove([m])}>
-    Remove
-  </Button>
+  <RowMenu
+    name={nameOf(m)}
+    actions={[
+      ...(isQuiet(m) ? [{ label: 'End the quiet period now', onSelect: () => endQuiet(m) }] : []),
+      { label: 'Remove', destructive: true, onSelect: () => askRemove([m]) },
+    ]}
+  />
 {/snippet}
 {#snippet mobileRow(m: LogsourceMapping)}
-  <div class="space-y-1">
-    {@render serviceCell(m)}
-    <p>{@render sendsCell(m)} <span class="text-xs text-muted-foreground">({projectName(m.projectId)})</span></p>
-    {@render quietCell(m)}
+  <div class="flex items-start gap-2 text-sm">
+    <div class="min-w-0 flex-1 space-y-1">
+      {@render serviceCell(m)}
+      <p class="text-xs text-muted-foreground">{projectName(m.projectId)} · Alerts: {@render quietCell(m)}</p>
+    </div>
     {#if canManage}{@render actionsCell(m)}{/if}
   </div>
 {/snippet}
 
-<div class="space-y-10">
+{#snippet suggestionsTitle()}<h2 class="font-medium">Waiting for you to confirm</h2>{/snippet}
+{#snippet mappingsTitle()}
+  <h2 class="font-medium tabular-nums">
+    {selecting ? `${selected.length.toLocaleString('en-US')} selected` : `Confirmed${loading && mappings.length === 0 ? '' : `: ${mappings.length.toLocaleString('en-US')}`}`}
+  </h2>
+{/snippet}
+{#snippet notAll()}
+  <p role="status" class="text-sm">
+    Not every service could be looked at in time. LogTide goes on in the background: more suggestions may appear here later.
+  </p>
+{/snippet}
+
+<div class="space-y-4">
   {#if canManage}
-    <section aria-labelledby="suggestions-title" class="space-y-3">
-      <h2 id="suggestions-title" class="text-lg font-semibold">Suggestions</h2>
-      <p class="text-sm text-muted-foreground">
-        LogTide recognizes common sources in the logs of the last 7 days. Nothing applies until you confirm it.
-      </p>
-      {#if suggesting}
-        <p role="status" class="flex items-center gap-2 text-sm text-muted-foreground">
-          <Spinner size="sm" /> Looking at your services
-        </p>
+    <ListPanel
+      label="Suggestions"
+      heading={asSnippet(suggestionsTitle)}
+      note="Recognized in the logs of the last 7 days. Nothing applies until you confirm it."
+      notices={!suggesting && !suggestionError && !allLookedAt ? asSnippet(notAll) : undefined}
+    >
+      {#if suggesting && suggestions.length === 0}
+        <div class="space-y-2" aria-busy="true">
+          <span role="status" class="sr-only">Looking at your services</span>
+          <Skeleton height="2.75rem" width="100%" />
+        </div>
       {:else if suggestionError}
         <EmptyState variant="error" title="Could not look for suggestions" description={suggestionError}>
           {#snippet actions()}
-            <Button variant="outline" onclick={() => loadSuggestions(organizationId)}>Retry</Button>
+            <Button variant="outline" size="sm" onclick={() => loadSuggestions(organizationId)}>Retry</Button>
           {/snippet}
         </EmptyState>
       {:else if suggestions.length === 0}
-        <p class="rounded-lg border px-4 py-6 text-center text-sm text-muted-foreground">No suggestions</p>
+        <p class="flex min-h-11 items-center px-1 text-sm text-muted-foreground">Nothing to confirm. New services are looked at on their own.</p>
       {:else}
-        <ul class="divide-y rounded-lg border bg-card">
+        <ul class="divide-y divide-border rounded-md border">
           {#each suggestions as s (s.service)}
-            <li class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-              <div class="min-w-0">
-                <p class="break-all font-mono text-sm">{s.service}</p>
-                <p class="text-sm text-muted-foreground">
-                  Looks like {s.targets.map(describeLogsource).join(' and ')}
-                </p>
+            <li class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-3 py-1.5">
+              <div class="min-w-0 flex-1 basis-52">
+                <p class="break-all font-mono text-sm font-medium">{s.service}</p>
+                <p class="text-xs text-muted-foreground">Looks like {s.targets.map(describeLogsource).join(' and ')}</p>
               </div>
-              <Button variant="outline" class="max-md:w-full" aria-label="Review and confirm {s.service}" onclick={() => review(s)}>
+              <Button variant="outline" size="sm" class="max-md:h-11 max-md:w-full" aria-label="Review and confirm {s.service}" onclick={() => review(s)}>
                 Review and confirm
               </Button>
             </li>
           {/each}
         </ul>
       {/if}
-      {#if !suggesting && !suggestionError && !allLookedAt}
-        <p role="status" class="text-sm text-muted-foreground">
-          Not every service could be looked at in time. LogTide goes on in the background: more suggestions may appear here later.
-        </p>
-      {/if}
-    </section>
+    </ListPanel>
   {/if}
 
-  <section aria-labelledby="mappings-title" class="space-y-3">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <h2 id="mappings-title" class="text-lg font-semibold">Confirmed log sources</h2>
-      {#if canManage}
-        <Button variant="outline" onclick={() => review(null)}>Add log source</Button>
-      {/if}
-    </div>
-    {#if canManage && selected.length > 0}
-      <div class="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/50 px-3 py-2" role="region" aria-label="Bulk actions">
-        <span class="text-sm">{selected.length.toLocaleString('en-US')} selected</span>
-        <Button size="sm" variant="destructive" onclick={() => askRemove(mappings.filter((m) => selected.includes(m.id)))}>
-          Remove
-        </Button>
-        <Button size="sm" variant="ghost" onclick={() => (selected = [])}>Clear selection</Button>
-      </div>
-    {/if}
+  <ListPanel
+    label="Confirmed log sources"
+    heading={asSnippet(mappingsTitle)}
+    note={selecting ? undefined : canManage ? 'Rules read these services' : 'Only owners and admins can change log sources'}
+    controls={selecting ? asSnippet(bulk) : undefined}
+  >
     {#if error}
       <EmptyState variant="error" title="Could not load log sources" description={error}>
         {#snippet actions()}
-          <Button variant="outline" onclick={() => load(organizationId)}>Retry</Button>
+          <Button variant="outline" size="sm" onclick={() => load(organizationId)}>Retry</Button>
+        {/snippet}
+      </EmptyState>
+    {:else if !loading && mappings.length === 0}
+      <EmptyState
+        variant="setup"
+        title="No log source confirmed yet"
+        description="Tell LogTide what a service sends, for example that nginx writes web server logs, and the rules for it start to look there. Rules still match logs that name their own product or service."
+      >
+        {#snippet actions()}
+          {#if canManage}<Button variant="outline" size="sm" onclick={add}>Choose a service</Button>{/if}
         {/snippet}
       </EmptyState>
     {:else}
@@ -300,19 +312,22 @@
         {columns}
         rows={mappings}
         rowKey={(m: LogsourceMapping) => m.id}
-        rowLabel={(m: LogsourceMapping) => `${m.servicePattern}, ${describeLogsource(m)}`}
-        {loading}
+        rowLabel={nameOf}
+        loading={loading && mappings.length === 0}
         selectable={canManage}
         bind:selected
         mobileRow={snip(mobileRow)}
-      >
-        {#snippet empty()}
-          No log sources confirmed yet. Rules still match logs that name their own product or service.
-        {/snippet}
-      </DataTable>
+      />
     {/if}
-  </section>
+  </ListPanel>
 </div>
+
+{#snippet bulk()}
+  <div class="flex flex-wrap items-center gap-2" role="region" aria-label="Bulk actions">
+    <Button size="sm" variant="destructive" class="max-md:h-11" onclick={() => askRemove(mappings.filter((m) => selected.includes(m.id)))}>Remove</Button>
+    <Button size="sm" variant="ghost" class="max-md:h-11" onclick={() => (selected = [])}>Clear selection</Button>
+  </div>
+{/snippet}
 
 <MappingDialog bind:open={dialogOpen} {organizationId} {projects} {suggestion} onSaved={saved} />
 

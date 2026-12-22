@@ -29,8 +29,9 @@ beforeEach(() => {
 describe('detector exceptions', () => {
   it('lists them with their expiry and adds one without sending on other buttons', async () => {
     render(DetectorExceptions, { organizationId: 'org-1', detector, canManage: true });
-    await waitFor(() => expect(screen.getByText('service equals batch')).toBeInTheDocument());
-    expect(screen.getByText(/Expired on/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(/^Ignores service batch/)).toBeInTheDocument());
+    expect(screen.getByText(/^Ignores service batch, expired/)).toBeInTheDocument();
+    expect(screen.getByText('nightly job · Held back 4 times')).toBeInTheDocument();
     expect(h.listExceptions).toHaveBeenCalledWith('d1', 'org-1');
 
     await fireEvent.click(screen.getByRole('button', { name: 'Add exception' }));
@@ -52,7 +53,7 @@ describe('detector exceptions', () => {
 
   it('is read only for members', async () => {
     render(DetectorExceptions, { organizationId: 'org-1', detector, canManage: false });
-    await waitFor(() => expect(screen.getByText('service equals batch')).toBeInTheDocument());
-    expect(screen.queryByRole('button', { name: /Add|Edit|Delete/ })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(/^Ignores service batch/)).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: /Add|Actions for/ })).not.toBeInTheDocument();
   });
 });

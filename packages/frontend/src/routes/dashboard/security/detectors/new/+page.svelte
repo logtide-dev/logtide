@@ -17,8 +17,13 @@
   import VolumeForm from '$lib/components/detectors/VolumeForm.svelte';
   import ActionFields from '$lib/components/detectors/ActionFields.svelte';
   import KindLimits from '$lib/components/detectors/KindLimits.svelte';
+  import Plane from '@lucide/svelte/icons/plane';
+  import ChartColumn from '@lucide/svelte/icons/chart-column';
+  import CircleCheck from '@lucide/svelte/icons/circle-check';
   import { KIND_LABELS, KIND_TEXT, STATE_TEXT } from '$lib/components/detectors/detector-text';
 
+  const STEP = 'rounded-lg border bg-card p-4';
+  const ICONS = { impossible_travel: Plane, log_volume: ChartColumn };
   const TYPES: DetectorType[] = ['impossible_travel', 'log_volume'];
 
   let maxWidthClass = $state('max-w-7xl');
@@ -103,6 +108,7 @@
   <SecurityHeader
     section="rules"
     title="New detector"
+    description="Choose what it should notice, try it on your past logs, then let it run in test."
     breadcrumbs={[{ label: 'Detectors', href: '/dashboard/security/detectors' }, { label: 'New detector' }]}
   />
 
@@ -119,32 +125,36 @@
       {/snippet}
     </EmptyState>
   {:else}
-    <form class="space-y-8" onsubmit={(e) => e.preventDefault()}>
-      <fieldset class="space-y-3">
-        <legend class="text-lg font-semibold">1. What should be noticed</legend>
-        <div class="grid gap-3 md:grid-cols-2">
+    <form class="space-y-4" onsubmit={(e) => e.preventDefault()}>
+      <fieldset class={STEP}>
+        <legend class="float-left mb-3 w-full text-base font-semibold">1. What should be noticed</legend>
+        <div class="clear-both grid gap-3 md:grid-cols-2">
           {#each TYPES as kind (kind)}
+            {@const Icon = ICONS[kind]}
             <label
-              class="flex cursor-pointer gap-3 rounded-md border p-3 focus-within:ring-2 focus-within:ring-ring {type === kind
+              class="relative flex cursor-pointer gap-3 rounded-md border p-4 focus-within:ring-2 focus-within:ring-ring {type === kind
                 ? 'border-primary bg-primary/5'
-                : 'border-border'}"
+                : 'hover:bg-muted/50'}"
             >
-              <input type="radio" name="kind" value={kind} checked={type === kind} onchange={() => choose(kind)} />
-              <span class="text-sm">
+              <input type="radio" class="sr-only" name="kind" value={kind} checked={type === kind} onchange={() => choose(kind)} />
+              <Icon class="mt-0.5 size-5 shrink-0 {type === kind ? 'text-primary-text' : 'text-muted-foreground'}" aria-hidden="true" />
+              <span class="min-w-0 flex-1 space-y-1.5 text-sm">
                 <span class="block font-medium">{KIND_LABELS[kind]}</span>
-                <span class="text-muted-foreground">{KIND_TEXT[kind].sees}</span>
+                <span class="block">{KIND_TEXT[kind].sees}</span>
+                <span class="block text-muted-foreground">For example: {KIND_TEXT[kind].example}</span>
               </span>
+              <CircleCheck class="size-5 shrink-0 text-primary-text {type === kind ? '' : 'invisible'}" aria-hidden="true" />
             </label>
           {/each}
         </div>
         {#if type}
-          <KindLimits {type} organizationId={$currentOrganization.id} />
+          <div class="mt-3"><KindLimits {type} organizationId={$currentOrganization.id} /></div>
         {/if}
       </fieldset>
 
       {#if type}
-        <section class="space-y-3">
-          <h2 class="text-lg font-semibold">2. Where to look, and try it on the past</h2>
+        <section class="{STEP} space-y-4">
+          <h2 class="text-base font-semibold">2. Where to look, and try it on the past</h2>
           <label class="block space-y-1 text-sm md:w-80">
             <span>Name of the detector</span>
             <Input bind:value={name} maxlength={200} />
@@ -162,23 +172,23 @@
           {/if}
         </section>
 
-        <section class="space-y-3">
-          <h2 class="text-lg font-semibold">3. What happens when it finds something</h2>
+        <section class="{STEP} space-y-4">
+          <h2 class="text-base font-semibold">3. What happens when it finds something</h2>
           <ActionFields {type} bind:severity bind:opensIncident bind:channelIds />
         </section>
 
-        <section class="space-y-3 rounded-md border border-border p-4">
-          <h2 class="text-lg font-semibold">4. Start in Test</h2>
+        <section class="{STEP} space-y-3">
+          <h2 class="text-base font-semibold">4. Start in Test</h2>
           <p class="text-sm">{STATE_TEXT.test.does} You move it to Production from its page when you are satisfied.</p>
           {#if error}
             <p role="alert" class="text-sm text-destructive-text">{error}</p>
           {/if}
           <div class="flex flex-wrap items-center gap-2">
-            <Button type="button" disabled={!ready || !tried || saving} onclick={() => save('test')}>Start in Test</Button>
-            <Button type="button" variant="outline" disabled={!ready || saving} onclick={() => save('draft')}>
+            <Button type="button" class="max-md:h-11 max-md:w-full" disabled={!ready || !tried || saving} onclick={() => save('test')}>Start in Test</Button>
+            <Button type="button" class="max-md:h-11 max-md:w-full" variant="outline" disabled={!ready || saving} onclick={() => save('draft')}>
               Save as draft
             </Button>
-            <Button variant="ghost" href="/dashboard/security/detectors">Cancel</Button>
+            <Button variant="ghost" class="max-md:h-11 max-md:w-full" href="/dashboard/security/detectors">Cancel</Button>
           </div>
           {#if !ready}
             <p class="text-sm text-muted-foreground">Fill in the name and what to look at first.</p>

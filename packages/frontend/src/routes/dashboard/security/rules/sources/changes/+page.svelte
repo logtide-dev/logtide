@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, untrack, type Snippet } from 'svelte';
   import { browser } from '$app/environment';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
@@ -18,6 +18,11 @@
   import { formatDateTime } from '$lib/utils/datetime';
   import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import ListFilters from '$lib/components/app/ListFilters.svelte';
+  import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
+  import { Skeleton } from '$lib/components/ui/skeleton';
+  import SourceStatusLine from '$lib/components/siem/sources/SourceStatusLine.svelte';
   import Pagination from '$lib/components/app/Pagination.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import { Button } from '$lib/components/ui/button';
@@ -179,6 +184,9 @@
   }
 
   const STATE_LABELS = { applied: 'applied', waiting: 'waiting', dismissed: 'dismissed', replaced: 'replaced by a newer one' };
+
+  // svelte-check sees two copies of the Snippet type.
+  const asSnippet = (s: unknown) => s as Snippet;
 </script>
 
 <svelte:head>
@@ -204,7 +212,7 @@
       {/snippet}
     </EmptyState>
   {:else if loading}
-    <p role="status" class="flex items-center gap-2 text-sm text-muted-foreground"><Spinner size="sm" /> Loading changes</p>
+    <PageSkeleton label="Loading changes" rows={3} rowClass="h-40" />
   {:else if !run}
     <EmptyState variant="no-data" title="No syncs yet" description="The changes of each sync show up here.">
       {#snippet actions()}
@@ -213,10 +221,16 @@
     </EmptyState>
   {:else}
     <div class="space-y-4">
-      <div class="flex flex-wrap items-center gap-3">
+      {#if source}
+        <section class="rounded-lg border bg-card p-4" aria-label="Status of the source">
+          <SourceStatusLine {source} paused={'enabled' in source && !source.enabled} />
+        </section>
+      {/if}
+
+      <ListFilters>
         <SelectField
           aria-label="Sync"
-          class="h-10 w-auto max-md:w-full"
+          class="h-9 w-auto max-md:h-11 max-md:w-full"
           value={run.id}
           onValueChange={(v) => setParams({ run: v, page: '' })}
           options={runs.map((r) => ({
@@ -226,7 +240,7 @@
         />
         <SelectField
           aria-label="Show"
-          class="h-10 w-auto max-md:w-full"
+          class="h-9 w-auto max-md:h-11 max-md:w-full"
           value={kind ?? ''}
           onValueChange={(v) => setParams({ kind: v, page: '' })}
           options={[
@@ -234,90 +248,107 @@
             ...Object.entries(CHANGE_KINDS).map(([value, k]) => ({ value, label: k.label })),
           ]}
         />
-      </div>
+      </ListFilters>
 
-      {#if run.commitHash}
-        <p class="text-sm text-muted-foreground">
-          {sourceId === 'sigmahq' ? 'Release' : 'Commit'}
-          <span class="break-all font-mono text-xs" title={run.commitHash}>{shortCommit(run.commitHash)}</span>{#if run.previousCommit && run.previousCommit !== run.commitHash}, before it
-            <span class="break-all font-mono text-xs" title={run.previousCommit}>{shortCommit(run.previousCommit)}</span>{/if}.
-        </p>
-      {/if}
-      <p class="text-sm font-medium">{countSummary(run)}.</p>
+      <ListPanel label="Changes" title={countSummary(run)} notices={asSnippet(about)}>
+        {#if changesError}
+          <EmptyState variant="error" title="Could not load the changes" description={changesError}>
+            {#snippet actions()}
+              <Button variant="outline" size="sm" onclick={() => $currentOrganization && run && loadChanges($currentOrganization.id, run.id)}>Retry</Button>
+            {/snippet}
+          </EmptyState>
+        {:else if changesLoading && changes.length === 0}
+          <div class="space-y-2" aria-busy="true">
+            <span role="status" class="sr-only">Loading</span>
+            {#each [1, 2, 3, 4] as row (row)}<Skeleton class="w-full" height="3.5rem" />{/each}
+          </div>
+        {:else if changes.length === 0}
+          <EmptyState
+            variant={kind ? 'no-results' : 'no-data'}
+            title={kind ? 'Nothing matches this choice' : 'This sync changed nothing'}
+            description={kind ? 'Choose another kind of change.' : 'Your rules were already as they are in the source.'}
+          />
+        {:else}
+          <ul class="divide-y divide-border rounded-md border" aria-busy={changesLoading}>
+            {#each changes as change (change.id)}
+              {@const detail = opened[change.id]}
+              {@const name = change.title ?? change.path}
+              <li class="px-3 py-2 text-sm">
+                <div class="flex flex-wrap items-start gap-x-3 gap-y-1">
+                  <span class="w-24 shrink-0 pt-px"><span class="rounded-full border px-2 py-0.5 text-xs font-medium">{CHANGE_KINDS[change.kind].label}</span></span>
+                  <div class="min-w-0 flex-1 basis-60">
+                    {#if change.ruleId}
+                      <a href="/dashboard/security/rules/{change.ruleId}" class="break-words font-medium hover:underline">{name}</a>
+                    {:else}
+                      <span class="break-words font-medium">{name}</span>
+                    {/if}
+                    <p class="text-xs text-muted-foreground">{run.state === 'applied' ? CHANGE_KINDS[change.kind].done : CHANGE_KINDS[change.kind].waiting}</p>
+                    {#if change.message}<p class="break-words text-xs">{change.message}</p>{/if}
+                    <p class="break-all font-mono text-xs text-muted-foreground">
+                      {change.previousPath ? `${change.previousPath} to ` : ''}{change.path}
+                    </p>
+                  </div>
+                  <Button variant="link" size="sm" class="h-auto p-0 max-md:min-h-11" aria-expanded={!!detail} aria-label="{detail ? 'Hide' : 'Show'} the difference for {name}" onclick={() => toggle(change)}>
+                    {detail ? 'Hide' : 'Show difference'}
+                  </Button>
+                </div>
+                {#if detail === 'loading'}
+                  <p role="status" class="mt-2 flex items-center gap-2 text-muted-foreground"><Spinner size="sm" /> Loading the rule</p>
+                {:else if typeof detail === 'string'}
+                  <p role="alert" class="mt-2 text-destructive-text">{detail}</p>
+                {:else if detail}
+                  <div class="mt-2"><YamlDiff before={detail.beforeYaml} after={detail.afterYaml} /></div>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        {#snippet footer()}
+          {#if !changesError}
+            <Pagination page={pageNumber} pageSize={PAGE_SIZE} {total} onPageChange={(p) => setParams({ page: p > 1 ? String(p) : '' })} />
+          {/if}
+        {/snippet}
+      </ListPanel>
+    </div>
+  {/if}
+</div>
 
+{#snippet about()}
+  {#if run}
+    <div class="space-y-2 text-sm">
       {#if run.applying}
-        <p role="status" class="flex items-center gap-2 text-sm"><Spinner size="sm" /> Accepted. Being applied now.</p>
+        <p role="status" class="flex items-center gap-2"><Spinner size="sm" /> Accepted. Being applied now.</p>
       {:else if waiting && source}
-        <div class="space-y-3 rounded-md border border-warning/50 bg-warning/10 p-3 text-sm">
-          <p>{whyWaiting(source, run)}</p>
+        <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <p class="min-w-0 flex-1 basis-72">{whyWaiting(source, run)}</p>
           {#if canManage}
-            <div class="flex flex-wrap gap-2">
-              <Button onclick={() => (confirming = 'accept')}>Accept changes</Button>
-              <Button variant="outline" onclick={() => (confirming = 'dismiss')}>Dismiss</Button>
+            <div class="flex flex-wrap gap-2 max-md:w-full">
+              <Button size="sm" class="max-md:h-11 max-md:flex-1" onclick={() => (confirming = 'accept')}>Accept changes</Button>
+              <Button size="sm" class="max-md:h-11 max-md:flex-1" variant="outline" onclick={() => (confirming = 'dismiss')}>Dismiss</Button>
             </div>
           {:else}
             <p class="text-muted-foreground">An owner or admin accepts or dismisses them.</p>
           {/if}
         </div>
       {:else if run.state === 'dismissed'}
-        <p class="text-sm text-muted-foreground">These changes were dismissed: nothing was changed.</p>
+        <p>These changes were dismissed: nothing was changed.</p>
       {:else if run.state === 'replaced'}
-        <p class="text-sm text-muted-foreground">A newer sync replaced these changes before anyone decided.</p>
-      {/if}
-
-      {#if changesError}
-        <EmptyState variant="error" title="Could not load the changes" description={changesError}>
-          {#snippet actions()}
-            <Button variant="outline" onclick={() => $currentOrganization && run && loadChanges($currentOrganization.id, run.id)}>Retry</Button>
-          {/snippet}
-        </EmptyState>
-      {:else if changesLoading}
-        <p role="status" class="flex items-center gap-2 text-sm text-muted-foreground"><Spinner size="sm" /> Loading</p>
-      {:else if changes.length === 0}
-        <p class="rounded-lg border px-4 py-6 text-center text-sm text-muted-foreground">
-          {kind ? 'Nothing matches this choice' : 'This sync changed nothing'}
-        </p>
+        <p>A newer sync replaced these changes before anyone decided.</p>
+      {:else if !run.success}
+        <p>This sync failed: the rules stayed as they were.</p>
       {:else}
-        <ul class="divide-y rounded-lg border bg-card">
-          {#each changes as change (change.id)}
-            {@const detail = opened[change.id]}
-            {@const name = change.title ?? change.path}
-            <li class="space-y-2 px-4 py-3 text-sm">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium">
-                  {CHANGE_KINDS[change.kind].label}
-                </span>
-                {#if change.ruleId}
-                  <a href="/dashboard/security/rules/{change.ruleId}" class="font-medium hover:underline">{name}</a>
-                {:else}
-                  <span class="font-medium">{name}</span>
-                {/if}
-                <Button variant="link" size="sm" class="ml-auto h-auto p-0" aria-expanded={!!detail} aria-label="{detail ? 'Hide' : 'Show'} the difference for {name}" onclick={() => toggle(change)}>
-                  {detail ? 'Hide' : 'Show difference'}
-                </Button>
-              </div>
-              <p class="text-muted-foreground">
-                {run.state === 'applied' ? CHANGE_KINDS[change.kind].done : CHANGE_KINDS[change.kind].waiting}
-              </p>
-              {#if change.message}<p class="break-words">{change.message}</p>{/if}
-              <p class="break-all font-mono text-xs text-muted-foreground">
-                {change.previousPath ? `${change.previousPath} to ` : ''}{change.path}
-              </p>
-              {#if detail === 'loading'}
-                <p role="status" class="flex items-center gap-2 text-muted-foreground"><Spinner size="sm" /> Loading the rule</p>
-              {:else if typeof detail === 'string'}
-                <p role="alert" class="text-destructive-text">{detail}</p>
-              {:else if detail}
-                <YamlDiff before={detail.beforeYaml} after={detail.afterYaml} />
-              {/if}
-            </li>
-          {/each}
-        </ul>
-        <Pagination page={pageNumber} pageSize={PAGE_SIZE} {total} onPageChange={(p) => setParams({ page: p > 1 ? String(p) : '' })} />
+        <p>These changes are applied.</p>
+      {/if}
+      {#if run.commitHash}
+        <p class="text-xs text-muted-foreground">
+          {sourceId === 'sigmahq' ? 'Release' : 'Commit'}
+          <span class="break-all font-mono" title={run.commitHash}>{shortCommit(run.commitHash)}</span>{#if run.previousCommit && run.previousCommit !== run.commitHash}, before it
+            <span class="break-all font-mono" title={run.previousCommit}>{shortCommit(run.previousCommit)}</span>{/if}.
+        </p>
       {/if}
     </div>
   {/if}
-</div>
+{/snippet}
 
 <ConfirmDialog
   bind:open={() => confirming !== null, (v) => !v && (confirming = null)}

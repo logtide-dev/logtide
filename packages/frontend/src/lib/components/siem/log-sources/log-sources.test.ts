@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => ({
   listMappings: vi.fn(),
@@ -80,9 +80,12 @@ describe('log source suggestions', () => {
 
   it('says how many it removes and puts them back with their quiet time', async () => {
     render(ServiceMappings, props);
-    await fireEvent.click((await screen.findAllByRole('button', { name: 'Remove edge*, Web server logs' }))[0]);
-    expect(await screen.findByText(/Remove 1 mapping\?/)).toBeInTheDocument();
-    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    await fireEvent.keyDown(await screen.findByRole('button', { name: 'Actions for edge*, Web server logs' }), { key: 'Enter' });
+    expect(await screen.findByRole('menuitem', { name: 'End the quiet period now' })).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Remove' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('Remove 1 mapping?');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(h.successWithAction).toHaveBeenCalled());
 
     h.successWithAction.mock.calls[0][1].onClick();
@@ -100,7 +103,7 @@ describe('log source suggestions', () => {
     render(ServiceMappings, { ...props, canManage: false });
     expect((await screen.findAllByText('edge*')).length).toBeGreaterThan(0);
     expect(h.suggestions).not.toHaveBeenCalled();
-    expect(screen.queryByRole('button', { name: 'Add log source' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Actions for|Add|Review/ })).toBeNull();
   });
 });
 

@@ -35,6 +35,7 @@ describe('sync results', () => {
     render(Page);
     expect(await screen.findByText('count() is not supported')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Counting' })).toHaveAttribute('href', '/dashboard/security/rules/r9');
+    expect(screen.getByText('10 imported, 2 skipped, 1 failed, 3 left off because they cannot run')).toBeInTheDocument();
     expect(h.syncEntries.mock.calls[0]).toEqual([
       'run-1',
       { organizationId: 'org-1', status: 'unsupported', search: undefined, limit: 50, offset: 0 },

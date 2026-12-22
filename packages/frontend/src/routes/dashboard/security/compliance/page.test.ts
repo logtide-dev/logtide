@@ -82,13 +82,38 @@ describe('compliance page', () => {
   it('shows the evidence of a control and lets an admin confirm a proposal', async () => {
     render(Page);
     expect(await screen.findByText('Art. 21(2)(b)')).toBeTruthy();
-    expect(screen.getByText('1,200')).toBeTruthy();
+    const row = screen.getByRole('button', { name: /^Art\. 21\(2\)\(b\)/ });
+    expect(row).toHaveTextContent('1,200 detections');
+    expect(row).toHaveTextContent('2 open incidents');
+    expect(row).toHaveTextContent('1 proposed rule to confirm');
+    expect(row).toHaveAttribute('aria-expanded', 'false');
+    await fireEvent.click(row);
+    expect(row).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText('2.0 h')).toBeTruthy();
-    await fireEvent.click(screen.getByRole('button', { name: 'Confirm Brute force for Art. 21(2)(b)' }));
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'Actions for Brute force in Art. 21(2)(b)' }), { key: 'Enter' });
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Confirm' }));
     await waitFor(() =>
       expect(api.decide).toHaveBeenCalledWith('org-1', 'nis2', [
         { ruleId: 'r1', control: 'Art. 21(2)(b)', status: 'confirmed' },
       ])
+    );
+  });
+
+  it('adds a rule found by typing, only one that is not there yet', async () => {
+    api.getReport.mockResolvedValue({
+      ...report,
+      rules: [...report.rules, { id: 'r2', title: 'Port scan' }, { id: 'r3', title: 'New user' }],
+    });
+    render(Page);
+    await fireEvent.click(await screen.findByRole('button', { name: /^Art\. 21/ }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add a rule to Art. 21(2)(b)' }));
+    const search = await screen.findByRole('searchbox', { name: 'Search rules' });
+    expect(screen.queryByRole('button', { name: 'Brute force' })).toBeNull();
+    await fireEvent.input(search, { target: { value: 'port' } });
+    expect(screen.queryByRole('button', { name: 'New user' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Port scan' }));
+    await waitFor(() =>
+      expect(api.decide).toHaveBeenCalledWith('org-1', 'nis2', [{ ruleId: 'r2', control: 'Art. 21(2)(b)', status: 'confirmed' }])
     );
   });
 
@@ -137,6 +162,6 @@ describe('compliance page', () => {
     organizationStore.setCurrentOrganization({ ...org, role: 'member' as never });
     render(Page);
     await screen.findByText('Art. 21(2)(b)');
-    expect(screen.queryByRole('button', { name: /Confirm|Remove|Add a rule/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Confirm|Actions for|Add a rule/ })).toBeNull();
   });
 });

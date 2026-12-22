@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { browser } from '$app/environment';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
@@ -31,8 +31,11 @@
   import VolumeStatus from '$lib/components/detectors/VolumeStatus.svelte';
   import DetectorExceptions from '$lib/components/detectors/DetectorExceptions.svelte';
   import TestResults from '$lib/components/detectors/TestResults.svelte';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import type { MoreAction } from '$lib/components/app/more-actions';
+  import Bell from '@lucide/svelte/icons/bell';
   import { testSentence } from '$lib/components/detectors/test-text';
-  import { KIND_LABELS, STATE_TEXT, productionActions } from '$lib/components/detectors/detector-text';
+  import { KIND_LABELS, KIND_TEXT, STATE_TEXT, productionActions } from '$lib/components/detectors/detector-text';
 
   const PATH: DetectorState[] = ['draft', 'test', 'production'];
 
@@ -206,6 +209,20 @@
       throw e;
     }
   }
+
+  let waiting = $state(0);
+
+  // What is not the next step of the path goes into the menu of the page.
+  const more = $derived.by<MoreAction[]>(() => {
+    if (!canManage || !detector) return [];
+    return [
+      ...(detector.state === 'production' ? [{ label: 'Back to Test', disabled: saving, onSelect: backToTest }] : []),
+      ...(live ? [{ label: 'Switch off', disabled: saving, onSelect: switchOff }] : []),
+      { label: 'Delete detector', destructive: true, onSelect: () => (deleteOpen = true) },
+    ];
+  });
+  // svelte-check sees two copies of the Snippet type.
+  const asSnippet = (s: unknown) => s as Snippet;
 </script>
 
 <svelte:head>
@@ -227,6 +244,8 @@
       section="rules"
       title={detector.name}
       breadcrumbs={[{ label: 'Detectors', href: '/dashboard/security/detectors' }, { label: detector.name }]}
+      primary={canManage && detector.state !== 'production' ? asSnippet(next) : undefined}
+      {more}
     >
       {#snippet meta()}
         <StateBadge state={detector!.state} />
@@ -234,23 +253,28 @@
       {/snippet}
     </SecurityHeader>
 
-    <div class="space-y-8">
-      <section class="space-y-3 rounded-md border border-border bg-card p-4" aria-label="State">
-        <ol class="flex flex-wrap gap-2 text-sm">
+    <div class="space-y-4">
+      <section class="space-y-3 rounded-lg border bg-card p-4 text-sm" aria-label="State">
+        <ol class="flex flex-wrap items-center gap-x-2 gap-y-1" aria-label="From draft to production">
           {#each PATH as step, i (step)}
             <li
               aria-current={detector.state === step ? 'step' : undefined}
-              class="rounded-md border px-3 py-1 {detector.state === step ? 'border-primary font-semibold' : 'border-border text-muted-foreground'}"
+              class="flex items-center gap-2 {detector.state === step ? 'font-semibold' : 'text-muted-foreground'}"
             >
-              {i + 1}. {STATE_TEXT[step].label}
+              {#if i > 0}<span class="h-px w-6 bg-border" aria-hidden="true"></span>{/if}
+              <span
+                class="inline-flex size-5 items-center justify-center rounded-full border text-xs {detector.state === step ? 'border-primary bg-primary text-primary-foreground' : ''}"
+                aria-hidden="true">{i + 1}</span>
+              {STATE_TEXT[step].label}
             </li>
           {/each}
         </ol>
-        <p class="text-sm">
+        <p>
           {STATE_TEXT[detector.state].does}
           {#if detector.state === 'production'}{productionActions(detector)}{/if}
         </p>
-        <p class="text-sm text-muted-foreground">
+        <p>{KIND_TEXT[detector.type].sees}</p>
+        <p class="text-muted-foreground">
           {#if detector.lastFiredAt}
             Last fired <Timestamp value={detector.lastFiredAt} relative />.
           {:else}
@@ -259,98 +283,105 @@
           {#if live && lastPassAt}
             Last checked <Timestamp value={lastPassAt} relative />.
           {/if}
+          {#if !canManage}Only owners and admins can change detectors.{/if}
         </p>
-        {#if canManage}
-          <div class="flex flex-wrap items-center gap-2">
-            {#if !live}
-              <Button disabled={!config || !tried || !name.trim() || saving} onclick={startTest}>Start in Test</Button>
-              {#if !tried}<span class="text-sm text-muted-foreground">First try the settings below on the past.</span>{/if}
-            {:else if detector.state === 'test'}
-              <Button disabled={saving} onclick={promote}>Move to Production</Button>
-              <Button variant="outline" disabled={saving} onclick={switchOff}>Switch off</Button>
-            {:else}
-              <Button variant="outline" disabled={saving} onclick={backToTest}>Back to Test</Button>
-              <Button variant="outline" disabled={saving} onclick={switchOff}>Switch off</Button>
-            {/if}
-          </div>
-        {:else}
-          <p class="text-sm text-muted-foreground">Only owners and admins can change detectors.</p>
+        {#if canManage && !live && !tried}
+          <p class="text-muted-foreground">To start it in Test, first try the settings below on the past.</p>
+        {/if}
+        {#if waiting > 0}
+          <p class="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-warning/50 bg-warning/10 px-3 py-2">
+            <Bell class="size-4 shrink-0" aria-hidden="true" />
+            {waiting.toLocaleString('en-US')} {waiting === 1 ? 'address waits' : 'addresses wait'} for a decision.
+            <a class="font-medium underline underline-offset-2" href="#decisions">{canManage ? 'Decide' : 'See'}</a>
+          </p>
         {/if}
       </section>
 
-      {#if detector.state === 'test'}
+      {#if !travel}
+        {#key revision}
+          <VolumeStatus organizationId={$currentOrganization.id} {detector} bind:lastPassAt />
+        {/key}
+      {/if}
+
+      {#if detector.state !== 'draft'}
         {#key `${detector.id} ${revision}`}
           <TestResults
             organizationId={$currentOrganization.id}
             detectorId={detector.id}
             summary={testSummary}
             opensIncident={wouldOpen}
+            test={detector.state === 'test'}
           />
         {/key}
       {/if}
 
       {#if travel}
-        <DecisionsPanel organizationId={$currentOrganization.id} detectorId={detector.id} {canManage} />
-      {:else}
-        {#key revision}
-          <VolumeStatus organizationId={$currentOrganization.id} {detector} bind:lastPassAt />
-        {/key}
+        <DecisionsPanel organizationId={$currentOrganization.id} detectorId={detector.id} {canManage} bind:waiting />
       {/if}
 
       {#key detector.id}
         <DetectorExceptions organizationId={$currentOrganization.id} {detector} {canManage} />
       {/key}
 
-      <section class="space-y-3">
-        <h2 class="text-lg font-semibold">What it sees and what it cannot</h2>
-        <KindLimits type={detector.type} organizationId={$currentOrganization.id} />
-      </section>
-
       {#if canManage}
-        <section class="space-y-4" aria-label="Settings">
-          <h2 class="text-lg font-semibold">Settings</h2>
-          <label class="block space-y-1 text-sm md:w-80">
-            <span>Name of the detector</span>
-            <Input bind:value={name} maxlength={200} />
-          </label>
-          {#key revision}
-            {#if travel}
-              <TravelForm
-                organizationId={$currentOrganization.id}
-                {projects}
-                initial={detector.config as unknown as TravelConfig}
-                trusted={live}
-                bind:projectId
-                bind:config={travelConfig}
-                bind:tried={travelTried}
-              />
-            {:else}
-              <VolumeForm
-                organizationId={$currentOrganization.id}
-                initial={detector.config as unknown as VolumeConfig}
-                trusted={live}
-                bind:config={volumeConfig}
-                bind:tried={volumeTried}
-              />
-            {/if}
-          {/key}
-          <ActionFields type={detector.type} bind:severity bind:opensIncident bind:channelIds />
-          <div class="flex flex-wrap items-center gap-2">
-            <Button variant="outline" disabled={!config || !name.trim() || (live && !tried) || saving} onclick={save}>
-              Save settings
-            </Button>
-            {#if live && !tried}
-              <span class="text-sm text-muted-foreground">Try the changed settings on the past before saving.</span>
-            {/if}
+        <ListPanel label="Settings" heading={asSnippet(settingsTitle)}>
+          <div class="space-y-4 p-1">
+            <label class="block space-y-1 text-sm md:w-80">
+              <span>Name of the detector</span>
+              <Input bind:value={name} maxlength={200} />
+            </label>
+            {#key revision}
+              {#if travel}
+                <TravelForm
+                  organizationId={$currentOrganization.id}
+                  {projects}
+                  initial={detector.config as unknown as TravelConfig}
+                  trusted={live}
+                  bind:projectId
+                  bind:config={travelConfig}
+                  bind:tried={travelTried}
+                />
+              {:else}
+                <VolumeForm
+                  organizationId={$currentOrganization.id}
+                  initial={detector.config as unknown as VolumeConfig}
+                  trusted={live}
+                  bind:config={volumeConfig}
+                  bind:tried={volumeTried}
+                />
+              {/if}
+            {/key}
+            <ActionFields type={detector.type} bind:severity bind:opensIncident bind:channelIds />
           </div>
-        </section>
-        <section class="space-y-2 border-t border-border pt-4">
-          <Button variant="ghost" onclick={() => (deleteOpen = true)}>Delete detector</Button>
-        </section>
+          {#snippet footer()}
+            <div class="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" class="max-md:h-11 max-md:w-full" disabled={!config || !name.trim() || (live && !tried) || saving} onclick={save}>
+                Save settings
+              </Button>
+              {#if live && !tried}
+                <span class="text-sm text-muted-foreground">Try the changed settings on the past before saving.</span>
+              {/if}
+            </div>
+          {/snippet}
+        </ListPanel>
       {/if}
+
+      <ListPanel label="What it sees and what it cannot" heading={asSnippet(limitsTitle)}>
+        <KindLimits type={detector.type} organizationId={$currentOrganization.id} />
+      </ListPanel>
     </div>
   {/if}
 </div>
+
+{#snippet next()}
+  {#if live}
+    <Button size="sm" class="max-md:h-11 max-md:flex-1" disabled={saving} onclick={promote}>Move to Production</Button>
+  {:else}
+    <Button size="sm" class="max-md:h-11 max-md:flex-1" disabled={!config || !tried || !name.trim() || saving} onclick={startTest}>Start in Test</Button>
+  {/if}
+{/snippet}
+{#snippet settingsTitle()}<h2 class="font-medium">Settings</h2>{/snippet}
+{#snippet limitsTitle()}<h2 class="font-medium">What it sees and what it cannot</h2>{/snippet}
 
 <ConfirmDialog
   bind:open={dialogOpen}

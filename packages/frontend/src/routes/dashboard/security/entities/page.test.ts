@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => ({ settings: vi.fn(), entities: vi.fn(), getProjects: vi.fn() }));
 vi.mock('$lib/api/risk', () => ({ riskAPI: h }));
@@ -9,6 +9,7 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 import Page from './+page.svelte';
 import { organizationStore } from '$lib/stores/organization';
 import { page } from '$app/state';
+import { goto } from '$app/navigation';
 
 const settings = (on: boolean) => ({
   entitiesEnabled: on,
@@ -44,7 +45,7 @@ describe('entities list', () => {
           previousScore: 40,
           threshold: 100,
           excluded: false,
-          tactics: [],
+          tactics: ['credential_access', 'persistence'],
           detections: 12,
           lastDetectionAt: '2026-12-22T01:00:00Z',
           incidentId: 'i1',
@@ -52,10 +53,12 @@ describe('entities list', () => {
       ],
     });
     render(Page);
-    await waitFor(() => expect(screen.getByText('Up 90 in 24 hours')).toBeInTheDocument());
-    expect(screen.getByText('At the incident line')).toBeInTheDocument();
-    expect(screen.getByText('130 points')).toBeInTheDocument();
-    expect(screen.getByText('incident at 100')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Up 90')).toBeInTheDocument());
+    expect(screen.getByText('130 points').closest('p')).toHaveTextContent('130 points, incident at 100');
+    expect(screen.getByText('Credential access, Persistence')).toBeInTheDocument();
+    expect(screen.getByText(/12 detections, last/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open incident' })).toHaveAttribute('href', '/dashboard/incidents/i1');
+    expect(screen.getByText('4,200 entities')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '203.0.113.7' })).toHaveAttribute(
       'href',
       '/dashboard/security/entities/detail?type=ip&value=203.0.113.7&projectId=p1',
@@ -70,5 +73,14 @@ describe('entities list', () => {
     render(Page);
     await waitFor(() => expect(screen.getByText('The risk score is off')).toBeInTheDocument());
     expect(screen.getByRole('link', { name: 'Turn it on' })).toBeInTheDocument();
+  });
+
+  it('searches by address once typing pauses, from the first page', async () => {
+    (page as { url: URL }).url = new URL('http://localhost/dashboard/security/entities?page=3&type=ip');
+    render(Page);
+    const box = await screen.findByRole('searchbox', { name: 'Search by address, host or user' });
+    await fireEvent.input(box, { target: { value: '203.0' } });
+    await waitFor(() => expect(goto).toHaveBeenCalledWith('?type=ip&q=203.0', expect.anything()));
+    expect(screen.getByRole('button', { name: 'Remove filter Type: IP address' })).toBeInTheDocument();
   });
 });

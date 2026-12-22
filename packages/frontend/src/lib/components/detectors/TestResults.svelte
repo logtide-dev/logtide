@@ -1,9 +1,13 @@
-<!-- What a detector in test found: read before it goes to production. -->
+<!-- What a detector found: in test, read before it goes to production; afterwards, its detections. -->
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import type { DetectionEvent, SigmaRuleTestSummary } from '@logtide/shared';
   import { detectionsAPI } from '$lib/api/detections';
   import DetectionItem from '$lib/components/siem/detections/DetectionItem.svelte';
+  import { detectionsHref } from '$lib/components/siem/detections/detections-model';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import EmptyState from '$lib/components/app/EmptyState.svelte';
+  import { Skeleton } from '$lib/components/ui/skeleton';
   import Pagination from '$lib/components/app/Pagination.svelte';
   import { Button } from '$lib/components/ui/button';
   import { testSentence } from './test-text';
@@ -13,9 +17,11 @@
     detectorId: string;
     summary: SigmaRuleTestSummary | null;
     opensIncident: boolean;
+    /** It is in test: what it finds is kept apart. */
+    test: boolean;
   }
 
-  let { organizationId, detectorId, summary, opensIncident }: Props = $props();
+  let { organizationId, detectorId, summary, opensIncident, test }: Props = $props();
 
   const SIZE = 10;
   let detections = $state<DetectionEvent[]>([]);
@@ -31,7 +37,7 @@
       const res = await detectionsAPI.list({
         organizationId,
         ruleIds: [detectorId],
-        test: true,
+        test,
         limit: SIZE,
         offset: (pageNumber - 1) * SIZE,
       });
@@ -44,16 +50,17 @@
     }
   }
   untrack(() => void load());
+  const asSnippet = (s: unknown) => s as Snippet;
 </script>
 
-<section class="space-y-3" aria-label="Found in test">
-  <h2 class="text-lg font-semibold">Found in test</h2>
+{#snippet title()}<h2 class="font-medium">{test ? 'Found in test' : 'What it found'}</h2>{/snippet}
+{#snippet sentence()}
   {#if summary}
     <p class="text-sm">{testSentence(summary, opensIncident)}</p>
     {#if summary.services.length > 0}
-      <ul class="flex flex-wrap gap-2 text-xs">
+      <ul class="mt-1.5 flex flex-wrap gap-2 text-xs">
         {#each summary.services as s (s.service)}
-          <li class="rounded-full border border-border px-2.5 py-0.5">
+          <li class="rounded-full border px-2.5 py-0.5">
             <span class="break-all font-mono">{s.service}</span> {s.detections.toLocaleString('en-US')}
           </li>
         {/each}
@@ -62,28 +69,53 @@
   {:else}
     <p class="text-sm text-muted-foreground">The summary of the test is not available.</p>
   {/if}
+{/snippet}
+
+<ListPanel
+  label={test ? 'Found in test' : 'What it found'}
+  heading={asSnippet(title)}
+  note={!error && total > 0 ? `${total.toLocaleString('en-US')} ${total === 1 ? 'detection' : 'detections'}` : undefined}
+  notices={test ? asSnippet(sentence) : undefined}
+>
+  {#snippet controls()}
+    {#if total > 0}
+      <a class="text-sm text-primary-text hover:underline" href={detectionsHref({ ruleId: detectorId, test })}>Open in Detections</a>
+    {/if}
+  {/snippet}
   {#if error}
     <p role="alert" class="text-sm text-destructive-text">{error} <Button variant="link" onclick={load}>Retry</Button></p>
   {:else if loading && detections.length === 0}
-    <p role="status" class="text-sm text-muted-foreground">Loading...</p>
+    <div class="space-y-2" aria-busy="true">
+      <span role="status" class="sr-only">Loading...</span>
+      <Skeleton class="w-full" height="5.5rem" />
+      <Skeleton class="w-full" height="5.5rem" />
+    </div>
   {:else if detections.length === 0}
-    <p role="status" class="text-sm">
-      Nothing yet. A quiet test can mean that all is well, or that the logs it needs are not arriving.
-    </p>
+    <EmptyState
+      variant="no-data"
+      title="Nothing yet"
+      description={test
+        ? 'A quiet test can mean that all is well, or that the logs it needs are not arriving.'
+        : 'What it finds is listed here.'}
+    />
   {:else}
     <ul class="space-y-2">
       {#each detections as detection (detection.id)}
         <DetectionItem {detection} />
       {/each}
     </ul>
-    <Pagination
-      page={pageNumber}
-      pageSize={SIZE}
-      {total}
-      onPageChange={(p) => {
-        pageNumber = p;
-        void load();
-      }}
-    />
   {/if}
-</section>
+  {#snippet footer()}
+    {#if !error}
+      <Pagination
+        page={pageNumber}
+        pageSize={SIZE}
+        {total}
+        onPageChange={(p) => {
+          pageNumber = p;
+          void load();
+        }}
+      />
+    {/if}
+  {/snippet}
+</ListPanel>

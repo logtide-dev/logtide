@@ -1,6 +1,8 @@
 <!-- What a log volume detector is doing, service by service. -->
 <script lang="ts">
-  import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
+  import type { Snippet } from 'svelte';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import { Skeleton } from '$lib/components/ui/skeleton';
   import { detectorsAPI, type Detector, type VolumeStatus } from '$lib/api/detectors';
   import { checkProblem, isChecking } from './check-health';
   import Pagination from '$lib/components/app/Pagination.svelte';
@@ -55,14 +57,20 @@
       .filter((s) => !q || `${s.service} ${s.projectName ?? ''}`.toLowerCase().includes(q))
       .sort((a, b) => order[a.status] - order[b.status] || a.service.localeCompare(b.service));
   });
+  const asSnippet = (s: unknown) => s as Snippet;
 </script>
 
-<section class="space-y-3" aria-label="Watched services">
-  <h2 class="text-lg font-semibold">Services</h2>
+{#snippet title()}<h2 class="font-medium">Watched services</h2>{/snippet}
+
+<ListPanel label="Watched services" heading={asSnippet(title)}>
+  <div class="space-y-3">
   {#if error}
     <p role="alert" class="text-sm text-destructive-text">{error} <Button variant="link" onclick={load}>Retry</Button></p>
   {:else if !status}
-    <PageSkeleton label="Loading..." rows={4} rowClass="h-28" />
+    <div class="space-y-2" aria-busy="true">
+      <span role="status" class="sr-only">Loading...</span>
+      {#each [1, 2, 3] as row (row)}<Skeleton class="w-full" height="3rem" />{/each}
+    </div>
   {:else}
     {#if problem}
       <p role="alert" class="flex items-start gap-2 rounded-md border border-warning/50 bg-warning/10 p-3 text-sm">
@@ -100,12 +108,12 @@
     {#if status.services.length > PAGE_SIZE}
       <Input class="md:w-64" aria-label="Search watched services" placeholder="Search services" bind:value={search} oninput={() => (pageNumber = 1)} />
     {/if}
-    <ul class="divide-y divide-border rounded-md border border-border">
+    <ul class="divide-y divide-border rounded-md border">
       {#each filtered.slice((pageNumber - 1) * PAGE_SIZE, pageNumber * PAGE_SIZE) as s (`${s.projectId} ${s.service}`)}
-        <li class="flex flex-wrap items-center gap-3 px-3 py-2 text-sm">
+        <li class="flex flex-wrap items-center gap-3 px-3 py-1.5 text-sm">
           <span class="min-w-0 basis-48">
-            <span class="break-all font-medium">{s.service}</span>
-            <span class="block text-muted-foreground">{s.projectName ?? 'Project removed'}</span>
+            <span class="break-all font-mono font-medium">{s.service}</span>
+            <span class="block text-xs text-muted-foreground">{s.projectName ?? 'Project removed'}</span>
           </span>
           <span class="flex flex-1 basis-60 items-start gap-2">
             {#if s.status === 'anomalous'}
@@ -136,4 +144,5 @@
     </ul>
     <Pagination page={pageNumber} pageSize={PAGE_SIZE} total={filtered.length} onPageChange={(p) => (pageNumber = p)} />
   {/if}
-</section>
+  </div>
+</ListPanel>

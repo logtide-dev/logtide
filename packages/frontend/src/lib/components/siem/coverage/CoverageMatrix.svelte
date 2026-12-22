@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { TechniqueCoverage } from '@logtide/shared';
 	import ExternalMark from './ExternalMark.svelte';
+	import MoveHorizontal from '@lucide/svelte/icons/move-horizontal';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import { STATE_STYLE, cellLabel, type TacticColumn } from './coverage-model';
@@ -8,9 +9,11 @@
 	interface Props {
 		columns: TacticColumn[];
 		onSelect: (technique: TechniqueCoverage) => void;
+		/** Techniques whose sub-techniques start unfolded. */
+		unfolded?: (technique: TechniqueCoverage) => boolean;
 	}
 
-	let { columns, onSelect }: Props = $props();
+	let { columns, onSelect, unfolded = () => false }: Props = $props();
 
 	let expanded = $state<Record<string, boolean>>({});
 	// Small screens show one tactic open at a time, by its own button.
@@ -45,87 +48,92 @@
 	}
 </script>
 
-{#snippet cell(t: TechniqueCoverage)}
+{#snippet cell(t: TechniqueCoverage, key?: string)}
 	{@const style = STATE_STYLE[t.state]}
-	<button
-		type="button"
-		data-cell
-		data-state={t.state}
-		class="flex min-h-11 w-full min-w-0 items-start gap-1.5 rounded-md border px-2 py-1.5 text-left text-xs hover:ring-1 hover:ring-ring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring {style.tile}"
-		aria-label={cellLabel(t)}
-		title={cellLabel(t)}
-		onclick={() => onSelect(t)}
-	>
-		<style.icon class="mt-px h-3.5 w-3.5 shrink-0 {style.mark}" aria-hidden="true" />
-		<span class="min-w-0 flex-1">
-			<span class="block break-words font-medium">{t.name}</span>
-			<span class="block text-foreground/80">
-				{t.id}{#if t.ruleCount}, {t.ruleCount} {t.ruleCount === 1 ? 'rule' : 'rules'}{/if}{#if t.detections}, {t.detections.toLocaleString('en-US')} det.{/if}
+	{@const quiet = t.state === 'not_covered'}
+	{@const open = key !== undefined && (expanded[key] ?? unfolded(t))}
+	<div class="rounded-md border {style.tile}">
+		<button
+			type="button"
+			data-cell
+			data-state={t.state}
+			class="flex w-full min-w-0 items-start gap-1.5 rounded-md px-2 py-1 text-left text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-md:min-h-11 md:scroll-mt-14"
+			aria-label={cellLabel(t)}
+			title={cellLabel(t)}
+			onclick={() => onSelect(t)}
+		>
+			<style.icon class="mt-px h-3.5 w-3.5 shrink-0 {style.mark} {quiet ? 'opacity-60' : ''}" aria-hidden="true" />
+			<span class="min-w-0 flex-1">
+				<span class="block break-words {quiet ? '' : 'font-medium'}">{t.name}</span>
+				<span class="block {quiet ? '' : 'text-foreground/80'}">
+					{t.id}{#if t.ruleCount}, {t.ruleCount} {t.ruleCount === 1 ? 'rule' : 'rules'}{/if}{#if t.detections}, {t.detections.toLocaleString('en-US')} det.{/if}
+				</span>
+				<ExternalMark count={t.externalDetections} />
 			</span>
-			<ExternalMark count={t.externalDetections} />
-		</span>
-	</button>
+		</button>
+		{#if key !== undefined && t.subtechniques.length}
+			{@const Chevron = open ? ChevronDown : ChevronRight}
+			<button
+				type="button"
+				class="flex w-full items-center gap-1 rounded-md px-2 pb-1 pl-7 text-left text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-md:min-h-11"
+				aria-expanded={open}
+				aria-label="Sub-techniques of {t.name}"
+				onclick={() => (expanded[key] = !open)}
+			>
+				{t.subtechniques.length} {t.subtechniques.length === 1 ? 'sub-technique' : 'sub-techniques'}
+				<Chevron class="h-3 w-3" aria-hidden="true" />
+			</button>
+			{#if open}
+				<ul class="mb-1 ml-3 space-y-0.5 border-l border-border pl-1" aria-label="Sub-techniques of {t.name}">
+					{#each t.subtechniques as sub (sub.id)}
+						<li>{@render cell(sub)}</li>
+					{/each}
+				</ul>
+			{/if}
+		{/if}
+	</div>
 {/snippet}
 
-<!-- svelte-ignore a11y_no_static_element_interactions -->
+<p class="mb-2 flex items-center gap-1.5 text-xs text-muted-foreground max-md:hidden">
+	<MoveHorizontal class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+	{columns.length} tactics side by side: scroll sideways to see them all, or move with the arrow keys.
+</p>
+<!-- A box of its own, so that the headings of the tactics stay in view while it scrolls both ways. -->
 <!-- relative: hidden labels inside must scroll with the matrix, not widen the page. -->
-<div class="relative flex flex-col gap-3 md:flex-row md:items-start md:overflow-x-auto md:pb-2" onkeydown={onKeydown}>
-	{#each columns as column (column.key)}
-		<section data-column class="md:w-44 md:shrink-0" aria-labelledby="tactic-{column.key}">
-			<h2 id="tactic-{column.key}" class="mb-1 text-sm font-semibold">
-				<button
-					type="button"
-					class="flex min-h-11 w-full items-center gap-1 text-left md:hidden"
-					aria-expanded={openColumn === column.key}
-					onclick={() => (openColumn = openColumn === column.key ? null : column.key)}
-				>
-					{#if openColumn === column.key}
-						<ChevronDown class="h-4 w-4" aria-hidden="true" />
-					{:else}
-						<ChevronRight class="h-4 w-4" aria-hidden="true" />
-					{/if}
-					<span class="flex-1">{column.name}</span>
-					<span class="font-normal text-muted-foreground">{column.covered} of {column.total} covered</span>
-				</button>
-				<span class="hidden md:block">
-					{column.name}
-					<span class="block text-xs font-normal text-muted-foreground">{column.covered} of {column.total} covered</span>
-				</span>
-			</h2>
-			<ul class="space-y-1 {openColumn === column.key ? '' : 'max-md:hidden'}">
-				{#each column.techniques as t (t.id)}
-					{@const key = `${column.key}:${t.id}`}
-					<li>
-						<div class="flex items-stretch gap-1">
-							{@render cell(t)}
-							{#if t.subtechniques.length}
-								<button
-									type="button"
-									class="shrink-0 rounded-md border border-border px-1 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-w-11"
-									aria-expanded={!!expanded[key]}
-									aria-label="Sub-techniques of {t.name}"
-									onclick={() => (expanded[key] = !expanded[key])}
-								>
-									{#if expanded[key]}
-										<ChevronDown class="h-3.5 w-3.5" aria-hidden="true" />
-									{:else}
-										<ChevronRight class="h-3.5 w-3.5" aria-hidden="true" />
-									{/if}
-								</button>
-							{/if}
-						</div>
-						{#if expanded[key]}
-							<ul class="mt-1 space-y-1 border-l-2 border-border pl-2" aria-label="Sub-techniques of {t.name}">
-								{#each t.subtechniques as sub (sub.id)}
-									<li>{@render cell(sub)}</li>
-								{/each}
-							</ul>
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="relative md:max-h-[75vh] md:overflow-auto md:rounded-md md:border" onkeydown={onKeydown}>
+	<!-- As tall as the longest tactic, not as the box: a heading sticks only as far as its own column goes. -->
+	<div class="flex flex-col divide-border max-md:divide-y md:w-max md:min-w-full md:flex-row md:divide-x">
+		{#each columns as column (column.key)}
+			<section data-column class="md:w-48 md:shrink-0" aria-labelledby="tactic-{column.key}">
+				<h2 id="tactic-{column.key}" class="text-sm font-medium md:sticky md:top-0 md:z-10 md:border-b md:bg-muted md:px-2 md:py-1.5">
+					<button
+						type="button"
+						class="flex min-h-11 w-full items-center gap-1 text-left md:hidden"
+						aria-expanded={openColumn === column.key}
+						onclick={() => (openColumn = openColumn === column.key ? null : column.key)}
+					>
+						{#if openColumn === column.key}
+							<ChevronDown class="h-4 w-4" aria-hidden="true" />
+						{:else}
+							<ChevronRight class="h-4 w-4" aria-hidden="true" />
 						{/if}
-					</li>
-				{:else}
-					<li class="text-xs text-muted-foreground">Nothing matches the filters</li>
-				{/each}
-			</ul>
-		</section>
-	{/each}
+						<span class="flex-1">{column.name}</span>
+						<span class="font-normal text-muted-foreground">{column.covered} of {column.total} covered</span>
+					</button>
+					<span class="hidden md:block">
+						<span class="block truncate" title={column.name}>{column.name}</span>
+						<span class="block text-xs font-normal text-muted-foreground">{column.covered} of {column.total} covered</span>
+					</span>
+				</h2>
+				<ul class="space-y-0.5 max-md:pb-2 md:p-1 {openColumn === column.key ? '' : 'max-md:hidden'}">
+					{#each column.techniques as t (t.id)}
+						<li>{@render cell(t, `${column.key}:${t.id}`)}</li>
+					{:else}
+						<li class="px-2 py-1 text-xs text-muted-foreground">Nothing matches</li>
+					{/each}
+				</ul>
+			</section>
+		{/each}
+	</div>
 </div>
