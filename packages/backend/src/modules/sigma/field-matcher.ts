@@ -17,14 +17,18 @@ import isSafeRegex from 'safe-regex2';
 import { boundedRegexTest, isRegexPoisoned } from './regex-guard.js';
 import { MAX_REGEX_PATTERN_LENGTH, splitInlineFlags } from './regex-source.js';
 import { parseFieldKey, type Comparator, type ParsedKey } from './modifiers.js';
-import { literalText, textMatcher, WINDASH_CHARS } from './value-pattern.js';
+import { literalText, textMatcher, tooLongToMatch, WINDASH_CHARS } from './value-pattern.js';
 
 const regexCache = new Map<string, boolean>();
 const cidrCache = new Map<string, BlockList | null>();
-const textCache = new WeakMap<object, string[]>();
+const textCache = new WeakMap<object, { raw: string[]; lower: string[] }>();
+/** Keyword values with no wildcard, lowercased and unescaped; null for the others. */
+const plainKeywords = new Map<string, string | null>();
 
 /** Keywords and fields do not look deeper than this into a log. */
-const MAX_TEXT_DEPTH = 8;
+const MAX_TEXT_DEPTH = 64;
+/** Elements of a list compared one by one. */
+const MAX_LIST_VALUES = 10_000;
 /** |windash before base64 writes out every combination, for this many dashes. */
 export const MAX_ENCODED_DASHES = 3;
 
@@ -131,13 +135,13 @@ export class SigmaFieldMatcher {
         reCased: true,
         issues,
       };
+      const values = candidates(fieldValue);
+      const holds = (p: unknown) => values.some((v) => this.matchScalar(v, p, context));
       if (Array.isArray(pattern)) {
         // |all flips the default OR over a value list into AND.
-        return key.all
-          ? pattern.every((p) => this.matchScalar(fieldValue, p, context))
-          : pattern.some((p) => this.matchScalar(fieldValue, p, context));
+        return key.all ? pattern.every(holds) : pattern.some(holds);
       }
-      return this.matchScalar(fieldValue, pattern, context);
+      return holds(pattern);
     });
   }
 
@@ -154,9 +158,9 @@ export class SigmaFieldMatcher {
   ): boolean {
     let texts = textCache.get(logData);
     if (!texts) {
-      texts = [];
-      this.collectText(logData, texts, 0);
-      textCache.set(logData, texts);
+      const raw: string[] = [];
+      this.collectText(logData, raw, 0);
+      textCache.set(logData, (texts = { raw, lower: raw.map((t) => t.toLowerCase()) }));
     }
     const context: ScalarContext = {
       key: { ...key, comparator: key.comparator ?? 'contains' },
@@ -164,8 +168,24 @@ export class SigmaFieldMatcher {
       reCased: true,
       issues,
     };
-    const found = (keyword: unknown) => texts!.some((text) => this.matchScalar(text, keyword, context));
+    const simple = !context.cased && !key.comparator && !key.windash && key.encodings.length === 0;
+    const found = (keyword: unknown) => {
+      const literal = simple && keyword !== null ? this.plainKeyword(String(keyword)) : null;
+      return literal !== null
+        ? texts!.lower.some((text) => text.includes(literal))
+        : texts!.raw.some((text) => this.matchScalar(text, keyword, context));
+    };
     return key.all ? keywords.every(found) : keywords.some(found);
+  }
+
+  private static plainKeyword(value: string): string | null {
+    let literal = plainKeywords.get(value);
+    if (literal === undefined) {
+      literal = literalText(value)?.toLowerCase() ?? null;
+      if (plainKeywords.size >= 10_000) plainKeywords.clear();
+      plainKeywords.set(value, literal);
+    }
+    return literal;
   }
 
   private static collectText(value: unknown, into: string[], depth: number): void {
@@ -213,7 +233,12 @@ export class SigmaFieldMatcher {
       });
     }
 
-    return textMatcher(String(pattern), comparator ?? 'exact', context.cased, key.windash)(value);
+    const wanted = String(pattern);
+    if (tooLongToMatch(wanted)) {
+      context.issues?.push('A value with wildcards is too long and was not searched');
+      return false;
+    }
+    return textMatcher(wanted, comparator ?? 'exact', context.cased, key.windash)(value);
   }
 
   /** The strings a value can look like once the transforms are applied. */
@@ -279,8 +304,8 @@ export class SigmaFieldMatcher {
       return false;
     }
     const matched = boundedRegexTest(pattern, flags, value);
-    if (!matched && isRegexPoisoned(pattern, flags)) {
-      context.issues?.push('A regular expression took too long and is no longer run');
+    if (!matched && isRegexPoisoned(pattern, flags, undefined, value)) {
+      context.issues?.push('A regular expression took too long on a long value and is skipped for a few minutes');
     }
     return matched;
   }
@@ -351,16 +376,69 @@ export class SigmaFieldMatcher {
       return obj[path];
     }
 
-    let current: any = obj;
-    for (const part of path.split('.')) {
-      if (current === null || typeof current !== 'object' || !Object.prototype.hasOwnProperty.call(current, part)) {
-        return undefined;
-      }
-      current = current[part];
-    }
-
-    return current;
+    return follow(obj, path.split('.'), 0);
   }
+}
+
+/**
+ * Walk a path. A list met on the way stands for each of its elements, and what
+ * they hold is returned as one list.
+ */
+function follow(current: any, parts: string[], index: number, depth = 0): any {
+  if (index === parts.length) return current;
+  if (current === null || typeof current !== 'object' || depth > MAX_TEXT_DEPTH) return undefined;
+  if (Object.prototype.hasOwnProperty.call(current, parts[index])) {
+    return follow(current[parts[index]], parts, index + 1, depth + 1);
+  }
+  if (!Array.isArray(current)) return undefined;
+  const found: unknown[] = [];
+  for (const item of current) {
+    const value = follow(item, parts, index, depth + 1);
+    if (Array.isArray(value)) {
+      for (const inner of value) if (found.length < MAX_LIST_VALUES) found.push(inner);
+    } else if (value !== undefined && found.length < MAX_LIST_VALUES) {
+      found.push(value);
+    }
+  }
+  return found.length > 0 ? found : undefined;
+}
+
+/** An object as the text a rule can search; empty when it is too deep to write. */
+function asJson(value: object): string {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The values a rule value is compared with: each element of a list, and the
+ * list joined into one text as earlier versions compared it. Objects are
+ * compared as JSON.
+ */
+function candidates(value: unknown): unknown[] {
+  if (value === null || typeof value !== 'object' || value instanceof Date) return [value];
+  if (!Array.isArray(value)) return [asJson(value)];
+  const out: unknown[] = [];
+  let scalars = true;
+  const add = (items: unknown[], depth: number) => {
+    for (const item of items) {
+      if (out.length >= MAX_LIST_VALUES) return;
+      if (Array.isArray(item)) {
+        scalars = false;
+        if (depth < MAX_TEXT_DEPTH) add(item, depth + 1);
+      } else if (item !== null && typeof item === 'object') {
+        scalars = false;
+        out.push(asJson(item));
+      } else if (item !== null && item !== undefined) {
+        out.push(item);
+      }
+    }
+  };
+  add(value, 0);
+  if (scalars && value.length !== 1) out.push(value.join(','));
+  return out;
 }
 
 /** Drop a zone id and leading zeros, which node:net refuses. */

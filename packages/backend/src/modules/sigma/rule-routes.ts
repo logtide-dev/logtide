@@ -7,7 +7,7 @@ import { sigmaExceptionsService } from './exceptions-service.js';
 import { ruleManagementService } from './rule-management-service.js';
 import { SigmaParser } from './parser.js';
 import { SigmaConverter } from './converter.js';
-import { checkRuleSupport } from './support-check.js';
+import { checkRuleSupport, valueWarnings } from './support-check.js';
 import { listSyncRuns, listSyncEntries, syncEntriesCsv } from './sync-results.js';
 import { YamlTooLargeError, assertYamlWithinLimit } from './yaml.js';
 import { previewRule, loadPreviewTarget, resolvePreviewProjectIds, loadPreviewContexts, loadPreviewResolvers } from './preview-service.js';
@@ -168,7 +168,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
       return reply.send({
         valid: true,
         errors: [],
-        warnings: conversion.warnings,
+        warnings: [...conversion.warnings, ...valueWarnings(parsed.rule.detection)],
         supported: support.supported,
         problems: support.problems,
         summary: {

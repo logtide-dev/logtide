@@ -4,8 +4,9 @@ import { SigmaConverter } from './converter.js';
 import type { SigmaRuleRecord, ParsedSigmaRule } from './types.js';
 import type { SupportResult } from './support-check.js';
 import { ruleManagementService } from './rule-management-service.js';
-import { checkRuleSupport } from './support-check.js';
-import { storedRuleSupport, supportColumns, unsupportedNotes, SigmaRuleUnsupportedError } from './support-state.js';
+import { checkRuleSupport, valueWarnings } from './support-check.js';
+import { canRun, storedRuleSupport, supportColumns, unsupportedNotes, SigmaRuleUnsupportedError } from './support-state.js';
+import { ignoresCount } from './rule-upgrade.js';
 
 export interface ImportSigmaRuleInput {
   yaml: string;
@@ -83,7 +84,11 @@ export class SigmaService {
     return {
       sigmaRule: sigmaRecord,
       alertRule: null, // We no longer create alert rules for Sigma rules
-      warnings: [...conversionResult.warnings, ...support.problems.map((p) => p.message)],
+      warnings: [
+        ...conversionResult.warnings,
+        ...support.problems.map((p) => p.message),
+        ...valueWarnings(sigmaRule.detection),
+      ],
       errors: [],
     };
   }
@@ -277,7 +282,7 @@ export class SigmaService {
         .executeTakeFirst();
       if (!current) return null;
       const support = storedRuleSupport(current);
-      if (!support.supported) throw new SigmaRuleUnsupportedError(support.problems);
+      if (!canRun(support)) throw new SigmaRuleUnsupportedError(support.problems);
     }
 
     const record = await db
@@ -329,6 +334,17 @@ export class SigmaService {
   ): Promise<boolean> {
     const mitre = this.extractMitreTags(rule.tags);
     const support = checkRuleSupport(rule);
+    if (!support.supported) {
+      // Editing a rule that runs with its count ignored must not switch it off
+      // by surprise: the edit is refused and the rule stays as it is.
+      const current = await db
+        .selectFrom('sigma_rules')
+        .select('support_problems')
+        .where('id', '=', id)
+        .where('organization_id', '=', organizationId)
+        .executeTakeFirst();
+      if (ignoresCount(current?.support_problems)) throw new SigmaRuleUnsupportedError(support.problems);
+    }
     const res = await db
       .updateTable('sigma_rules')
       .set({

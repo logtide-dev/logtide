@@ -38,6 +38,7 @@ function rule(over: Partial<SigmaRuleListItem> = {}): SigmaRuleListItem {
     lastEvaluationErrorAt: null,
     supported: true,
     supportProblems: [],
+    ignoresCount: false,
     quietUntil: null,
     ...over,
   };

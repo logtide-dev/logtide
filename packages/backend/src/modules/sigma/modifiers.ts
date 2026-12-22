@@ -45,6 +45,18 @@ const NOT_SUPPORTED = new Set<string>([
   'year',
 ]);
 
+/** What the author of a modifier that does not exist probably wants. */
+function suggestion(written: string): string {
+  const lower = written.toLowerCase();
+  if (COMPARATORS.has(lower) || ENCODINGS.has(lower) || ['all', 'cased', 'windash', 'exists'].includes(lower)) {
+    return `Modifiers are lower case: use |${lower}`;
+  }
+  if (lower === 'equals' || lower === 'eq') return 'Remove it: a field is compared for equality without a modifier';
+  return 'Remove it, or use one of |contains, |startswith, |endswith, |re, |cidr, |all or |exists';
+}
+
+const REGEX_FLAG_NAMES: Record<string, string> = { ignorecase: 'i', multiline: 'm', dotall: 's' };
+
 const cache = new Map<string, ParsedKey>();
 
 export function parseFieldKey(key: string): ParsedKey {
@@ -71,7 +83,9 @@ function parse(key: string): ParsedKey {
   };
   const combination = (message: string) => result.problems.push({ code: 'modifier_combination', message });
 
-  for (const m of modifiers) {
+  for (const written of modifiers) {
+    // The long names pySigma accepts for the regex flags.
+    const m = REGEX_FLAG_NAMES[written] ?? written;
     if (COMPARATORS.has(m)) {
       if (result.comparator) combination(`|${result.comparator} and |${m} cannot be used together`);
       result.comparator = m as Comparator;
@@ -86,9 +100,15 @@ function parse(key: string): ParsedKey {
       if (result.comparator !== 're') combination(`|${m} is only valid after |re`);
       else if (!result.reFlags.includes(m)) result.reFlags += m;
     } else if (NOT_SUPPORTED.has(m)) {
-      result.problems.push({ code: 'unsupported_modifier', message: `The |${m} modifier is not supported yet` });
+      result.problems.push({
+        code: 'unsupported_modifier',
+        message: `The |${m} modifier is not supported yet${m === 'neq' ? '. Put the value in a second selection and add "and not" to the condition' : ''}`,
+      });
     } else {
-      result.problems.push({ code: 'unknown_modifier', message: `Unknown field modifier |${m}` });
+      result.problems.push({
+        code: 'unknown_modifier',
+        message: `Unknown field modifier |${written}. ${suggestion(written)}`,
+      });
     }
   }
 
