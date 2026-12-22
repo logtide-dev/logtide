@@ -362,14 +362,17 @@ export function nextMessage(rules: ToldRule[], now: Date): { message: AlertCheck
 export function afterOffer(rules: ToldRule[], offered: AlertChecksNotificationData, taken: boolean, now: Date): ChecksWrites {
   const writes: ChecksWrites = new Map();
   const about = new Set(offered.rules.map((rule) => rule.id));
+  // One offered again may be a duplicate to the queue, which then keeps the first: that one closed
+  // nothing if another rule still failed at the time. A message of its own closes the incident then.
+  const again = rules.some((rule) => about.has(rule.id) && checksOf(rule).sending?.lost);
+  const closes = taken && !again && offered.kind !== 'checks_failing' && offered.still_failing === 0;
   for (const rule of rules) {
     let checks = checksOf(rule);
     const { sending } = checks;
     if (about.has(rule.id) && sending && sending.kind === offered.kind && sending.at === offered.at) {
       checks = taken ? afterMessage(checks, sending.kind, sending.at, now) : { ...checks, sending: { ...sending, refused: !sending.lost } };
     }
-    // It closed the incident.
-    if (taken && offered.kind !== 'checks_failing' && offered.still_failing === 0 && checks.paged) {
+    if (closes && checks.paged) {
       const { paged: _closed, ...rest } = checks;
       checks = rest;
     }

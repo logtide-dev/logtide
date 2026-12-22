@@ -241,6 +241,20 @@ describe('what is told about the rules in the database', () => {
     expect((await claim(organization.id, later(9))).map((m) => m.kind)).toEqual(['checks_recovered']);
   });
 
+  it('a "works again" that is offered twice does not count as the one that closed the incident', async () => {
+    const { organization, rule: r } = await failingRule({ told: true, paged: true, toldAt: ago(40), tells: 1, okSince: ago(30) });
+    const other = await createTestAlertRule({ organizationId: organization.id, projectId: (await getRuleRow(r.id)).project_id!, name: 'Other' });
+    await setChecks(other.id, organization.id, failingFor(40, { told: true, paged: true, toldAt: ago(40), tells: 1 }), { last_error_at: new Date(ago(1)) });
+    // The queue took it, for a rule while another one fails, and the worker went away.
+    expect((await claim(organization.id, NOW))[0]).toMatchObject({ kind: 'checks_recovered', still_failing: 1 });
+    await alertsService.updateAlertRule(other.id, organization.id, { enabled: false });
+    const [again] = await claim(organization.id, later(1));
+    expect(again).toMatchObject({ kind: 'checks_recovered', at: NOW.toISOString(), still_failing: 0 });
+    // To the queue this is the message it had before.
+    await settle(again, true, later(1));
+    expect((await claim(organization.id, later(2)))[0]).toMatchObject({ kind: 'checks_stopped', still_failing: 0 });
+  });
+
   it('an incident whose last failing message was dropped is closed when the rule works', async () => {
     const { organization, rule: r } = await failingRule(failingFor(20), { last_error_at: new Date(ago(1)) });
     const [offered] = await claim(organization.id, NOW);
