@@ -85,7 +85,6 @@ vi.mock('$lib/api/traces', () => ({
     getTraceVolume: vi.fn(),
     getStats: vi.fn(),
     getFilteredStats: vi.fn(),
-    aggregateSpans: vi.fn(),
     getOperations: vi.fn(),
     getLatencyHistogram: vi.fn(),
     getServices: vi.fn(),
@@ -280,7 +279,6 @@ beforeEach(() => {
   api.getTraceVolume.mockResolvedValue(volume);
   api.getStats.mockResolvedValue(stats);
   api.getFilteredStats.mockResolvedValue({ ...stats, p95_duration_ms: 321 });
-  api.aggregateSpans.mockResolvedValue({ groups: [{ values: ['db-client'] }] });
   api.getOperations.mockResolvedValue(operations);
   api.getLatencyHistogram.mockResolvedValue(histogram);
   api.getServices.mockResolvedValue(['api', 'web']);
