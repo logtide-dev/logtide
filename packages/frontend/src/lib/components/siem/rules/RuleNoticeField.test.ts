@@ -28,6 +28,6 @@ describe('RuleNoticeField', () => {
   it('a member reads it and cannot change it', () => {
     render(RuleNoticeField, { ...base, canManage: false, notices: { ...notices, cooldownSeconds: 3600 } });
     expect(screen.queryByLabelText('Time between notices')).toBeNull();
-    expect(screen.getByText(/Time between notices: 1 hour/)).toBeInTheDocument();
+    expect(screen.getByText('1 hour')).toBeInTheDocument();
   });
 });

@@ -11,7 +11,6 @@
   import type { DataTableColumn } from '$lib/components/app/data-table';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ListPanel from '$lib/components/app/ListPanel.svelte';
-  import Pagination from '$lib/components/app/Pagination.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import { Button } from '$lib/components/ui/button';
   import DetectionPanel from '$lib/components/siem/detections/DetectionPanel.svelte';
@@ -33,12 +32,11 @@
 
   let { organizationId, ruleId, canManage, inTest, onSample, busy = $bindable(false) }: Props = $props();
 
-  const SIZE = 20;
+  const SIZE = 10;
   const DAYS = 7;
 
   let rows = $state.raw<DetectionGroup[]>([]);
   let total = $state(0);
-  let pageNumber = $state(1);
   let loading = $state(true);
   let error = $state('');
   /** What somebody chose to see; until then, the kind the rule is making. */
@@ -65,7 +63,7 @@
         test,
         from,
         limit: SIZE,
-        offset: (pageNumber - 1) * SIZE,
+        offset: 0,
       });
       if (current !== sequence) return;
       period = { from };
@@ -87,16 +85,15 @@
     }
   }
 
-  /** The page on screen again; a tick says nothing when it fails. */
+  /** The list again; a tick says nothing when it fails. */
   export const reload = (quiet: boolean) => load(quiet);
 
-  // Another rule or another kind starts from the first page.
+  // Another rule or another kind starts over.
   $effect(() => {
     void ruleId;
     void organizationId;
     void test;
     untrack(() => {
-      pageNumber = 1;
       openRow = null;
       rows = [];
       void load();
@@ -218,11 +215,14 @@
   {/if}
 {/snippet}
 
+{#snippet title()}
+  <h2 class="font-medium tabular-nums">{error || (loading && rows.length === 0) ? 'Detections' : `Detections: ${total.toLocaleString('en-US')}`}</h2>
+{/snippet}
+
 <ListPanel
   label="Detections of this rule"
-  count={error ? null : total}
-  noun={['row', 'rows']}
-  note={test ? 'last 7 days, made in test: no incident, no notice, counted nowhere' : 'last 7 days, identical ones share a row'}
+  heading={title as unknown as Snippet}
+  note={test ? 'last 7 days, made in test: no incident, no notice, counted nowhere' : `last 7 days, identical ones share a row${total > SIZE ? `, the latest ${SIZE} here` : ''}`}
   loading={loading && rows.length === 0}
 >
   {#snippet controls()}
@@ -230,7 +230,7 @@
       <Checkbox checked={test} onCheckedChange={(v) => (chosen = v === true)} />
       Made in test
     </label>
-    <Button variant="outline" size="sm" class="max-md:h-11" href={detectionsHref({ ruleId, test })}>Open in Detections</Button>
+    <Button variant="outline" size="sm" class="max-md:h-11" href={detectionsHref({ ruleId, test })}>All in Detections</Button>
   {/snippet}
   {#if error}
     <EmptyState variant="error" title="Could not load the detections" description={error}>
@@ -250,19 +250,6 @@
       {#snippet empty()}{test ? 'Nothing found in test in the last 7 days' : 'No detections in the last 7 days'}{/snippet}
     </DataTable>
   {/if}
-  {#snippet footer()}
-    {#if !error}
-      <Pagination
-        page={pageNumber}
-        pageSize={SIZE}
-        {total}
-        onPageChange={(p) => {
-          pageNumber = p;
-          void load();
-        }}
-      />
-    {/if}
-  {/snippet}
 </ListPanel>
 
 <DetectionPanel

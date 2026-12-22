@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/svelte';
+import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/svelte';
 import type { SigmaException } from '@logtide/shared';
 
 const listExceptions = vi.hoisted(() => vi.fn());
@@ -9,6 +9,8 @@ const createException = vi.hoisted(() => vi.fn());
 vi.mock('$lib/api/sigma', () => ({
   sigmaAPI: { listExceptions, deleteException, createException },
 }));
+const update = vi.hoisted(() => vi.fn());
+vi.mock('$lib/api/sigma-tuning', () => ({ exceptionListAPI: { update } }));
 vi.mock('$lib/stores/toast', () => ({
   toastStore: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
 }));
@@ -44,7 +46,7 @@ afterEach(() => {
 });
 
 describe('RuleExceptionsPanel', () => {
-  it('renders conditions as chips and an Expired badge for past expiry', async () => {
+  it('has a row for each, with its value, how long it holds and what it held back', async () => {
     listExceptions.mockResolvedValue({
       exceptions: [
         exception(),
@@ -57,32 +59,50 @@ describe('RuleExceptionsPanel', () => {
       ],
     });
     render(RuleExceptionsPanel, props);
-    expect(await screen.findByText('service equals billing')).toBeInTheDocument();
-    expect(screen.getByText('level in debug, info')).toBeInTheDocument();
+    const rows = within(await screen.findByRole('list', { name: 'Exceptions of this rule' })).getAllByRole('listitem');
+    expect(rows[0]).toHaveTextContent('Ignores service billing, for good');
+    expect(rows[1]).toHaveTextContent('Ignores level debug or info, ended');
     expect(screen.getAllByText('Expired')).toHaveLength(1);
-    expect(screen.getByText('1,500')).toBeInTheDocument();
-    expect(screen.getByText('Never')).toBeInTheDocument();
+    expect(rows[0]).toHaveTextContent('held back 1,500 matches');
   });
 
   it('a member reads exceptions without add or delete', async () => {
     listExceptions.mockResolvedValue({ exceptions: [exception()] });
     render(RuleExceptionsPanel, { ...props, canManage: false });
-    await screen.findByText('Known batch job');
-    expect(screen.queryByRole('button', { name: /Add exception/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Delete exception' })).toBeNull();
+    await screen.findByText(/Known batch job/);
+    expect(screen.queryByRole('button')).toBeNull();
   });
 
   it('shows an empty message with no exceptions', async () => {
     listExceptions.mockResolvedValue({ exceptions: [] });
     render(RuleExceptionsPanel, props);
-    expect(await screen.findByText('No exceptions')).toBeInTheDocument();
+    expect(await screen.findByText(/No exceptions/)).toBeInTheDocument();
+  });
+
+  it('changes one from its row', async () => {
+    listExceptions.mockResolvedValue({ exceptions: [exception()] });
+    update.mockResolvedValue(undefined);
+    render(RuleExceptionsPanel, props);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Edit exception: Ignores service billing' }));
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.input(within(dialog).getByLabelText('Reason'), { target: { value: 'Nightly job' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(update).toHaveBeenCalledWith('ex-1', 'org-1', { reason: 'Nightly job' }));
+    await waitFor(() => expect(listExceptions).toHaveBeenCalledTimes(2));
+  });
+
+  it('shows ten and the rest on request', async () => {
+    listExceptions.mockResolvedValue({ exceptions: Array.from({ length: 12 }, (_, i) => exception({ id: `e${i}` })) });
+    render(RuleExceptionsPanel, props);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Show all 12 exceptions' }));
+    expect(screen.getAllByRole('listitem')).toHaveLength(12);
   });
 
   it('delete asks for confirmation before calling deleteException', async () => {
     listExceptions.mockResolvedValue({ exceptions: [exception()] });
     deleteException.mockResolvedValue({ success: true });
     render(RuleExceptionsPanel, props);
-    await fireEvent.click(await screen.findByRole('button', { name: 'Delete exception' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Delete exception: Ignores service billing' }));
     expect(deleteException).not.toHaveBeenCalled();
     const dialog = screen.getByRole('alertdialog');
     expect(dialog).toBeInTheDocument();

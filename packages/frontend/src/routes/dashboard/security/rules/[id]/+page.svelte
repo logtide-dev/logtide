@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { browser } from '$app/environment';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
@@ -14,13 +14,14 @@
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
-  import LinkTabs from '$lib/components/app/LinkTabs.svelte';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import FoldSection from '$lib/components/app/FoldSection.svelte';
+  import { scrollToPart } from '$lib/utils/scroll-to-part';
   import type { MoreAction } from '$lib/components/app/more-actions';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Copy from '@lucide/svelte/icons/copy';
   import Pencil from '@lucide/svelte/icons/pencil';
   import { Button } from '$lib/components/ui/button';
-  import RuleStateField from '$lib/components/siem/rules/RuleStateField.svelte';
   import RuleStatus from '$lib/components/siem/rules/RuleStatus.svelte';
   import RuleSummary from '$lib/components/siem/rules/RuleSummary.svelte';
   import RuleDefinition from '$lib/components/siem/rules/RuleDefinition.svelte';
@@ -31,28 +32,24 @@
   import RuleTestSection from '$lib/components/siem/rules/RuleTestSection.svelte';
   import RuleVersionsPanel from '$lib/components/siem/rules/RuleVersionsPanel.svelte';
   import PromoteRulesDialog from '$lib/components/siem/rules/PromoteRulesDialog.svelte';
-  import RuleTuningPanel from '$lib/components/siem/rules/RuleTuningPanel.svelte';
+  import RuleTuningCard from '$lib/components/siem/rules/RuleTuningCard.svelte';
   import UnsupportedNotice from '$lib/components/siem/rules/UnsupportedNotice.svelte';
   import { cannotMatchNow, cannotRun, ignoresCount, IGNORES_COUNT_TEXT } from '$lib/components/siem/rules/readiness';
   import { formatDateTime } from '$lib/utils/datetime';
-  import RuleExceptionsPanel from '$lib/components/siem/rules/RuleExceptionsPanel.svelte';
-  import RuleNoticeField from '$lib/components/siem/rules/RuleNoticeField.svelte';
-  import WillNotify from '$lib/components/notification-channels/WillNotify.svelte';
   import EditSigmaChannelsDialog from '$lib/components/EditSigmaChannelsDialog.svelte';
-  import WebhookAddressNotice from '$lib/components/siem/rules/WebhookAddressNotice.svelte';
   import { notificationChannelsAPI } from '$lib/api/notification-channels';
   import { duplicateRule, saveSample } from '$lib/components/siem/rules/rule-actions';
-  import { MOVE_LABEL, RULE_STATE_OPTIONS, statesFor } from '$lib/components/siem/rules/rule-states';
+  import { MOVE_LABEL, statesFor } from '$lib/components/siem/rules/rule-states';
   import { extractReferences } from '$lib/components/siem/rules/yaml-references';
   import { referenceLabel } from '$lib/components/siem/shared/reference-label';
 
-  const TABS = [
-    { id: 'detections', label: 'Detections' },
-    { id: 'definition', label: 'Definition' },
-    { id: 'tuning', label: 'Tuning' },
-    { id: 'history', label: 'History' },
-  ] as const;
-  type TabId = (typeof TABS)[number]['id'];
+  /** Addresses of before, when the page had tabs, and the part each one leads to. */
+  const PARTS = new Map([
+    ['detections', 'rule-detections'],
+    ['definition', 'rule-looks'],
+    ['tuning', 'rule-tuning'],
+    ['history', 'rule-history'],
+  ]);
 
   /** Why the text of a rule cannot be changed here. */
   const NOT_EDITABLE: Partial<Record<SigmaRuleSource, string>> = {
@@ -77,7 +74,9 @@
   let showDelete = $state(false);
   let showChannels = $state(false);
   let showPromote = $state(false);
-  let showYaml = $state(false);
+  let yamlOpen = $state(false);
+  let samplesOpen = $state(false);
+  let historyOpen = $state(false);
   let excepting = $state(false);
   let detections = $state<ReturnType<typeof RuleDetections> | null>(null);
   let detectionsBusy = $state(false);
@@ -85,7 +84,6 @@
   let exceptionsVersion = $state(0);
   let channelIds = $state<string[]>([]);
 
-  const CARD = 'min-w-0 space-y-4 rounded-lg border bg-card p-4';
   let maxWidthClass = $state('max-w-7xl');
   let containerPadding = $state('px-6 py-8');
 
@@ -93,28 +91,10 @@
   $effect(() => layoutStore.containerPadding.subscribe((v) => (containerPadding = v)));
 
   const ruleId = $derived(page.params.id ?? '');
-  const synced = $derived(rule?.source === 'sigmahq' || rule?.source === 'pack');
   const quiet = $derived(!!rule?.quietUntil && new Date(rule.quietUntil).getTime() > Date.now());
   const references = $derived(rule ? extractReferences(rule.yaml) : []);
 
-  const tab = $derived.by<TabId>(() => {
-    const asked = page.url.searchParams.get('tab');
-    return TABS.find((t) => t.id === asked)?.id ?? 'detections';
-  });
-  function tabHref(id: TabId): string {
-    const next = new URL(page.url.href);
-    if (id === 'detections') next.searchParams.delete('tab');
-    else next.searchParams.set('tab', id);
-    return `${next.pathname}${next.search}`;
-  }
-  /** A tab is read when it is first opened, and then kept: nothing typed in it is lost by looking at another. */
-  let opened = $state<TabId[]>([]);
-  $effect.pre(() => {
-    const id = tab;
-    untrack(() => {
-      if (!opened.includes(id)) opened = [...opened, id];
-    });
-  });
+  const unsaved = $derived(draftYaml !== null && draftYaml !== rule?.yaml);
 
   let loadSequence = 0;
 
@@ -131,8 +111,8 @@
       // Navigating between rules must never show the previous rule's data.
       rule = null;
       yamlEditing = false;
-      showYaml = false;
-      opened = [tab];
+      draftYaml = null;
+      yamlOpen = samplesOpen = historyOpen = false;
     }
     try {
       const res = await sigmaAPI.getRuleDetail(id, orgId);
@@ -167,6 +147,16 @@
     if (!browser || !rid) return;
     channelIds = [];
     loadChannels(rid);
+  });
+
+  $effect(() => {
+    const asked = page.url.searchParams.get('tab') ?? '';
+    const part = PARTS.get(asked);
+    if (!browser || !loadedRuleId || !part) return;
+    // The text was in the definition too.
+    if (asked === 'definition') yamlOpen = true;
+    if (asked === 'history') historyOpen = true;
+    return scrollToPart(part);
   });
 
   $effect(() => {
@@ -250,9 +240,9 @@
   }
 
   function openYamlEditor() {
-    showYaml = true;
+    yamlOpen = true;
     yamlEditing = true;
-    void goto(tabHref('definition'), { keepFocus: true, noScroll: true });
+    scrollToPart('rule-yaml');
   }
 
   function restored(next: SigmaRuleDetail) {
@@ -301,13 +291,17 @@
     return all.filter((a) => a.label !== primaryAction?.label);
   });
 
+  // svelte-check sees two copies of the Snippet type.
+  const asSnippet = (s: unknown) => s as Snippet;
+
   function reloadAfterSave() {
     const org = $currentOrganization;
     if (org && rule) loadRule(rule.id, org.id, true);
   }
 </script>
 
-{#snippet heading(id: string, text: string)}<h2 {id} class="text-base font-semibold">{text}</h2>{/snippet}
+{#snippet testTitle()}<h2 class="font-medium">What it did in test</h2>{/snippet}
+{#snippet looksTitle()}<h2 class="font-medium">What it looks for</h2>{/snippet}
 
 <svelte:head>
   <title>{rule ? `${rule.title} - Detection rules` : 'Detection rule'} - LogTide</title>
@@ -345,8 +339,8 @@
     />
     <div class="space-y-6" role="status" aria-label="Loading rule">
       <div class="h-60 animate-pulse rounded-lg border bg-muted/40"></div>
-      <div class="h-10 w-96 max-w-full animate-pulse rounded-md bg-muted/40"></div>
-      <div class="h-64 animate-pulse rounded-lg border bg-muted/40"></div>
+      <div class="h-96 animate-pulse rounded-lg border bg-muted/40"></div>
+      <div class="h-96 animate-pulse rounded-lg border bg-muted/40"></div>
     </div>
   {:else}
     <SecurityHeader
@@ -416,24 +410,20 @@
 
     <RuleSummary rule={settled!} />
 
-    <div data-sveltekit-noscroll data-sveltekit-keepfocus data-sveltekit-replacestate>
-      <LinkTabs label="About this rule" tabs={TABS.map((t) => ({ ...t, href: tabHref(t.id) }))} active={tab} class="mb-4" />
-    </div>
+    <div class="space-y-4">
+      {#if settled!.state === 'test'}
+        <ListPanel label="What it did in test" heading={asSnippet(testTitle)}>
+          <RuleTestSection
+            organizationId={loadedRuleOrgId!}
+            ruleId={loadedRuleId!}
+            canManage={false}
+            version={rule}
+            onPromote={() => chooseState('production')}
+          />
+        </ListPanel>
+      {/if}
 
-    {#if opened.includes('detections')}
-      <div hidden={tab !== 'detections'} class="space-y-6">
-        {#if settled!.state === 'test'}
-          <section aria-labelledby="rule-test" class={CARD}>
-            {@render heading('rule-test', 'What it did in test')}
-            <RuleTestSection
-              organizationId={loadedRuleOrgId!}
-              ruleId={loadedRuleId!}
-              canManage={false}
-              version={rule}
-              onPromote={() => chooseState('production')}
-            />
-          </section>
-        {/if}
+      <div id="rule-detections" tabindex="-1" class="scroll-mt-4 focus:outline-none">
         <RuleDetections
           bind:this={detections}
           bind:busy={detectionsBusy}
@@ -444,174 +434,96 @@
           onSample={canManage ? keepSample : undefined}
         />
       </div>
-    {/if}
 
-    {#if opened.includes('definition')}
-      <div hidden={tab !== 'definition'} class="space-y-6">
-        <section aria-labelledby="rule-looks" class={CARD}>
-          {@render heading('rule-looks', 'What it looks for')}
-          <RuleDefinition detection={rule.detection} />
+      <div id="rule-tuning" tabindex="-1" class="scroll-mt-4 focus:outline-none">
+        <RuleTuningCard
+          {rule}
+          organizationId={loadedRuleOrgId!}
+          {canManage}
+          moving={toggling}
+          {channelIds}
+          {exceptionsVersion}
+          onState={chooseState}
+          onChanged={(next) => (rule = next)}
+          onCooldown={cooldownSaved}
+          onEditYaml={openYamlEditor}
+          onEditDestinations={() => (showChannels = true)}
+          onConverted={(next) => {
+            rule = next;
+            loadChannels(next.id);
+          }}
+        />
+      </div>
+
+      <div id="rule-looks" tabindex="-1" class="scroll-mt-4 focus:outline-none">
+        <ListPanel label="What it looks for" heading={asSnippet(looksTitle)}>
+          <div class="space-y-4">
+            <RuleDefinition detection={rule.detection} />
+            <dl class="flex flex-wrap gap-x-8 gap-y-2 border-t pt-3 text-sm">
+              <div>
+                <dt class="text-muted-foreground">Date</dt>
+                <dd>{rule.date ?? 'Unknown'}</dd>
+              </div>
+              {#if rule.status}
+                <div>
+                  <dt class="text-muted-foreground">Maturity, says its author</dt>
+                  <dd>{rule.status}</dd>
+                </div>
+              {/if}
+              {#if references.length > 0}
+                <div class="min-w-0">
+                  <dt class="text-muted-foreground">References</dt>
+                  <dd class="flex flex-wrap gap-x-4 gap-y-1">
+                    {#each references as url (url)}
+                      <a href={url} target="_blank" rel="noopener noreferrer" class="break-all underline underline-offset-2 hover:text-foreground">
+                        {referenceLabel(url)}
+                      </a>
+                    {/each}
+                  </dd>
+                </div>
+              {/if}
+            </dl>
+          </div>
+        </ListPanel>
+      </div>
+
+      <FoldSection id="rule-yaml" title="YAML" note={unsaved ? 'You have unsaved changes' : 'The text of the rule'} bind:open={yamlOpen}>
+        <div class="space-y-3">
           {#if !rule.editable && canManage}
             <p class="text-sm text-muted-foreground">
               {NOT_EDITABLE[rule.source] ?? 'The text of this rule cannot be changed here.'} To change what it looks for,
               make a custom copy.
             </p>
+            <Button variant="outline" size="sm" class="max-md:h-11" onclick={COPY.onSelect}>{COPY.label}</Button>
           {/if}
-          <div class="flex flex-wrap gap-2">
-            <Button
-              variant="outline"
-              class="max-md:h-11"
-              aria-expanded={showYaml}
-              aria-controls="rule-yaml"
-              disabled={yamlEditing}
-              onclick={() => (showYaml = !showYaml)}
-            >
-              {showYaml ? 'Hide YAML' : 'Show YAML'}
-            </Button>
-            {#if !rule.editable && canManage}
-              <Button variant="outline" class="max-md:h-11" onclick={COPY.onSelect}>{COPY.label}</Button>
-            {/if}
-          </div>
-          <div id="rule-yaml" hidden={!showYaml}>
-            {#if showYaml}
-              <RuleYamlPanel
-                yaml={rule.yaml}
-                reconstructed={rule.yamlReconstructed}
-                editable={rule.editable && canManage}
-                state={rule.state}
-                countIgnored={ignoresCount(rule)}
-                organizationId={loadedRuleOrgId!}
-                ruleId={loadedRuleId!}
-                bind:editing={yamlEditing}
-                bind:draft={draftYaml}
-                onSaved={reloadAfterSave}
-              />
-            {/if}
-          </div>
-          <dl class="flex flex-wrap gap-x-8 gap-y-2 border-t pt-4 text-sm">
-            <div>
-              <dt class="text-muted-foreground">Date</dt>
-              <dd>{rule.date ?? 'Unknown'}</dd>
-            </div>
-            {#if rule.status}
-              <div>
-                <dt class="text-muted-foreground">Maturity, says its author</dt>
-                <dd>{rule.status}</dd>
-              </div>
-            {/if}
-            {#if references.length > 0}
-              <div class="min-w-0">
-                <dt class="text-muted-foreground">References</dt>
-                <dd class="flex flex-wrap gap-x-4 gap-y-1">
-                  {#each references as url (url)}
-                    <a href={url} target="_blank" rel="noopener noreferrer" class="break-all underline underline-offset-2 hover:text-foreground">
-                      {referenceLabel(url)}
-                    </a>
-                  {/each}
-                </dd>
-              </div>
-            {/if}
-          </dl>
-        </section>
-
-        <section aria-labelledby="rule-preview" class={CARD}>
-          {@render heading('rule-preview', 'Try the rule')}
-          <RuleTryPanel
+          <RuleYamlPanel
+            yaml={rule.yaml}
+            reconstructed={rule.yamlReconstructed}
+            editable={rule.editable && canManage}
+            state={rule.state}
+            countIgnored={ignoresCount(rule)}
             organizationId={loadedRuleOrgId!}
             ruleId={loadedRuleId!}
-            ruleTitle={rule.title}
-            {canManage}
-            {draftYaml}
-            version="{rule.updatedAt}:{samplesAdded}"
-            onExceptionAdded={() => exceptionsVersion++}
+            bind:editing={yamlEditing}
+            bind:draft={draftYaml}
+            onSaved={reloadAfterSave}
           />
-        </section>
-      </div>
-    {/if}
+        </div>
+      </FoldSection>
 
-    {#if opened.includes('tuning')}
-      <div hidden={tab !== 'tuning'} class="space-y-6">
-        <section aria-labelledby="rule-state" class={CARD}>
-          {@render heading('rule-state', 'State')}
-          <div class="flex flex-wrap items-center gap-3 text-sm">
-            <RuleStateField {rule} disabled={toggling || !canManage} onChange={chooseState} />
-            <p class="text-muted-foreground">{RULE_STATE_OPTIONS.find((o) => o.value === rule!.state)?.hint}.</p>
-          </div>
-          {#if !canManage}<p class="text-sm text-muted-foreground">Only owners and admins can change a rule.</p>{/if}
-        </section>
+      <FoldSection id="rule-samples" title="Samples and test" note="Try the rule on past logs, and on logs you keep as examples" bind:open={samplesOpen}>
+        <RuleTryPanel
+          organizationId={loadedRuleOrgId!}
+          ruleId={loadedRuleId!}
+          ruleTitle={rule.title}
+          {canManage}
+          {draftYaml}
+          version="{rule.updatedAt}:{samplesAdded}"
+          onExceptionAdded={() => exceptionsVersion++}
+        />
+      </FoldSection>
 
-        <section aria-labelledby="rule-tuning" class={CARD}>
-          {@render heading('rule-tuning', synced ? 'Your changes' : 'Severity')}
-          {#if synced}
-            <RuleTuningPanel {rule} organizationId={loadedRuleOrgId!} {canManage} onChanged={(next) => (rule = next)} />
-          {:else}
-            <div class="flex flex-wrap items-center gap-3 text-sm">
-              <SeverityBadge kind="severity" value={rule.level} />
-              <p class="text-muted-foreground">
-                {rule.editable
-                  ? 'The severity of a custom rule is in its text, as level.'
-                  : 'The severity of this rule is in its text, which cannot be changed here.'}
-              </p>
-              {#if rule.editable && canManage}
-                <Button variant="outline" size="sm" class="max-md:h-11" onclick={openYamlEditor}>Edit YAML</Button>
-              {/if}
-            </div>
-          {/if}
-        </section>
-
-        <section aria-labelledby="rule-destinations" class={CARD}>
-          {@render heading('rule-destinations', 'Destinations')}
-        {#if rule.linkedAlert}
-          <p class="text-sm">
-            This rule also has an alert rule of its own, <a
-              class="underline underline-offset-2"
-              href="/dashboard/alerts">{rule.linkedAlert.name}</a
-            >.
-            {#if rule.linkedAlert.pausedByState}
-              It is paused because this rule is not in Production, and resumes when the rule comes back.
-            {:else if rule.linkedAlert.enabled}
-              It is on.
-            {:else}
-              It is turned off.
-            {/if}
-          </p>
-        {/if}
-        {#if rule.webhookUrl}
-          <WebhookAddressNotice
-            {rule}
-            {canManage}
-            onConverted={(next) => {
-              rule = next;
-              loadChannels(next.id);
-            }}
-          />
-        {/if}
-        <WillNotify eventType="sigma" projectId={rule.projectId} channelIds={rule.override?.channelIds ?? channelIds} />
-        {#if canManage && !rule.override?.channelIds}
-          <Button variant="outline" onclick={() => (showChannels = true)}>Edit destinations</Button>
-        {/if}
-          <!-- Missing while a server of the version before is still answering. -->
-          {#if rule.notices}
-            <RuleNoticeField ruleId={rule.id} organizationId={loadedRuleOrgId!} notices={rule.notices} {canManage} onSaved={cooldownSaved} />
-          {/if}
-        </section>
-
-        <section aria-labelledby="rule-exceptions" class={CARD}>
-          {@render heading('rule-exceptions', 'Exceptions')}
-          <RuleExceptionsPanel
-            organizationId={loadedRuleOrgId!}
-            ruleId={loadedRuleId!}
-            ruleTitle={rule.title}
-            {canManage}
-            version={exceptionsVersion}
-          />
-        </section>
-      </div>
-    {/if}
-
-    {#if opened.includes('history')}
-      <section hidden={tab !== 'history'} aria-labelledby="rule-versions" class={CARD}>
-        {@render heading('rule-versions', 'Versions')}
+      <FoldSection id="rule-history" title="History" note="Every change of the text, and who made it" bind:open={historyOpen}>
         <RuleVersionsPanel
           organizationId={loadedRuleOrgId!}
           ruleId={loadedRuleId!}
@@ -621,8 +533,8 @@
           version={String(rule.updatedAt)}
           onRestored={restored}
         />
-      </section>
-    {/if}
+      </FoldSection>
+    </div>
   {/if}
 </div>
 
