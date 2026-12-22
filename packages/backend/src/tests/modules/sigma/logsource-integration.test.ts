@@ -305,7 +305,7 @@ describe('logsource mappings', () => {
     const csv = await rulesCsv({ organizationId: s.orgId });
     for (const [state, id] of ids) {
       expect((await get(`rules?page=1&readiness=${state}&`)).rules.map((r: any) => [r.id, r.readiness.state])).toEqual([[id, state]]);
-      expect(csv.split('\n').find((line) => line.includes(`is ${state}`)), state).toContain(`,${state},`);
+      expect(csv.split('\n').find((line) => line.includes(`is ${state}`)), state).toContain(`,"${state}",`);
     }
   });
 
