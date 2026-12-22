@@ -172,9 +172,10 @@ async function storedSignIns(
   const spot = sql`ip, place, country, latitude, longitude, accuracy_km, floor(extract(epoch from log_time) / ${sql.lit(range.bucketSeconds)})`;
   const isFresh = sql`(log_id = ANY(${range.fresh}::uuid[]))`;
   // When there are too many rows, the ones closest in time to the new sign-ins decide.
-  const distance = range.near
-    ? sql`greatest(extract(epoch FROM ${range.near.from}::timestamptz - log_time), extract(epoch FROM log_time - ${range.near.to}::timestamptz), 0)`
-    : sql`0`;
+  // No term without them: a constant in ORDER BY is read as a column number.
+  const nearest = range.near
+    ? sql`greatest(extract(epoch FROM ${range.near.from}::timestamptz - log_time), extract(epoch FROM log_time - ${range.near.to}::timestamptz), 0),`
+    : sql``;
   const { rows } = await sql<{
     log_id: string;
     ip: string | null;
@@ -196,7 +197,7 @@ async function storedSignIns(
         AND log_time > ${range.from} AND log_time < ${range.to}
     ) AS thinned
     WHERE first_rank = 1 OR last_rank = 1
-    ORDER BY fresh DESC, ${distance}, log_time DESC
+    ORDER BY fresh DESC, ${nearest} log_time DESC
     LIMIT ${MAX_ROWS}
   `.execute(trx);
   return rows.map((r) => ({
