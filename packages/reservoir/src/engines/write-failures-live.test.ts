@@ -98,6 +98,25 @@ describe.skipIf(!engines.includes('timescale'))('TimescaleDB', () => {
     expect((await engine.getTraceById('t1', p))?.spanCount).toBe(5);
   });
 
+  it('batches of one trace that come at once: no summary is lost, and a resent batch settles the count', async () => {
+    const p = randomUUID();
+    const first = Array.from({ length: 5 }, (_, i) => span(p, `r${i}`));
+    await engine.ingestSpans(first);
+    await engine.upsertTraces([summary(p, { spanCount: 5 })]);
+    for (let round = 0; round < 10; round++) {
+      const batches = Array.from({ length: 4 }, (_, b) => Array.from({ length: 3 }, (_, i) => span(p, `${round}-${b}-${i}`)));
+      await engine.ingestSpans(batches.flat());
+      await Promise.all([
+        ...batches.map((batch) => engine.upsertTraces([summary(p, { spanCount: batch.length })])),
+        engine.upsertTraces([summary(p, { spanCount: 5, recount: true })]),
+      ]);
+      // Never below what is there: a count that is too low would stay.
+      expect((await engine.getTraceById('t1', p))!.spanCount).toBeGreaterThanOrEqual(5 + (round + 1) * 12);
+      await engine.upsertTraces([summary(p, { spanCount: 5, recount: true })]);
+      expect((await engine.getTraceById('t1', p))!.spanCount).toBe(5 + (round + 1) * 12);
+    }
+  }, 30_000);
+
   it('a trace and a span longer than 24.8 days', async () => {
     const p = randomUUID();
     const now = Date.now();
