@@ -106,6 +106,23 @@ describe('rules page', () => {
   });
 });
 
+describe('rules page, a rule that cannot match', () => {
+  it('warns before one of them goes to production, and moves it only when asked', async () => {
+    h.listRules.mockResolvedValue({
+      rules: [item('n', { readiness: { state: 'no_logs', missing: [], projects: 1, totalProjects: 1, checkedAt: '2026-12-22T00:00:00.000Z' } })],
+      total: 1,
+    });
+    render(ListPage);
+    await fireEvent.click((await screen.findAllByRole('checkbox', { name: 'Select all rows' }))[0]);
+    await fireEvent.click(screen.getByRole('button', { name: 'To production' }));
+    expect(await screen.findByText(/It cannot match your logs as they are now\. No logs of the kind/)).toBeInTheDocument();
+    expect(h.testSummaries).not.toHaveBeenCalled();
+    expect(h.bulk).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole('button', { name: 'Move to production' }));
+    await waitFor(() => expect(h.bulk).toHaveBeenCalledWith('org-1', ['n'], 'set_state', 'production'));
+  });
+});
+
 describe('rules page, everything that matches', () => {
   it('selects every matching rule, says how many and changes them all', async () => {
     h.listRules.mockResolvedValue({ rules: [item('a'), item('b', { enabled: true, state: 'production' })], total: 3000 });

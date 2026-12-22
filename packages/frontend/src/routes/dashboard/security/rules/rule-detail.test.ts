@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
-const h = vi.hoisted(() => ({ getRuleDetail: vi.fn() }));
+const h = vi.hoisted(() => ({ getRuleDetail: vi.fn(), getMatches: vi.fn() }));
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$lib/api/sigma-testing', () => ({
@@ -13,7 +13,7 @@ vi.mock('$lib/api/sigma-testing', () => ({
 vi.mock('$lib/api/sigma', () => ({
   sigmaAPI: {
     getRuleDetail: h.getRuleDetail,
-    getMatches: async () => ({ matches: [], total: 0 }),
+    getMatches: h.getMatches,
     listExceptions: async () => ({ exceptions: [] }),
   },
   SigmaApiError: class extends Error {},
@@ -33,6 +33,8 @@ beforeEach(() => {
     retentionDays: 90, createdAt: new Date(), updatedAt: new Date(),
   });
   (page as { params: Record<string, string> }).params = { id: 'r1' };
+  h.getMatches.mockReset();
+  h.getMatches.mockResolvedValue({ matches: [], total: 0 });
   h.getRuleDetail.mockResolvedValue({
     rule: {
       id: 'r1', organizationId: 'org-1', title: 'Scanner', level: 'high', enabled: false, state: 'off', editable: false,
@@ -69,6 +71,29 @@ describe('rule detail', () => {
       expect(screen.queryByRole('button', { name })).toBeNull();
     }
     expect(screen.queryByText(/cannot be restored/)).toBeNull();
+  });
+
+  it('shows the matches of test for a rule in test, the linked alert and a removed source', async () => {
+    const base = (await h.getRuleDetail()).rule;
+    h.getRuleDetail.mockResolvedValue({
+      rule: {
+        ...base,
+        state: 'test',
+        supported: true,
+        sourceRemovedAt: '2026-12-20T10:00:00.000Z',
+        linkedAlert: { id: 'a1', name: 'Scanner alert', enabled: false, pausedByState: true },
+      },
+    });
+    render(DetailPage);
+    expect(await screen.findByRole('link', { name: 'Scanner alert' })).toBeInTheDocument();
+    expect(screen.getByText(/It is paused because this rule is not in Production/)).toBeInTheDocument();
+    expect(screen.getByText(/The source of this rule no longer has it/)).toBeInTheDocument();
+    const box = screen.getByRole('checkbox', { name: 'Show the matches made in test' });
+    expect(box).toBeChecked();
+    await waitFor(() => expect(h.getMatches).toHaveBeenCalledWith('r1', 'org-1', expect.objectContaining({ test: true })));
+
+    await fireEvent.click(box);
+    await waitFor(() => expect(h.getMatches).toHaveBeenLastCalledWith('r1', 'org-1', { limit: 20, offset: 0, days: 7 }));
   });
 
   it('says why a rule is not supported and keeps it off', async () => {

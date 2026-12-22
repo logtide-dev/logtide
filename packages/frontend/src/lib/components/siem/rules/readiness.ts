@@ -41,6 +41,15 @@ export function cannotRun(rule: { supported?: boolean }): boolean {
   return rule.supported === false && !ignoresCount(rule);
 }
 
+/** Why the rule would find nothing in the logs that arrive now, or null. */
+export function cannotMatchNow(rule: Pick<SigmaRuleListItem, 'readiness'>): string | null {
+  const state = rule.readiness?.state;
+  if (state === 'no_logs') return 'No logs of the kind it reads arrived in the last 7 days.';
+  if (state !== 'missing_fields') return null;
+  const missing = rule.readiness?.missing ?? [];
+  return `Your logs lack fields it reads${missing.length > 0 ? `: ${missing.join(', ')}` : ''}.`;
+}
+
 export const IGNORES_COUNT_TEXT = {
   what: 'This rule asks for a number of matches before it fires. LogTide cannot count matches yet, so it fires on every single one.',
   fix: 'Add exceptions for what is expected, switch the rule off, or make a custom copy and narrow what it looks for.',

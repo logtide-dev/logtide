@@ -18,12 +18,25 @@
     ids: string[];
     /** How many of the others were not in test. */
     others?: number;
+    /** How many of the rules to promote find nothing in the logs that arrive now. */
+    cannotMatch?: number;
+    /** Why, when there is only one. */
+    cannotMatchReason?: string | null;
     onConfirm: () => Promise<void>;
     /** Closed without promoting. */
     onCancel?: () => void;
   }
 
-  let { open = $bindable(false), organizationId, ids, others = 0, onConfirm, onCancel }: Props = $props();
+  let {
+    open = $bindable(false),
+    organizationId,
+    ids,
+    others = 0,
+    cannotMatch = 0,
+    cannotMatchReason = null,
+    onConfirm,
+    onCancel,
+  }: Props = $props();
 
   let summaries = $state<SigmaRuleTestSummary[] | null>(null);
   let error = $state('');
@@ -36,6 +49,10 @@
     const current = ++sequence;
     summaries = null;
     error = '';
+    if (ids.length === 0) {
+      summaries = [];
+      return;
+    }
     try {
       const res = await sigmaTestingAPI.testSummaries(organizationId, ids.slice(0, MAX_SUMMARIES));
       if (current === sequence) summaries = res.summaries;
@@ -65,7 +82,9 @@
 <ConfirmDialog
   bind:open
   title={total === 1 ? 'Move the rule to production' : `Move ${n(total)} rules to production`}
-  description="In production a match opens incidents and notifies. This is what happened in test."
+  description={ids.length > 0
+    ? 'In production a match opens incidents and notifies. This is what happened in test.'
+    : 'In production a match opens incidents and notifies.'}
   confirmLabel="Move to production"
   destructive={false}
   confirmDisabled={!summaries && !error}
@@ -75,7 +94,18 @@
   }}
 >
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <div tabindex="0" role="region" aria-label="What happened in test" class="max-h-[50vh] space-y-3 overflow-y-auto text-sm">
+  <div tabindex="0" role="region" aria-label="Before you move" class="max-h-[50vh] space-y-3 overflow-y-auto text-sm">
+    {#if cannotMatch > 0}
+      <p role="status" class="rounded-md border border-warning/50 bg-warning/10 px-3 py-2">
+        {#if total === 1}
+          It cannot match your logs as they are now. {cannotMatchReason} It can still be moved, and will find
+          nothing until that changes.
+        {:else}
+          {n(cannotMatch)} of these rules cannot match your logs as they are now. They can still be moved, and
+          will find nothing until that changes.
+        {/if}
+      </p>
+    {/if}
     {#if error}
       <p role="alert" class="text-destructive-text">The figures could not be loaded: {error}</p>
       <Button variant="outline" size="sm" onclick={load}>Retry</Button>
@@ -95,7 +125,7 @@
         <p>Figures are shown for the first {MAX_SUMMARIES} of {n(ids.length)} rules in test.</p>
       {/if}
     {/if}
-    {#if others > 0}
+    {#if others > 0 && total > 1}
       <p>{n(others)} {others === 1 ? 'rule was' : 'rules were'} not in test, so there is nothing to show for {others === 1 ? 'it' : 'them'}.</p>
     {/if}
   </div>

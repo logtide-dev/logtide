@@ -32,7 +32,7 @@
   import Package from '@lucide/svelte/icons/package';
   import Download from '@lucide/svelte/icons/download';
   import FileUp from '@lucide/svelte/icons/file-up';
-  import { READINESS_STATES } from '$lib/components/siem/rules/readiness';
+  import { cannotMatchNow, READINESS_STATES } from '$lib/components/siem/rules/readiness';
   import { RULE_STATE_OPTIONS, stateLabel, undoGroups } from '$lib/components/siem/rules/rule-states';
   import { sourcesAPI } from '$lib/api/sigma-sources';
 
@@ -62,11 +62,13 @@
   let channelsRule = $state<SigmaRuleListItem | null>(null);
   // A promotion waiting for its figures to be read.
   let showPromote = $state(false);
-  let promotion = $state<{ ids: string[]; others: number; rule: SigmaRuleListItem | null }>({
-    ids: [],
-    others: 0,
-    rule: null,
-  });
+  let promotion = $state<{
+    ids: string[];
+    others: number;
+    cannotMatch: number;
+    reason: string | null;
+    rule: SigmaRuleListItem | null;
+  }>({ ids: [], others: 0, cannotMatch: 0, reason: null, rule: null });
 
   // Rule changes are for owners and admins; members read the rules.
   const canManage = $derived(
@@ -343,17 +345,20 @@
     rules = rules.map((r) => (r.id === rule.id ? { ...r, state: to, enabled: to === 'production' } : r));
   }
 
-  // Out of test only after its figures were on screen.
+  // Out of test only after its figures were on screen, and into production
+  // without a warning only when the rule can find something.
   function chooseState(rule: SigmaRuleListItem, state: SigmaRuleState) {
-    if (state !== 'production' || rule.state !== 'test') return moveOne(rule, state);
+    const reason = cannotMatchNow(rule);
+    if (state !== 'production' || (rule.state !== 'test' && !reason)) return moveOne(rule, state);
     // The field already shows the choice; say so, or cancelling could not put it back.
     show(rule, state);
-    promotion = { ids: [rule.id], others: 0, rule };
+    const tested = rule.state === 'test';
+    promotion = { ids: tested ? [rule.id] : [], others: tested ? 0 : 1, cannotMatch: reason ? 1 : 0, reason, rule };
     showPromote = true;
   }
 
   function cancelPromotion() {
-    if (promotion.rule) show(promotion.rule, 'test');
+    if (promotion.rule) show(promotion.rule, promotion.rule.state);
   }
 
   async function promote() {
@@ -361,11 +366,36 @@
     else await bulk('production');
   }
 
-  function bulkProduction() {
+  /** How many of the rules about to move to production find nothing now. */
+  async function countCannotMatch(): Promise<number> {
+    const moving = (state: SigmaRuleState) => state !== 'production';
+    if (!allMatching) {
+      return rules.filter((r) => selected.includes(r.id) && moving(r.state) && cannotMatchNow(r)).length;
+    }
+    const org = $currentOrganization;
+    if (!org) return 0;
+    // Everything that matches is not on screen: the server counts it.
+    const query = filterQuery(org.id);
+    const readiness = (['missing_fields', 'no_logs'] as const).filter((s) => !query.readiness || query.readiness.includes(s));
+    const state = (['draft', 'test', 'off'] as const).filter((s) => !query.state || query.state.includes(s));
+    if (readiness.length === 0 || state.length === 0) return 0;
+    try {
+      const res = await sigmaAPI.listRules({ ...query, readiness: [...readiness], state: [...state], page: 1, pageSize: 1 });
+      return res.total;
+    } catch {
+      toastStore.error('Could not check which of the rules cannot match your logs');
+      return 0;
+    }
+  }
+
+  async function bulkProduction() {
     const known = allMatching ? allMatching.rules : rules.filter((r) => selected.includes(r.id));
     const ids = known.filter((r) => r.state === 'test').map((r) => r.id);
-    if (ids.length === 0) return bulk('production').catch(() => {});
-    promotion = { ids, others: selectedCount - ids.length, rule: null };
+    const count = selectedCount;
+    const cannotMatch = await countCannotMatch();
+    if (ids.length === 0 && cannotMatch === 0) return bulk('production').catch(() => {});
+    const only = count === 1 ? rules.find((r) => selected.includes(r.id)) : undefined;
+    promotion = { ids, others: count - ids.length, cannotMatch, reason: only ? cannotMatchNow(only) : null, rule: null };
     showPromote = true;
   }
 
@@ -640,6 +670,8 @@
     organizationId={$currentOrganization.id}
     ids={promotion.ids}
     others={promotion.others}
+    cannotMatch={promotion.cannotMatch}
+    cannotMatchReason={promotion.reason}
     onConfirm={promote}
     onCancel={cancelPromotion}
   />
