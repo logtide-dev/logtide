@@ -13,6 +13,8 @@ export interface Episode {
   announced: boolean;
   /** The channels heard of it, so they hear when it is over. */
   told: boolean;
+  /** The detection of the episode, for the TLP label of an incident an analyst put it in. */
+  detectionId?: string;
 }
 
 export interface ServiceState {

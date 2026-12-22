@@ -80,7 +80,7 @@ export function matchText(rule: CoverageRuleInfo): string {
 /** What a screen reader says for a cell, and its tooltip. */
 export function cellLabel(t: TechniqueCoverage): string {
   const count = (n: number, word: string) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
-  return `${t.id} ${t.name}: ${STATE_STYLE[t.state].label.toLowerCase()}, ${count(t.ruleCount, 'rule')}, ${count(t.detections, 'detection')}`;
+  return `${t.id} ${t.name}: ${STATE_STYLE[t.state].label.toLowerCase()}, ${count(t.ruleCount, 'rule')}, ${count(t.detections, 'detection')}${t.externalDetections ? `, ${t.externalDetections.toLocaleString('en-US')} seen from Wazuh` : ''}`;
 }
 
 export interface CoverageFilter {

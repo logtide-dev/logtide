@@ -8,7 +8,7 @@
 	import ChevronUp from '@lucide/svelte/icons/chevron-up';
 	import { logLink } from '$lib/components/siem/shared/log-link';
 	import { buildTraceUrl } from '$lib/components/siem/incidents/incident-model';
-	import { detectionsHref, ENTITY_LABEL, entityText } from './detections-model';
+	import { detectionsHref, ENTITY_LABEL, entityText, SOURCE_LABEL } from './detections-model';
 
 	interface Props {
 		detection: DetectionEvent;
@@ -37,6 +37,12 @@
 		<div class="flex flex-wrap items-center gap-2">
 			<SeverityBadge kind="severity" value={d.severity} />
 			<span class="min-w-0 break-words text-sm font-medium">{d.ruleTitle}</span>
+			{#if d.isTest}
+				<span class="rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium">Test</span>
+			{/if}
+			{#if d.sourceKind && d.sourceKind !== 'sigma'}
+				<span class="text-xs text-muted-foreground">{SOURCE_LABEL[d.sourceKind]}</span>
+			{/if}
 			<span class="ml-auto text-xs text-muted-foreground"><Timestamp value={at} showZone /></span>
 		</div>
 		{#if !open}

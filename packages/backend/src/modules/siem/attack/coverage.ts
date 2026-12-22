@@ -37,6 +37,8 @@ export interface CoverageRule {
 export interface DetectionGroup {
   techniques: readonly string[];
   count: number;
+  /** Found by an external tool (Wazuh): it says nothing about what LogTide covers. */
+  external?: boolean;
 }
 
 export interface CoverageInput {
@@ -103,6 +105,7 @@ export function computeCoverage(input: CoverageInput): CoverageResult {
 
   // A parent counts a detection once, however many of its sub-techniques it names.
   const detectionsOf = new Map<string, number>();
+  const externalOf = new Map<string, number>();
   for (const group of input.detections) {
     const ids = read(group.techniques);
     const counted = new Set(ids);
@@ -111,7 +114,8 @@ export function computeCoverage(input: CoverageInput): CoverageResult {
       if (parent) counted.add(parent);
       if (!ATTACK_TECHNIQUES.has(id)) unknownEntry(id).detections += group.count;
     }
-    for (const id of counted) detectionsOf.set(id, (detectionsOf.get(id) ?? 0) + group.count);
+    const totals = group.external ? externalOf : detectionsOf;
+    for (const id of counted) totals.set(id, (totals.get(id) ?? 0) + group.count);
   }
 
   const platforms = new Set(input.platforms ?? []);
@@ -136,6 +140,7 @@ export function computeCoverage(input: CoverageInput): CoverageResult {
     ruleIds: [...rules].map((r) => r.id),
     ruleCount: rules.size,
     detections: detectionsOf.get(t.id) ?? 0,
+    externalDetections: externalOf.get(t.id) ?? 0,
     subtechniques,
   });
 
@@ -209,12 +214,12 @@ export function navigatorLayer(
   result: CoverageResult,
   meta: { organization: string; project?: string; platforms?: readonly string[] }
 ) {
-  const listed = (t: TechniqueCoverage) => t.state !== 'not_covered' || t.detections > 0;
+  const listed = (t: TechniqueCoverage) => t.state !== 'not_covered' || t.detections > 0 || t.externalDetections > 0;
   const entry = (t: TechniqueCoverage, showSubtechniques: boolean) => ({
     techniqueID: t.id,
     score: LAYER[t.state].score,
     color: LAYER[t.state].color,
-    comment: `${LAYER[t.state].label}. Rules: ${t.ruleCount}. Detections: ${t.detections}.`,
+    comment: `${LAYER[t.state].label}. Rules: ${t.ruleCount}. Detections: ${t.detections}.${t.externalDetections > 0 ? ` Seen from Wazuh: ${t.externalDetections}.` : ''}`,
     enabled: true,
     showSubtechniques,
   });

@@ -22,8 +22,10 @@ export interface TechniqueCoverage {
   /** Rules of the technique, those of its sub-techniques included. */
   ruleIds: string[];
   ruleCount: number;
-  /** Detections in the chosen period. */
+  /** Detections in the chosen period, of rules and detectors. */
   detections: number;
+  /** Those of an external tool (Wazuh): they say nothing about what LogTide covers. */
+  externalDetections: number;
   subtechniques: TechniqueCoverage[];
 }
 

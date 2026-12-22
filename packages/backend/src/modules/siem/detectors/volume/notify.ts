@@ -8,6 +8,7 @@ import { db } from '../../../../database/connection.js';
 import { config, isSmtpConfigured } from '../../../../config/index.js';
 import { getMailer } from '../../../../lib/mailer.js';
 import { escapeHtml, getFrontendUrl } from '../../../../lib/email/util.js';
+import { restrictedIncident, restrictedNotice, type IncidentRefs } from '../../../incidents/outgoing.js';
 import { notificationsService } from '../../../notifications/service.js';
 import {
   resolveChannelsForEvent,
@@ -28,6 +29,8 @@ export interface VolumeNotice {
   key: string;
   title: string;
   message: string;
+  /** Its detection, when it has one. It opens no incident, but an analyst can put it in one. */
+  detectionId?: string;
 }
 
 export type Notify = (notice: VolumeNotice) => Promise<void>;
@@ -53,6 +56,7 @@ export const notifyVolume: Notify = async (notice) => {
   });
   const targets = toDeliveryTargets(routing.channels);
   const link = `${getFrontendUrl()}${LINK}`;
+  const about: IncidentRefs = { detectionIds: notice.detectionId ? [notice.detectionId] : [] };
 
   if (action === 'trigger') {
     const members = await db
@@ -80,11 +84,14 @@ export const notifyVolume: Notify = async (notice) => {
   const emails = routing.fallback ? await resolveFallbackEmails(organizationId) : targets.emailRecipients;
   const mailer = getMailer();
   if (mailer && isSmtpConfigured() && emails.length > 0) {
-    const html = `<p>${escapeHtml(message)}</p><p><a href="${escapeHtml(link)}">${escapeHtml(link)}</a></p>`;
+    const held = await restrictedIncident(organizationId, about);
+    const mail = held ? restrictedNotice(held.incidentId) : { title, message, link };
+    const url = escapeHtml(mail.link);
+    const html = `<p>${escapeHtml(mail.message)}</p><p><a href="${url}">${url}</a></p>`;
     await settle(
       'email',
       emails.map((to) =>
-        mailer.sendMail({ from: config.SMTP_FROM, to, subject: title, html, text: `${message}\n\n${link}` }),
+        mailer.sendMail({ from: config.SMTP_FROM, to, subject: mail.title, html, text: `${mail.message}\n\n${mail.link}` }),
       ),
     );
   }
@@ -100,6 +107,7 @@ export const notifyVolume: Notify = async (notice) => {
         organizationId,
         eventType: 'channel.notification',
         eventId: `${eventKey}:${target.url}`,
+        about,
         payload: buildEnvelope({
           type: 'channel.notification',
           organizationId,
@@ -120,6 +128,7 @@ export const notifyVolume: Notify = async (notice) => {
     organizationId,
     eventType: 'channel.notification',
     eventKey,
+    about,
     message: {
       title,
       body: message,
@@ -133,6 +142,7 @@ export const notifyVolume: Notify = async (notice) => {
   if (targets.onCall.length > 0) {
     await notifyOnCallTargets(targets.onCall, {
       organizationId,
+      about,
       action,
       dedupKey: `volume:${notice.key}`,
       eventType: 'channel.notification',

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql, type Insertable } from 'kysely';
 import { cleanJson } from '@logtide/reservoir';
-import { SEVERITIES, type PackCategory, type Severity } from '@logtide/shared';
+import { normalizeTactic, SEVERITIES, type PackCategory, type Severity } from '@logtide/shared';
 import { db } from '../../../database/connection.js';
 import type { DetectionEventsTable, TestDetectionsTable } from '../../../database/types.js';
 import { storableText } from '../../log-pipeline/field-values.js';
@@ -58,6 +58,8 @@ export interface RecordInput {
 export interface RecordOutcome {
   /** Detection id per match; null when the source no longer exists, is off or in test, or an exception took the match. */
   ids: (string | null)[];
+  /** Per match, the row of test_detections when its rule or detector is in test, else null. */
+  testIds: (string | null)[];
   /**
    * Per match: true when it opens nothing and notifies nobody, because it is
    * quiet (its rule, mapping or alias), because its rule or detector is in
@@ -241,7 +243,7 @@ export async function recordDetections(input: RecordInput): Promise<RecordOutcom
       severity: severityOf(match.ruleLevel),
       rule_title: textOf(match.ruleTitle),
       rule_description: rule.description,
-      mitre_tactics: rule.mitre_tactics ?? match.mitreTactics ?? null,
+      mitre_tactics: tacticKeys(rule.mitre_tactics ?? match.mitreTactics ?? null),
       mitre_techniques: rule.mitre_techniques ?? match.mitreTechniques ?? null,
       service: textOf(log.service || 'unknown').slice(0, 100),
       log_level: textOf(log.level || 'info').slice(0, 20),
@@ -262,8 +264,9 @@ export async function recordDetections(input: RecordInput): Promise<RecordOutcom
     return [columns];
   });
   const ids = rows.map((r) => r?.id ?? null);
+  const testIds = built.map((row, i) => (inTest[i] ? (row?.id ?? null) : null));
   const fresh = rows.filter((r) => r !== null);
-  if (fresh.length === 0 && tests.length === 0) return { ids, silent };
+  if (fresh.length === 0 && tests.length === 0) return { ids, testIds, silent };
 
   await db.transaction().execute(async (trx) => {
     let missing = fresh;
@@ -299,8 +302,12 @@ export async function recordDetections(input: RecordInput): Promise<RecordOutcom
     }
     if (tests.length > 0) await storeTests(trx, tests, input);
   });
-  return { ids, silent };
+  return { ids, testIds, silent };
 }
+
+/** One spelling for whatever the source writes ("initial_access", "Initial Access", TA0001). */
+const tacticKeys = (tactics: string[] | null) =>
+  tactics && [...new Set(tactics.map((raw) => normalizeTactic(raw) ?? raw))];
 
 /** One match, for telling what an earlier run of the job already stored. */
 const nameOf = (r: { log_id: string } & SourceColumns) => `${r.log_id}:${sourceIdOf(r)}`;

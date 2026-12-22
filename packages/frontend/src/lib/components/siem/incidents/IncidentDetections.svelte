@@ -10,6 +10,7 @@
 	import DetectionItem from '$lib/components/siem/detections/DetectionItem.svelte';
 	import SelectionActions from '$lib/components/siem/detections/SelectionActions.svelte';
 	import {
+		SOURCE_LABEL,
 		count,
 		detectionsHref,
 		ENTITY_LABEL,
@@ -142,7 +143,9 @@
 							</button>
 							<span class="ml-auto tabular-nums text-muted-foreground">{rule.count.toLocaleString('en-US')}</span>
 							{#if rule.deleted}
-								<span class="text-xs text-muted-foreground">Rule deleted</span>
+								<span class="text-xs text-muted-foreground">{rule.sourceKind === 'detector' ? 'Detector deleted' : 'Rule deleted'}</span>
+							{:else if rule.sourceKind && rule.sourceKind !== 'sigma'}
+								<span class="text-xs text-muted-foreground">{SOURCE_LABEL[rule.sourceKind]}</span>
 							{:else}
 								<a class="text-xs text-primary-text hover:underline" href="/dashboard/security/rules/{rule.ruleId}">
 									Open rule<span class="sr-only"> {rule.title}</span>

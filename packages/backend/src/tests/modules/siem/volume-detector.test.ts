@@ -10,7 +10,7 @@ import type { VolumeNotice } from '../../../modules/siem/detectors/volume/notify
 import { createTestSession } from '../../helpers/auth.js';
 import { createTestProject, createTestUser } from '../../helpers/factories.js';
 import { addOrgMember } from '../incidents/fixtures.js';
-import { detectionsOf, incidentsOf, quietConsole, setup, type Setup } from './grouping/helpers.js';
+import { detectionsOf, incidentsOf, quietConsole, setup, testDetectionsOf, type Setup } from './grouping/helpers.js';
 
 const MINUTE = 60_000;
 const DAY = 86_400_000;
@@ -121,16 +121,21 @@ describe('volume detector job', () => {
     expect(await detectionsOf(s.orgId)).toHaveLength(0);
   });
 
-  it('in test stores the detection and tells nobody', async () => {
+  it('in test stores the detection apart and tells nobody', async () => {
     const s = await setup();
     await logs(s.projectId, 'api', HISTORY_FROM, window(1));
     await settle();
-    await detector(s, ['api'], { state: 'test' });
+    const d = await detector(s, ['api'], { state: 'test' });
     const out = recorder();
 
     await passes(s, out.notify, 0, 6);
     expect(out.sent).toEqual([]);
-    expect(await detectionsOf(s.orgId)).toHaveLength(1);
+    expect(await detectionsOf(s.orgId)).toEqual([]);
+    expect(await testDetectionsOf(s.orgId)).toMatchObject([
+      { detector_id: d.id, sigma_rule_id: null, category: 'reliability', grouping_key: null },
+    ]);
+    const { last_fired_at } = await db.selectFrom('detectors').select('last_fired_at').where('id', '=', d.id).executeTakeFirstOrThrow();
+    expect(last_fired_at).not.toBeNull();
   });
 
   it('after a stop tells what still holds, not what is past', async () => {

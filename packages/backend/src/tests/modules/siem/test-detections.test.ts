@@ -131,7 +131,7 @@ describe('detections of rules in test', () => {
       matches: [{ logIndex: 0, sigmaRuleId: id, ruleTitle: 'probe', ruleLevel: 'critical' }],
       entities: () => ({ primary: { type: 'service', value: 'api', isPublicIp: false }, all: [] }),
     });
-    expect(outcome).toEqual({ ids: [null], silent: [true] });
+    expect(outcome).toEqual({ ids: [null], testIds: [expect.any(String)], silent: [true] });
     expect(await real(s)).toEqual([]);
     expect(await inTest(s)).toHaveLength(1);
   });

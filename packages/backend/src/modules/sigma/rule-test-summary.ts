@@ -1,6 +1,6 @@
 /**
- * What rules did while in test: since when, how often, on which services and
- * how many incidents they would have opened. Read before a rule goes to
+ * What rules and detectors did while in test: since when, how often, on which services and
+ * how many incidents they would have opened. Read before one goes to
  * production. Every query carries the organization id.
  */
 
@@ -17,10 +17,19 @@ const TOP_SERVICES = 10;
 const ROWS_ONE = 20_000;
 const ROWS_MANY = 2_000;
 
-export async function testSummaries(organizationId: string, ruleIds: string[]): Promise<SigmaRuleTestSummary[]> {
-  const ids = [...new Set(ruleIds)];
-  if (ids.length === 0) return [];
-  const rules = await db
+async function testedSources(organizationId: string, ids: string[], kind: 'sigma' | 'detector') {
+  if (kind === 'detector') {
+    return db
+      .selectFrom('detectors')
+      // When a detector entered test is not kept.
+      .select(['id', 'name as title', 'state', sql<Date | null>`NULL`.as('state_changed_at')])
+      .where('organization_id', '=', organizationId)
+      .where('id', '=', sql<string>`ANY(${ids}::uuid[])`)
+      .orderBy('name')
+      .orderBy('id')
+      .execute();
+  }
+  return db
     .selectFrom('sigma_rules')
     .select(['id', 'title', 'state', 'state_changed_at'])
     .where('organization_id', '=', organizationId)
@@ -28,6 +37,16 @@ export async function testSummaries(organizationId: string, ruleIds: string[]): 
     .orderBy('title')
     .orderBy('id')
     .execute();
+}
+
+export async function testSummaries(
+  organizationId: string,
+  sourceIds: string[],
+  kind: 'sigma' | 'detector' = 'sigma'
+): Promise<SigmaRuleTestSummary[]> {
+  const ids = [...new Set(sourceIds)];
+  if (ids.length === 0) return [];
+  const rules = await testedSources(organizationId, ids, kind);
 
   const oldest = Date.now() - TEST_DETECTION_DAYS * DAY_MS;
   const limit = rules.length === 1 ? ROWS_ONE : ROWS_MANY;
@@ -39,7 +58,7 @@ export async function testSummaries(organizationId: string, ruleIds: string[]): 
       db
         .selectFrom('test_detections')
         .where('organization_id', '=', organizationId)
-        .where('sigma_rule_id', '=', rule.id)
+        .where(kind === 'detector' ? 'detector_id' : 'sigma_rule_id', '=', rule.id)
         .where('time', '>=', from);
 
     const [services, rows] = await Promise.all([
@@ -58,7 +77,7 @@ export async function testSummaries(organizationId: string, ruleIds: string[]): 
       detections()
         .select(['time', 'severity', 'project_id', 'grouping_key'])
         .where('grouping_key', 'is not', null)
-        .where('severity', 'in', [...OPENING_SEVERITIES])
+        .$if(kind === 'sigma', (qb) => qb.where('severity', 'in', [...OPENING_SEVERITIES]))
         .orderBy('time')
         .orderBy('id')
         .limit(limit + 1)
@@ -79,6 +98,7 @@ export async function testSummaries(organizationId: string, ruleIds: string[]): 
           severity: r.severity,
           projectId: r.project_id,
           groupingKey: r.grouping_key!,
+          immediate: kind === 'detector',
         }))
       ),
       incidentsAtLeast: rows.length > limit,

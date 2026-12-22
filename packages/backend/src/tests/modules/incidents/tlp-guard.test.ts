@@ -12,7 +12,7 @@ const FRONTEND = path.resolve(BACKEND, '../../frontend/src');
 
 /** Calls that send something out, or build a file or an issue that leaves. */
 const WAY_OUT =
-  /\bsendMail\(|webhookDispatcher\s*\.\s*(enqueue|deliverOnce)|\bdeliverOnce\(|\bnotifyOnCall(Targets)?\(|\bnotifyMessagingTargets\(|\bdispatchAlertEnvelope\(|\bsafeFetch\(|content-disposition|text\/csv|\.createIssue\(/;
+  /\bsendMail\(|webhookDispatcher\s*\.\s*(enqueue|deliverOnce)|\bdeliverOnce\(|\bnotifyOnCall(Targets)?\(|\bnotifyMessagingTargets\(|\bdispatchAlertEnvelope\(|\bsafeFetch\(|\.\s*sendToChannels\(|content-disposition|text\/csv|\.createIssue\(/;
 
 /** Can carry an incident: must go through the TLP label. */
 const GUARDED: Record<string, RegExp> = {
@@ -22,6 +22,8 @@ const GUARDED: Record<string, RegExp> = {
   'queue/jobs/domain-expiry-notification.ts': /restrictedIncident\(/,
   'queue/jobs/webhook-delivery.ts': /restrictStored\(/,
   'modules/hardware/notifier.ts': /restrictedIncident\(/,
+  'modules/siem/detectors/travel/service.ts': /restrictedIncident\(/,
+  'modules/siem/detectors/volume/notify.ts': /restrictedIncident\(/,
   'modules/webhooks/dispatcher.ts': /restrictDelivery\(/,
   // Passes `about` to the dispatcher.
   'modules/notification-channels/dispatch.ts': /about: event\.about/,
@@ -47,8 +49,12 @@ const NOT_ABOUT_INCIDENTS: Record<string, string> = {
   'modules/notification-channels/providers/email-provider.ts': 'transport, used by the channel test',
   'modules/notification-channels/providers/pagerduty-provider.ts': 'transport, used by the channel test',
   'modules/notification-channels/providers/webhook-provider.ts': 'transport, used by the channel test',
+  'modules/notification-channels/service.ts': 'transport: hands a message to the providers',
   'modules/notification-channels/render.ts': 'sends what the delivery job hands it, already restricted',
   'modules/project-health/notifier.ts': 'project health issues',
+  'modules/sigma/sources/git-http.ts': 'download of rule repositories',
+  'modules/sigma/sources/sigmahq-releases.ts': 'download',
+  'queue/jobs/sigma-notice-email.ts': 'rules the engine turned off or reads differently: names of rules',
   'modules/users/email-verification.ts': 'account email',
   'modules/users/password-reset.ts': 'account email',
   'modules/webhooks/routes.ts': 'replay, through the delivery job',
@@ -117,7 +123,7 @@ describe('every way out knows about TLP', () => {
 
   it('has every queued send of a guarded file say what it is about', () => {
     const silent: string[] = [];
-    for (const file of Object.keys(GUARDED).filter((f) => f.startsWith('queue/') || f.startsWith('modules/hardware/'))) {
+    for (const file of Object.keys(GUARDED).filter((f) => /^(queue|modules\/hardware|modules\/siem)\//.test(f))) {
       const source = read(BACKEND, file);
       const calls = callsOf(
         source,

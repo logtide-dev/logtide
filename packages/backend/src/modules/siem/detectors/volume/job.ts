@@ -5,6 +5,7 @@
  * One worker at a time does the pass. It can be run again at any moment: what
  * was judged and told is stored, and a window is judged once.
  */
+import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import type { Severity } from '@logtide/shared';
 import { db } from '../../../../database/connection.js';
@@ -27,6 +28,7 @@ import {
   saveRuntime,
   saveState,
   saveWindows,
+  type Episode,
   type Hold,
   type Runtime,
   type StateRow,
@@ -435,13 +437,21 @@ const clock = (date: Date | string, zone: string) =>
     new Date(date),
   );
 
+const hashOf = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 32);
+
 const TITLES: Record<AnomalyKind, string> = {
   high: 'Unusually many logs',
   errors: 'Unusually many errors',
   silent: 'No logs',
 };
 
-function notice(item: Evaluated, service: Judged, kind: AnomalyKind, startedAt: string, over: boolean): VolumeNotice {
+function notice(
+  item: Evaluated,
+  service: Judged,
+  kind: AnomalyKind,
+  { startedAt, detectionId }: Pick<Episode, 'startedAt' | 'detectionId'>,
+  over: boolean,
+): VolumeNotice {
   const name = `${service.row.service} (${service.projectName})`;
   // The windows start a quarter before the one that confirms.
   const since = clock(new Date(new Date(startedAt).getTime() - WINDOW_MS), item.config.timezone);
@@ -457,14 +467,16 @@ function notice(item: Evaluated, service: Judged, kind: AnomalyKind, startedAt: 
     severity: item.detector.severity,
     channelIds: item.detector.channel_ids ?? [],
     action: over ? 'resolve' : 'trigger',
-    key: `${item.detector.id}:${service.row.projectId}:${service.row.service}:${kind}:${startedAt}`,
+    detectionId,
+    // Ids and keys stay in the logs of the channels: the name of the service does not go there.
+    key: `${item.detector.id}:${service.row.projectId}:${hashOf(service.row.service)}:${kind}:${startedAt}`,
     title: over ? `Over: ${TITLES[kind].toLowerCase()} for ${name}` : `${TITLES[kind]}: ${name}`,
     message: over ? `${name} is no longer unusual. The anomaly began ${since} (${item.config.timezone}).` : what[kind],
   };
 }
 
-/** Stores the detection of a new episode. False when an exception takes it. */
-async function record(item: Evaluated, service: Judged, kind: AnomalyKind, message: string): Promise<boolean> {
+/** Stores the detection of a new episode and returns its id. Null when an exception takes it. */
+async function record(item: Evaluated, service: Judged, kind: AnomalyKind, message: string): Promise<string | null> {
   const { detector } = item;
   const entity = { type: 'service' as const, value: service.row.service, isPublicIp: false };
   const outcome = await recordDetections({
@@ -490,7 +502,8 @@ async function record(item: Evaluated, service: Judged, kind: AnomalyKind, messa
     ],
     entities: () => ({ primary: entity, all: [entity] }),
   });
-  return outcome.ids[0] !== null;
+  // In test it is stored apart, which is stored all the same.
+  return outcome.ids[0] ?? outcome.testIds[0];
 }
 
 /** Opens and closes the episodes of each service and tells the channels. */
@@ -511,7 +524,7 @@ async function tell(
     const close = async (kind: AnomalyKind) => {
       const episode = open[kind]!;
       delete open[kind];
-      if (episode.told && production) await notify(notice(item, service, kind, episode.startedAt, true));
+      if (episode.told && production) await notify(notice(item, service, kind, episode, true));
     };
 
     for (const { kind, at } of service.anomalies) {
@@ -534,9 +547,13 @@ async function tell(
           : quiet > REARM_WINDOWS * WINDOW_MS;
       // What started while nothing was judging, and still holds, is told. What is past is not.
       if (!episode.announced && end.getTime() - new Date(episode.lastAt).getTime() <= CATCH_UP_MS && !over) {
-        const message = notice(item, service, kind, episode.startedAt, false);
-        const kept = await record(item, service, kind, message.message);
-        if (kept && production) await notify(message);
+        const message = notice(item, service, kind, episode, false);
+        const id = await record(item, service, kind, message.message);
+        const kept = id !== null;
+        if (kept && production) {
+          episode.detectionId = id;
+          await notify({ ...message, detectionId: id });
+        }
         episode.announced = true;
         episode.told = kept && production;
         fired ||= kept;

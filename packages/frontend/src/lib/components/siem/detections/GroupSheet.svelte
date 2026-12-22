@@ -7,7 +7,7 @@
 	import Pagination from '$lib/components/app/Pagination.svelte';
 	import { detectionsAPI } from '$lib/api/detections';
 	import DetectionItem from './DetectionItem.svelte';
-	import { count, rowEnd } from './detections-model';
+	import { count, rowEnd, sourceHref } from './detections-model';
 
 	interface Props {
 		/** The open row, null when closed. */
@@ -76,7 +76,9 @@
 					Create incident
 				</Button>
 				<Button size="sm" variant="outline" onclick={() => onAction('add', group)}>Add to incident</Button>
-				<Button size="sm" variant="ghost" href="/dashboard/security/rules/{group.sigmaRuleId}">Open rule</Button>
+				{#if sourceHref(group.sourceKind, group.ruleId)}
+					<Button size="sm" variant="ghost" href={sourceHref(group.sourceKind, group.ruleId)}>Open rule</Button>
+				{/if}
 			</div>
 			{#if loading}
 				<p class="text-sm text-muted-foreground" role="status">Loading detections</p>

@@ -1,5 +1,5 @@
 import { timeRangePresetToMs } from '@logtide/shared';
-import type { DetectionEntityType, DetectionGroup, DetectionGroupRef, PackCategory, Severity } from '@logtide/shared';
+import type { DetectionEntityType, DetectionGroup, DetectionGroupRef, DetectionSourceKind, PackCategory, Severity } from '@logtide/shared';
 import type { TimeRangeValue } from '$lib/stores/scope';
 
 export const PAGE_SIZE = 50;
@@ -82,6 +82,16 @@ export function detectionsHref(filter: Partial<DetectionFilterState>): string {
   return `${url.pathname}${url.search}`;
 }
 
+/** The page of what made a detection. Detectors and rules of external tools have none of their own yet. */
+export function sourceHref(kind: DetectionSourceKind, id: string): string | null {
+  return kind === 'sigma' ? `/dashboard/security/rules/${id}` : null;
+}
+
+export const SOURCE_LABEL: Record<Exclude<DetectionSourceKind, 'sigma'>, string> = {
+  detector: 'Detector',
+  external: 'External tool',
+};
+
 /** The period of the scope at `now`. A preset has no end: the list sets one from what it reads. */
 export function periodOf(range: TimeRangeValue, now: Date): { from: string; to?: string } {
   if (range.kind === 'custom') return { from: range.from, to: range.to };
@@ -91,14 +101,14 @@ export function periodOf(range: TimeRangeValue, now: Date): { from: string; to?:
 /** A row of the grouped list stays the same row while detections join it. */
 export function groupKey(g: DetectionGroupRef): string {
   return JSON.stringify([
-    g.sigmaRuleId, g.projectId, g.service, g.severity, g.entity?.type ?? null, g.entity?.value ?? null, g.incidentId,
+    g.ruleId ?? g.sigmaRuleId, g.projectId, g.service, g.severity, g.entity?.type ?? null, g.entity?.value ?? null, g.incidentId,
   ]);
 }
 
 /** What the server wants back to act on a row. */
 export function groupRef(g: DetectionGroup): DetectionGroupRef {
-  const { sigmaRuleId, projectId, service, severity, entity, incidentId, from, to } = g;
-  return { sigmaRuleId, projectId, service, severity, entity, incidentId, from, to };
+  const { ruleId, projectId, service, severity, entity, incidentId, from, to } = g;
+  return { ruleId, projectId, service, severity, entity, incidentId, from, to };
 }
 
 /** Just after the newest detection of a row: its time lost the microseconds. */

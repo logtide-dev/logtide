@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { SOURCE_LABEL } from '$lib/components/siem/detections/detections-model';
   import type { Snippet } from 'svelte';
   import { browser } from '$app/environment';
   import { page } from '$app/state';
@@ -162,9 +163,14 @@
 </script>
 
 {#snippet ruleCell(e: SigmaExceptionListItem)}
-  <a href="/dashboard/security/rules/{e.ruleId}" class="font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-    {e.ruleTitle}
-  </a>
+  {#if !e.sourceKind || e.sourceKind === 'sigma'}
+    <a href="/dashboard/security/rules/{e.ruleId}" class="font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      {e.ruleTitle}
+    </a>
+  {:else}
+    <span class="font-medium">{e.ruleTitle}</span>
+    <p class="text-xs text-muted-foreground">{SOURCE_LABEL[e.sourceKind]}</p>
+  {/if}
   {#if e.createdByName}
     <p class="text-xs text-muted-foreground">Added by {e.createdByName}</p>
   {/if}

@@ -116,6 +116,9 @@
 
 			<section aria-live="polite">
 				<h3 class="text-sm font-semibold">Detections in the period ({technique.detections.toLocaleString('en-US')})</h3>
+				{#if technique.externalDetections}
+					<p class="text-sm text-muted-foreground">{technique.externalDetections.toLocaleString('en-US')} more seen from Wazuh. They do not count as coverage.</p>
+				{/if}
 				{#if loading}
 					<p class="text-sm text-muted-foreground">Loading detections</p>
 				{:else if failed}

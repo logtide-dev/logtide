@@ -73,7 +73,11 @@ async function loadRules(query: CoverageQuery): Promise<Array<CoverageRule & Cov
 async function loadDetections(query: CoverageQuery): Promise<DetectionGroup[]> {
   let detections = db
     .selectFrom('detection_events')
-    .select(['mitre_techniques', sql<number>`count(*)::int`.as('count')])
+    .select([
+      'mitre_techniques',
+      sql<boolean>`external_rule_id IS NOT NULL`.as('external'),
+      sql<number>`count(*)::int`.as('count'),
+    ])
     .where('organization_id', '=', query.organizationId)
     .where('category', '=', 'security')
     .where('time', '>=', query.from)
@@ -81,8 +85,8 @@ async function loadDetections(query: CoverageQuery): Promise<DetectionGroup[]> {
     .where('mitre_techniques', 'is not', null);
   if (query.projectId) detections = detections.where('project_id', '=', query.projectId);
 
-  const rows = await detections.groupBy('mitre_techniques').execute();
-  return rows.map((r) => ({ techniques: r.mitre_techniques ?? [], count: r.count }));
+  const rows = await detections.groupBy(['mitre_techniques', sql`external_rule_id IS NOT NULL`]).execute();
+  return rows.map((r) => ({ techniques: r.mitre_techniques ?? [], count: r.count, external: r.external }));
 }
 
 export async function getCoverage(query: CoverageQuery): Promise<CoverageResponse> {
