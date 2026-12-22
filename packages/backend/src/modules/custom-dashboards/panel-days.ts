@@ -12,7 +12,6 @@ import { dayIndex, type ZonedDays } from '@logtide/shared';
 import { db } from '../../database/index.js';
 import { reservoir } from '../../database/reservoir.js';
 import { readLogBuckets } from '../query/log-buckets.js';
-import { createLimiter } from '../metrics/query/service.js';
 
 /** The plan without the first day when the window starts inside it; null when none is left. */
 export function wholeDays(plan: ZonedDays, from: Date): ZonedDays | null {
@@ -68,35 +67,6 @@ export async function spanVolumePerDay(
     if (row.estimated) days[i].estimated = true;
   }
   return days;
-}
-
-/**
- * Latency per day. Percentiles cannot be added up from hours, so each day is
- * one aggregation of its own window.
- */
-export async function spanLatencyPerDay(
-  plan: ZonedDays,
-  to: Date,
-  projectIds: string[],
-  serviceName: string | undefined
-) {
-  const limit = createLimiter(4);
-  const days = await Promise.all(
-    plan.starts.map((start, i) =>
-      limit(async () => {
-        const next = i + 1 < plan.starts.length ? plan.starts[i + 1] - 1 : to.getTime();
-        const result = await reservoir.aggregateSpans({
-          projectId: projectIds,
-          from: new Date(start),
-          to: new Date(Math.min(next, to.getTime())),
-          ...(serviceName ? { serviceName } : {}),
-        });
-        const group = result.groups[0];
-        return group && group.stored > 0 ? { time: new Date(start), ...group } : null;
-      })
-    )
-  );
-  return days.filter((d): d is NonNullable<typeof d> => d !== null);
 }
 
 export interface DetectionFilters {

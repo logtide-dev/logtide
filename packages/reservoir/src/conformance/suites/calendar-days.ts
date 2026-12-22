@@ -3,7 +3,7 @@
 // the engines agree on a day as long as they agree on the buckets. These cases
 // pin that down around a 23 hour day in Europe/Rome and around midnight in
 // Asia/Kolkata, for every source the charts read: log histogram, span
-// timeseries, per-day span aggregation, trace volume and metric aggregation.
+// timeseries, trace volume and metric aggregation.
 // Projects are this suite's own; the seed is written once, by the first case.
 
 import { dayIndex, planZonedDays, type ZonedDays } from '@logtide/shared';
@@ -126,26 +126,10 @@ export function describeCalendarDaysConformance(ctx: ConformanceContext): void {
       expect(perDay(days, volume, (r) => r.time, (r) => r.total)).toEqual(PER_ROME_DAY);
     });
 
-    it('D03 one span aggregation per day window', async () => {
-      const reservoir = await subject();
-      const { starts } = plan('Europe/Rome');
-      const counts: number[] = [];
-      for (let i = 0; i < starts.length; i++) {
-        const result = await reservoir.aggregateSpans({
-          projectId: PROJECT,
-          from: new Date(starts[i]),
-          to: new Date(i + 1 < starts.length ? starts[i + 1] - 1 : TO.getTime()),
-        });
-        counts.push(result.groups[0]?.stored ?? 0);
-        expect(result.groups[0]?.p95Ms).toBeCloseTo(100, 0);
-      }
-      expect(counts).toEqual(PER_ROME_DAY);
-    });
-
     it.each([
       ['count', [3, 2, 1]],
       ['sum', [6, 9, 6]],
-    ] as const)('D04 hourly metric %s', async (aggregation, expected) => {
+    ] as const)('D03 hourly metric %s', async (aggregation, expected) => {
       const reservoir = await subject();
       const result = await reservoir.aggregateMetrics({
         projectId: PROJECT,

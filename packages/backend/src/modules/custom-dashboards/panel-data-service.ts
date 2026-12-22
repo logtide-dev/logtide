@@ -35,7 +35,6 @@ import {
   dayTimes,
   detectionsPerDay,
   logsPerDay,
-  spanLatencyPerDay,
   spanVolumePerDay,
   wholeDays,
 } from './panel-days.js';
@@ -931,26 +930,6 @@ const traceLatencyFetcher: PanelDataSource<TraceLatencyConfig, TraceLatencyData>
     const from = new Date(now.getTime() - rangeMs);
     const bucket: 'hour' | 'day' = rangeMs <= 48 * 60 * 60 * 1000 ? 'hour' : 'day';
 
-    const planned = bucket === 'day' ? planDays(from, now, ctx.timeZone, 'hourly') : null;
-    const days = planned && wholeDays(planned, from);
-    const dayZone = bucket === 'day' ? (days?.zone ?? 'UTC') : undefined;
-    if (days) {
-      const groups = await spanLatencyPerDay(days, now, projectIds, config.serviceName ?? undefined);
-      return {
-        serviceName: config.serviceName,
-        estimated: groups.some((g) => g.estimated),
-        dayZone,
-        series: groups.map((g) => ({
-          time: g.time.toISOString(),
-          p50: g.p50Ms,
-          p95: g.p95Ms,
-          p99: g.p99Ms,
-          spanCount: Math.round(g.count),
-          errorRate: g.count > 0 ? g.errorCount / g.count : 0,
-        })),
-      };
-    }
-
     // Multi-engine: true window percentiles from raw spans on every storage
     // engine (Timescale percentile_cont / ClickHouse quantile / Mongo $percentile).
     const rows = await reservoir.getSpanTimeseries({
@@ -964,7 +943,8 @@ const traceLatencyFetcher: PanelDataSource<TraceLatencyConfig, TraceLatencyData>
     return {
       serviceName: config.serviceName,
       estimated: rows.some(isEstimated),
-      ...(dayZone ? { dayZone } : {}),
+      // Percentiles of a day cannot be built from hours: UTC days for everyone.
+      ...(bucket === 'day' ? { dayZone: 'UTC' } : {}),
       series: rows.map((r) => ({
         time: r.time.toISOString(),
         p50: r.p50,

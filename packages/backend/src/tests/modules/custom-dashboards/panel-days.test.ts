@@ -99,13 +99,18 @@ describe('daily panels in the viewer time zone', () => {
     expect((await fetch({ ...activity, series: ['logs'] }, 'Asia/Kolkata')).dayZone).toBe('Asia/Kolkata');
   });
 
-  it('gives trace volume and latency by local day', async () => {
+  it('gives trace volume by local day and keeps latency percentiles on UTC days', async () => {
     await createTestSpan({ projectId, organizationId, startTime: new Date('2026-03-29T23:30:00Z'), durationMs: 200 });
-    for (const type of ['trace_volume', 'trace_latency']) {
-      const data = await fetch({ type, timeRange: '7d', serviceName: null }, 'Europe/Rome');
-      expect(data.dayZone, type).toBe('Europe/Rome');
-      expect(data.series.map((p) => p.time), type).toEqual(['2026-03-29T22:00:00.000Z']);
-    }
-    expect((await fetch({ type: 'trace_volume', timeRange: '7d', serviceName: null }, 'Asia/Kolkata')).dayZone).toBe('UTC');
+    const trace = (type: string, zone: string) => fetch({ type, timeRange: '7d', serviceName: null }, zone);
+
+    const volume = await trace('trace_volume', 'Europe/Rome');
+    expect(volume.dayZone).toBe('Europe/Rome');
+    expect(volume.series.map((p) => p.time)).toEqual(['2026-03-29T22:00:00.000Z']);
+
+    const latency = await trace('trace_latency', 'Europe/Rome');
+    expect(latency.dayZone).toBe('UTC');
+    expect(latency.series.map((p) => p.time)).toEqual(['2026-03-29T00:00:00.000Z']);
+
+    expect((await trace('trace_volume', 'Asia/Kolkata')).dayZone).toBe('UTC');
   });
 });
