@@ -9,6 +9,7 @@
   import Spinner from '$lib/components/Spinner.svelte';
   import { ChannelSelector } from '$lib/components/notification-channels';
   import WillNotify from '$lib/components/notification-channels/WillNotify.svelte';
+  import UnsavedRuleTry from './UnsavedRuleTry.svelte';
 
   interface Props {
     open: boolean;
@@ -176,6 +177,10 @@
           {/each}
         {/if}
       </div>
+
+      {#if validation?.valid && !validating}
+        <UnsavedRuleTry {organizationId} {yaml} />
+      {/if}
 
       <div class="space-y-2">
         <Label>Notification channels</Label>
