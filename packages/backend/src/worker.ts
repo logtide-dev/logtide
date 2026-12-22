@@ -147,7 +147,7 @@ alertWorker.on('completed', (job) => {
     hub.captureLog('info', `Alert notification job completed`, {
       jobId: job.id,
       alertRuleId: job.data?.rule_id,
-      logCount: job.data?.log_count,
+      logCount: 'log_count' in job.data ? job.data.log_count : undefined,
     });
   }
 });

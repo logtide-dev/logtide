@@ -1,4 +1,4 @@
-import { sql, type Selectable } from 'kysely';
+import type { Selectable } from 'kysely';
 import { METRIC_ALERT_WINDOW_MINUTES, type SpanAlertConfig } from '@logtide/shared';
 import { config } from '../../config/index.js';
 import { capabilities } from '../../capabilities/index.js';
