@@ -46,6 +46,7 @@ const NOT_ABOUT_INCIDENTS: Record<string, string> = {
   'modules/notification-channels/providers/webhook-provider.ts': 'transport, used by the channel test',
   'modules/notification-channels/render.ts': 'sends what the delivery job hands it, already restricted',
   'modules/project-health/notifier.ts': 'project health issues',
+  'modules/sigma/rule-routes.ts': 'CSV of what a rule synchronization did: rules, not incidents',
   'modules/users/email-verification.ts': 'account email',
   'modules/users/password-reset.ts': 'account email',
   'modules/webhooks/routes.ts': 'replay, through the delivery job',
