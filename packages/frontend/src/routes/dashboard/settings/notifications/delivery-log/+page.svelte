@@ -36,7 +36,7 @@
 		{ value: 'pending', label: 'Pending' },
 		{ value: 'delivered', label: 'Delivered' },
 		{ value: 'failed', label: 'Retrying' },
-		{ value: 'dead', label: 'Dead letter' },
+		{ value: 'dead', label: 'Gave up' },
 	];
 
 	// A failed row still has a retry queued, so it reads as retrying, not as an error.
@@ -44,7 +44,7 @@
 		pending: { label: 'Pending', tone: 'pending' },
 		delivered: { label: 'Delivered', tone: 'ok' },
 		failed: { label: 'Retrying', tone: 'pending' },
-		dead: { label: 'Dead letter', tone: 'failed' },
+		dead: { label: 'Gave up', tone: 'failed' },
 	};
 
 	let token: string | null = null;
@@ -191,12 +191,12 @@
 	const asCell = (cell: unknown) => cell as Snippet<[WebhookDelivery]>;
 
 	const columns: DataTableColumn<WebhookDelivery>[] = [
-		{ key: 'event', header: 'Event', cell: asCell(eventCell) },
-		{ key: 'destination', header: 'Destination', cell: asCell(destinationCell) },
-		{ key: 'status', header: 'Status', cell: asCell(statusCell) },
-		{ key: 'attempts', header: 'Attempts', cell: asCell(attemptsCell) },
+		// The destination takes what is left and truncates; the event and the attempts sit inside
+		// their neighbours, so the table fits beside the settings menu.
+		{ key: 'destination', header: 'Destination', class: 'w-full max-w-0', cell: asCell(destinationCell) },
+		{ key: 'status', header: 'Status', class: 'whitespace-nowrap', cell: asCell(statusCell) },
 		{ key: 'created', header: 'Created', cell: asCell(createdCell) },
-		{ key: 'actions', header: '', class: 'text-right', cell: asCell(actionsCell) },
+		{ key: 'actions', header: '', class: 'whitespace-nowrap text-right', cell: asCell(actionsCell) },
 	];
 
 	// Total is only known as far as the next page, which is all Pagination needs.
@@ -207,17 +207,14 @@
 	);
 </script>
 
-{#snippet eventCell(d: WebhookDelivery)}
-	<span class="font-mono text-xs">{d.eventType}</span>
-{/snippet}
-
 {#snippet destinationCell(d: WebhookDelivery)}
 	{@const name = destinationName(d)}
 	<div class="min-w-0">
-		{#if name}<div class="truncate text-sm font-medium">{name}</div>{/if}
+		{#if name}<div class="truncate text-sm font-medium" title={name}>{name}</div>{/if}
 		<div class="truncate font-mono text-xs text-muted-foreground">{hostOf(d.url)}</div>
+		<div class="truncate font-mono text-xs">{d.eventType}</div>
 		{#if d.lastError && d.status !== 'delivered'}
-			<div class="mt-0.5 max-w-xs truncate text-xs text-destructive-text" title={d.lastError}>
+			<div class="mt-0.5 truncate text-xs text-destructive-text" title={d.lastError}>
 				{d.lastError}
 			</div>
 		{/if}
@@ -231,10 +228,9 @@
 	>
 		{view.label}
 	</span>
-{/snippet}
-
-{#snippet attemptsCell(d: WebhookDelivery)}
-	<span class="tabular-nums">{d.attemptCount.toLocaleString('en-US')}/{d.maxAttempts.toLocaleString('en-US')}</span>
+	<div class="mt-1 text-xs tabular-nums text-muted-foreground">
+		{d.attemptCount.toLocaleString('en-US')}/{d.maxAttempts.toLocaleString('en-US')} attempts
+	</div>
 {/snippet}
 
 {#snippet createdCell(d: WebhookDelivery)}
@@ -258,6 +254,19 @@
 	</div>
 {/snippet}
 
+{#snippet mobileRow(d: WebhookDelivery)}
+	<div class="space-y-2">
+		<div class="flex items-start justify-between gap-2">
+			<div class="min-w-0 flex-1">{@render destinationCell(d)}</div>
+			<div class="shrink-0 text-right">{@render statusCell(d)}</div>
+		</div>
+		<div class="flex flex-wrap items-center justify-between gap-2">
+			{@render createdCell(d)}
+			{@render actionsCell(d)}
+		</div>
+	</div>
+{/snippet}
+
 <svelte:head>
 	<title>Delivery log - LogTide</title>
 </svelte:head>
@@ -269,17 +278,17 @@
 		appliesTo="organization"
 	>
 		{#snippet actions()}
-			<div class="flex items-center gap-2">
+			<div class="flex flex-wrap items-center gap-2 max-md:w-full">
 				<SelectField
 					aria-label="Filter by destination"
-					class="w-48"
+					class="w-48 max-md:w-full"
 					value={destination}
 					options={destinationOptions}
 					onValueChange={(v) => navigate({ destination: v })}
 				/>
 				<SelectField
 					aria-label="Filter by status"
-					class="w-36"
+					class="w-36 max-md:flex-1"
 					value={statusFilter}
 					options={STATUS_OPTIONS}
 					onValueChange={(v) => navigate({ status: v as WebhookDeliveryStatus | '' })}
@@ -301,6 +310,8 @@
 			rows={storeState.deliveries}
 			rowKey={(d) => d.id}
 			loading={storeState.loading}
+			mobileRow={asCell(mobileRow)}
+			mobileSkeletonClass="h-32"
 		>
 			{#snippet empty()}
 				<EmptyState
