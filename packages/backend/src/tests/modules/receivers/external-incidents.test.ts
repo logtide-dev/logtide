@@ -67,7 +67,7 @@ describe('incidents from external sources', () => {
     ['severity', { severity: 'high' as const }],
     ['priority', { priority: 'P1' }],
     ['case reference', { caseReference: 'CASE-7' }],
-    ['tlp', { tlp: 'amber' }],
+    ['tlp', { tlp: 'AMBER' }],
   ])('only flags the resolution of an incident whose %s somebody changed', async (_what, patch) => {
     const s = await setup();
     const opened = await openOrUpdateExternal(message(s.receiverId, 'k'));
