@@ -28,6 +28,7 @@ export type {
   GetByIdsParams,
   CountParams,
   CountResult,
+  TotalAccuracy,
   DistinctParams,
   DistinctResult,
   TopValuesParams,

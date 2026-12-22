@@ -256,9 +256,23 @@ export interface CountParams extends LogFilterParams {
   filters?: Filter[];
 }
 
+/**
+ * How far a total is from the truth, when it is not exact:
+ * - `estimate`: a guess that may be above or below (the planner's).
+ * - `lowerBound`: there are at least this many, the count stopped early. 0 is
+ *   a valid one: it says nothing was counted.
+ * An exact total carries no mark.
+ */
+export type TotalAccuracy = 'estimate' | 'lowerBound';
+
 /** Result of a count query */
 export interface CountResult {
   count: number;
+  /**
+   * Absent: `count` is exact. Only countEstimate may set it; count() is whole or
+   * it fails, so nothing that decides on a number ever gets a part of it.
+   */
+  accuracy?: TotalAccuracy;
   executionTimeMs?: number;
 }
 
