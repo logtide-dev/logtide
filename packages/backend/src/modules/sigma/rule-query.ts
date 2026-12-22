@@ -33,6 +33,8 @@ export const ruleListQuerySchema = z.object({
   source: listParam(z.enum(['custom', 'sigmahq', 'pack'])),
   category: listParam(z.enum(PACK_CATEGORIES)),
   enabled: boolParam,
+  supported: boolParam,
+  readiness: listParam(z.enum(['can_match', 'missing_fields', 'no_logs', 'not_supported'])),
   projectId: z.string().guid().optional(),
   sortBy: z.enum(['title', 'level', 'hits7d', 'lastFiredAt', 'createdAt']).optional(),
   sortOrder: z.enum(['asc', 'desc']).optional(),

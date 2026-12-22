@@ -14,6 +14,10 @@ import { context } from '@logtide/shared/context';
 import { assertWithinLimit } from '../../capabilities/index.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 import { SigmaService } from './service.js';
+import { checkRuleSupport } from './support-check.js';
+import { supportColumns, unsupportedNotes } from './support-state.js';
+import { isStale, resultChanges, UPGRADE_QUIET_MS } from './rule-upgrade.js';
+import { saveSyncRun, type SyncEntry } from './sync-results.js';
 
 export interface SyncOptions {
   organizationId: string;
@@ -43,6 +47,8 @@ export interface SyncResult {
   failed: number;
   skipped: number;
   skippedNewRules?: number;
+  /** Rules imported but off because the engine cannot evaluate them. */
+  unsupported: number;
   errors: Array<{ rule: string; error: string }>;
   warnings: string[];
   commitHash: string;
@@ -85,9 +91,30 @@ export class SigmaSyncService {
       imported: 0,
       failed: 0,
       skipped: 0,
+      unsupported: 0,
       errors: [],
       warnings: [],
       commitHash: '',
+    };
+    const startedAt = new Date();
+    const entries: SyncEntry[] = [];
+    const saveRun = async () => {
+      for (const e of result.errors) entries.push({ status: 'error', rule: e.rule, message: e.error });
+      try {
+        await saveSyncRun({
+          organizationId,
+          projectId,
+          commitHash: result.commitHash,
+          success: result.success,
+          imported: result.imported,
+          failed: result.failed,
+          skipped: result.skipped,
+          startedAt,
+          entries,
+        });
+      } catch (error) {
+        console.error('[SigmaSync] Could not save the sync result:', error);
+      }
     };
 
     try {
@@ -196,6 +223,11 @@ export class SigmaSyncService {
             result.warnings.push(
               `sigma.max_active_rules limit reached, new rule imports skipped`
             );
+            entries.push({
+              status: 'warning',
+              rule: 'SYNC_PROCESS',
+              message: `sigma.max_active_rules limit reached, ${plannedCount} new rules skipped`,
+            });
             console.log(`[SigmaSync] Limit reached for org ${organizationId}: skipping ${plannedCount} new rules, processing updates only`);
             // Filter ruleFiles down to only existing paths
             ruleFiles = ruleFiles.filter((r) => existingPathSet.has(r.path));
@@ -215,7 +247,7 @@ export class SigmaSyncService {
           // Check if rule already exists (by sigmahq_path)
           const existing = await db
             .selectFrom('sigma_rules')
-            .select(['id', 'sigmahq_commit', 'alert_rule_id'])
+            .select(['id', 'sigmahq_commit', 'alert_rule_id', 'enabled', 'support_version', 'support_problems'])
             .where('organization_id', '=', organizationId)
             .where('sigmahq_path', '=', ruleFile.path)
             .executeTakeFirst();
@@ -260,14 +292,15 @@ export class SigmaSyncService {
           // notification settings (email, webhook). The Detection Engine handles
           // all Sigma features, so no need to distinguish simple vs complex.
           let alertRuleId: string | undefined;
-          let conversionStatus: 'success' | 'partial' | 'failed' = 'success';
           let conversionNotes = '';
+          const support = checkRuleSupport(sigmaRule);
 
           // A rule that already has an alert rule keeps it untouched (recipients,
           // webhook, threshold): a resync must not add a second one or reset it.
           const hasAlertRule = !!existing?.alert_rule_id;
 
-          if (autoCreateAlerts && !hasAlertRule) {
+          // An unsupported rule gets no alert rule: it would fire on every log.
+          if (autoCreateAlerts && !hasAlertRule && support.supported) {
             const conversion = SigmaConverter.convert(sigmaRule, {
               organizationId,
               projectId,
@@ -275,12 +308,13 @@ export class SigmaSyncService {
               webhookUrl,
             });
 
-            conversionStatus = conversion.success ? 'success' : 'failed';
             conversionNotes = conversion.conversionNotes;
 
             if (conversion.warnings.length > 0) {
-              conversionStatus = 'partial';
               result.warnings.push(...conversion.warnings);
+              for (const message of conversion.warnings) {
+                entries.push({ status: 'warning', rule: ruleFile.name, title: sigmaRule.title, message });
+              }
             }
 
             // Create alert rule if conversion succeeded
@@ -307,8 +341,16 @@ export class SigmaSyncService {
             }
           }
 
+          // A rule the upgrade pass has not seen changes engine here instead.
+          const upgraded = !!existing?.enabled && isStale(existing);
+          const quiet =
+            upgraded && support.supported && resultChanges(sigmaRule.detection).length > 0;
+          const switchedOff = !!existing?.enabled && !support.supported;
+          let sigmaRuleId: string;
+
           // Update existing or insert new sigma_rule
           if (existing) {
+            sigmaRuleId = existing.id;
             await db
               .updateTable('sigma_rules')
               .set({
@@ -328,8 +370,15 @@ export class SigmaSyncService {
                 sigmahq_commit: result.commitHash,
                 raw_yaml: yamlContent,
                 last_synced_at: new Date(),
-                // Conversion fields describe the alert rule: keep them when it was not re-created.
-                ...(hasAlertRule ? {} : { conversion_status: conversionStatus, conversion_notes: conversionNotes || null }),
+                ...supportColumns(support),
+                // Notes describe the alert rule: keep them when it was not re-created.
+                ...(hasAlertRule ? {} : { conversion_notes: conversionNotes || null }),
+                ...(hasAlertRule && existing.support_problems ? { conversion_notes: null } : {}),
+                ...(support.supported ? {} : { conversion_notes: unsupportedNotes(support) }),
+                ...(switchedOff ? { enabled: false, support_notice: 'disabled' as const } : {}),
+                ...(quiet
+                  ? { quiet_until: new Date(Date.now() + UPGRADE_QUIET_MS), support_notice: 'quiet' as const }
+                  : {}),
                 // Only set alert_rule_id when we just created one; otherwise
                 // leave the existing value alone (don't clobber with the
                 // sigma_rule's own id — that column is a FK to alert_rules).
@@ -341,7 +390,7 @@ export class SigmaSyncService {
 
             console.log(`[SigmaSync] Updated: ${ruleFile.name}`);
           } else {
-            await db
+            const inserted = await db
               .insertInto('sigma_rules')
               .values({
                 organization_id: organizationId,
@@ -364,13 +413,27 @@ export class SigmaSyncService {
                 sigmahq_commit: result.commitHash,
                 raw_yaml: yamlContent,
                 last_synced_at: new Date(),
-                conversion_status: conversionStatus,
-                conversion_notes: conversionNotes || null,
+                ...supportColumns(support),
+                enabled: support.supported,
+                conversion_notes: support.supported ? conversionNotes || null : unsupportedNotes(support),
                 alert_rule_id: alertRuleId || null,
               })
-              .execute();
+              .returning('id')
+              .executeTakeFirstOrThrow();
+            sigmaRuleId = inserted.id;
 
             console.log(`[SigmaSync] Imported: ${ruleFile.name}`);
+          }
+
+          if (!support.supported) {
+            result.unsupported++;
+            entries.push({
+              status: 'unsupported',
+              rule: ruleFile.name,
+              title: sigmaRule.title,
+              sigmaRuleId,
+              message: support.problems.map((p) => p.message).join('; '),
+            });
           }
 
           result.imported++;
@@ -385,6 +448,7 @@ export class SigmaSyncService {
       }
 
       console.log(`[SigmaSync] Sync completed: ${result.imported} imported, ${result.failed} failed, ${result.skipped} skipped`);
+      await saveRun();
 
       return result;
     } catch (error) {
@@ -398,6 +462,7 @@ export class SigmaSyncService {
         rule: 'SYNC_PROCESS',
         error: error instanceof Error ? error.message : 'Unknown error',
       });
+      await saveRun();
       return result;
     }
   }

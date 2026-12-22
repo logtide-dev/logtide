@@ -517,6 +517,24 @@ describe('MCP security write tools', () => {
     });
   });
 
+  describe('set_sigma_rule_enabled with tuned projects', () => {
+    it('needs every project the rule runs in, except deleted ones for the whole organization', async () => {
+      const ctx = await createTestContext();
+      const second = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+      const rule = await createTestSigmaRule({ organizationId: ctx.organization.id, projectId: ctx.project.id });
+      await db
+        .insertInto('sigma_rule_overrides')
+        .values({ sigma_rule_id: rule.id, organization_id: ctx.organization.id, project_ids: [ctx.project.id, second.id] })
+        .execute();
+      const partial = await orgToken(ctx, { allProjects: false, projectIds: [ctx.project.id] });
+      const refused = await call(partial, 'set_sigma_rule_enabled', { ruleId: rule.id, enabled: false });
+      expect(refused.isError).toBe(true);
+      await db.updateTable('projects').set({ deleted_at: new Date() }).where('id', '=', second.id).execute();
+      const full = await call(await orgToken(ctx), 'set_sigma_rule_enabled', { ruleId: rule.id, enabled: false });
+      expect(full.isError).toBe(false);
+    });
+  });
+
   describe('enable_detection_pack', () => {
     it('refuses a member personal token and creates no rules', async () => {
       const ctx = await createTestContext();

@@ -1,0 +1,222 @@
+/**
+ * The one static check that says whether the engine can evaluate a rule as the
+ * Sigma specification says. Validation, import, editing, synchronization,
+ * detection packs, preview and enabling all go through it.
+ */
+
+import isSafeRegex from 'safe-regex2';
+import {
+  parseCondition,
+  referencedSelections,
+  selectionNames,
+  selectionsMatching,
+  resolveSelectionName,
+  SigmaConditionError,
+  type ConditionNode,
+} from './condition-parser.js';
+import { parseFieldKey, type ParsedKey } from './modifiers.js';
+import { boundedRegexCompiles } from './regex-guard.js';
+import { MAX_REGEX_PATTERN_LENGTH, pcreOnlyConstruct, splitInlineFlags } from './regex-source.js';
+import { SigmaFieldMatcher, MAX_ENCODED_DASHES } from './field-matcher.js';
+import { literalText, WINDASH_CHARS } from './value-pattern.js';
+import type { ParsedSigmaRule } from './types.js';
+
+/** Raise when the check or the engine changes, so stored rules are checked again. */
+export const SUPPORT_VERSION = 1;
+
+export interface SupportProblem {
+  code: string;
+  message: string;
+  path: string;
+}
+
+export interface SupportResult {
+  supported: boolean;
+  problems: SupportProblem[];
+}
+
+type Report = (code: string, message: string, path: string) => void;
+
+export function checkRuleSupport(rule: ParsedSigmaRule): SupportResult {
+  const problems: SupportProblem[] = [];
+  const report: Report = (code, message, path) => {
+    if (!problems.some((p) => p.code === code && p.path === path)) problems.push({ code, message, path });
+  };
+
+  if (rule.correlation !== undefined) {
+    report('correlation', 'Sigma correlation rules are not supported yet', 'correlation');
+  } else if (rule.filter !== undefined) {
+    report('sigma_filter', 'Sigma filter rules are not supported yet', 'filter');
+  } else {
+    checkDetection(rule.detection as unknown, report);
+  }
+  return { supported: problems.length === 0, problems };
+}
+
+function checkDetection(detection: unknown, report: Report): void {
+  if (!detection || typeof detection !== 'object' || Array.isArray(detection)) {
+    report('invalid_selection', 'The rule has no detection section', 'detection');
+    return;
+  }
+  const block = detection as Record<string, unknown>;
+  if (block.timeframe !== undefined) {
+    report('timeframe', 'Time windows (timeframe) are not supported: every log is checked on its own', 'detection.timeframe');
+  }
+
+  const conditions: unknown[] = ([] as unknown[]).concat(block.condition ?? []);
+  if (conditions.length === 0 || conditions.some((c) => typeof c !== 'string' || c.trim() === '')) {
+    report('condition_missing', 'The detection has no condition', 'detection.condition');
+    return;
+  }
+
+  const names = selectionNames(block);
+  const used = new Set<string>();
+  for (const condition of conditions as string[]) {
+    let tree: ConditionNode;
+    try {
+      tree = parseCondition(condition);
+    } catch (error) {
+      if (!(error instanceof SigmaConditionError)) throw error;
+      report(error.code, error.message, 'detection.condition');
+      continue;
+    }
+    checkReferences(tree, names, report);
+    for (const name of referencedSelections(tree, names)) used.add(name);
+  }
+
+  // Selections the condition never uses cannot change the result.
+  for (const name of used) checkSelection(block[name], `detection.${name}`, report);
+}
+
+function checkReferences(node: ConditionNode, names: string[], report: Report): void {
+  switch (node.type) {
+    case 'selection':
+      if (resolveSelectionName(node.name, names) === null) {
+        report('unknown_selection', `The condition uses "${node.name}", which is not defined`, 'detection.condition');
+      }
+      return;
+    case 'of':
+      if (selectionsMatching(node.pattern, names).length === 0) {
+        report('unknown_selection', `No selection matches "${node.pattern}"`, 'detection.condition');
+      }
+      return;
+    case 'not':
+      checkReferences(node.node, names, report);
+      return;
+    default:
+      for (const child of node.nodes) checkReferences(child, names, report);
+  }
+}
+
+const isScalar = (v: unknown): v is string | number | boolean =>
+  typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v));
+
+function checkSelection(selection: unknown, path: string, report: Report): void {
+  const empty = () => report('invalid_selection', 'The selection is empty', path);
+
+  if (Array.isArray(selection)) {
+    if (selection.length === 0) return empty();
+    const maps = selection.filter((item) => typeof item === 'object' && item !== null);
+    if (maps.length === 0) {
+      if (!selection.every(isScalar)) report('invalid_value', 'Keywords must be text or numbers', path);
+      else selection.forEach((v) => checkValue(v, parseFieldKey(''), path, report));
+    } else if (maps.length !== selection.length) {
+      report('invalid_selection', 'A list cannot mix keywords and field maps', path);
+    } else {
+      maps.forEach((map, i) => checkMap(map as Record<string, unknown>, `${path}[${i}]`, report));
+    }
+    return;
+  }
+
+  if (typeof selection !== 'object' || selection === null) {
+    report('invalid_selection', 'A selection must be a map of fields or a list', path);
+    return;
+  }
+  checkMap(selection as Record<string, unknown>, path, report);
+}
+
+function checkMap(map: Record<string, unknown>, path: string, report: Report): void {
+  if (Array.isArray(map) || Object.keys(map).length === 0) {
+    report('invalid_selection', 'The selection is empty', path);
+    return;
+  }
+  for (const [name, value] of Object.entries(map)) {
+    const where = `${path}.${name}`;
+    const key = parseFieldKey(name);
+    for (const problem of key.problems) report(problem.code, problem.message, where);
+    if (key.problems.length > 0) continue;
+
+    if (Array.isArray(value)) {
+      if (value.length === 0) report('invalid_value', 'The list of values is empty', where);
+      else if (key.exists) report('invalid_value', '|exists takes true or false', where);
+      else if (value.includes(null)) report('invalid_value', 'null cannot be part of a list of values', where);
+      else value.forEach((v) => checkValue(v, key, where, report));
+    } else {
+      checkValue(value, key, where, report);
+    }
+  }
+}
+
+function checkValue(value: unknown, key: ParsedKey, path: string, report: Report): void {
+  const invalid = (message: string) => report('invalid_value', message, path);
+
+  if (key.exists) {
+    if (typeof value !== 'boolean') invalid('|exists takes true or false');
+    return;
+  }
+  if (value === null) {
+    if (key.field === '' || key.comparator || key.encodings.length > 0) invalid('null can only be a plain field value');
+    return;
+  }
+  if (!isScalar(value)) {
+    invalid('A value must be text, a number, true, false or null');
+    return;
+  }
+
+  switch (key.comparator) {
+    case 're':
+      checkRegex(String(value), key, path, report);
+      return;
+    case 'cidr':
+      if (!SigmaFieldMatcher.cidrList(String(value))) {
+        report('invalid_cidr', `"${String(value)}" is not a valid IPv4 or IPv6 range`, path);
+      }
+      return;
+    case 'gt':
+    case 'gte':
+    case 'lt':
+    case 'lte':
+      if (String(value).trim() === '' || Number.isNaN(Number(value))) invalid(`|${key.comparator} needs a number`);
+      return;
+    default:
+      break;
+  }
+
+  if (key.encodings.length > 0) {
+    const text = literalText(String(value));
+    if (text === null) {
+      invalid('A value with wildcards cannot be base64 encoded');
+    } else if (key.windash && [...text].filter((c) => WINDASH_CHARS.includes(c)).length > MAX_ENCODED_DASHES) {
+      invalid(`Too many dashes to combine |windash with base64 (at most ${MAX_ENCODED_DASHES})`);
+    }
+  }
+}
+
+function checkRegex(source: string, key: ParsedKey, path: string, report: Report): void {
+  const { pattern, flags } = splitInlineFlags(source);
+  if (pattern.length > MAX_REGEX_PATTERN_LENGTH) {
+    report('unsafe_regex', `The regular expression is longer than ${MAX_REGEX_PATTERN_LENGTH} characters`, path);
+    return;
+  }
+  const foreign = pcreOnlyConstruct(pattern);
+  if (foreign) {
+    report('unsupported_regex', `The regular expression uses ${foreign}, which is not supported`, path);
+    return;
+  }
+  const allFlags = [...new Set(flags + key.reFlags)].join('');
+  if (!boundedRegexCompiles(pattern, allFlags)) {
+    report('invalid_regex', 'The regular expression cannot be compiled', path);
+  } else if (!isSafeRegex(pattern)) {
+    report('unsafe_regex', 'The regular expression can take too long to run and is not allowed', path);
+  }
+}

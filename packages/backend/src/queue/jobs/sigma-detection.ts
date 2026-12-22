@@ -1,4 +1,4 @@
-import { SigmaDetectionEngine, type LogEntry } from '../../modules/sigma/detection-engine.js';
+import { SigmaDetectionEngine, type LogEntry, type RuleErrorSummary } from '../../modules/sigma/detection-engine.js';
 import { db } from '../../database/connection.js';
 import { createQueue } from '../connection.js';
 import { sql } from 'kysely';
@@ -6,8 +6,7 @@ import { sigmaExceptionsService } from '../../modules/sigma/exceptions-service.j
 import { partitionMatches } from '../../modules/sigma/exceptions.js';
 import { notificationChannelsService } from '../../modules/notification-channels/service.js';
 import { resolveChannelsForEvent } from '../../modules/notification-channels/resolver.js';
-import { loadEntityContext } from '../../modules/siem/grouping/context.js';
-import { EMPTY_ENTITY_CONTEXT, entitiesOf } from '../../modules/siem/grouping/entity.js';
+import { loadLogReader } from '../../modules/siem/grouping/reader.js';
 import { recordDetections } from '../../modules/siem/grouping/record.js';
 import { groupDetections } from '../../modules/siem/grouping/group.js';
 import { afterGrouping } from '../../modules/siem/grouping/after.js';
@@ -40,6 +39,41 @@ export interface SigmaDetectionMatch {
   mitreTactics?: string[];
   mitreTechniques?: string[];
   matchedFields?: Record<string, any>;
+  /** Recorded, but opens nothing and notifies nobody: see MatchedRule. */
+  quiet?: boolean;
+  aliased?: Record<string, any>;
+}
+
+/** A rule that fails is counted on the rule, where its owner can see it. */
+async function recordRuleErrors(organizationId: string, errors: Map<string, RuleErrorSummary>): Promise<void> {
+  for (const [ruleId, { count, message }] of errors) {
+    console.warn('[SigmaDetection] Rule %s could not be evaluated %d time(s): %s', ruleId, count, message);
+    try {
+      await db
+        .updateTable('sigma_rules')
+        .set({
+          eval_error_count: sql<number>`eval_error_count + ${count}`,
+          eval_error_message: message.slice(0, 500),
+          eval_error_at: sql<Date>`now()`,
+        })
+        .where('organization_id', '=', organizationId)
+        .where('id', '=', ruleId)
+        .execute();
+    } catch (error) {
+      console.error('[SigmaDetection] Error recording rule errors:', error);
+    }
+  }
+}
+
+async function recordExceptionHits(organizationId: string, hits: Map<string, number>): Promise<void> {
+  if (hits.size === 0) return;
+  const total = [...hits.values()].reduce((a, b) => a + b, 0);
+  console.log(`[SigmaDetection] ${total} matches suppressed by rule exceptions`);
+  try {
+    await sigmaExceptionsService.recordHits(organizationId, hits, new Date());
+  } catch (error) {
+    console.error('[SigmaDetection] Error recording exception hits:', error);
+  }
 }
 
 /** Identity of the work across the runs of the job, so that no detection is stored twice. */
@@ -81,11 +115,20 @@ export async function processSigmaDetection(job: any) {
 
   try {
     // Evaluate logs against Sigma rules
+    const ruleErrors = new Map<string, RuleErrorSummary>();
     const results = await SigmaDetectionEngine.evaluateBatch(
       data.logs,
       data.organizationId,
-      data.projectId
+      data.projectId,
+      ruleErrors
     );
+    // Counters wait until nothing can make the job run again, or a retry
+    // would count the same errors and exception hits twice.
+    let suppressedHits = new Map<string, number>();
+    const count = async () => {
+      await recordRuleErrors(data.organizationId, ruleErrors);
+      await recordExceptionHits(data.organizationId, suppressedHits);
+    };
 
     // Collect all matches
     let allMatches: SigmaDetectionMatch[] = [];
@@ -110,28 +153,23 @@ export async function processSigmaDetection(job: any) {
             mitreTactics,
             mitreTechniques,
             matchedFields: matchedRule.matchedFields,
+            quiet: matchedRule.quiet,
+            aliased: matchedRule.aliased,
           });
         });
       }
     });
 
-    const entityContext =
-      allMatches.length === 0
-        ? EMPTY_ENTITY_CONTEXT
-        : await loadEntityContext(data.organizationId, data.projectId ?? null);
-    const entities = new Map<number, ReturnType<typeof entitiesOf>>();
-    const entitiesFor = (logIndex: number) => {
-      let found = entities.get(logIndex);
-      if (!found) entities.set(logIndex, (found = entitiesOf(data.logs[logIndex], entityContext)));
-      return found;
-    };
+    // The log as each match saw it, for exceptions and grouping alike.
+    const read = allMatches.length > 0 ? await loadLogReader(data.organizationId, data.projectId ?? null) : null;
+    const readingOf = (match: { logIndex: number; quiet?: boolean }) =>
+      read!(data.logs[match.logIndex], match.quiet ?? false);
 
     // Apply per-rule exceptions BEFORE any detection event, incident input or
     // notification exists. Fails toward alerting: if the exceptions cannot be
     // loaded, every match is kept.
     if (allMatches.length > 0) {
       const now = new Date();
-      let suppressedHits = new Map<string, number>();
       try {
         const ruleIds = [...new Set(allMatches.map((m) => m.sigmaRuleId))];
         const active = await sigmaExceptionsService.loadActiveForRules(
@@ -140,32 +178,17 @@ export async function processSigmaDetection(job: any) {
           now
         );
         if (active.size > 0) {
-          const { kept, suppressed } = partitionMatches(
-            allMatches,
-            data.logs,
-            active,
-            now,
-            (logIndex) => entitiesFor(logIndex).all
-          );
+          const { kept, suppressed } = partitionMatches(allMatches, data.logs, active, now, readingOf);
           allMatches = kept;
           suppressedHits = suppressed;
         }
       } catch (error) {
         console.error('[SigmaDetection] Error applying rule exceptions, keeping all matches:', error);
       }
-
-      if (suppressedHits.size > 0) {
-        const total = [...suppressedHits.values()].reduce((a, b) => a + b, 0);
-        console.log(`[SigmaDetection] ${total} matches suppressed by rule exceptions`);
-        try {
-          await sigmaExceptionsService.recordHits(data.organizationId, suppressedHits, now);
-        } catch (error) {
-          console.error('[SigmaDetection] Error recording exception hits:', error);
-        }
-      }
     }
 
     if (allMatches.length === 0) {
+      await count();
       // No detections — log only when DEBUG_SIGMA is enabled to avoid noisy worker output
       if (process.env.DEBUG_SIGMA === 'true') {
         console.log(
@@ -185,9 +208,10 @@ export async function processSigmaDetection(job: any) {
       projectId: data.projectId ?? null,
       logs: data.logs,
       matches: allMatches,
-      entities: entitiesFor,
+      entities: readingOf,
       job: originOf(job),
     });
+    await count();
     console.log(`[SigmaDetection] Created ${recorded.ids.filter(Boolean).length} detection_event records`);
 
     // Group them. Whatever fails here stays pending for the recovery job.
@@ -225,7 +249,7 @@ export async function processSigmaDetection(job: any) {
     allMatches.forEach((match, i) => {
       const id = recorded.ids[i];
       if (id) detectionOf.set(match, id);
-      if (recorded.quietRules.has(match.sigmaRuleId) || (id && silenced.has(id))) return;
+      if (recorded.silent[i] || (id && silenced.has(id))) return;
       if (id && told.has(id)) toldMatches.add(match);
       const existing = matchesByRule.get(match.sigmaRuleId) || [];
       existing.push(match);
@@ -240,9 +264,17 @@ export async function processSigmaDetection(job: any) {
         // Find the Sigma rule in database
         const sigmaRule = await db
           .selectFrom('sigma_rules')
-          .select(['id', 'title', 'level', 'email_recipients', 'webhook_url'])
-          .where('id', '=', sigmaRuleId)
-          .where('organization_id', '=', data.organizationId)
+          .leftJoin('sigma_rule_overrides', 'sigma_rule_overrides.sigma_rule_id', 'sigma_rules.id')
+          .select([
+            'sigma_rules.id',
+            'sigma_rules.title',
+            'sigma_rules.level',
+            'sigma_rules.webhook_url',
+            // Recipients tuned on a synced rule replace the rule's.
+            sql<string[]>`COALESCE(sigma_rule_overrides.email_recipients, sigma_rules.email_recipients)`.as('email_recipients'),
+          ])
+          .where('sigma_rules.id', '=', sigmaRuleId)
+          .where('sigma_rules.organization_id', '=', data.organizationId)
           .executeTakeFirst();
 
         if (!sigmaRule) {

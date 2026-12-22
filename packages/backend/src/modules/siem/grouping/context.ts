@@ -28,5 +28,5 @@ export async function loadEntityContext(organizationId: string, projectId: strin
       console.error('[SiemGrouping] Masking rules not readable, hashed proxies are not recognized:', error);
     }
   }
-  return { proxies, aliases: new Map() };
+  return { proxies };
 }

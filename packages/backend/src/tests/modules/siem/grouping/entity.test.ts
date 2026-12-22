@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { addressesInText, parseAddress, parseRange } from '../../../../modules/siem/grouping/address.js';
-import { entitiesOf } from '../../../../modules/siem/grouping/entity.js';
+import { entitiesOf, type EntityContext } from '../../../../modules/siem/grouping/entity.js';
 import { campaignKey, groupingKey, isPublicAddressKey } from '../../../../modules/siem/grouping/key.js';
 
-const none = { proxies: [], aliases: new Map<string, string[]>() };
+const none: EntityContext = { proxies: [] };
 const HASH = '[HASH:0123456789abcdef]';
 const log = (metadata: Record<string, unknown>, message = 'hello', service = 'api') => ({ service, message, metadata });
 const primary = (metadata: Record<string, unknown>, ctx = none) => entitiesOf(log(metadata), ctx).primary;
@@ -127,10 +127,15 @@ describe('entitiesOf', () => {
     expect(primary({ user: HASH })).toEqual({ type: 'user', value: HASH, isPublicIp: false });
   });
 
-  it('follows the aliases of the organization', () => {
-    const ctx = { ...none, aliases: new Map([['client_ip', ['visitor']]]) };
-    expect(primary({ visitor: '81.2.69.160' }, ctx)).toEqual(ip('81.2.69.160'));
-    expect(primary({ visitor: '81.2.69.160' })).toMatchObject({ type: 'service' });
+  it('reads what a mapping adds, the aliased names before the others', () => {
+    const metadata = { visitor: '81.2.69.160', client_ip: '9.9.9.9' };
+    const view = { ...metadata, 'c-ip': '81.2.69.160' };
+    expect(primary(metadata)).toEqual(ip('9.9.9.9'));
+    expect(primary(metadata, { ...none, mapped: { view, names: ['c-ip'] } })).toEqual(ip('81.2.69.160'));
+    // A proxy stays nobody, under whatever name.
+    expect(primary(metadata, { proxies: ['81.2.69.160'], mapped: { view, names: ['c-ip'] } })).toEqual(ip('9.9.9.9'));
+    // Names that say nothing about people are left alone.
+    expect(primary({}, { ...none, mapped: { view: { 'cs-host': 'shop' }, names: ['cs-host'] } })).toMatchObject({ type: 'service' });
   });
 
   it('bounds what a client can send', () => {
