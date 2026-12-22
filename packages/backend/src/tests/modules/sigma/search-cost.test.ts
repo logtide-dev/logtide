@@ -178,3 +178,50 @@ describe('the share of an organization', () => {
     expect(tried.get('once')!.message).toContain('too many comparisons');
   }, 60_000);
 });
+
+describe('all the time of the rules of an organization counts', () => {
+  const stored = (id: string, detection: unknown) => ({
+    id,
+    title: id,
+    logsource: {},
+    detection,
+    conversion_status: 'success',
+    support_version: 1,
+    state: 'production',
+  });
+  const limit = { ...organizationLimit };
+  afterEach(() => Object.assign(organizationLimit, limit));
+
+  // Each takes a few milliseconds on the list below: none would be "slow" alone.
+  const values = Array.from({ length: 400 }, (_, i) => `zz${i}`);
+  const heavy = Array.from({ length: 10 }, (_, i) =>
+    stored(`heavy${i}`, { s: { 'f|contains': values.map((v) => `${v}-${i}`) }, condition: 's' })
+  );
+  const logs = Array.from({ length: 100 }, () => ({ message: 'm', metadata: { f: Array(300).fill('abcdefgh') } }));
+
+  it('holds back rules that are only moderately expensive, and keeps the cheap ones', async () => {
+    organizationLimit.costlyMs = 200;
+    rows.rules = [...heavy, stored('cheap', { s: { message: 'm' }, condition: 's' })];
+    const errors = new Map<string, RuleErrorSummary>();
+    const started = performance.now();
+    let found = 0;
+    for (let batch = 0; batch < 3; batch++) {
+      const results = await SigmaDetectionEngine.evaluateBatch(logs, 'moderate', undefined, errors);
+      found += [...results.values()].filter((r) => r.matchedRules.some((m) => m.sigmaRuleId === 'cheap')).length;
+    }
+    expect(found).toBe(300);
+    expect(errors.get('heavy0')!.message).toContain('used their share');
+    expect(errors.has('cheap')).toBe(false);
+    expect(performance.now() - started).toBeLessThan(3000);
+  }, 60_000);
+
+  it('never holds back ordinary rules, however much time they take together', async () => {
+    organizationLimit.costlyMs = 0;
+    rows.rules = Array.from({ length: 500 }, (_, i) => stored(`r${i}`, { s: { 'message|contains': `x${i}x` }, condition: 's' }));
+    const errors = new Map<string, RuleErrorSummary>();
+    for (let batch = 0; batch < 3; batch++) {
+      await SigmaDetectionEngine.evaluateBatch(logs, 'ordinary', undefined, errors);
+    }
+    expect([...errors.keys()]).toEqual([]);
+  }, 60_000);
+});
