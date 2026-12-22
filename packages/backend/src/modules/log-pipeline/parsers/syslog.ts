@@ -14,7 +14,7 @@ const NOT_A_TAG = String.raw`(?![\w./()-]+(?:\[[^\]\s]*\]:?|:)(?: |$))`;
 
 // host, program, [pid], then the text. The colon belongs to the program only right after it.
 const HOST_TAG_TEXT =
-  String.raw`(?:${NOT_A_TAG}([^ %\[][^ ]*)(?:(?: :)? +|$))?` +
+  String.raw`(?:${NOT_A_TAG}(\[[0-9A-Fa-f.]*:[^ \]]*\]|[^ %\[][^ ]*)(?:(?: :)? +|$))?` +
   String.raw`(?:([^ :\[\]%][^ :\[\]]*)(?:\[([^\]\s]*)\])?(?::| |$) *)?([\s\S]*)$`;
 
 // The forward format of rsyslog: an RFC 3339 time and no version

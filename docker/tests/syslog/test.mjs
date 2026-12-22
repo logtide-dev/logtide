@@ -89,6 +89,11 @@ bsdCase('3164 unclosed bracket', 'k42', 30, `${T} node0 prog[oops k42`, 'info', 
 bsdCase('3164 month in capitals', 'k43', 30, 'DECEMBER 22 18:49:37 node0 prog: capitals k43', 'info', 'prog', 'capitals k43', 'node0');
 add('5424 keeps the whole APP-NAME', 'k44', `<14>1 ${Z} node0 app(worker) - - - full k44`, iso(Z),
   rec('info', 'app(worker)', 'full k44', 'node0'));
+add('5424 IPv6 host in brackets', 'k45', `<14>1 ${Z} [fe80::1%eth0] app - - - v6 k45`, iso(Z),
+  rec('info', 'app', 'v6 k45', '[fe80::1%eth0]'));
+add('3339 IPv6 host in brackets', 'k46', `<14>${Z} [2001:db8::7] app: v6 k46`, iso(Z),
+  rec('info', 'app', 'v6 k46', '[2001:db8::7]'));
+bsdCase('3164 IPv6 host in brackets', 'k47', 14, `${T} [fe80::1] app: v6 k47`, 'info', 'app', 'v6 k47', '[fe80::1]');
 add('3164 very long program name', 'k34', `<14>${T} node0 ${'p'.repeat(150)}: long name k34`, t,
   rec('info', 'p'.repeat(100), 'long name k34', 'node0', { tag: 'p'.repeat(150) }));
 
