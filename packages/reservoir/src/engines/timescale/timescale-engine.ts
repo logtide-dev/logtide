@@ -2979,8 +2979,8 @@ export class TimescaleEngine extends StorageEngine {
     let metricType = params.metricType;
     if (!metricType && rows.length > 0) {
       const typeRes = await this.runQuery(
-        `SELECT metric_type FROM ${s}.${rollupTable} WHERE metric_name = $1 LIMIT 1`,
-        [params.metricName],
+        `SELECT metric_type FROM ${s}.${rollupTable} WHERE metric_name = $1 AND project_id = ANY($2) LIMIT 1`,
+        [params.metricName, projectIds],
       );
       metricType = typeRes.rows[0]?.metric_type || 'gauge';
     }

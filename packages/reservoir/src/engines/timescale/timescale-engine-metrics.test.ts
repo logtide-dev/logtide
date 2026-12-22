@@ -484,6 +484,26 @@ describe('TimescaleEngine - Metrics', () => {
       interval: '5m' as const,
     };
 
+    it('reads the type of a metric from the projects asked for only', async () => {
+      await engine.connect();
+      mockQuery.mockResolvedValueOnce({ rows: [{ bucket: new Date('2024-01-01T00:00:00Z'), agg_value: 1 }] });
+      mockQuery.mockResolvedValueOnce({ rows: [{ metric_type: 'sum' }] });
+
+      const result = await engine.aggregateMetrics({
+        ...baseParams,
+        aggregation: 'sum',
+        interval: '1h',
+        from: new Date('2024-01-01T00:00:00Z'),
+        to: new Date('2024-01-30T00:00:00Z'),
+      });
+
+      const [sql, values] = mockQuery.mock.calls[1];
+      expect(sql).toContain('SELECT metric_type');
+      expect(sql).toContain('project_id = ANY($2)');
+      expect(values).toEqual(['cpu.usage', ['proj-1']]);
+      expect(result.metricType).toBe('sum');
+    });
+
     it('should query with time_bucket and AVG aggregation', async () => {
       mockQuery.mockResolvedValueOnce({
         rows: [
