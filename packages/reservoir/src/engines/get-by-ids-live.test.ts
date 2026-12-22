@@ -32,6 +32,10 @@ async function engineFor(name: Name) {
     await (engine as any).getPool().query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
   }
   await engine.initialize();
+  // The test compresses by hand: the policy's job would do it under its feet.
+  if (engine instanceof TimescaleEngine) {
+    await (engine as any).getPool().query(`SELECT remove_compression_policy('${SCHEMA}.logs', if_exists => TRUE)`);
+  }
   return engine;
 }
 
@@ -43,9 +47,12 @@ const log = (projectId: string, daysAgo: number): LogRecord => ({
 async function fill(engine: Awaited<ReturnType<typeof engineFor>>, projectId: string, days: number[]) {
   for (const day of days) await engine.ingestReturning([log(projectId, day)]);
   if (engine instanceof TimescaleEngine) {
-    await (engine as any).getPool().query(
-      `SELECT compress_chunk(c, if_not_compressed => true) FROM show_chunks('${SCHEMA}.logs', older_than => INTERVAL '8 days') c`
+    const pool = (engine as any).getPool();
+    const { rows } = await pool.query(
+      `SELECT format('%I.%I', chunk_schema, chunk_name) AS chunk FROM timescaledb_information.chunks
+       WHERE hypertable_schema = '${SCHEMA}' AND hypertable_name = 'logs' AND NOT is_compressed AND range_end < now() - INTERVAL '8 days'`
     );
+    for (const { chunk } of rows) await pool.query(`SELECT compress_chunk('${chunk}'::regclass)`);
   }
 }
 
@@ -98,7 +105,7 @@ for (const name of ['timescale', 'clickhouse', 'mongodb'] as const) {
         const young = { bounded: await read(engine, around), whole: await read(engine, { ids, projectId }) };
         await fill(engine, projectId, Array.from({ length: 40 }, (_, i) => 40 + i * 9));
         const old = { bounded: await read(engine, around), whole: await read(engine, { ids, projectId }) };
-        console.log(`getByIds ${name}: ${JSON.stringify({ young, old })}`);
+        console.log(`SC16 getByIds ${name}: ${JSON.stringify({ young, old })}`);
 
         expect(old.bounded).toBe(young.bounded);
         expect(old.bounded).toBeGreaterThan(0);
