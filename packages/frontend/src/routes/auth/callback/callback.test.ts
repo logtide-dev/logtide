@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, waitFor } from '@testing-library/svelte';
+import { render, waitFor, fireEvent } from '@testing-library/svelte';
 
 const { getMe, fetchOrganizations, goto } = vi.hoisted(() => ({
   getMe: vi.fn(),
@@ -24,6 +24,8 @@ describe('/auth/callback page', () => {
     fetchOrganizations.mockReset();
     goto.mockReset();
     getMe.mockResolvedValue({ user: { id: 'u1', email: 'a@b.c', name: 'A' } });
+    // As the login page does before it leaves for the provider.
+    sessionStorage.setItem('logtide.signInStart', JSON.stringify({ state: null, at: Date.now() }));
   });
 
   afterEach(() => {
@@ -79,5 +81,46 @@ describe('/auth/callback page', () => {
     fetchOrganizations.mockResolvedValue([{ id: 'o1' }]);
     render(CallbackPage);
     await waitFor(() => expect(goto).toHaveBeenCalledWith('/dashboard'));
+  });
+
+  describe('a sign-in this browser did not start', () => {
+    const signedIn = () => localStorage.getItem('logtide_auth');
+
+    it('asks before signing in, and says as whom', async () => {
+      sessionStorage.clear();
+      page.url = new URL('http://localhost/auth/callback?token=t');
+      fetchOrganizations.mockResolvedValue([{ id: 'o1' }]);
+      const view = render(CallbackPage);
+      await waitFor(() => expect(view.getByRole('button', { name: 'Continue' })).toBeTruthy());
+      expect(view.getByText('a@b.c')).toBeTruthy();
+      expect(signedIn()).toBeNull();
+      expect(goto).not.toHaveBeenCalled();
+
+      await fireEvent.click(view.getByRole('button', { name: 'Continue' }));
+      await waitFor(() => expect(goto).toHaveBeenCalledWith('/dashboard'));
+    });
+
+    it('asks too when the answer is of another sign-in than the one started here', async () => {
+      sessionStorage.setItem('logtide.signInStart', JSON.stringify({ state: 'mine', at: Date.now() }));
+      page.url = new URL('http://localhost/auth/callback?token=t&state=theirs');
+      const view = render(CallbackPage);
+      await waitFor(() => expect(view.getByRole('button', { name: 'Continue' })).toBeTruthy());
+      expect(goto).not.toHaveBeenCalled();
+    });
+
+    it('asks when the start is long past', async () => {
+      sessionStorage.setItem('logtide.signInStart', JSON.stringify({ state: null, at: Date.now() - 3_600_000 }));
+      page.url = new URL('http://localhost/auth/callback?token=t');
+      const view = render(CallbackPage);
+      await waitFor(() => expect(view.getByRole('button', { name: 'Continue' })).toBeTruthy());
+    });
+
+    it('signs in at once when the answer matches the start', async () => {
+      sessionStorage.setItem('logtide.signInStart', JSON.stringify({ state: 'mine', at: Date.now() }));
+      page.url = new URL('http://localhost/auth/callback?token=t&state=mine');
+      fetchOrganizations.mockResolvedValue([{ id: 'o1' }]);
+      render(CallbackPage);
+      await waitFor(() => expect(goto).toHaveBeenCalledWith('/dashboard'));
+    });
   });
 });
