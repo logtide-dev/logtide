@@ -11,6 +11,8 @@ describe('sectionListPath', () => {
     ['/dashboard/sessions/abc', '/dashboard/sessions'],
     ['/dashboard/projects/abc/overview', '/dashboard/projects'],
     ['/dashboard/security/rules/abc', '/dashboard/security/rules'],
+    ['/dashboard/security/rules/sources/changes', '/dashboard/security/rules/sources'],
+    ['/dashboard/security/rules/sync-results', '/dashboard/security/rules/sources'],
     ['/dashboard/security/incidents/abc', '/dashboard/incidents'],
     ['/dashboard/logs', '/dashboard/logs'],
     ['/dashboard/settings/members', '/dashboard/settings/members'],

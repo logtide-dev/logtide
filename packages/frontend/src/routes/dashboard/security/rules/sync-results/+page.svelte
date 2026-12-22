@@ -169,7 +169,7 @@
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
   <SecurityHeader
-    section="rules"
+    section="sources"
     title="Sync results"
     description="What each sync from SigmaHQ brought in, and what it could not."
     breadcrumbs={[

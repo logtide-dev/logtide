@@ -1,5 +1,7 @@
 import Radar from '@lucide/svelte/icons/radar';
 import Fingerprint from '@lucide/svelte/icons/fingerprint';
+import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
+import ClipboardList from '@lucide/svelte/icons/clipboard-list';
 import type { Component } from 'svelte';
 import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
 import FileText from '@lucide/svelte/icons/file-text';
@@ -43,6 +45,9 @@ const ICONS: Record<string, Component<any>> = {
   alerts: AlertTriangle as unknown as Component<any>,
   uptime: Activity as unknown as Component<any>,
   hardware: Cpu as unknown as Component<any>,
+  rules: ShieldCheck as unknown as Component<any>,
+  reports: ClipboardList as unknown as Component<any>,
+  setup: SlidersHorizontal as unknown as Component<any>,
   'security-overview': Shield as unknown as Component<any>,
   'security-detections': ShieldAlert as unknown as Component<any>,
   'security-rules': ShieldCheck as unknown as Component<any>,

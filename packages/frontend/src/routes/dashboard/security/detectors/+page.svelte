@@ -139,7 +139,7 @@
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
   <SecurityHeader
-    section="rules"
+    section="detectors"
     description="Detectors notice what a rule cannot, because a rule looks at one log at a time. Each one starts in test and you promote it by hand."
   >
     {#snippet primary()}

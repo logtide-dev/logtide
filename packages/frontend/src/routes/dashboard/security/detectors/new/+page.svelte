@@ -106,7 +106,7 @@
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
   <SecurityHeader
-    section="rules"
+    section="detectors"
     title="New detector"
     description="Choose what it should notice, try it on your past logs, then let it run in test."
     breadcrumbs={[{ label: 'Detectors', href: '/dashboard/security/detectors' }, { label: 'New detector' }]}
