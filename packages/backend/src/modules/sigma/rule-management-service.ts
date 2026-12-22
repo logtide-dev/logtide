@@ -14,6 +14,7 @@ import { ruleAttribution } from './attribution.js';
 import { classifySource, packIdFor, packSigmaIdPatterns, reconstructYaml } from './yaml.js';
 import { readAttack, tacticSpellings } from '../siem/attack/read.js';
 import { READINESS_ORDER as READINESS_STATES, readinessByRule, type RuleReadinessSummary } from './logsource/readiness.js';
+import { countSameAddress } from './webhook-address.js';
 import { loadOverrides, toOverride, type OverrideRow } from './override-service.js';
 
 export interface SigmaRuleListResult {
@@ -345,13 +346,14 @@ export class RuleManagementService {
       .executeTakeFirst();
     if (!row) return null;
 
-    const [hits, exceptions, readiness, overrides, linkedAlert, samples] = await Promise.all([
+    const [hits, exceptions, readiness, overrides, linkedAlert, samples, sameWebhookRules] = await Promise.all([
       this.hitsFor(organizationId, [id]),
       this.exceptionCountsFor(organizationId, [id]),
       readinessByRule(organizationId, { ruleIds: [id] }),
       loadOverrides(organizationId, [id]),
       this.linkedAlertOf(row, organizationId),
       sampleCounts(id, organizationId),
+      countSameAddress(id, organizationId, row.webhook_url),
     ]);
     const item = toListItem(row, hits, exceptions, readiness, overrides);
     return {
@@ -362,6 +364,7 @@ export class RuleManagementService {
       editable: item.source === 'custom',
       linkedAlert,
       samples,
+      sameWebhookRules,
     };
   }
 

@@ -162,7 +162,7 @@ export const sigmaTuningAPI = {
   }) => json<MappingImpact>('/logsource/preview', 'POST', { ...body, targets: body.targets.map(cleanTarget) }),
 
   suggestions: (organizationId: string) =>
-    json<{ suggestions: MappingSuggestion[] }>(withQuery('/logsource/suggestions', { organizationId })),
+    json<{ suggestions: MappingSuggestion[]; complete: boolean }>(withQuery('/logsource/suggestions', { organizationId })),
 
   listAliases: (organizationId: string) =>
     json<{ builtIn: BuiltInAlias[]; aliases: FieldAlias[] }>(withQuery('/logsource/aliases', { organizationId })),
@@ -184,6 +184,13 @@ export const sigmaTuningAPI = {
 
   setOverride: (ruleId: string, organizationId: string, input: RuleOverrideInput) =>
     json<{ rule: SigmaRuleDetail }>(`/rules/${ruleId}/override`, 'PUT', { organizationId, ...input }),
+
+  /** Makes a channel of the address stored on a rule, which is never called. */
+  webhookToChannel: (ruleId: string, organizationId: string, sameAddress: boolean) =>
+    json<{ rule: SigmaRuleDetail; channel: { id: string; name: string }; rules: number }>(`/rules/${ruleId}/webhook-channel`, 'POST', {
+      organizationId,
+      sameAddress,
+    }),
 
   resetOverride: (ruleId: string, organizationId: string) =>
     json<{ rule: SigmaRuleDetail }>(withQuery(`/rules/${ruleId}/override`, { organizationId }), 'DELETE'),

@@ -224,7 +224,6 @@ describe('sigma detection job with exceptions', () => {
         threshold: 1,
         time_window: 1,
         email_recipients: ['ops@example.com'],
-        webhook_url: null,
       })
     );
   });

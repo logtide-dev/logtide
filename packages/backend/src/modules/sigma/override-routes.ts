@@ -5,6 +5,7 @@ import { OrganizationsService } from '../organizations/service.js';
 import { auditLogService } from '../audit-log/service.js';
 import { OverrideError, duplicateAsCustom, resetOverride, setOverride } from './override-service.js';
 import { ruleManagementService } from './rule-management-service.js';
+import { makeChannelOfAddress } from './webhook-address.js';
 
 const organizationsService = new OrganizationsService();
 
@@ -20,6 +21,11 @@ const putBody = z
     channelIds: z.array(z.string().guid()).max(50).nullish(),
   })
   .strict();
+
+const channelBody = orgQuery.extend({
+  /** Also for the other rules of the organization with the same address. */
+  sameAddress: z.boolean().optional(),
+});
 
 const ADMIN_ERROR = 'Only organization owners and admins can change Sigma rules';
 
@@ -87,6 +93,34 @@ export async function overrideRoutes(fastify: FastifyInstance) {
       });
     }
     return { rule: await ruleManagementService.getDetail(id, organizationId) };
+  }));
+
+  // One step from an address that is never called to a channel that is.
+  fastify.post('/api/v1/sigma/rules/:id/webhook-channel', handled(async (request, reply) => {
+    const { id } = params.parse(request.params);
+    const { organizationId, sameAddress } = channelBody.parse(request.body);
+    const userId = await requireAdmin(request, reply, organizationId);
+    if (!userId) return reply;
+    const made = await makeChannelOfAddress(id, organizationId, userId, { sameAddress });
+    if (made.created) {
+      await auditLogService.record({
+        action: 'channel.created',
+        target: { type: 'notification_channel', id: made.channel.id },
+        organizationId,
+        metadata: { type: 'webhook', name: made.channel.name, fromRule: id },
+      });
+    }
+    await auditLogService.record({
+      action: 'rule.updated',
+      target: { type: 'sigma_rule', id },
+      organizationId,
+      metadata: { webhookToChannel: made.channel.id, rules: made.ruleIds.length },
+    });
+    return reply.code(201).send({
+      rule: await ruleManagementService.getDetail(id, organizationId),
+      channel: made.channel,
+      rules: made.ruleIds.length,
+    });
   }));
 
   fastify.post('/api/v1/sigma/rules/:id/duplicate', handled(async (request, reply) => {

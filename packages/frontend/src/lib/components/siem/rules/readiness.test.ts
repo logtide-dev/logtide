@@ -4,7 +4,7 @@ import { cannotRun, readinessView } from './readiness';
 import ReadinessBadge from './ReadinessBadge.svelte';
 import { describeLogsource } from '../shared/plain-logsource';
 
-const summary = (state: 'can_match' | 'missing_fields' | 'no_logs', missing: string[] = []) => ({
+const summary = (state: 'can_match' | 'missing_fields' | 'unknown' | 'no_logs', missing: string[] = []) => ({
   state,
   missing,
   projects: 1,
@@ -46,6 +46,13 @@ describe('readinessView', () => {
     });
     expect(view.label).toBe('Not supported');
     expect(view.problems).toEqual(['count() is not supported']);
+  });
+
+  it('does not call a rule hopeless when a service could not be read', () => {
+    const view = readinessView({ ...rule, readiness: summary('unknown') });
+    expect(view.label).toBe('Not known yet');
+    expect(view.what).toContain('tries again by itself');
+    expect(view.link).toBeUndefined();
   });
 
   it('says so when nothing was computed yet', () => {

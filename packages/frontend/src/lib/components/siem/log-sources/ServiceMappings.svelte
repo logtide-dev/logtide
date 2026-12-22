@@ -29,6 +29,8 @@
   let loading = $state(true);
   let error = $state('');
   let suggestions = $state<MappingSuggestion[]>([]);
+  /** False when some services could not be looked at in time. */
+  let allLookedAt = $state(true);
   let suggesting = $state(false);
   let suggestionError = $state('');
   let selected = $state<string[]>([]);
@@ -63,7 +65,10 @@
     suggestionError = '';
     try {
       const res = await sigmaTuningAPI.suggestions(org);
-      if (current === suggestionSequence) suggestions = res.suggestions;
+      if (current === suggestionSequence) {
+        suggestions = res.suggestions;
+        allLookedAt = res.complete !== false;
+      }
     } catch (e) {
       if (current === suggestionSequence) {
         suggestionError = e instanceof Error ? e.message : 'Failed to look for suggestions';
@@ -259,6 +264,11 @@
             </li>
           {/each}
         </ul>
+      {/if}
+      {#if !suggesting && !suggestionError && !allLookedAt}
+        <p role="status" class="text-sm text-muted-foreground">
+          Not every service could be looked at in time. LogTide goes on in the background: more suggestions may appear here later.
+        </p>
       {/if}
     </section>
   {/if}

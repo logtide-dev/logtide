@@ -305,6 +305,8 @@ export async function processSigmaDetection(job: any) {
           explicitChannels: ruleChannels,
         });
         const ownRecipients = sigmaRule.email_recipients ?? [];
+        // An address set on the rule itself is never called, but a rule that has
+        // one has always told the members in the app: that stays.
         const hasOwn = ownRecipients.length > 0 || !!sigmaRule.webhook_url;
 
         if (routing.source === 'none' && routing.fallback === null && !hasOwn) {
@@ -352,7 +354,6 @@ export async function processSigmaDetection(job: any) {
           time_window: 1, // Immediate detection
           email_recipients: ownRecipients,
           ...(covered && { own_recipients_only: true }),
-          webhook_url: sigmaRule.webhook_url,
           rule_level: firstMatch.ruleLevel || sigmaRule.level,
           detection_ids: matches.map((m) => detectionOf.get(m)).filter((id): id is string => !!id),
           service: (data.logs[firstMatch.logIndex] as { service?: string } | undefined)?.service || 'unknown',

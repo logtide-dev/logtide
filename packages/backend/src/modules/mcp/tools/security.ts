@@ -659,7 +659,6 @@ function registerSecurityWriteTools(server: McpServer, ctx: McpAccessContext, ba
                 args.packId,
                 activation?.customThresholds ?? undefined,
                 undefined,
-                undefined,
                 channelIds,
                 { startInTest: args.startInTest, userId: actor.userId },
               );

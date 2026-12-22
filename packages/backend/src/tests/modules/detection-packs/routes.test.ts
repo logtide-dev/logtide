@@ -277,9 +277,7 @@ describe('Detection Packs Routes', () => {
             expect(sigmaRules[0].email_recipients).toEqual(emailRecipients);
         });
 
-        it('should enable with webhook URL', async () => {
-            const webhookUrl = 'https://hooks.slack.com/services/test';
-
+        it.each(['https://hooks.slack.com/services/test', 'not-a-url'])('ignores a webhook address and says so: %s', async (webhookUrl) => {
             const response = await app.inject({
                 method: 'POST',
                 url: '/api/v1/detection-packs/startup-reliability/enable',
@@ -293,6 +291,14 @@ describe('Detection Packs Routes', () => {
             });
 
             expect(response.statusCode).toBe(201);
+            expect(JSON.parse(response.payload).warnings).toEqual([expect.stringContaining('webhookUrl is ignored')]);
+            const stored = await db
+                .selectFrom('sigma_rules')
+                .select('webhook_url')
+                .where('organization_id', '=', testOrganization.id)
+                .execute();
+            expect(stored.length).toBeGreaterThan(0);
+            expect(stored.every((r) => r.webhook_url === null)).toBe(true);
         });
 
         it('should return 404 for non-existent pack', async () => {
@@ -418,22 +424,6 @@ describe('Detection Packs Routes', () => {
                 payload: {
                     organizationId: testOrganization.id,
                     emailRecipients: ['invalid-email'],
-                },
-            });
-
-            expect(response.statusCode).toBe(400);
-        });
-
-        it('should return 400 for invalid webhook URL', async () => {
-            const response = await app.inject({
-                method: 'POST',
-                url: '/api/v1/detection-packs/startup-reliability/enable',
-                headers: {
-                    Authorization: `Bearer ${authToken}`,
-                },
-                payload: {
-                    organizationId: testOrganization.id,
-                    webhookUrl: 'not-a-url',
                 },
             });
 
@@ -738,6 +728,7 @@ describe('Detection Packs Routes', () => {
             });
 
             expect(response.statusCode).toBe(201);
+            expect(JSON.parse(response.payload).warnings).toEqual([]);
         });
 
         it('should allow notification settings in thresholds', async () => {

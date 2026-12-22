@@ -81,6 +81,7 @@ export interface SigmaRuleListItem {
   logsource: Record<string, unknown>;
   detection: Record<string, unknown>;
   emailRecipients: string[] | null;
+  /** An address set by an earlier version. It is never called: it can be made a channel. */
   webhookUrl: string | null;
   alertRuleId: string | null;
   conversionStatus: 'success' | 'partial' | 'failed' | null;
@@ -138,6 +139,8 @@ export interface SigmaRuleMatching {
 }
 
 export interface SigmaRuleDetail extends SigmaRuleListItem {
+  /** Other rules with the same `webhookUrl`. */
+  sameWebhookRules?: number;
   yaml: string;
   yamlReconstructed: boolean;
   editable: boolean;
