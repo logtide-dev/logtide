@@ -13,7 +13,7 @@ const entry = (over: Partial<AuditLogEntry>) =>
 describe('audit words', () => {
 	it('has words for every action the backend records', () => {
 		expect(recorded.length).toBeGreaterThan(140);
-		expect(recorded.filter((a) => !Object.hasOwn(ACTION_WORDS, a))).toEqual([]);
+		expect(recorded.filter((a) => !Object.prototype.hasOwnProperty.call(ACTION_WORDS, a))).toEqual([]);
 	});
 
 	it('names the thing when the event has it', () => {

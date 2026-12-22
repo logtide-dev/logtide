@@ -176,7 +176,7 @@ function fallbackWords(action: string): string {
 }
 
 const words = (action: string): string =>
-	Object.hasOwn(ACTION_WORDS, action) ? ACTION_WORDS[action] : fallbackWords(action);
+	Object.prototype.hasOwnProperty.call(ACTION_WORDS, action) ? ACTION_WORDS[action] : fallbackWords(action);
 
 /** The action on its own, for the filter: "Changed the status of an incident". */
 export function actionLabel(action: string): string {
