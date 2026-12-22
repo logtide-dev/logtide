@@ -4,9 +4,11 @@
   interface Props {
     before: string | null;
     after: string | null;
+    /** Headings of the two texts when they are too long to compare. */
+    labels?: [string, string];
   }
 
-  let { before, after }: Props = $props();
+  let { before, after, labels }: Props = $props();
 
   const parts = $derived(before !== null && after !== null ? changedParts(before, after) : []);
   const diff = $derived(before !== null && after !== null ? lineDiff(before, after) : null);
@@ -32,7 +34,7 @@
     {#if before !== null && after !== null}
       <p class="text-sm text-muted-foreground">The rule is too long to compare line by line. Both versions follow.</p>
     {/if}
-    {#each [['Now', before], [before === null ? 'The new rule' : 'After the sync', after]] as [label, text] (label)}
+    {#each [[labels?.[0] ?? 'Now', before], [labels?.[1] ?? (before === null ? 'The new rule' : 'After the sync'), after]] as [label, text] (label)}
       {#if text !== null}
         <div>
           <p class="text-xs font-medium text-muted-foreground">{label}</p>
