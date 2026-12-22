@@ -1,15 +1,14 @@
-<!-- In the order a person needs it: what to confirm, what is confirmed, and below them what few ever touch. -->
+<!-- In the order a person needs it: what to confirm, what is confirmed, and below them, closed, what few ever touch. -->
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { browser } from '$app/environment';
   import { page } from '$app/state';
-  import { goto } from '$app/navigation';
   import { currentOrganization } from '$lib/stores/organization';
   import { layoutStore } from '$lib/stores/layout';
   import { projectsAPI } from '$lib/api/projects';
   import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
-  import SegmentedControl from '$lib/components/siem/shared/SegmentedControl.svelte';
-  import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import FoldSection from '$lib/components/app/FoldSection.svelte';
+  import { scrollToPart } from '$lib/utils/scroll-to-part';
   import { Button } from '$lib/components/ui/button';
   import Plus from '@lucide/svelte/icons/plus';
   import ServiceMappings from '$lib/components/siem/log-sources/ServiceMappings.svelte';
@@ -26,19 +25,18 @@
   const canManage = $derived(
     $currentOrganization?.role === 'owner' || $currentOrganization?.role === 'admin'
   );
-  type Fine = 'fields' | 'proxies';
-  const asked = $derived(page.url.searchParams.get('tab'));
-  const fine = $derived<Fine>(asked === 'proxies' ? 'proxies' : 'fields');
-
   let mappings = $state<ReturnType<typeof ServiceMappings>>();
-  let fineSection = $state<HTMLElement | null>(null);
+  let fieldsOpen = $state(false);
+  let proxiesOpen = $state(false);
 
-  // An address that names one of the two at the bottom opens there, once.
-  let placed = false;
+  // Links and old addresses name one of the two parts at the bottom.
+  const orgId = $derived($currentOrganization?.id);
   $effect(() => {
-    if (!fineSection || placed) return;
-    placed = true;
-    if (asked === 'fields' || asked === 'proxies') fineSection.scrollIntoView?.({ block: 'start' });
+    const asked = page.url.searchParams.get('tab');
+    if (!browser || !orgId || (asked !== 'fields' && asked !== 'proxies')) return;
+    if (asked === 'fields') fieldsOpen = true;
+    else proxiesOpen = true;
+    return scrollToPart(asked === 'fields' ? 'field-names' : 'proxies');
   });
 
   $effect(() => {
@@ -49,10 +47,6 @@
       .then((res) => (projects = res.projects.map((p) => ({ id: p.id, name: p.name }))))
       .catch(() => (projects = []));
   });
-
-  function choose(value: Fine) {
-    goto(`?tab=${value}`, { replaceState: true, keepFocus: true, noScroll: true });
-  }
 
   // svelte-check sees two copies of the Snippet type.
   const asSnippet = (s: unknown) => s as Snippet;
@@ -68,7 +62,6 @@
     Add log source
   </Button>
 {/snippet}
-{#snippet fineTitle()}<h2 class="font-medium">Fine tuning</h2>{/snippet}
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
   <SecurityHeader
@@ -81,26 +74,18 @@
     <div class="space-y-4">
       <ServiceMappings bind:this={mappings} organizationId={$currentOrganization.id} {projects} {canManage} />
 
-      <div bind:this={fineSection} class="scroll-mt-4">
-        <ListPanel label="Fine tuning" heading={asSnippet(fineTitle)} note="Only when a rule misses something it should find">
-          {#snippet controls()}
-            <SegmentedControl
-              label="Fine tuning"
-              options={[
-                { value: 'fields', label: 'Field names' },
-                { value: 'proxies', label: 'Proxies' },
-              ]}
-              value={fine}
-              onChange={choose}
-            />
-          {/snippet}
-          {#if fine === 'fields'}
-            <FieldNames organizationId={$currentOrganization.id} {projects} {canManage} />
-          {:else}
-            <ProxyAddresses organizationId={$currentOrganization.id} {canManage} />
-          {/if}
-        </ListPanel>
-      </div>
+      <section aria-labelledby="fine-tuning" class="space-y-3 pt-4">
+        <div class="text-sm">
+          <h2 id="fine-tuning" class="font-medium">Fine tuning</h2>
+          <p class="text-muted-foreground">Only when a rule misses something it should find.</p>
+        </div>
+        <FoldSection id="field-names" level={3} title="Field names" note="What your logs call the fields that rules ask for" bind:open={fieldsOpen}>
+          <FieldNames organizationId={$currentOrganization.id} {projects} {canManage} />
+        </FoldSection>
+        <FoldSection id="proxies" level={3} title="Proxies" note="Addresses that stand in front of the real client" bind:open={proxiesOpen}>
+          <ProxyAddresses organizationId={$currentOrganization.id} {canManage} />
+        </FoldSection>
+      </section>
     </div>
   {/if}
 </div>

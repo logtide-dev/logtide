@@ -192,7 +192,7 @@
   {:else}
     <section aria-labelledby="own-fields" class="space-y-2">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h3 id="own-fields" class="text-sm font-medium">Your field names</h3>
+        <h4 id="own-fields" class="text-sm font-medium">Your field names</h4>
         {#if canManage}
           <Button variant="outline" size="sm" class="max-md:h-11" onclick={startAdd}>Add field name</Button>
         {/if}
@@ -239,7 +239,7 @@
     </section>
 
     <section aria-labelledby="built-in-fields" class="space-y-2">
-      <h3 id="built-in-fields" class="text-sm font-medium">Built in</h3>
+      <h4 id="built-in-fields" class="text-sm font-medium">Built in</h4>
       <div class="divide-y divide-border rounded-md border">
         {#each sources as source (source)}
           <details>

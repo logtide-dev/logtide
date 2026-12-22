@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => ({
   listMappings: vi.fn(),
@@ -7,13 +7,11 @@ const h = vi.hoisted(() => ({
   listAliases: vi.fn(),
   proxies: vi.fn(),
 }));
-vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$lib/api/sigma-tuning', () => ({ sigmaTuningAPI: h, proxyAPI: { get: h.proxies } }));
 vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: async () => ({ projects: [] }) } }));
 
 import Page from './+page.svelte';
 import { page } from '$app/state';
-import { goto } from '$app/navigation';
 import { organizationStore } from '$lib/stores/organization';
 
 const open = (query: string, role = 'admin') => {
@@ -31,20 +29,31 @@ beforeEach(() => {
 });
 
 describe('log sources page', () => {
-  it('has everything on one page, and one second bar that is no tab bar', async () => {
+  const part = (name: string) => screen.getByRole('button', { name });
+
+  it('has the log sources first, and the fine tuning closed below them', async () => {
     open('');
     expect(await screen.findByText('No log source confirmed yet')).toBeInTheDocument();
     expect(screen.getByRole('region', { name: 'Suggestions' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: 'Fine tuning' })).toBeInTheDocument();
+    for (const name of ['Field names', 'Proxies']) expect(part(name)).toHaveAttribute('aria-expanded', 'false');
+    expect(h.listAliases).not.toHaveBeenCalled();
+    await fireEvent.click(part('Field names'));
     expect(await screen.findByRole('heading', { name: 'Your field names' })).toBeInTheDocument();
-    expect(screen.queryByRole('tablist')).toBeNull();
-    await fireEvent.click(screen.getByRole('button', { name: 'Proxies' }));
-    expect(goto).toHaveBeenCalledWith('?tab=proxies', expect.anything());
+    expect(h.proxies).not.toHaveBeenCalled();
   });
 
-  it('still opens the proxies from their old address', async () => {
-    open('?tab=proxies');
-    expect(await screen.findByText('10.0.0.1')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Proxies' })).toHaveAttribute('aria-pressed', 'true');
+  it.each([
+    ['fields', 'Field names', 'Proxies', 'Your field names'],
+    ['proxies', 'Proxies', 'Field names', '10.0.0.1'],
+  ])('still opens ?tab=%s at its part', async (tab, name, other, text) => {
+    const scrolled: string[] = [];
+    Element.prototype.scrollIntoView = function () { scrolled.push(this.id); };
+    open(`?tab=${tab}`);
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(part(name)).toHaveAttribute('aria-expanded', 'true');
+    expect(part(other)).toHaveAttribute('aria-expanded', 'false');
+    await waitFor(() => expect(scrolled).toContain(tab === 'fields' ? 'field-names' : 'proxies'));
   });
 
   it('opens the dialog from the header, and gives members none', async () => {

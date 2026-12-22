@@ -90,7 +90,7 @@
   {:else}
     {#if canManage && suggestions.length > 0}
       <section class="space-y-2" aria-label="Possible proxies">
-        <h3 class="text-sm font-medium">Possible proxies</h3>
+        <h4 class="text-sm font-medium">Possible proxies</h4>
         <p class="max-w-prose text-sm text-muted-foreground">
           Many clients seem to come through these. Add one only if it is yours or your provider's: an attacker can make
           its own address look like a proxy, and would no longer be blamed.
@@ -123,7 +123,7 @@
     {/if}
 
     <section class="space-y-2" aria-label="Proxies">
-      <h3 class="text-sm font-medium">Proxies</h3>
+      <h4 class="text-sm font-medium">Proxies</h4>
       {#if proxies.length === 0}
         <p role="status" class="rounded-md border px-3 py-2.5 text-sm text-muted-foreground">None. Every address counts as a client of its own.</p>
       {:else}
