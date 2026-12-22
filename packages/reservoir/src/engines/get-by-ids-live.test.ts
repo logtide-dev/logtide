@@ -78,8 +78,8 @@ async function read(
   const result = await (engine as any)
     .getClient()
     .query({ query: `EXPLAIN indexes = 1 ${first.query}`, query_params: first.query_params, format: 'TabSeparatedRaw' });
-  // Parts left after the last index.
-  const parts = [...(await result.text()).matchAll(/Parts: (\d+)\/\d+/g)].map((m) => Number(m[1]));
+  // What the last index (the one on the id) had to look through: the parts the time left.
+  const parts = [...(await result.text()).matchAll(/Parts: \d+\/(\d+)/g)].map((m) => Number(m[1]));
   return parts[parts.length - 1];
 }
 
@@ -101,7 +101,10 @@ for (const name of ['timescale', 'clickhouse', 'mongodb'] as const) {
         console.log(`getByIds ${name}: ${JSON.stringify({ young, old })}`);
 
         expect(old.bounded).toBe(young.bounded);
-        expect(old.bounded).toBeLessThanOrEqual(1);
+        expect(old.bounded).toBeGreaterThan(0);
+        expect(old.bounded).toBeLessThanOrEqual(2);
+        // The measure sees age: without the range it grows. MongoDB may answer from an index.
+        if (name !== 'mongodb') expect(old.whole).toBeGreaterThan(young.whole);
         expect((await engine.getByIds({ ids, projectId, from: at, to: at })).length).toBe(1);
         expect((await engine.getByIds({ ids, projectId, from: new Date(at.getTime() + 1000) })).length).toBe(0);
         expect((await engine.getByIds({ ids, projectId, to: new Date(at.getTime() - 1000) })).length).toBe(0);
