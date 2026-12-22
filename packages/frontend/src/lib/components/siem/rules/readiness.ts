@@ -25,9 +25,27 @@ export interface ReadinessView {
 
 type Rule = Pick<SigmaRuleListItem, 'readiness' | 'supported' | 'supportProblems' | 'logsource'>;
 
+/**
+ * A rule with a count LogTide cannot apply: it keeps running, on every single
+ * match. The field comes with the API that reports it.
+ */
+export function ignoresCount(rule: object): boolean {
+  return (rule as { ignoresCount?: boolean }).ignoresCount === true;
+}
+
+/** True when the engine cannot run the rule at all. */
+export function cannotRun(rule: { supported?: boolean }): boolean {
+  return rule.supported === false && !ignoresCount(rule);
+}
+
+export const IGNORES_COUNT_TEXT = {
+  what: 'This rule asks for a number of matches before it fires. LogTide cannot count matches yet, so it fires on every single one.',
+  fix: 'Add exceptions for what is expected, switch the rule off, or make a custom copy and narrow what it looks for.',
+};
+
 export function readinessView(rule: Rule): ReadinessView {
   const base = { missing: [] as string[], problems: [] as string[], fix: '' };
-  const key: ReadinessKey = rule.supported === false ? 'not_supported' : (rule.readiness?.state ?? 'unchecked');
+  const key: ReadinessKey = cannotRun(rule) ? 'not_supported' : (rule.readiness?.state ?? 'unchecked');
   const label = READINESS_STATES.find((s) => s.value === key)?.label ?? 'Not checked yet';
   const needs = describeLogsource(rule.logsource ?? {});
 

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/svelte';
-import { readinessView } from './readiness';
+import { cannotRun, readinessView } from './readiness';
 import ReadinessBadge from './ReadinessBadge.svelte';
 import { describeLogsource } from '../shared/plain-logsource';
 
@@ -62,5 +62,13 @@ describe('ReadinessBadge', () => {
     expect(await screen.findByText('c-ip')).toBeInTheDocument();
     expect(screen.getByText('How to fix it:')).toBeInTheDocument();
     expect(screen.getByText(/In 1 of 2 projects/)).toBeInTheDocument();
+  });
+});
+
+describe('a rule that ignores its count', () => {
+  it('keeps running, so it is not shown as not supported', () => {
+    const counted = { ...rule, supported: false, ignoresCount: true, readiness: summary('can_match') };
+    expect(cannotRun(counted)).toBe(false);
+    expect(readinessView(counted).label).toBe('Can match');
   });
 });

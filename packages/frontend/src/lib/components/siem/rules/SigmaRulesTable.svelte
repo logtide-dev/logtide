@@ -12,6 +12,8 @@
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import { sourceLabel } from './rule-source';
   import ReadinessBadge from './ReadinessBadge.svelte';
+  import { cannotRun, ignoresCount, IGNORES_COUNT_TEXT } from './readiness';
+  import * as Popover from '$lib/components/ui/popover';
   import { formatDateTime } from '$lib/utils/datetime';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
 
@@ -75,6 +77,20 @@
 </script>
 
 {#snippet marks(rule: SigmaRuleListItem)}
+  {#if ignoresCount(rule)}
+    <Popover.Root>
+      <Popover.Trigger
+        class="rounded-full border border-warning/50 bg-warning/10 px-2 py-0.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:h-9 max-md:px-3"
+        aria-label="Ignores the count: what it means for {rule.title}"
+      >
+        Ignores the count
+      </Popover.Trigger>
+      <Popover.Content class="w-80 max-w-[calc(100vw-2rem)] space-y-2 text-sm" align="start">
+        <p>{IGNORES_COUNT_TEXT.what}</p>
+        <p><span class="font-medium">What you can do:</span> {IGNORES_COUNT_TEXT.fix}</p>
+      </Popover.Content>
+    </Popover.Root>
+  {/if}
   {#if rule.override}
     <span class="rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium">
       Tuned
@@ -91,8 +107,8 @@
 {#snippet stateCell(rule: SigmaRuleListItem)}
   <Switch
     checked={rule.enabled}
-    disabled={togglingId === rule.id || !canManage || (!rule.supported && !rule.enabled)}
-    aria-label={rule.supported === false
+    disabled={togglingId === rule.id || !canManage || (cannotRun(rule) && !rule.enabled)}
+    aria-label={cannotRun(rule)
       ? `Enable ${rule.title} (not supported, stays off)`
       : `Enable ${rule.title}`}
     onCheckedChange={(v) => onToggle(rule, v)}
@@ -151,7 +167,7 @@
     {#if rule.description}
       <p class="max-w-md truncate text-xs text-muted-foreground">{rule.description}</p>
     {/if}
-    {#if rule.override || rule.quietUntil}
+    {#if rule.override || rule.quietUntil || ignoresCount(rule)}
       <div class="mt-1 flex flex-wrap gap-1">{@render marks(rule)}</div>
     {/if}
   </div>

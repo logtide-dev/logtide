@@ -31,7 +31,8 @@
   import Package from '@lucide/svelte/icons/package';
   import Download from '@lucide/svelte/icons/download';
   import FileUp from '@lucide/svelte/icons/file-up';
-  import { READINESS_STATES } from '$lib/components/siem/rules/readiness';
+  import { cannotRun, READINESS_STATES } from '$lib/components/siem/rules/readiness';
+  import { sourcesAPI } from '$lib/api/sigma-sources';
 
   const PAGE_SIZE = 25;
   const SORT_KEYS: SigmaRuleSortKey[] = ['title', 'level', 'hits7d', 'lastFiredAt', 'createdAt'];
@@ -297,6 +298,24 @@
       .catch(() => (projects = []));
   });
 
+  // Sources whose changes wait for a decision. Without the sources API, none.
+  let waitingSources = $state<Array<{ id: string; name: string; run: string }>>([]);
+  $effect(() => {
+    const org = $currentOrganization?.id;
+    if (!browser || !org) return;
+    waitingSources = [];
+    Promise.allSettled([sourcesAPI.repositories(org), sourcesAPI.sigmahq(org)]).then(([repos, hq]) => {
+      if ($currentOrganization?.id !== org) return;
+      const found = repos.status === 'fulfilled' ? repos.value.repositories : [];
+      waitingSources = [
+        ...(hq.status === 'fulfilled' && hq.value.sigmahq.waitingRunId
+          ? [{ id: 'sigmahq', name: 'SigmaHQ', run: hq.value.sigmahq.waitingRunId }]
+          : []),
+        ...found.flatMap((r) => (r.waitingRunId ? [{ id: r.id, name: r.name, run: r.waitingRunId }] : [])),
+      ];
+    });
+  });
+
   async function recheck() {
     const org = $currentOrganization;
     if (!org) return;
@@ -353,7 +372,7 @@
         ? []
         : known
             .filter((r) => r.enabled !== (action === 'enable'))
-            .filter((r) => action === 'disable' || r.supported !== false)
+            .filter((r) => action === 'disable' || !cannotRun(r))
             .map((r) => r.id);
     try {
       const res = await sigmaAPI.bulk(org.id, chosen, action);
@@ -413,6 +432,9 @@
       <Button variant="outline" class="max-md:flex-1" disabled={exporting || total === 0} onclick={exportCsv}>
         Export CSV
       </Button>
+      <Button variant="outline" class="max-md:flex-1" href="/dashboard/security/rules/sources">
+        Rule sources
+      </Button>
       <Button variant="outline" class="max-md:flex-1" href="/dashboard/security/rules/sync-results">
         Sync results
       </Button>
@@ -434,6 +456,15 @@
       {/if}
     {/snippet}
   </PageHeader>
+
+  {#each waitingSources as source (source.id)}
+    <p role="status" class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-sm">
+      <span>Rule changes from {source.name} wait for a decision. Nothing has changed yet.</span>
+      <a class="font-medium underline underline-offset-2" href="/dashboard/security/rules/sources/changes?source={source.id}&run={source.run}">
+        {canManage ? 'Review changes' : 'See changes'}
+      </a>
+    </p>
+  {/each}
 
   {#if error}
     <EmptyState variant="error" title="Could not load detection rules" description={error}>

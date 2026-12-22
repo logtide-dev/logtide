@@ -23,6 +23,7 @@
   import RulePreviewPanel from '$lib/components/siem/rules/RulePreviewPanel.svelte';
   import RuleTuningPanel from '$lib/components/siem/rules/RuleTuningPanel.svelte';
   import ReadinessDetails from '$lib/components/siem/rules/ReadinessDetails.svelte';
+  import { cannotRun, ignoresCount, IGNORES_COUNT_TEXT } from '$lib/components/siem/rules/readiness';
   import { formatDateTime } from '$lib/utils/datetime';
   import RuleExceptionsPanel from '$lib/components/siem/rules/RuleExceptionsPanel.svelte';
   import WillNotify from '$lib/components/notification-channels/WillNotify.svelte';
@@ -255,8 +256,8 @@
         {/if}
         <Switch
           checked={rule!.enabled}
-          disabled={toggling || !canManage || (rule!.supported === false && !rule!.enabled)}
-          aria-label={rule!.supported === false
+          disabled={toggling || !canManage || (cannotRun(rule!) && !rule!.enabled)}
+          aria-label={cannotRun(rule!)
             ? `Enable ${rule!.title} (not supported, stays off)`
             : `Enable ${rule!.title}`}
           onCheckedChange={toggleEnabled}
@@ -279,6 +280,14 @@
           Quiet until {formatDateTime(rule.quietUntil!)}. Matches are recorded, but open no incident and notify nobody.
           An update changed the way this rule is read, so you get time to look at what it finds.
         </p>
+      {/if}
+
+      {#if ignoresCount(rule)}
+        <section aria-labelledby="rule-count" class="space-y-1 rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-sm">
+          <h2 id="rule-count" class="font-semibold">Ignores the count</h2>
+          <p>{IGNORES_COUNT_TEXT.what}</p>
+          <p><span class="font-medium">What you can do:</span> {IGNORES_COUNT_TEXT.fix}</p>
+        </section>
       {/if}
 
       <section aria-labelledby="rule-readiness" class="space-y-3">

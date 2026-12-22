@@ -171,3 +171,12 @@ describe('SigmaRulesTable, real state of a rule', () => {
     expect(screen.getAllByText(/Quiet until/).length).toBeGreaterThan(0);
   });
 });
+
+describe('SigmaRulesTable, a count that is not applied', () => {
+  it('says so, explains it and leaves the rule switchable', async () => {
+    render(SigmaRulesTable, { ...base, rules: [{ ...rule({ supported: false, enabled: false }), ignoresCount: true }] });
+    expect(screen.getAllByRole('switch', { name: 'Enable Suspicious login' })[0]).not.toBeDisabled();
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Ignores the count: what it means for Suspicious login' })[0]);
+    expect(await screen.findByText(/fires on every single one/)).toBeInTheDocument();
+  });
+});
