@@ -197,7 +197,7 @@ export async function startOtlpGrpcServer(
   };
 
   /** Stores a received message, when there is memory for it. */
-  async function process(signal: OtlpSignal, message: Buffer, state: CallState): Promise<Uint8Array> {
+  async function storeWhenRoom(signal: OtlpSignal, message: Buffer, state: CallState): Promise<Uint8Array> {
     const shape = measureExport(signal, message, { records: MAX_RECORDS, messages: MAX_MESSAGES });
     if (shape.records > MAX_RECORDS || shape.messages > MAX_MESSAGES) {
       // Without RetryInfo: the same batch would be refused again.
@@ -233,7 +233,7 @@ export async function startOtlpGrpcServer(
         callback({ code: grpc.status.INTERNAL, details: 'Call not admitted' });
         return;
       }
-      process(signal, call.request, state)
+      storeWhenRoom(signal, call.request, state)
         .then(
           (response) => callback(null, response),
           (error) => callback(toGrpcStatus(error))
