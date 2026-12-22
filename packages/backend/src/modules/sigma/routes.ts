@@ -374,9 +374,16 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
           return reply.code(400).send({ error: 'Invalid rule', errors: parsed.errors });
         }
 
-        await sigmaService.updateRuleDefinition(params.id, body.organizationId, parsed.rule, body.yaml, {
-          userId: request.user.id,
-        });
+        try {
+          await sigmaService.updateRuleDefinition(params.id, body.organizationId, parsed.rule, body.yaml, {
+            userId: request.user.id,
+          });
+        } catch (error) {
+          if (error instanceof SigmaRuleUnsupportedError) {
+            return reply.code(409).send({ error: error.message, problems: error.problems });
+          }
+          throw error;
+        }
         // An unexpected outcome is told, it does not undo the change.
         samples = await trySamples(params.id, body.organizationId);
       }

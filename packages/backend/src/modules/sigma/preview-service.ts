@@ -5,7 +5,7 @@ import { reservoir } from '../../database/reservoir.js';
 import { SigmaDetectionEngine } from './detection-engine.js';
 import { exceptionInput, isExceptionActive, matchesException, type ActiveException } from './exceptions.js';
 import type { ParsedSigmaRule } from './types.js';
-import { isStale, planRuleUpgrade } from './rule-upgrade.js';
+import { ignoresCount, isStale, planRuleUpgrade, withoutCount } from './rule-upgrade.js';
 import { mappedLog, matchesLogsource, type LogsourceResolver } from './logsource/resolver.js';
 import { loadLogsourceResolver } from './logsource/mapping-service.js';
 import { loadEntityContext } from '../siem/grouping/context.js';
@@ -243,6 +243,9 @@ export async function loadPreviewTarget(ruleId: string, organizationId: string):
     .where('sigma_rule_id', '=', ruleId)
     .where('organization_id', '=', organizationId)
     .executeTakeFirst();
+  const plan = isStale(row) ? planRuleUpgrade(row) : null;
+  const stored = (plan?.detection ?? row.detection) as Record<string, any>;
+  const counting = plan ? plan.ignoresCount : ignoresCount(row.support_problems);
   return {
     projectId: row.project_id,
     ...(override?.project_ids ? { projectScope: override.project_ids } : {}),
@@ -253,7 +256,9 @@ export async function loadPreviewTarget(ruleId: string, organizationId: string):
       level: (override?.level || row.level || 'medium') as ParsedSigmaRule['level'],
       status: (row.status || 'stable') as ParsedSigmaRule['status'],
       logsource: row.logsource as any,
-      detection: (isStale(row) ? planRuleUpgrade(row).detection : row.detection) as any,
+      // As the engine runs it.
+      detection: (counting ? withoutCount(stored) : stored) as any,
+      organizationId,
       tags: row.tags || undefined,
     },
   };

@@ -32,6 +32,7 @@ import { getVersion, listVersions } from './rule-versions.js';
 import { ruleManagementService } from './rule-management-service.js';
 import { SigmaService } from './service.js';
 import { checkRuleSupport } from './support-check.js';
+import { SigmaRuleUnsupportedError } from './support-state.js';
 import type { ParsedSigmaRule } from './types.js';
 import { assertYamlWithinLimit, YamlTooLargeError } from './yaml.js';
 
@@ -203,6 +204,9 @@ export async function ruleTestingRoutes(fastify: FastifyInstance) {
         return await handler(request, reply);
       } catch (error) {
         if (error instanceof Refused) return reply.code(error.status).send(error.body);
+        if (error instanceof SigmaRuleUnsupportedError) {
+          return reply.code(409).send({ error: error.message, problems: error.problems });
+        }
         if (error instanceof RuleSampleError) return reply.code(error.statusCode).send({ error: error.message });
         throw error;
       }

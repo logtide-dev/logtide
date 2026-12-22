@@ -18,6 +18,8 @@ import { MessageChannel, Worker, receiveMessageOnPort, type MessagePort } from '
 export const REGEX_TIME_BUDGET_MS = 100;
 const WORKER_START_BUDGET_MS = 5_000;
 const MAX_POISONED = 1_000;
+/** How long a pattern that ran over its budget is skipped. */
+export const POISON_TTL_MS = 5 * 60_000;
 
 const WORKER_SOURCE = `
 const { parentPort, workerData } = require('node:worker_threads');
@@ -58,7 +60,39 @@ Atomics.notify(ctl, 0);
 let worker: Worker | null = null;
 let ctl: Int32Array | null = null;
 let groupsPort: MessagePort | null = null;
-const poisoned = new Set<string>();
+/**
+ * Patterns that ran over the budget, per scope (the organization): the length
+ * of the value that did it, and until when. A value at most half as long is
+ * still tried.
+ */
+const poisoned = new Map<string, { length: number; until: number }>();
+let currentScope = '';
+
+/** Run a synchronous piece of work on behalf of one organization. */
+export function withRegexScope<T>(scope: string | undefined, work: () => T): T {
+  const previous = currentScope;
+  currentScope = scope ?? previous;
+  try {
+    return work();
+  } finally {
+    currentScope = previous;
+  }
+}
+
+function isBlocked(key: string, value?: string): boolean {
+  const entry = poisoned.get(key);
+  if (!entry) return false;
+  if (Date.now() >= entry.until) {
+    poisoned.delete(key);
+    return false;
+  }
+  return value === undefined || value.length * 2 > entry.length;
+}
+
+function poison(key: string, value: string): void {
+  if (poisoned.size >= MAX_POISONED) poisoned.delete(poisoned.keys().next().value!);
+  poisoned.set(key, { length: value.length, until: Date.now() + POISON_TTL_MS });
+}
 
 function startWorker(): boolean {
   try {
@@ -117,10 +151,11 @@ export function boundedRegexTest(
   pattern: string,
   flags: string,
   value: string,
-  budgetMs: number = REGEX_TIME_BUDGET_MS
+  budgetMs: number = REGEX_TIME_BUDGET_MS,
+  scope: string = currentScope
 ): boolean {
-  const key = `${flags}/${pattern}`;
-  if (poisoned.has(key)) return false;
+  const key = `${scope}\u0000${flags}/${pattern}`;
+  if (isBlocked(key, value)) return false;
   if (!worker || !ctl) {
     if (!startWorker() || !worker || !ctl) return false;
   }
@@ -129,8 +164,7 @@ export function boundedRegexTest(
   Atomics.store(view, 0, 0);
   w.postMessage({ pattern, flags, value });
   if (Atomics.wait(view, 0, 0, budgetMs) === 'timed-out') {
-    if (poisoned.size >= MAX_POISONED) poisoned.clear();
-    poisoned.add(key);
+    poison(key, value);
     killWorker();
     return false;
   }
@@ -149,8 +183,8 @@ export function boundedRegexGroups(
   value: string,
   budgetMs: number = REGEX_TIME_BUDGET_MS
 ): Record<string, string | undefined> | null {
-  const key = `${flags}/${pattern}`;
-  if (poisoned.has(key)) return null;
+  const key = `${currentScope}\u0000${flags}/${pattern}`;
+  if (isBlocked(key, value)) return null;
   if (!worker || !ctl || !groupsPort) {
     if (!startWorker() || !worker || !ctl || !groupsPort) return null;
   }
@@ -160,8 +194,7 @@ export function boundedRegexGroups(
   Atomics.store(view, 0, 0);
   w.postMessage({ pattern, flags, value, groups: true });
   if (Atomics.wait(view, 0, 0, budgetMs) === 'timed-out') {
-    if (poisoned.size >= MAX_POISONED) poisoned.clear();
-    poisoned.add(key);
+    poison(key, value);
     killWorker();
     return null;
   }
@@ -189,9 +222,14 @@ export function boundedRegexCompiles(pattern: string, flags: string): boolean {
   return Atomics.load(view, 1) === 1;
 }
 
-/** True when the pattern ran over its time budget and is no longer run. */
-export function isRegexPoisoned(pattern: string, flags: string): boolean {
-  return poisoned.has(`${flags}/${pattern}`);
+/** True when the pattern is skipped for now (for this value, when given). */
+export function isRegexPoisoned(
+  pattern: string,
+  flags: string,
+  scope: string = currentScope,
+  value?: string
+): boolean {
+  return isBlocked(`${scope}\u0000${flags}/${pattern}`, value);
 }
 
 /** Test hook: drop the worker and the blacklist. */

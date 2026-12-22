@@ -7,6 +7,7 @@ import type {
 } from '@logtide/shared';
 import { db } from '../../database/index.js';
 import { sampleCounts } from './rule-samples.js';
+import { ignoresCount } from './rule-upgrade.js';
 import { listDetections } from '../siem/detections-query.js';
 import { classifySource, packIdFor, packSigmaIdPatterns, reconstructYaml } from './yaml.js';
 import { readinessByRule, type RuleReadinessSummary } from './logsource/readiness.js';
@@ -94,6 +95,7 @@ function toListItem(
     lastEvaluationErrorAt: toIso(row.eval_error_at),
     supported: !row.support_problems?.length,
     supportProblems: row.support_problems ?? [],
+    ignoresCount: ignoresCount(row.support_problems),
     quietUntil: toIso(row.quiet_until),
     readiness: readiness.get(row.id) ?? null,
     override: override ? toOverride(override, row.level) : null,

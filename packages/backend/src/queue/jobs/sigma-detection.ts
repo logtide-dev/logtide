@@ -288,7 +288,7 @@ export async function processSigmaDetection(job: any) {
 
         // Destinations: the rule's own channels, else the organization
         // defaults for sigma, else the owners and admins fallback (when SMTP
-        // is configured). Legacy email and webhook settings still count.
+        // is configured), and always the addresses set on the rule itself.
         const ruleChannels = await notificationChannelsService.getSigmaRuleChannels(
           sigmaRule.id,
           data.organizationId
@@ -298,19 +298,20 @@ export async function processSigmaDetection(job: any) {
           eventType: 'sigma',
           explicitChannels: ruleChannels,
         });
-        const hasLegacy =
-          (sigmaRule.email_recipients && sigmaRule.email_recipients.length > 0) ||
-          !!sigmaRule.webhook_url;
+        const ownRecipients = sigmaRule.email_recipients ?? [];
+        const hasOwn = ownRecipients.length > 0 || !!sigmaRule.webhook_url;
 
-        if (routing.source === 'none' && routing.fallback === null && !hasLegacy) {
+        if (routing.source === 'none' && routing.fallback === null && !hasOwn) {
           console.log(
             `[SigmaDetection] Sigma rule "${firstMatch.ruleTitle}" matched but has no notification settings (detection-only mode)`
           );
           continue;
         }
 
-        // Default destinations already heard about these from the incident.
-        if (routing.source !== 'explicit' && matches.every((m) => toldMatches.has(m))) {
+        // Default destinations already heard about these from the incident,
+        // the addresses of the rule did not.
+        const covered = routing.source !== 'explicit' && matches.every((m) => toldMatches.has(m));
+        if (covered && ownRecipients.length === 0) {
           console.log(`[SigmaDetection] "${firstMatch.ruleTitle}" is covered by its incident, no separate notice`);
           continue;
         }
@@ -342,7 +343,8 @@ export async function processSigmaDetection(job: any) {
           log_count: matches.length,
           threshold: 1, // Sigma rules are match-based, not threshold-based
           time_window: 1, // Immediate detection
-          email_recipients: sigmaRule.email_recipients || [],
+          email_recipients: ownRecipients,
+          ...(covered && { own_recipients_only: true }),
           webhook_url: sigmaRule.webhook_url,
           rule_level: firstMatch.ruleLevel || sigmaRule.level,
           service: (data.logs[firstMatch.logIndex] as { service?: string } | undefined)?.service || 'unknown',

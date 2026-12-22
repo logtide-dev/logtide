@@ -5,8 +5,9 @@ import { SigmaConverter } from './converter.js';
 import { isRunning, type SigmaRuleRecord, type ParsedSigmaRule } from './types.js';
 import type { SupportResult } from './support-check.js';
 import { ruleManagementService } from './rule-management-service.js';
-import { checkRuleSupport } from './support-check.js';
-import { supportColumns, unsupportedNotes } from './support-state.js';
+import { checkRuleSupport, valueWarnings } from './support-check.js';
+import { canRun, supportColumns, unsupportedNotes, SigmaRuleUnsupportedError } from './support-state.js';
+import { ignoresCount } from './rule-upgrade.js';
 import { countRunningRules, setRuleState } from './rule-state.js';
 import { recordVersion, yamlOf } from './rule-versions.js';
 
@@ -31,7 +32,7 @@ export interface ImportSigmaRuleResult {
 
 /** The state asked for, unless the engine cannot run the rule. */
 export function startingState(wanted: SigmaRuleState, support: SupportResult): SigmaRuleState {
-  return support.supported || !isRunning(wanted) ? wanted : 'off';
+  return canRun(support) || !isRunning(wanted) ? wanted : 'off';
 }
 
 export class SigmaService {
@@ -96,7 +97,11 @@ export class SigmaService {
     return {
       sigmaRule: sigmaRecord,
       alertRule: null, // We no longer create alert rules for Sigma rules
-      warnings: [...conversionResult.warnings, ...support.problems.map((p) => p.message)],
+      warnings: [
+        ...conversionResult.warnings,
+        ...support.problems.map((p) => p.message),
+        ...valueWarnings(sigmaRule.detection),
+      ],
       errors: [],
     };
   }
@@ -292,6 +297,11 @@ export class SigmaService {
         .forUpdate()
         .executeTakeFirst();
       if (!current) return null;
+      // Editing a rule that runs with its count ignored must not switch it off
+      // by surprise: the edit is refused and the rule stays as it is.
+      if (!support.supported && ignoresCount(current.support_problems)) {
+        throw new SigmaRuleUnsupportedError(support.problems);
+      }
       await trx
         .updateTable('sigma_rules')
         .set({

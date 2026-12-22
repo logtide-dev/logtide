@@ -7,6 +7,7 @@ import { build } from '../../../server.js';
 import { SigmaDetectionEngine } from '../../../modules/sigma/detection-engine.js';
 import { SigmaSyncService } from '../../../modules/sigma/sync-service.js';
 import { countRunningRules, setRuleState } from '../../../modules/sigma/rule-state.js';
+import { SUPPORT_VERSION } from '../../../modules/sigma/support-check.js';
 import { recheckRuleBatch } from '../../../modules/sigma/support-recheck.js';
 import { duplicateAsCustom } from '../../../modules/sigma/override-service.js';
 import { capabilities } from '../../../capabilities/facade.js';
@@ -125,9 +126,15 @@ describe('who runs', () => {
     const detection = { selection: { 'message|contains': 'x' }, condition: 'selection | count() > 5' };
     const test = await s.rule('test', { detection });
     const draft = await s.rule('draft', { detection });
+    // One the engine never ran: it does not go on as before.
+    await db.updateTable('sigma_rules').set({ conversion_status: 'failed' }).where('id', 'in', [test, draft]).execute();
+    const counting = await s.rule('test', { detection });
     while ((await recheckRuleBatch()) > 0);
     expect(await row(test)).toMatchObject({ state: 'off', support_notice: 'disabled' });
     expect(await row(draft)).toMatchObject({ state: 'draft', support_notice: null });
+    expect(await row(counting)).toMatchObject({ state: 'test', support_notice: 'ignores_count' });
+    // Kept running although not supported: it can go to production and back.
+    expect((await setRuleState([counting], 'production', s.actor)).changed).toHaveLength(1);
   });
 });
 
@@ -171,6 +178,7 @@ describe('setRuleState', () => {
     const s = await setup();
     const detection = { selection: { 'message|contains': 'x' }, condition: 'selection | count() > 5' };
     const id = await s.rule('off', { detection });
+    await db.updateTable('sigma_rules').set({ support_version: SUPPORT_VERSION }).where('id', '=', id).execute();
     for (const state of ['test', 'production'] as const) {
       const result = await setRuleState([id], state, s.actor);
       expect(result.changed).toEqual([]);

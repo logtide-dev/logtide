@@ -104,6 +104,8 @@ export interface SigmaRuleListItem {
   /** False when the engine cannot evaluate the rule; it stays off. */
   supported: boolean;
   supportProblems: SigmaSupportProblem[];
+  /** Not supported, but kept running as before: its count or time window is not applied. */
+  ignoresCount: boolean;
   /** Until then detections are recorded but open nothing and notify nobody. */
   quietUntil: string | null;
   /**

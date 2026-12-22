@@ -10,6 +10,7 @@ import { logAlertCheckFailure, queueAlertResults, singleFlight } from './queue/j
 import { processSigmaDetection, type SigmaDetectionData } from './queue/jobs/sigma-detection.js';
 import { processIncidentAutoGrouping } from './queue/jobs/incident-autogrouping.js';
 import { processInvitationEmail, type InvitationEmailData } from './queue/jobs/invitation-email.js';
+import { processSigmaNoticeEmail, SIGMA_NOTICE_QUEUE, type SigmaNoticeEmailData } from './queue/jobs/sigma-notice-email.js';
 import { processIncidentNotification, type IncidentNotificationJob } from './queue/jobs/incident-notification.js';
 import { processExceptionParsing, type ExceptionParsingJobData } from './queue/jobs/exception-parsing.js';
 import { processErrorNotification, type ErrorNotificationJobData } from './queue/jobs/error-notification.js';
@@ -76,6 +77,11 @@ const autoGroupWorker = createWorker('incident-autogrouping', async (job) => {
 // Create worker for invitation emails
 const invitationWorker = createWorker<InvitationEmailData>('invitation-email', async (job) => {
   await processInvitationEmail(job);
+});
+
+// Emails about detection rules an upgrade changed
+createWorker<SigmaNoticeEmailData>(SIGMA_NOTICE_QUEUE, async (job) => {
+  await processSigmaNoticeEmail(job);
 });
 
 // Create worker for incident notifications

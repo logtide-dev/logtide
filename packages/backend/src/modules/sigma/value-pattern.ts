@@ -51,6 +51,14 @@ export type Position = 'exact' | 'contains' | 'startswith' | 'endswith';
 
 export type TextMatcher = (text: string) => boolean;
 
+/** Longest value with wildcards (or dash variants) that is matched. */
+export const MAX_WILDCARD_VALUE = 1024;
+
+/** True for a value too long to be searched with its wildcards. */
+export function tooLongToMatch(value: string): boolean {
+  return value.length > MAX_WILDCARD_VALUE && hasWildcard(tokenize(value));
+}
+
 const cache = new Map<string, TextMatcher>();
 
 /** A compiled matcher for one rule value. */
@@ -83,39 +91,96 @@ function compile(value: string, position: Position, cased: boolean, windash: boo
     }
   }
 
+  if (tokens.length > MAX_WILDCARD_VALUE) return () => false;
+
   const pattern: Token[] = [
     ...(position === 'contains' || position === 'endswith' ? [ANY_MANY as Token] : []),
     ...tokens,
     ...(position === 'contains' || position === 'startswith' ? [ANY_MANY as Token] : []),
   ];
-  return (text) => glob(pattern, fold(text));
+  const matches = glob(pattern);
+  return (text) => matches(fold(text));
 }
 
-/** Linear two pointer glob: O(text * pattern) at worst. */
-function glob(pattern: Token[], text: string): boolean {
-  let p = 0;
-  let t = 0;
-  let star = -1;
-  let mark = 0;
-  while (t < text.length) {
-    const token = pattern[p];
-    if (token === ANY_MANY) {
-      star = p++;
-      mark = t;
-    } else if (
-      token === ANY_ONE ||
-      (token === DASH && WINDASH_CHARS.includes(text[t])) ||
-      token === text[t]
-    ) {
-      p++;
-      t++;
-    } else if (star >= 0) {
-      p = star + 1;
-      t = ++mark;
-    } else {
-      return false;
+/** A run of tokens between two "*", with its longest literal stretch. */
+interface Piece {
+  tokens: Token[];
+  literal: string;
+  offset: number;
+}
+
+function piece(tokens: Token[]): Piece {
+  let literal = '';
+  let offset = 0;
+  for (let i = 0; i < tokens.length; ) {
+    let end = i;
+    while (end < tokens.length && typeof tokens[end] === 'string') end++;
+    if (end - i > literal.length) {
+      literal = tokens.slice(i, end).join('');
+      offset = i;
     }
+    i = end + 1;
   }
-  while (pattern[p] === ANY_MANY) p++;
-  return p === pattern.length;
+  return { tokens, literal, offset };
+}
+
+function fitsAt({ tokens, literal, offset }: Piece, text: string, at: number, literalFound: boolean): boolean {
+  for (let i = 0; i < tokens.length; i++) {
+    if (literalFound && i === offset) {
+      i += literal.length - 1;
+      continue;
+    }
+    const token = tokens[i];
+    if (token === ANY_ONE) continue;
+    if (token === DASH ? !WINDASH_CHARS.includes(text[at + i]) : token !== text[at + i]) return false;
+  }
+  return true;
+}
+
+/** The first place from `from` where the piece fits and ends by `limit`, or -1. */
+function find(wanted: Piece, text: string, from: number, limit: number): number {
+  const last = limit - wanted.tokens.length;
+  if (wanted.literal === '') {
+    for (let at = from; at <= last; at++) if (fitsAt(wanted, text, at, false)) return at;
+    return -1;
+  }
+  for (let hit = text.indexOf(wanted.literal, from + wanted.offset); hit !== -1; ) {
+    const at = hit - wanted.offset;
+    if (at > last) return -1;
+    if (fitsAt(wanted, text, at, true)) return at;
+    hit = text.indexOf(wanted.literal, hit + 1);
+  }
+  return -1;
+}
+
+/**
+ * The pieces between "*" are searched from left to right, the first and last
+ * ones held to the ends of the text when the pattern does not start or end
+ * with "*". The earliest place of each piece is the best one, so nothing is
+ * tried twice.
+ */
+function glob(pattern: Token[]): (text: string) => boolean {
+  const groups: Token[][] = [[]];
+  for (const token of pattern) {
+    if (token === ANY_MANY) groups.push([]);
+    else groups[groups.length - 1].push(token);
+  }
+  if (groups.length === 1) {
+    const only = piece(groups[0]);
+    return (text) => text.length === only.tokens.length && fitsAt(only, text, 0, false);
+  }
+  const head = piece(groups[0]);
+  const tail = piece(groups[groups.length - 1]);
+  const middle = groups.slice(1, -1).filter((g) => g.length > 0).map(piece);
+  return (text) => {
+    const end = text.length - tail.tokens.length;
+    if (end < head.tokens.length || !fitsAt(head, text, 0, false) || !fitsAt(tail, text, end, false)) return false;
+    let from = head.tokens.length;
+    for (const wanted of middle) {
+      const at = find(wanted, text, from, end);
+      if (at === -1) return false;
+      from = at + wanted.tokens.length;
+    }
+    return true;
+  };
 }

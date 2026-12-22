@@ -2,7 +2,8 @@ import { db } from '../../database/connection.js';
 import { SigmaConditionEvaluator } from './condition-evaluator.js';
 import { SigmaFieldMatcher } from './field-matcher.js';
 import { parseFieldKey } from './modifiers.js';
-import { isStale, planRuleUpgrade } from './rule-upgrade.js';
+import { ignoresCount, isStale, planRuleUpgrade, withoutCount } from './rule-upgrade.js';
+import { withRegexScope } from './regex-guard.js';
 import { matchesLogsource, viewOf, mappedLog, type LogsourceContext, type MappedLog } from './logsource/resolver.js';
 import { loadLogsourceResolver } from './logsource/mapping-service.js';
 import type { StoredLogRecord } from '@logtide/reservoir';
@@ -11,8 +12,34 @@ import { RUNNING_STATES, type ParsedSigmaRule } from './types.js';
 /** Matched values longer than this are cut in matched_fields. */
 const MATCHED_VALUE_MAX = 2000;
 
+/** A log is read this deep; what lies below is one value. */
+const MAX_FLATTEN_DEPTH = 64;
+/** Matched objects and lists are cut below this depth. */
+const MATCHED_DEPTH = 8;
+
 /** A rule as the engine runs it. */
-export type EngineRule = ParsedSigmaRule & { quiet?: boolean; projectId?: string | null; test?: boolean };
+export type EngineRule = ParsedSigmaRule & {
+  quiet?: boolean;
+  projectId?: string | null;
+  organizationId?: string;
+  /** In test: what it finds is kept apart. */
+  test?: boolean;
+};
+
+/** A value safe to store as JSON: long text cut, deep nesting dropped. */
+function storable(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') {
+    return value.length > MATCHED_VALUE_MAX ? value.slice(0, MATCHED_VALUE_MAX) : value;
+  }
+  if (typeof value !== 'object' || value === null || value instanceof Date) return value;
+  if (depth >= MATCHED_DEPTH) return '...';
+  if (Array.isArray(value)) return value.slice(0, 100).map((v) => storable(v, depth + 1));
+  return Object.fromEntries(
+    Object.entries(value)
+      .slice(0, 100)
+      .map(([k, v]) => [k, storable(v, depth + 1)])
+  );
+}
 
 /** Told about a rule that could not be evaluated, or only in part. */
 export type OnRuleError = (ruleId: string, message: string) => void;
@@ -119,8 +146,11 @@ export class SigmaDetectionEngine {
     onError?: OnRuleError,
     mapped?: MappedLog
   ): MatchedRule | null {
-    const issues: string[] = [];
     try {
+      // Nearly every rule stops here on nearly every log: keep it cheap.
+      if (!mapped && !matchesLogsource(rule.logsource, log)) return null;
+
+      const issues: string[] = [];
       let flat = flattened;
       const run = (context?: LogsourceContext): Record<string, any> | null => {
         if (!matchesLogsource(rule.logsource, log, context?.mappings)) return null;
@@ -130,7 +160,10 @@ export class SigmaDetectionEngine {
           view = mapped!.views.get(context) ?? viewOf(context, flat);
           mapped!.views.set(context, view);
         }
-        return SigmaConditionEvaluator.evaluateDetection(rule.detection, view, false, issues) ? view : null;
+        const holds = withRegexScope((rule as EngineRule).organizationId, () =>
+          SigmaConditionEvaluator.evaluateDetection(rule.detection, view, false, issues)
+        );
+        return holds ? view : null;
       };
 
       let quiet = !!(rule as EngineRule).quiet;
@@ -244,7 +277,7 @@ export class SigmaDetectionEngine {
       : found;
 
     const now = Date.now();
-    return rules.map((rule) => {
+    return rules.flatMap((rule) => {
       // A rule the upgrade pass has not reached yet behaves as the pass will leave it.
       // Only rules with a "success" or "partial" status are loaded here.
       // One rule that cannot even be read must not stop the others from loading.
@@ -259,19 +292,24 @@ export class SigmaDetectionEngine {
       const quiet = upgrade
         ? upgrade.quiet
         : !!rule.quiet_until && new Date(rule.quiet_until).getTime() > now;
-      return {
+      // Too big to run at all, even while it waits to be switched off.
+      if (upgrade?.support.problems.some((p) => p.code === 'too_large')) return [];
+      let detection = (upgrade?.detection ?? rule.detection) as any;
+      if (upgrade ? upgrade.ignoresCount : ignoresCount(rule.support_problems)) detection = withoutCount(detection);
+      return [{
         id: rule.id,
         projectId: rule.project_id,
+        organizationId,
         title: rule.title,
         description: rule.description || undefined,
         level: (overrides.get(rule.id)?.level || rule.level || 'medium') as 'informational' | 'low' | 'medium' | 'high' | 'critical',
         status: (rule.status || 'stable') as 'experimental' | 'test' | 'stable' | 'deprecated' | 'unsupported',
         logsource: rule.logsource as any,
-        detection: (upgrade?.detection ?? rule.detection) as any,
+        detection,
         tags: (rule as any).tags || undefined,
         ...(quiet ? { quiet: true } : {}),
         ...(rule.state === 'test' ? { test: true } : {}),
-      };
+      }];
     });
   }
 
@@ -309,14 +347,15 @@ export class SigmaDetectionEngine {
   private static flattenObject(
     obj: Record<string, any>,
     prefix: string,
-    result: Record<string, any>
+    result: Record<string, any>,
+    depth: number = 0
   ): void {
     Object.entries(obj).forEach(([key, value]) => {
       const newKey = `${prefix}.${key}`;
 
-      if (value && typeof value === 'object' && !Array.isArray(value)) {
+      if (value && typeof value === 'object' && !Array.isArray(value) && depth < MAX_FLATTEN_DEPTH) {
         // Recursively flatten nested objects
-        this.flattenObject(value, newKey, result);
+        this.flattenObject(value, newKey, result, depth + 1);
       } else {
         // Add primitive or array value
         result[newKey] = value;
@@ -360,13 +399,18 @@ export class SigmaDetectionEngine {
     // Evaluate each log
     for (let i = 0; i < logs.length; i++) {
       const logEntry = logs[i];
-      const flattenedLog = this.flattenLogEntry(logEntry);
       const matchedRules: MatchedRule[] = [];
-      const mapped = resolver ? mappedLog(resolver, logEntry) : undefined;
 
-      for (const rule of rules) {
-        const matched = this.matchRule(rule, logEntry, flattenedLog, onError, mapped);
-        if (matched) matchedRules.push(matched);
+      // One log that cannot be read must not cost the others their detections.
+      try {
+        const flattenedLog = this.flattenLogEntry(logEntry);
+        const mapped = resolver ? mappedLog(resolver, logEntry) : undefined;
+        for (const rule of rules) {
+          const matched = this.matchRule(rule, logEntry, flattenedLog, onError, mapped);
+          if (matched) matchedRules.push(matched);
+        }
+      } catch (error) {
+        console.error('[SigmaDetectionEngine] Error reading log %d of the batch:', i, error);
       }
 
       results.set(i, {
@@ -398,10 +442,7 @@ export class SigmaDetectionEngine {
             if (field === '') continue;
             const value = SigmaFieldMatcher.getNestedField(flattenedLog, field);
             if (value === undefined) continue;
-            matchedFields[field] =
-              typeof value === 'string' && value.length > MATCHED_VALUE_MAX
-                ? value.slice(0, MATCHED_VALUE_MAX)
-                : value;
+            matchedFields[field] = storable(value);
           }
         }
       }

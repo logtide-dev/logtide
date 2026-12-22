@@ -106,6 +106,29 @@ export function parseCondition(condition: string): ConditionNode {
   return tree;
 }
 
+/**
+ * A selection name for "a selection that does not exist", written by the
+ * upgrade into old conditions that named one. No pattern matches it.
+ */
+export const UNDEFINED_SELECTION = '_undefined_selection';
+
+/** A name against a pattern with "*", in time linear in both. */
+function nameMatcher(pattern: string): (name: string) => boolean {
+  const parts = pattern.split('*');
+  const first = parts[0];
+  const last = parts[parts.length - 1];
+  return (name) => {
+    if (name.length < first.length + last.length || !name.startsWith(first) || !name.endsWith(last)) return false;
+    let from = first.length;
+    for (let i = 1; i < parts.length - 1; i++) {
+      const at = name.indexOf(parts[i], from);
+      if (at === -1 || at + parts[i].length > name.length - last.length) return false;
+      from = at + parts[i].length;
+    }
+    return true;
+  };
+}
+
 /** The names of the selections of a detection block. */
 export function selectionNames(detection: Record<string, unknown>): string[] {
   return Object.keys(detection).filter((k) => k !== 'condition' && k !== 'timeframe');
@@ -129,9 +152,11 @@ export function selectionsMatching(pattern: string, names: string[]): string[] {
     const name = resolveSelectionName(pattern, names);
     return name === null ? [] : [name];
   }
-  const source = `^${pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*+/g, '.*')}$`;
-  const exact = names.filter((n) => new RegExp(source).test(n));
-  return exact.length > 0 ? exact : names.filter((n) => new RegExp(source, 'i').test(n));
+  const candidates = names.filter((n) => n !== UNDEFINED_SELECTION);
+  const exact = candidates.filter(nameMatcher(pattern));
+  if (exact.length > 0) return exact;
+  const matches = nameMatcher(pattern.toLowerCase());
+  return candidates.filter((n) => matches(n.toLowerCase()));
 }
 
 /** Every selection a condition refers to. */
