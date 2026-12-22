@@ -5,12 +5,12 @@
 // A dashboard stored before these limits may be over them: it still loads and
 // can be saved with as much as it has, or less.
 
-import type { PanelInstance } from '@logtide/shared';
+import { DASHBOARD_MAX_PANELS, type PanelInstance } from '@logtide/shared';
 
 /** The YAML of an imported dashboard, as text and once its aliases are written out. */
 export const MAX_DASHBOARD_YAML_BYTES = 1024 * 1024;
 export const MAX_DASHBOARD_WRITTEN_BYTES = 2 * 1024 * 1024;
-export const MAX_DASHBOARD_PANELS = 100;
+export const MAX_DASHBOARD_PANELS = DASHBOARD_MAX_PANELS;
 /** Alert rules or monitors picked in one panel. */
 export const MAX_PANEL_IDS = 200;
 /** What a request may carry at all, so an older, larger dashboard can be saved back. */
