@@ -80,6 +80,7 @@ export async function muteKeys(trx: Trx, organizationId: string, incidentId: str
     .where('incident_id', '=', incidentId)
     .where('released_at', 'is', null)
     .executeTakeFirst();
+  await muteWhatTheScoreAdded(trx, organizationId, incidentId, until);
   if (Number(muted.numUpdatedRows) > 0) return;
   const held = await keysOf(trx, organizationId, [incidentId]);
   if (held.length === 0) await muteOldIncident(trx, organizationId, incidentId, until);
@@ -131,7 +132,6 @@ async function muteOldIncident(trx: Trx, organizationId: string, incidentId: str
       )
       .execute();
   }
-  await muteWhatTheScoreAdded(trx, organizationId, incidentId, until);
 }
 
 /**
