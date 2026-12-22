@@ -284,5 +284,24 @@ describe('Sessions Routes', () => {
             expect(body.events.length).toBe(3);
             expect(body.truncated).toBe(true);
         });
+
+        it('gives the totals of the whole session and the next page of events', async () => {
+            for (let i = 0; i < 10; i++) {
+                await insertSessionLog({ projectId: testProject.id, sessionId: 'sess-pages', message: `event ${i}` });
+            }
+            const read = async (query: string) =>
+                JSON.parse((await get(`/api/v1/sessions/sess-pages/events?projectId=${testProject.id}&${query}`)).payload);
+
+            const first = await read('limit=4');
+            const next = await read('limit=4&offset=4');
+            const last = await read('limit=4&offset=8');
+
+            expect(first.summary.eventCount).toBe(10);
+            expect(next.summary).toEqual(first.summary);
+            expect(first.window).toEqual({ from: first.summary.firstEvent, to: first.summary.lastEvent });
+            expect([first.truncated, next.truncated, last.truncated]).toEqual([true, true, false]);
+            const ids = [...first.events, ...next.events, ...last.events].map((e: { id: string }) => e.id);
+            expect(new Set(ids).size).toBe(10);
+        });
     });
 });
