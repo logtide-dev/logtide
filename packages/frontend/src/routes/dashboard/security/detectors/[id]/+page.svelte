@@ -28,6 +28,7 @@
   import ActionFields from '$lib/components/detectors/ActionFields.svelte';
   import DecisionsPanel from '$lib/components/detectors/DecisionsPanel.svelte';
   import VolumeStatus from '$lib/components/detectors/VolumeStatus.svelte';
+  import DetectorExceptions from '$lib/components/detectors/DetectorExceptions.svelte';
   import TestResults from '$lib/components/detectors/TestResults.svelte';
   import { testSentence } from '$lib/components/detectors/test-text';
   import { KIND_LABELS, STATE_TEXT, productionActions } from '$lib/components/detectors/detector-text';
@@ -287,6 +288,10 @@
           <VolumeStatus organizationId={$currentOrganization.id} detectorId={detector.id} />
         {/key}
       {/if}
+
+      {#key detector.id}
+        <DetectorExceptions organizationId={$currentOrganization.id} {detector} {canManage} />
+      {/key}
 
       <section class="space-y-3">
         <h2 class="text-lg font-semibold">What it sees and what it cannot</h2>
