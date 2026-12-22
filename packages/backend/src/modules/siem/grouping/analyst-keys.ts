@@ -56,8 +56,35 @@ export async function takeKeysBack(trx: Trx, organizationId: string, incidentId:
   for (const { scope, keys } of held) {
     for (const key of keys) {
       await giveKey(trx, scope, key, incidentId, { created: now, lastDetection: now, byAnalyst: true });
+      // Taking this one back lifts its own silence, not that of another false positive.
+      await silenceOfOthers(trx, scope, key, incidentId);
     }
   }
+}
+
+/** Silences a key again for what other incidents, still false positives, silenced on it. */
+async function silenceOfOthers(trx: Trx, scope: Scope, key: string, incidentId: string): Promise<void> {
+  const since = new Date(Date.now() - MUTE_MS);
+  const { rows } = await sql<{ rules: string[] | null; marked: Date | null }>`
+    SELECT array_agg(DISTINCT ${sourceIdSql('d')}) AS rules, max(h.created_at) AS marked
+    FROM incident_grouping_keys k
+    JOIN incidents i ON i.id = k.incident_id AND i.status = 'false_positive'
+    JOIN incident_history h ON h.incident_id = i.id AND h.action = 'status_change'
+      AND h.new_value = 'false_positive' AND h.created_at > ${since}
+    JOIN detection_events d ON d.incident_id = i.id AND d.organization_id = i.organization_id
+    WHERE k.organization_id = ${scope.organizationId} AND k.project_id IS NOT DISTINCT FROM ${scope.projectId}
+      AND k.grouping_key = ${key} AND k.incident_id <> ${incidentId}
+  `.execute(trx);
+  const { rules, marked } = rows[0];
+  if (!rules?.length || !marked) return;
+  await trx
+    .updateTable('incident_grouping_keys')
+    .set({ muted_until: new Date(new Date(marked).getTime() + MUTE_MS), muted_rule_ids: rules })
+    .where('organization_id', '=', scope.organizationId)
+    .where('incident_id', '=', incidentId)
+    .where('grouping_key', '=', key)
+    .where('released_at', 'is', null)
+    .execute();
 }
 
 /**
@@ -71,10 +98,16 @@ export async function muteKeys(trx: Trx, organizationId: string, incidentId: str
     .updateTable('incident_grouping_keys')
     .set({
       muted_until: until,
-      muted_rule_ids: sql`ARRAY(
-        SELECT DISTINCT ${sourceIdSql()} FROM detection_events
-        WHERE organization_id = ${organizationId} AND incident_id = ${incidentId}
-      )` as never,
+      // Added to what another false positive still silences here (null = every rule), never in its place.
+      muted_rule_ids: sql`CASE
+        WHEN muted_until > now() AND muted_rule_ids IS NULL THEN NULL
+        ELSE ARRAY(
+          SELECT ${sourceIdSql()} FROM detection_events
+          WHERE organization_id = ${organizationId} AND incident_id = ${incidentId}
+          UNION
+          SELECT unnest(muted_rule_ids) WHERE muted_until > now()
+        )
+      END` as never,
     })
     .where('organization_id', '=', organizationId)
     .where('incident_id', '=', incidentId)
@@ -156,10 +189,17 @@ async function muteWhatTheScoreAdded(trx: Trx, organizationId: string, incidentI
   for (const row of rows) {
     const scope = { organizationId, projectId: row.project_id };
     const now = new Date();
+    const before = (await liveKeys(trx, scope, [row.grouping_key])).get(row.grouping_key);
+    const running = !!before?.muted_until && new Date(before.muted_until) > now;
+    const rules = !running
+      ? row.rules
+      : before.muted_rule_ids === null
+        ? null
+        : [...new Set([...before.muted_rule_ids, ...row.rules])];
     await giveKey(trx, scope, row.grouping_key, incidentId, { created: now, lastDetection: now, byAnalyst: false });
     await trx
       .updateTable('incident_grouping_keys')
-      .set({ muted_until: until, muted_rule_ids: row.rules })
+      .set({ muted_until: until, muted_rule_ids: rules })
       .where('organization_id', '=', organizationId)
       .where('incident_id', '=', incidentId)
       .where('grouping_key', '=', row.grouping_key)

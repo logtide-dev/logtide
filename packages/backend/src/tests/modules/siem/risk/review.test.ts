@@ -295,6 +295,39 @@ describe('risk score beside rule grouping', () => {
     expect(await invariants(s.orgId, 10)).toEqual([]);
   });
 
+  it('false positives add up on a key, and taking one back keeps the other', async () => {
+    const s = await setup();
+    await enable(s);
+    const [one, two] = [await s.rule('medium', 'One'), await s.rule('medium', 'Two')];
+    const marked: string[] = [];
+    for (const rule of [one, two]) {
+      await batch(s, [{ rule: await s.rule('critical', `Malware ${marked.length}`), ...host }]);
+      const open = (await incidentsOf(s.orgId)).find((i) => i.status === 'open')!;
+      await batch(s, [{ rule, ...host }]);
+      await close(s, open.id, 'false_positive');
+      marked.push(open.id);
+    }
+    const silenced = async (rule: string) =>
+      (
+        await db
+          .selectFrom('incident_grouping_keys')
+          .select(['muted_rule_ids', 'muted_until'])
+          .where('organization_id', '=', s.orgId)
+          .where('grouping_key', '=', `rule:${one.id}:host:web-1`)
+          .where('released_at', 'is', null)
+          .executeTakeFirstOrThrow()
+      ).muted_rule_ids?.includes(rule) ?? false;
+    expect(await silenced(one.id)).toBe(true);
+    // The second takes the key of the first rule too: what was silenced stays.
+    await batch(s, [{ rule: await s.rule('critical', 'Third'), ...host }]);
+    const third = (await incidentsOf(s.orgId)).find((i) => i.status === 'open')!;
+    await batch(s, [{ rule: one, ...host }]);
+    await close(s, third.id, 'false_positive');
+    expect(await silenced(one.id)).toBe(true);
+    await incidentsService.update(third.id, s.orgId, { status: 'open' }, s.user.id);
+    expect(await silenced(one.id)).toBe(true);
+  });
+
   it('file changes alone open nothing, however many, and add to real signs', async () => {
     const s = await setup();
     await enable(s);
