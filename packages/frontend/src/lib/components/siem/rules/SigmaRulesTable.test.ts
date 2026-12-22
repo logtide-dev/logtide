@@ -106,7 +106,7 @@ describe('SigmaRulesTable', () => {
 
   it('opens the rule from anywhere on the row', async () => {
     render(SigmaRulesTable, { ...base, rules: [rule()] });
-    await fireEvent.click(screen.getByText('Never'));
+    await fireEvent.click(screen.getByText('Custom · Initial Access, Execution, Impact'));
     expect(goto).toHaveBeenCalledWith('/dashboard/security/rules/r1');
   });
 
