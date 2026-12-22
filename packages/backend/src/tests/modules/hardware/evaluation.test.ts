@@ -19,6 +19,22 @@ vi.mock('../../../modules/hardware/registry.js', async (importOriginal) => {
   return { ...actual, registerHardwareHosts: vi.fn(async () => []) };
 });
 
+// Runs after a pass has read its hosts and their data, before it writes: the
+// place to force two passes to overlap.
+const gate = vi.hoisted(() => ({ afterLoad: null as null | (() => Promise<void>) }));
+vi.mock('../../../modules/hardware/loader.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../modules/hardware/loader.js')>();
+  return {
+    ...actual,
+    loadProjectHardwareData: async (...args: Parameters<typeof actual.loadProjectHardwareData>) => {
+      const data = await actual.loadProjectHardwareData(...args);
+      await gate.afterLoad?.();
+      return data;
+    },
+  };
+});
+
+import { incidentsService } from '../../../modules/incidents/service.js';
 import { runHardwarePass } from '../../../modules/hardware/evaluation.js';
 import { loadProjectHardwareData } from '../../../modules/hardware/loader.js';
 import { saveHostState, setHostMuted } from '../../../modules/hardware/repository.js';
@@ -265,15 +281,52 @@ describe('runHardwarePass state machine', () => {
     expect(notifyMock).toHaveBeenCalledTimes(1);
   });
 
-  it('two concurrent passes act once (compare-and-set)', async () => {
+  it('two passes that read the same state act once (compare-and-set)', async () => {
     const s = await setup();
     await s.update({ status: 'ok', pending_status: 'critical', pending_since: s.at(-5) });
     await s.ingest(hostPoints(97), new Date(s.at(0).getTime() - 30_000));
-    const [a, b] = await Promise.all([runHardwarePass(s.at(0)), runHardwarePass(s.at(0))]);
-    expect(a.opened + b.opened).toBe(1);
-    expect(a.skipped + b.skipped).toBe(1);
+    // Neither pass writes until both have read.
+    let waiting = 0;
+    let release!: () => void;
+    const bothRead = new Promise<void>((resolve) => (release = resolve));
+    gate.afterLoad = () => {
+      if (++waiting === 2) release();
+      return bothRead;
+    };
+    try {
+      const [a, b] = await Promise.all([runHardwarePass(s.at(0)), runHardwarePass(s.at(0))]);
+      expect(a.opened + b.opened).toBe(1);
+      expect(a.skipped + b.skipped).toBe(1);
+    } finally {
+      gate.afterLoad = null;
+    }
     expect(await s.incidents()).toHaveLength(1);
     expect(notifyMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('a pass that starts while another is opening the incident does not open or notify a second one', async () => {
+    const s = await setup();
+    await s.update({ status: 'ok', pending_status: 'critical', pending_since: s.at(-5) });
+    await s.ingest(hostPoints(97), new Date(s.at(0).getTime() - 30_000));
+    // The first pass has saved the new status and stalls before its insert;
+    // the second one runs completely in that gap.
+    const open = incidentsService.openOrUpdateFromSource.bind(incidentsService);
+    let second: Awaited<ReturnType<typeof runHardwarePass>> | undefined;
+    const spy = vi.spyOn(incidentsService, 'openOrUpdateFromSource').mockImplementationOnce(async (input) => {
+      second = await runHardwarePass(s.at(0));
+      return open(input);
+    });
+    try {
+      const first = await runHardwarePass(s.at(0));
+      expect(second).toMatchObject({ opened: 1, skipped: 0 });
+      expect(first.opened).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+    const incidents = await s.incidents();
+    expect(incidents).toHaveLength(1);
+    expect(notifyMock).toHaveBeenCalledTimes(1);
+    expect((await s.row()).episode_incident_id).toBe(incidents[0].id);
   });
 
   it('saveHostState refuses a host changed since it was read, and other organizations', async () => {
