@@ -253,6 +253,7 @@
 		id ? (projects.find((p) => p.id === id)?.name ?? 'Unknown project') : 'No project';
 
 	const asCell = (s: unknown) => s as Snippet<[DetectionGroup]>;
+	const asEmpty = (s: unknown) => s as Snippet;
 	const columns: DataTableColumn<DetectionGroup>[] = [
 		{ key: 'severity', header: 'Severity', cell: asCell(severityCell) },
 		{ key: 'rule', header: 'Rule', class: 'min-w-[14rem]', cell: asCell(ruleCell) },
@@ -408,7 +409,7 @@
 					{loading}
 					selectable
 					bind:selected
-					{empty}
+					empty={asEmpty(empty)}
 					mobileRow={asCell(mobileRow)}
 					rowLabel={(g: DetectionGroup) => `${g.ruleTitle}, ${g.service}`}
 					onRowClick={(g: DetectionGroup) => (open = g)}
