@@ -271,6 +271,9 @@ export interface GetByIdParams {
 export interface GetByIdsParams {
   ids: string[];
   projectId: string;
+  /** When the caller knows when the logs are: only that stretch of the storage is read. Inclusive. */
+  from?: Date;
+  to?: Date;
 }
 
 /** Parameters for counting logs */

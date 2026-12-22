@@ -74,6 +74,23 @@ describe('wazuh alerts through a receiver', () => {
     expect(await s.detections()).toHaveLength(2);
   });
 
+  it('leave a copy processed alongside for later, with a note of its own', async () => {
+    const s = await setup();
+    const [first, second] = [await s.record(alerts['5763']), await s.record(alerts['5763'])];
+    const run = (eventId: string) => processReceiverEvent({ id: 'j', name: 'process', data: { eventId } } as never);
+    await run(second);
+    expect(await receiversService.getEventWithReceiver(second)).toMatchObject({
+      status: 'pending',
+      error: expect.stringContaining('another copy of this alert'),
+    });
+    await run(first);
+    await sweepReceiverEvents(Date.now() + 5 * 60_000);
+    expect(await receiversService.getEventWithReceiver(second)).toMatchObject({ status: 'processed' });
+    expect(await s.detections()).toHaveLength(1);
+    const logs = await reservoir.query({ projectId: s.project.id, from: new Date(0), to: new Date(Date.now() + 60_000) });
+    expect(logs.logs).toHaveLength(1);
+  });
+
   it('store two copies that drain together once', async () => {
     const s = await setup();
     const ids = [await s.record(alerts['5763']), await s.record(alerts['5763'])];

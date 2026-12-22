@@ -759,7 +759,13 @@ export class MongoDBEngine extends StorageEngine {
     const col = this.logsCol();
     const docs = await col
       .find(
-        { id: { $in: params.ids }, project_id: params.projectId },
+        {
+          id: { $in: params.ids },
+          project_id: params.projectId,
+          ...((params.from || params.to) && {
+            time: { ...(params.from && { $gte: params.from }), ...(params.to && { $lte: params.to }) },
+          }),
+        },
         { ...ctxOpts(), projection: { _id: 0 } },
       )
       .sort({ time: -1 })
