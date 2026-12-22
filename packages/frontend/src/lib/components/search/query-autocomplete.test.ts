@@ -92,6 +92,7 @@ describe('getCompletionContext', () => {
       start: 8,
       end: 14,
       inList: false,
+      quoted: true,
     }));
 
   it('extends the end to the rest of the token under the caret', () => {
