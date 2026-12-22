@@ -5,15 +5,29 @@
  * attributes, error reports and the referrer alike.
  */
 
-/** An address or a path, up to where its query string or fragment starts, and that part. */
-const WITH_QUERY = /((?:\b[a-z][a-z0-9+.-]*:\/\/|\/)[^\s"'<>()?#]*)[?#][^\s"'<>)]*/gi;
+/** A run of text an address can be in. */
+const WORD = /[^\s"'<>]+/g;
 /** Parameters that carry a credential, also in text that holds no whole address. */
 const CREDENTIAL = /([?&#](?:[a-z_]*token|ticket|code|state)=)[^&\s"'<>)]+/gi;
 /** The pages and the API route whose path holds an invitation token. */
 const INVITATION = /(\/invite\/|\/invitations\/token\/)[^/\s"'<>()?#[\]]+/g;
 
+/**
+ * A word without the query string or fragment of the address or path in it;
+ * closing brackets after it stay. One pass, whatever the word holds.
+ */
+function withoutQuery(word: string): string {
+  const query = word.indexOf('?');
+  const fragment = word.indexOf('#');
+  const at = query === -1 ? fragment : fragment === -1 ? query : Math.min(query, fragment);
+  if (at === -1 || word.lastIndexOf('/', at) === -1) return word;
+  let end = word.length;
+  while (end > at && word[end - 1] === ')') end--;
+  return word.slice(0, at) + word.slice(end);
+}
+
 export function scrubText(text: string): string {
-  return text.replace(INVITATION, '$1[redacted]').replace(WITH_QUERY, '$1').replace(CREDENTIAL, '$1[redacted]');
+  return text.replace(INVITATION, '$1[redacted]').replace(WORD, withoutQuery).replace(CREDENTIAL, '$1[redacted]');
 }
 
 /** Attributes that are a query string by themselves. */
