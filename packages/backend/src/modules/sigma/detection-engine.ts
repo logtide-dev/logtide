@@ -1,6 +1,6 @@
 import { db } from '../../database/connection.js';
 import { SigmaConditionEvaluator } from './condition-evaluator.js';
-import { SigmaFieldMatcher } from './field-matcher.js';
+import { SigmaFieldMatcher, newBudget } from './field-matcher.js';
 import { parseFieldKey } from './modifiers.js';
 import { ignoresCount, isStale, planRuleUpgrade, withoutCount } from './rule-upgrade.js';
 import { withRegexScope } from './regex-guard.js';
@@ -16,6 +16,12 @@ const MATCHED_VALUE_MAX = 2000;
 const MAX_FLATTEN_DEPTH = 64;
 /** Matched objects and lists are cut below this depth. */
 const MATCHED_DEPTH = 8;
+
+/** A batch hands the event loop back this often. */
+const YIELD_AFTER_MS = 50;
+/** Time one rule may take out of one batch before it sits out the rest of it. */
+export const RULE_BATCH_ALLOWANCE_MS = 5_000;
+const TOOK_TOO_LONG = 'The rule took too long on a batch of logs and was not run on the rest of them';
 
 /** A rule as the engine runs it. */
 export type EngineRule = ParsedSigmaRule & {
@@ -151,6 +157,8 @@ export class SigmaDetectionEngine {
       if (!mapped && !matchesLogsource(rule.logsource, log)) return null;
 
       const issues: string[] = [];
+      // One budget however many ways the log is read.
+      const budget = newBudget();
       let flat = flattened;
       const run = (context?: LogsourceContext): Record<string, any> | null => {
         if (!matchesLogsource(rule.logsource, log, context?.mappings)) return null;
@@ -161,7 +169,7 @@ export class SigmaDetectionEngine {
           mapped!.views.set(context, view);
         }
         const holds = withRegexScope((rule as EngineRule).organizationId, () =>
-          SigmaConditionEvaluator.evaluateDetection(rule.detection, view, false, issues)
+          SigmaConditionEvaluator.evaluateDetection(rule.detection, view, false, issues, budget)
         );
         return holds ? view : null;
       };
@@ -396,6 +404,9 @@ export class SigmaDetectionEngine {
         else errors.set(ruleId, { count: 1, message });
       });
 
+    const spent = new Map<string, number>();
+    let yielded = performance.now();
+
     // Evaluate each log
     for (let i = 0; i < logs.length; i++) {
       const logEntry = logs[i];
@@ -406,8 +417,21 @@ export class SigmaDetectionEngine {
         const flattenedLog = this.flattenLogEntry(logEntry);
         const mapped = resolver ? mappedLog(resolver, logEntry) : undefined;
         for (const rule of rules) {
+          const used = spent.get(rule.id) ?? 0;
+          if (used > RULE_BATCH_ALLOWANCE_MS) {
+            onError?.(rule.id, TOOK_TOO_LONG);
+            continue;
+          }
+          const started = performance.now();
           const matched = this.matchRule(rule, logEntry, flattenedLog, onError, mapped);
           if (matched) matchedRules.push(matched);
+          const now = performance.now();
+          // Only what is worth keeping: nearly every rule takes no time at all.
+          if (now - started > 1) spent.set(rule.id, used + now - started);
+          if (now - yielded > YIELD_AFTER_MS) {
+            await new Promise((resolve) => setImmediate(resolve));
+            yielded = performance.now();
+          }
         }
       } catch (error) {
         console.error('[SigmaDetectionEngine] Error reading log %d of the batch:', i, error);

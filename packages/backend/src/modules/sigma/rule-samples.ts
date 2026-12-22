@@ -25,6 +25,9 @@ import { mappedLog } from './logsource/resolver.js';
 import { loadPreviewTarget } from './preview-service.js';
 import type { ParsedSigmaRule } from './types.js';
 
+/** Trying the samples of a rule stops after this long. */
+export const SAMPLES_DEADLINE_MS = 10_000;
+const NOT_TRIED = 'Not tried: the samples before it took too long';
 /** A sample larger than this is refused. */
 export const MAX_SAMPLE_BYTES = 64 * 1024;
 /** Masking rules of the organization, without those of one project. */
@@ -116,7 +119,14 @@ export async function evaluateSamples(
   };
 
   const outcomes: SampleOutcome[] = [];
+  const deadline = performance.now() + SAMPLES_DEADLINE_MS;
   for (const { log, projectId } of samples) {
+    // Other requests get their turn between one sample and the next.
+    await new Promise((resolve) => setImmediate(resolve));
+    if (performance.now() >= deadline) {
+      outcomes.push({ matched: null, error: NOT_TRIED, matchedFields: null, excepted: false });
+      continue;
+    }
     const { resolver, read } = await contextOf(projectId);
     const entry = log as LogEntry;
     let error: string | null = null;

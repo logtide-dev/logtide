@@ -143,6 +143,7 @@ export async function previewMappingImpact(input: ImpactInput): Promise<MappingI
   const quota = Math.max(IMPACT_MIN_PER_SERVICE, Math.floor(IMPACT_MAX_LOGS / Math.max(impact.services.length, 1)));
   const deadline = started + IMPACT_TIMEOUT_MS;
 
+  let yielded = performance.now();
   scan: for (const service of impact.services) {
     let cursor: string | undefined;
     let taken = 0;
@@ -172,6 +173,15 @@ export async function previewMappingImpact(input: ImpactInput): Promise<MappingI
         const after = mappedLog(pair.proposed, entry);
         const before = mappedLog(pair.current, entry);
         for (const rule of list) {
+          // Many rules or a costly one: by elapsed time, not only every 100 logs.
+          if (performance.now() - yielded > 50) {
+            if (Date.now() >= deadline) {
+              impact.truncated = true;
+              break scan;
+            }
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            yielded = performance.now();
+          }
           const match = SigmaDetectionEngine.matchRule(rule, entry, flat, undefined, after);
           if (!match || SigmaDetectionEngine.matchRule(rule, entry, flat, undefined, before)) continue;
           const excepted = exceptions.get(rule.id);
