@@ -24,7 +24,8 @@ export const exceptionLanguageSchema = z.enum(EXCEPTION_LANGUAGES);
 export const apiKeyTypeSchema = z.enum(API_KEY_TYPES);
 
 /** Some clients (our Kotlin SDK up to 0.10) send null for what a log does not have: the same as leaving it out. */
-const absentIfNull = <T extends z.ZodType>(schema: T) => schema.nullish().transform((value) => value ?? undefined);
+const absentIfNull = <T extends z.ZodType>(schema: T) =>
+  schema.nullish().transform((value) => value ?? undefined).optional();
 
 export const logSchema = z.object({
   time: z
