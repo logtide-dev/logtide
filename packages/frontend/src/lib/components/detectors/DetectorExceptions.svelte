@@ -3,7 +3,7 @@
   detection, incident or notice.
 -->
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import type { ExceptionCondition, SigmaException, SigmaExceptionListItem } from '@logtide/shared';
   import { sigmaAPI } from '$lib/api/sigma';
   import type { Detector } from '$lib/api/detectors';
@@ -12,7 +12,10 @@
   import ExceptionExpiry from '$lib/components/siem/shared/ExceptionExpiry.svelte';
   import { DEFAULT_EXPIRY, expiresAtOf, expiryIsValid, type ExpiryChoice } from '$lib/components/siem/shared/exception-expiry';
   import EditExceptionDialog from '$lib/components/siem/rules/EditExceptionDialog.svelte';
-  import { describeCondition } from '$lib/components/siem/shared/exception-text';
+  import { exceptionSentence } from '$lib/components/siem/shared/exception-text';
+  import RowMenu from '$lib/components/siem/shared/RowMenu.svelte';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import { Skeleton } from '$lib/components/ui/skeleton';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import { Button } from '$lib/components/ui/button';
@@ -105,62 +108,60 @@
     }
   }
 
-  const words = (e: SigmaException) => e.conditions.map(describeCondition).join(' and ');
+  const words = (e: SigmaException) => exceptionSentence(e);
+  const asSnippet = (s: unknown) => s as Snippet;
 </script>
 
-<section class="space-y-3" aria-label="Exceptions">
-  <h2 class="text-lg font-semibold">Exceptions</h2>
-  <p class="text-sm text-muted-foreground">
-    What this detector finds that fits an exception is skipped: no detection, no incident, no notice.
-  </p>
+{#snippet title()}<h2 class="font-medium">Exceptions</h2>{/snippet}
+{#snippet addButton()}<Button variant="outline" size="sm" class="max-md:h-11" onclick={start}>Add exception</Button>{/snippet}
+
+<ListPanel
+  label="Exceptions"
+  heading={asSnippet(title)}
+  note="What fits one is skipped: no detection, no incident, no notice"
+  controls={canManage && !adding ? asSnippet(addButton) : undefined}
+>
+<div class="space-y-3">
   {#if loading}
-    <p role="status" class="text-sm text-muted-foreground">Loading...</p>
+    <div aria-busy="true"><span role="status" class="sr-only">Loading...</span><Skeleton class="w-full" height="2.5rem" /></div>
   {:else if error}
     <p role="alert" class="text-sm text-destructive-text">{error} <Button variant="link" onclick={load}>Retry</Button></p>
   {:else if exceptions.length === 0}
-    <p role="status" class="text-sm">No exception.</p>
+    <p role="status" class="px-1 text-sm text-muted-foreground">No exception: everything it finds counts.</p>
   {:else}
-    <ul class="divide-y divide-border rounded-md border border-border text-sm">
+    <ul class="divide-y divide-border rounded-md border text-sm">
       {#each exceptions as e (e.id)}
-        <li class="flex flex-wrap items-center justify-between gap-3 px-3 py-2">
+        <li class="flex items-start justify-between gap-3 px-3 py-1.5">
           <span class="min-w-0">
-            <span class="break-all font-mono text-xs">{words(e)}</span>
-            {#if e.reason}<span class="block break-words">{e.reason}</span>{/if}
-            <span class="block text-muted-foreground">
-              {#if !e.expiresAt}
-                Never expires.
-              {:else}
-                {expired(e) ? 'Expired on' : 'Expires on'} <Timestamp value={e.expiresAt} precision="minute" />.
-              {/if}
-              Skipped {e.hitCount.toLocaleString('en-US')} times.
+            <span class="block break-words font-medium">{words(e)}{#if e.expiresAt}, {expired(e) ? 'expired' : 'until'} <Timestamp value={e.expiresAt} precision="minute" />{/if}</span>
+            <span class="block break-words text-xs text-muted-foreground">
+              {e.reason ?? 'No reason given'} · Held back {e.hitCount.toLocaleString('en-US')} {e.hitCount === 1 ? 'time' : 'times'}
             </span>
           </span>
           {#if canManage}
-            <span class="flex gap-2">
-              <Button variant="outline" size="sm" aria-label="Edit exception: {words(e)}" onclick={() => edit(e)}>Edit</Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-label="Delete exception: {words(e)}"
-                onclick={() => {
-                  deleting = e;
-                  deleteOpen = true;
-                }}
-              >
-                Delete
-              </Button>
-            </span>
+            <RowMenu
+              name="exception: {words(e)}"
+              actions={[
+                { label: 'Edit', onSelect: () => edit(e) },
+                {
+                  label: 'Delete',
+                  destructive: true,
+                  onSelect: () => {
+                    deleting = e;
+                    deleteOpen = true;
+                  },
+                },
+              ]}
+            />
           {/if}
         </li>
       {/each}
     </ul>
   {/if}
 
-  {#if canManage && !adding}
-    <Button variant="outline" onclick={start}>Add exception</Button>
-  {:else if canManage}
+  {#if canManage && adding}
     <form
-      class="space-y-3 rounded-md border border-border p-3"
+      class="space-y-3 rounded-md border p-3"
       aria-label="New exception"
       onsubmit={(event) => {
         event.preventDefault();
@@ -189,7 +190,8 @@
       </div>
     </form>
   {/if}
-</section>
+</div>
+</ListPanel>
 
 <EditExceptionDialog bind:open={editOpen} {organizationId} exception={editing} onSaved={load} />
 <ConfirmDialog

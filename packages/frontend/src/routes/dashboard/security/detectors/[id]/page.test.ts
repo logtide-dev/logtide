@@ -86,7 +86,8 @@ describe('detector page', () => {
   it('answers a waiting address only after saying what the answer does', async () => {
     h.get.mockResolvedValue(detector('test'));
     render(Page);
-    await fireEvent.click(await screen.findByRole('button', { name: 'VPN or proxy: 203.0.113.9' }));
+    await fireEvent.keyDown(await screen.findByRole('button', { name: 'What is 203.0.113.9?' }), { key: 'Enter' });
+    await fireEvent.click(await screen.findByRole('menuitem', { name: /^VPN or proxy/ }));
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog).toHaveTextContent('would not be seen by this detector');
     expect(h.decideAddress).not.toHaveBeenCalled();
@@ -119,13 +120,28 @@ describe('detector page', () => {
     await waitFor(() => expect(start).not.toBeDisabled());
   });
 
+  it('lists what it found in production, and switches off from the menu only after asking', async () => {
+    h.get.mockResolvedValue(detector('production'));
+    render(Page);
+    await waitFor(() => expect(h.listDetections).toHaveBeenCalledWith(expect.objectContaining({ test: false, ruleIds: ['d1'] })));
+    expect(screen.getByRole('region', { name: 'What it found' })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'Decide' })).toHaveAttribute('href', '#decisions');
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'More actions' }), { key: 'Enter' });
+    expect(await screen.findByRole('menuitem', { name: 'Back to Test' })).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Switch off' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(h.update).not.toHaveBeenCalled();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Switch off' }));
+    await waitFor(() => expect(h.update).toHaveBeenCalledWith('org-1', 'd1', { state: 'off' }));
+  });
+
   it('is read only for members', async () => {
     as('member');
     h.get.mockResolvedValue(detector('production'));
     render(Page);
     await waitFor(() => expect(screen.getByText('203.0.113.9')).toBeInTheDocument());
-    expect(screen.queryByRole('button', { name: /VPN or proxy/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Switch off|Save settings|Delete/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /VPN or proxy|What is/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /More actions|Save settings/ })).not.toBeInTheDocument();
   });
 
   it('shows the services of a volume detector with their state in words', async () => {
