@@ -3,12 +3,13 @@
   import { browser } from '$app/environment';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
-  import type { ExceptionCondition } from '@logtide/shared';
+  import type { SigmaExceptionListItem } from '@logtide/shared';
+  import { describeCondition as describe } from '$lib/components/siem/shared/exception-text';
   import { currentOrganization } from '$lib/stores/organization';
   import { layoutStore } from '$lib/stores/layout';
   import { toastStore } from '$lib/stores/toast';
   import { sigmaAPI } from '$lib/api/sigma';
-  import { exceptionListAPI, type ExceptionListItem } from '$lib/api/sigma-tuning';
+  import { exceptionListAPI } from '$lib/api/sigma-tuning';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
@@ -22,15 +23,15 @@
 
   const PAGE_SIZE = 50;
 
-  let exceptions = $state<ExceptionListItem[]>([]);
+  let exceptions = $state<SigmaExceptionListItem[]>([]);
   let total = $state(0);
   let loading = $state(true);
   let error = $state('');
   let selected = $state<string[]>([]);
   let editOpen = $state(false);
-  let editing = $state<ExceptionListItem | null>(null);
+  let editing = $state<SigmaExceptionListItem | null>(null);
   let deleteOpen = $state(false);
-  let toDelete = $state<ExceptionListItem[]>([]);
+  let toDelete = $state<SigmaExceptionListItem[]>([]);
 
   let maxWidthClass = $state('max-w-7xl');
   let containerPadding = $state('px-6 py-8');
@@ -91,22 +92,16 @@
     goto(qs ? `?${qs}` : page.url.pathname, { replaceState: true, keepFocus: true, noScroll: true });
   }
 
-  const expired = (e: ExceptionListItem) => !!e.expiresAt && new Date(e.expiresAt).getTime() <= Date.now();
+  const expired = (e: SigmaExceptionListItem) => !!e.expiresAt && new Date(e.expiresAt).getTime() <= Date.now();
   const count = (n: number) => `${n.toLocaleString('en-US')} ${n === 1 ? 'exception' : 'exceptions'}`;
 
-  function describe(c: ExceptionListItem['conditions'][number]): string {
-    if (c.operator === 'in') return `${c.field} is one of ${c.values.join(', ')}`;
-    if (c.operator === 'cidr') return `${c.field} is in ${c.values.join(', ')}`;
-    return `${c.field} ${c.operator} ${c.values[0] ?? ''}`;
-  }
-
   /** Recreates deleted exceptions. An expired one cannot be created again. */
-  async function restore(organizationId: string, removed: ExceptionListItem[]) {
+  async function restore(organizationId: string, removed: SigmaExceptionListItem[]) {
     let back = 0;
     try {
       for (const e of removed) {
         await sigmaAPI.createException(e.ruleId, organizationId, {
-          conditions: e.conditions as ExceptionCondition[],
+          conditions: e.conditions,
           reason: e.reason ?? undefined,
           expiresAt: e.expiresAt ?? undefined,
         });
@@ -122,7 +117,7 @@
   async function remove() {
     const org = $currentOrganization;
     if (!org) return;
-    const removed: ExceptionListItem[] = [];
+    const removed: SigmaExceptionListItem[] = [];
     try {
       for (const e of toDelete) {
         await sigmaAPI.deleteException(e.ruleId, e.id, org.id);
@@ -145,18 +140,18 @@
     await load();
   }
 
-  function askDelete(list: ExceptionListItem[]) {
+  function askDelete(list: SigmaExceptionListItem[]) {
     toDelete = list;
     deleteOpen = true;
   }
 
-  function edit(e: ExceptionListItem) {
+  function edit(e: SigmaExceptionListItem) {
     editing = e;
     editOpen = true;
   }
 
-  const snip = (s: unknown) => s as Snippet<[ExceptionListItem]>;
-  const columns = $derived.by<DataTableColumn<ExceptionListItem>[]>(() => [
+  const snip = (s: unknown) => s as Snippet<[SigmaExceptionListItem]>;
+  const columns = $derived.by<DataTableColumn<SigmaExceptionListItem>[]>(() => [
     { key: 'rule', header: 'Rule', class: 'min-w-[12rem]', cell: snip(ruleCell) },
     { key: 'conditions', header: 'Skips matches where', cell: snip(conditionsCell) },
     { key: 'reason', header: 'Reason', cell: snip(reasonCell) },
@@ -166,7 +161,7 @@
   ]);
 </script>
 
-{#snippet ruleCell(e: ExceptionListItem)}
+{#snippet ruleCell(e: SigmaExceptionListItem)}
   <a href="/dashboard/security/rules/{e.ruleId}" class="font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
     {e.ruleTitle}
   </a>
@@ -174,17 +169,17 @@
     <p class="text-xs text-muted-foreground">Added by {e.createdByName}</p>
   {/if}
 {/snippet}
-{#snippet conditionsCell(e: ExceptionListItem)}
+{#snippet conditionsCell(e: SigmaExceptionListItem)}
   <ul class="flex flex-wrap gap-1">
     {#each e.conditions as c, i (i)}
       <li class="break-all rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-xs">{describe(c)}</li>
     {/each}
   </ul>
 {/snippet}
-{#snippet reasonCell(e: ExceptionListItem)}
+{#snippet reasonCell(e: SigmaExceptionListItem)}
   <span class="text-sm">{e.reason ?? '-'}</span>
 {/snippet}
-{#snippet expiresCell(e: ExceptionListItem)}
+{#snippet expiresCell(e: SigmaExceptionListItem)}
   {#if !e.expiresAt}
     <span class="text-muted-foreground">Never</span>
   {:else}
@@ -194,16 +189,16 @@
     {/if}
   {/if}
 {/snippet}
-{#snippet hitsCell(e: ExceptionListItem)}
+{#snippet hitsCell(e: SigmaExceptionListItem)}
   <span class="tabular-nums">{e.hitCount.toLocaleString('en-US')}</span>
 {/snippet}
-{#snippet actionsCell(e: ExceptionListItem)}
+{#snippet actionsCell(e: SigmaExceptionListItem)}
   <div class="flex justify-end gap-1">
     <Button variant="outline" size="sm" aria-label="Edit exception of {e.ruleTitle}: {e.conditions.map(describe).join(' and ')}" onclick={() => edit(e)}>Edit</Button>
     <Button variant="ghost" size="sm" aria-label="Delete exception of {e.ruleTitle}: {e.conditions.map(describe).join(' and ')}" onclick={() => askDelete([e])}>Delete</Button>
   </div>
 {/snippet}
-{#snippet mobileRow(e: ExceptionListItem)}
+{#snippet mobileRow(e: SigmaExceptionListItem)}
   <div class="space-y-2">
     <div>{@render ruleCell(e)}</div>
     {@render conditionsCell(e)}
@@ -276,8 +271,8 @@
       <DataTable
         {columns}
         rows={exceptions}
-        rowKey={(e: ExceptionListItem) => e.id}
-        rowLabel={(e: ExceptionListItem) => `exception of ${e.ruleTitle}`}
+        rowKey={(e: SigmaExceptionListItem) => e.id}
+        rowLabel={(e: SigmaExceptionListItem) => `exception of ${e.ruleTitle}`}
         {loading}
         selectable={canManage}
         bind:selected

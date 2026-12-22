@@ -49,7 +49,7 @@ beforeEach(() => {
 describe('exceptions page', () => {
   it('lists the exceptions of every rule', async () => {
     render(Page);
-    expect((await screen.findAllByText('entity.ip is in 10.0.0.0/8')).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText('entity.ip is in range 10.0.0.0/8')).length).toBeGreaterThan(0);
     expect(screen.getAllByText('Expired').length).toBeGreaterThan(0);
   });
 

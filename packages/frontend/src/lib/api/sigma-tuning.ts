@@ -1,7 +1,12 @@
 /** Log source mappings, field names, "can it match", tuning and sync results of detection rules. */
 import { getApiUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
-import type { SigmaLevel, SigmaRuleDetail } from '@logtide/shared';
+import type {
+  SigmaExceptionListItem,
+  SigmaLevel,
+  SigmaRuleDetail,
+  UpdateExceptionInput,
+} from '@logtide/shared';
 import { SigmaApiError } from './sigma';
 
 export interface LogsourceTarget {
@@ -180,25 +185,6 @@ export const sigmaTuningAPI = {
   ): Promise<Blob> => (await send(withQuery(`/sync/runs/${runId}/export`, query))).blob(),
 };
 
-export interface ExceptionListItem {
-  id: string;
-  ruleId: string;
-  ruleTitle: string;
-  conditions: Array<{ field: string; operator: string; values: string[] }>;
-  reason: string | null;
-  expiresAt: string | null;
-  hitCount: number;
-  lastHitAt: string | null;
-  createdByName: string | null;
-  createdAt: string;
-}
-
-export interface ExceptionPatch {
-  conditions?: ExceptionListItem['conditions'];
-  reason?: string | null;
-  expiresAt?: string | null;
-}
-
 /** The exceptions of every rule. Creating and deleting one stays with its rule. */
 export const exceptionListAPI = {
   list: async (query: {
@@ -207,10 +193,10 @@ export const exceptionListAPI = {
     state?: 'active' | 'expired';
     limit: number;
     offset: number;
-  }): Promise<{ exceptions: ExceptionListItem[]; total: number }> =>
+  }): Promise<{ exceptions: SigmaExceptionListItem[]; total: number }> =>
     (await send(withQuery('/exceptions', query), 'GET', undefined, '/api/v1/siem')).json(),
 
-  update: async (id: string, organizationId: string, patch: ExceptionPatch): Promise<void> => {
+  update: async (id: string, organizationId: string, patch: UpdateExceptionInput): Promise<void> => {
     await send(`/exceptions/${id}`, 'PATCH', { organizationId, ...patch }, '/api/v1/siem');
   },
 };
