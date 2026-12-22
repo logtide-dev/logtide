@@ -2,16 +2,21 @@ import { parseLogQuery } from '@logtide/shared';
 import type { LogPattern, PatternsResponse } from '$lib/api/log-patterns';
 
 /**
- * `q` with `clause` as one more condition on all of it, the query wrapped in
- * parentheses when it has an OR or groups. Null when the two cannot be one
- * query (for example more regexes than a query may hold).
+ * `q` with `clause` as one more condition on all of it. The query is wrapped in
+ * parentheses when it has an OR or groups, or when the two cannot be written
+ * side by side (a query that already filters by service). Null when they cannot
+ * be one query at all, for example with more regexes than a query may hold.
  */
 export function addCondition(q: string, clause: string): string | null {
   const base = q.trim();
-  if (base && !parseLogQuery(base).ok) return null;
-  const head = /(^|\s)OR(\s|$)|(^|\s)-?\(/.test(base) ? `(${base})` : base;
-  const next = head ? `${head} ${clause}` : clause;
-  return parseLogQuery(next).ok ? next : null;
+  if (!base) return parseLogQuery(clause).ok ? clause : null;
+  if (!parseLogQuery(base).ok) return null;
+  const wrapped = `(${base}) ${clause}`;
+  const flat = !/(^|\s)OR(\s|$)|(^|\s)-?\(/.test(base);
+  for (const next of flat ? [`${base} ${clause}`, wrapped] : [wrapped]) {
+    if (parseLogQuery(next).ok) return next;
+  }
+  return null;
 }
 
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumSignificantDigits: 3 });

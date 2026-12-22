@@ -132,6 +132,58 @@ describe('PatternsView', () => {
     expect(view.getByText(/too few logs to compare/i)).toBeTruthy();
   });
 
+  const windowedResponse = (extra: Partial<PatternsResponse> = {}, change?: LogPattern['change']) =>
+    response({
+      windowed: true,
+      patterns: [pattern({ change })],
+      comparison: { ...response().comparison!, windowed: true },
+      ...extra,
+    });
+
+  it('says plainly when a period is too large to compare', async () => {
+    const view = setup(vi.fn().mockResolvedValue(windowedResponse()));
+    await view.findByRole('table');
+    expect(view.getByText(/too large to compare/i).textContent).toMatch(/filter or (pick )?a shorter range/i);
+    expect(view.getByText(/short bursts can be missed/i)).toBeTruthy();
+    expect(view.queryByRole('columnheader', { name: 'Change' })).toBeNull();
+  });
+
+  it('warns that only evenly spread patterns are compared in a large period', async () => {
+    const view = setup(vi.fn().mockResolvedValue(windowedResponse({}, { kind: 'up', ratio: 3 })));
+    await view.findByRole('table');
+    expect(view.getByText(/only for patterns spread evenly/i)).toBeTruthy();
+    expect(view.queryByText(/too large to compare/i)).toBeNull();
+  });
+
+  it('marks the other period count as an estimate when that period was sampled', async () => {
+    const view = setup(
+      vi.fn().mockResolvedValue(
+        response({
+          exact: true,
+          patterns: [pattern({ previousCount: 5000 })],
+          comparison: { ...response().comparison!, exact: false },
+        }),
+      ),
+    );
+    await fireEvent.click(await view.findByRole('button', { name: /GET \/api\/users/ }));
+    expect(view.getByText(/Other period:/).textContent).toContain('~5K');
+  });
+
+  it('shows what stopped logging when the period is empty', async () => {
+    const view = setup(
+      vi.fn().mockResolvedValue(
+        response({
+          sampled: 0,
+          total: 0,
+          exact: true,
+          patterns: [pattern({ count: 0, share: 0, sampled: 0, previousCount: 40, change: { kind: 'gone', ratio: null } })],
+        }),
+      ),
+    );
+    expect((await view.findByRole('table')).textContent).toContain('Gone');
+    expect(view.getByText(/nothing logged in this period/i)).toBeTruthy();
+  });
+
   it('has an empty state', async () => {
     const view = setup(vi.fn().mockResolvedValue(response({ patterns: [], sampled: 0, total: 0, exact: true, comparison: undefined })));
     expect(await view.findByText('No logs to group')).toBeTruthy();
