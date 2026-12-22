@@ -88,6 +88,13 @@ export const limits = {
   perJobMs: 300,
   /** Past this many detections an entity is summed by the database, outside the jobs. */
   history: MAX_HISTORY,
+  /** Time one pass of the recovery job may take over all organizations... */
+  passMs: 60_000,
+  /** ...and the least each of them gets of it, so that everybody has a turn. */
+  orgMinMs: 4_000,
+  /** For a test: the clock of the pass, and what runs when an organization has its turn. */
+  clock: () => Date.now(),
+  served: undefined as undefined | ((organizationId: string, until: number) => void),
   /** For a test to act between the sum and the locks. */
   afterSum: undefined as undefined | (() => Promise<void>),
 };
@@ -819,10 +826,9 @@ async function openIncident(
 const SWEEP_MS = 15 * 60_000;
 /** However far behind, older ones are left to their next detection. */
 const SWEEP_REACH_MS = 24 * 3_600_000;
-/** One step (each entity is judged once in it), and how long one pass keeps taking steps. */
+/** One step (each entity is judged once in it), and how many an organization gets in one turn. */
 const SWEEP_PAGE = 5_000;
 const SWEEP_PAGES = 10;
-const SWEEP_BUDGET_MS = 30_000;
 /** Read again after catching up, for detections stored while the pass was running. */
 const SWEEP_OVERLAP_MS = 60_000;
 const FIRST_ID = '00000000-0000-0000-0000-000000000000';
@@ -889,33 +895,69 @@ export async function sweepRisk(
   before: Date,
   opts: { pages?: number; pageSize?: number } = {}
 ): Promise<{ organizationId: string; outcome: RiskOutcome }[]> {
+  // One pass at a time, over all workers: the lock lasts as long as this transaction.
+  return db.transaction().execute(async (lock) => {
+    const { rows } = await sql<{ free: boolean }>`SELECT pg_try_advisory_xact_lock(hashtextextended('risk:sweep', 0)) AS free`.execute(lock);
+    return rows[0].free ? sweepInTurn(before, opts) : [];
+  });
+}
+
+/** The organization the next pass starts with, when the last one ran out of time. */
+const TURN_KEY = 'risk_sweep_turn';
+
+async function sweepInTurn(
+  before: Date,
+  opts: { pages?: number; pageSize?: number }
+): Promise<{ organizationId: string; outcome: RiskOutcome }[]> {
   // tenant-scope-ok: finds the organizations that turned the score on, each one is then handled on its own
   const orgs = await sql<{ organization_id: string }>`
     SELECT s.organization_id FROM organization_detection_settings s
     JOIN organizations o ON o.id = s.organization_id AND o.deleted_at IS NULL
     WHERE s.entity_risk_enabled_at IS NOT NULL OR s.user_risk_enabled
+    ORDER BY s.organization_id
   `.execute(db);
   forgetOld(before.getTime());
+  const stored = await db.selectFrom('system_settings').select('value').where('key', '=', TURN_KEY).executeTakeFirst();
+  const from = Math.max(0, orgs.rows.findIndex((o) => o.organization_id >= String(stored?.value ?? '')));
+  const turns = [...orgs.rows.slice(from), ...orgs.rows.slice(0, from)].map((o) => o.organization_id);
+  const end = limits.clock() + limits.passMs;
   const outcomes: { organizationId: string; outcome: RiskOutcome }[] = [];
-  for (const { organization_id: organizationId } of orgs.rows) {
+  let next: string | null = null;
+  for (const [i, organizationId] of turns.entries()) {
+    const now = limits.clock();
+    if (i > 0 && now >= end) {
+      next = organizationId;
+      break;
+    }
+    const until = now + Math.max(limits.orgMinMs, (end - now) / (turns.length - i));
     try {
-      await sweepOrganization(organizationId, before, opts.pages ?? SWEEP_PAGES, opts.pageSize ?? SWEEP_PAGE, outcomes);
-      await payOwed(organizationId, outcomes);
+      limits.served?.(organizationId, until);
+      await sweepOrganization(organizationId, before, opts.pages ?? SWEEP_PAGES, opts.pageSize ?? SWEEP_PAGE, until, outcomes);
+      await payOwed(organizationId, until, outcomes);
     } catch (error) {
       console.error(`[RiskScore] Organization ${organizationId} left for the next run:`, error);
     }
+  }
+  if (next === null) await db.deleteFrom('system_settings').where('key', '=', TURN_KEY).execute();
+  else {
+    const value = JSON.stringify(next);
+    await db
+      .insertInto('system_settings')
+      .values({ key: TURN_KEY, value })
+      .onConflict((oc) => oc.column('key').doUpdateSet({ value }))
+      .execute();
   }
   return outcomes;
 }
 
 /** The computations owed: the most severe first, then the oldest, while the share of sums lasts. */
-async function payOwed(organizationId: string, outcomes: { organizationId: string; outcome: RiskOutcome }[]): Promise<void> {
+async function payOwed(organizationId: string, until: number, outcomes: { organizationId: string; outcome: RiskOutcome }[]): Promise<void> {
   const mine = owed.get(organizationId);
   if (!mine?.size) return;
   const queue = [...mine.values()].sort((a, b) => b.rank - a.rank || a.since - b.since);
-  const started = Date.now();
-  for (const wanted of queue) {
-    if (Date.now() - started > SWEEP_BUDGET_MS) return;
+  for (const [i, wanted] of queue.entries()) {
+    // At least one in every turn.
+    if (i > 0 && limits.clock() >= until) return;
     // One at a time: evaluateRisk would order them again. Taken off first, so that one which is
     // not looked at any more (excluded, switched off) does not hold the recovery job back for ever.
     const name = [...mine].find(([, w]) => w === wanted)?.[0];
@@ -933,15 +975,15 @@ async function sweepOrganization(
   before: Date,
   pages: number,
   pageSize: number,
+  until: number,
   outcomes: { organizationId: string; outcome: RiskOutcome }[]
 ): Promise<void> {
-  const started = Date.now();
   let stored = await loadCursor(organizationId);
   const ahead = readAhead.get(organizationId);
   let cursor = ahead && ahead.kept.time === stored.time && ahead.kept.id === stored.id ? ahead.read : stored;
   const reach = before.getTime() - SWEEP_REACH_MS;
   if (!cursor.time || Date.parse(cursor.time) < reach) cursor = cursorAt(cursor.time ? reach : before.getTime() - SWEEP_MS);
-  for (let page = 0; page < pages && Date.now() - started < SWEEP_BUDGET_MS; page++) {
+  for (let page = 0; page < pages && (page === 0 || limits.clock() < until); page++) {
     const recent: { id: string; at: string }[] = await db
       .selectFrom('detection_events')
       .select(['id', sql<string>`time::text`.as('at')])
