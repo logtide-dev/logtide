@@ -24,33 +24,295 @@ const YIELD_AFTER_MS = 50;
 export const RULE_BATCH_ALLOWANCE_MS = 5_000;
 const TOOK_TOO_LONG = 'The rule took too long on a batch of logs and was not run on the rest of them';
 
-/** A single evaluation slower than this is a costly one. */
-const COSTLY_MS = 20;
-/** Time the costly rules of one organization may take within a window, over all its batches. */
-export const organizationLimit = { costlyMs: 10_000, windowMs: 60_000 };
+/**
+ * Time the rules of one organization may take within a window, over all its
+ * batches, before the expensive ones are held back. All their time counts, so
+ * that what one organization can keep the worker busy does not grow with the
+ * number of its rules.
+ */
+export const organizationLimit = { costlyMs: 10_000, windowMs: 60_000, jobMs: 8_000 };
+/**
+ * Past the ceiling, a rule not yet judged is tried with this much time a log. It
+ * takes two tries over it to count as expensive: the server stalls.
+ */
+const TRIAL_MS = 10;
+const TRIAL_PART = 0.75;
+/**
+ * The ceiling of one job: what its logs take over LOG_FREE_MS each. Ordinary
+ * rules stay under that whatever their number. Past jobMs of it, rules not known
+ * to be cheap share a small sample (part of jobMs, and per window), in turn; and
+ * rules thought cheap that then prove slow get as much again: past that a log is
+ * left at the first of them, and past twice that the job runs no more.
+ */
+const LOG_FREE_MS = 50;
+const SAMPLE_PART = 0.375;
+const WINDOW_SAMPLE_PART = 0.75;
+const SURPRISE_RUN_MS = 50;
+/** A rule taking less than this on an average log is never held back. */
+const CHEAP_MS = 0.25;
+/** Over the share, rules above this are held back; further over it, cheaper ones too. */
+const HOLD_OVER_MS = 1;
+/** A rule is judged on this many runs or this much time. */
+const JUDGED_RUNS = 10;
+const JUDGED_MS = 100;
+/** A run this slow is remembered, to tell whether it comes back. */
+const SPIKE_MS = 5;
+/** A held back rule still runs on one log in this many, so that a wrong judgement heals. */
+const PROBE_EVERY = 100;
+/** A log holding more text than this is a long one, with shares and allowances of its own. */
+const LONG_LOG = 16 * 1024;
+/** Part of an organization's share that short logs keep whatever long ones used. */
+const SHORT_PART = 0.4;
+/** What a rule cost is forgotten after this long without it running. */
+export const COSTLY_MARK_MS = 5 * 60_000;
 const ORG_HELD_BACK =
-  'Not run: the costly rules of this organization used their share of the detection worker for now';
+  'Not run: the expensive rules of this organization used their share of the detection worker for now';
 
-interface Costly {
-  since: number;
+/** What an expensive rule took, and on how many logs. */
+interface Cost {
   ms: number;
-  rules: Set<string>;
+  runs: number;
+  /** Its slowest run so far. */
+  peak: number;
+  at: number;
 }
 
-const costlyByOrganization = new Map<string, Costly>();
+interface Usage {
+  since: number;
+  /** Time used on short and on long logs: a flood of long ones leaves the short share. */
+  ms: { short: number; long: number };
+  /** Only the expensive rules, by log size and rule. */
+  rules: Map<string, Cost>;
+  /** Rules that ran and were cheap. */
+  cheap: Set<string>;
+  /** Rules over the limit of one short try, by log size: kept until a second one. */
+  struck: Set<string>;
+  /** When a job last reached its ceiling, and what the samples since took. */
+  overAt: number;
+  sampled: number;
+}
 
-function costlyOf(organizationId: string): Costly {
+type LogSize = keyof Usage['ms'];
+const SIZES: LogSize[] = ['short', 'long'];
+
+/** Whether a log holds much text; stops counting as soon as it does. */
+function sizeOf(flat: Record<string, unknown>): LogSize {
+  let left = LONG_LOG;
+  const walk = (value: unknown, depth: number): boolean => {
+    if (typeof value === 'string') return (left -= value.length) < 0;
+    if (!value || typeof value !== 'object' || depth > MAX_FLATTEN_DEPTH) return (left -= 8) < 0;
+    for (const key in value) if (walk((value as Record<string, unknown>)[key], depth + 1)) return true;
+    return false;
+  };
+  // Metadata is there twice over, so this counts it twice; near enough.
+  return walk(flat, 0) ? 'long' : 'short';
+}
+
+const usageByOrganization = new Map<string, Usage>();
+
+function usageOf(organizationId: string): Usage {
   const now = Date.now();
-  let known = costlyByOrganization.get(organizationId);
+  let known = usageByOrganization.get(organizationId);
   if (!known) {
-    if (costlyByOrganization.size >= 10_000) costlyByOrganization.clear();
-    costlyByOrganization.set(organizationId, (known = { since: now, ms: 0, rules: new Set() }));
+    if (usageByOrganization.size >= 10_000) usageByOrganization.clear();
+    usageByOrganization.set(organizationId, (known = { since: now, ms: { short: 0, long: 0 }, rules: new Map(), cheap: new Set(), struck: new Set(), overAt: 0, sampled: 0 }));
   } else if (now - known.since >= organizationLimit.windowMs) {
-    // A new share of time; which rules are costly is still known.
+    // A new share of time; which rules are expensive is still known.
     known.since = now;
-    known.ms = 0;
+    known.ms = { short: 0, long: 0 };
+    known.sampled = 0;
   }
   return known;
+}
+
+/**
+ * The time of one organization's rules over one batch. Past the share, the rules
+ * that cost most on an average log are held back first and the cheap ones keep
+ * running, so an organization with many ordinary rules is never held back.
+ */
+class BatchCost {
+  /** Two places for each rule: short logs and long ones. */
+  private readonly ms: Float64Array;
+  private readonly runs: Float64Array;
+  private readonly slowest: Float64Array;
+  private readonly before: Array<Cost | undefined>;
+  private readonly skipped: Uint32Array;
+  /**
+   * The order to run the rules in: critical first, then those known to be cheap,
+   * then the unjudged, smallest first, then the expensive. What waits past the
+   * ceiling is judged in turn, as each judged rule goes to the back or ahead.
+   */
+  readonly order: number[];
+  private over: boolean;
+  private logMs = 0;
+  private excess = 0;
+  private sample = 0;
+  // Counted apart for short and long logs: a flood of long ones leaves the short.
+  private readonly surprise = [0, 0];
+  private readonly trials = [0, 0];
+  /** Whether the current run is a short try. */
+  trying = false;
+  /** Rules that had their run of the sample, and whether the current run is one. */
+  private readonly sampledRules: Uint8Array;
+  private sampling = false;
+  private leaveLog = false;
+
+  constructor(
+    private readonly organizationId: string,
+    private readonly rules: Array<{ id: string; level?: string; detection?: unknown }>
+  ) {
+    const usage = usageOf(organizationId);
+    const size = rules.map((r) => (r.level === 'critical' ? -1 : JSON.stringify(r.detection ?? '').length));
+    const kind = rules.map(({ id, level }) => {
+      if (level === 'critical') return 0;
+      if (usage.cheap.has(id)) return 1;
+      return usage.rules.has(`short ${id}`) || usage.rules.has(`long ${id}`) ? 3 : 2;
+    });
+    this.order = rules.map((_, i) => i).sort((a, b) => kind[a] - kind[b] || size[a] - size[b]);
+    this.over = Date.now() - usage.overAt < COSTLY_MARK_MS;
+    this.sampledRules = new Uint8Array(rules.length);
+    this.ms = new Float64Array(rules.length * 2);
+    this.runs = new Float64Array(rules.length * 2);
+    this.slowest = new Float64Array(rules.length * 2);
+    this.skipped = new Uint32Array(rules.length * 2);
+    const { rules: known } = usageOf(organizationId);
+    const oldest = Date.now() - COSTLY_MARK_MS;
+    this.before = new Array(rules.length * 2);
+    if (known.size === 0) return;
+    rules.forEach((rule, i) =>
+      SIZES.forEach((size, s) => {
+        const cost = known.get(`${size} ${rule.id}`);
+        if (cost && cost.at > oldest) this.before[i * 2 + s] = cost;
+      })
+    );
+  }
+
+  /** Why this rule is not to run on the next log, if it is not. */
+  held(rule: number, size: number, usage: Usage): string | null {
+    const at = rule * 2 + size;
+    if (this.ms[at] > RULE_BATCH_ALLOWANCE_MS) return TOOK_TOO_LONG;
+    this.sampling = false;
+    this.trying = false;
+    this.over ||= this.excess + Math.max(0, this.logMs - LOG_FREE_MS) > organizationLimit.jobMs;
+    if (this.over) return this.heldPastCeiling(rule, size, usage);
+    const share = organizationLimit.costlyMs * (size === 0 ? SHORT_PART : 1 - SHORT_PART);
+    const used = usage.ms[SIZES[size]];
+    if (used <= share) return null;
+    const { ms: now, runs: ran } = this.usual(at);
+    const ms = now + (this.before[at]?.ms ?? 0);
+    const runs = ran + (this.before[at]?.runs ?? 0);
+    if (runs === 0 || ms / runs <= Math.max(CHEAP_MS, (HOLD_OVER_MS * share) / used)) return null;
+    if (runs < JUDGED_RUNS && ms < JUDGED_MS) return null;
+    return ++this.skipped[at] % PROBE_EVERY !== 0 ? ORG_HELD_BACK : null;
+  }
+
+  /**
+   * What a rule took in this batch, a stall of the server aside: the server
+   * stalls now and then, whatever is running. The first time the slowest run is
+   * left out; one as slow as that seen before is the rule's own.
+   */
+  private usual(at: number): { ms: number; runs: number } {
+    const runs = this.runs[at];
+    const peak = this.before[at]?.peak;
+    // Of one or two runs of an unknown rule nothing can be left out.
+    const stall = peak !== undefined || runs > 2 ? Math.max(0, this.slowest[at] - (peak ?? 0)) : 0;
+    return { ms: this.ms[at] - stall, runs };
+  }
+
+  private heldPastCeiling(rule: number, size: number, usage: Usage): string | null {
+    const at = rule * 2 + size;
+    if (this.leaveLog || this.surprise[size] > 2 * organizationLimit.jobMs * SAMPLE_PART) return ORG_HELD_BACK;
+    const { id } = this.rules[rule];
+    const before = this.before[at];
+    const { ms, runs: ran } = this.usual(at);
+    const runs = ran + (before?.runs ?? 0);
+    const cheap = runs > 0 && (ms + (before?.ms ?? 0)) / runs <= CHEAP_MS;
+    // A rule known to be cheap is not given up on for a few runs: the server stalls.
+    if (cheap || (usage.cheap.has(id) && runs < JUDGED_RUNS && ms < JUDGED_MS)) return null;
+    // Nothing is known of it: a short try, and a second one on a later log.
+    if (runs === 0) {
+      if (this.trials[size] >= organizationLimit.jobMs * TRIAL_PART) return ORG_HELD_BACK;
+      this.trying = true;
+      return null;
+    }
+    const expensive = !!before && before.ms / before.runs > CHEAP_MS;
+    const spent =
+      this.sample >= organizationLimit.jobMs * SAMPLE_PART ||
+      usage.sampled >= organizationLimit.jobMs * WINDOW_SAMPLE_PART;
+    if (spent || this.sampledRules[rule] || (expensive && ++this.skipped[at] % PROBE_EVERY !== 0)) {
+      return ORG_HELD_BACK;
+    }
+    this.sampledRules[rule] = 1;
+    this.sampling = true;
+    return null;
+  }
+
+  /** The next log starts. */
+  nextLog(): void {
+    this.excess += Math.max(0, this.logMs - LOG_FREE_MS);
+    this.logMs = 0;
+    this.leaveLog = false;
+  }
+
+  add(rule: number, size: number, took: number, usage: Usage, gaveUp = false): void {
+    this.logMs += took;
+    if (this.trying) {
+      usage.overAt = Date.now();
+      this.trials[size] += took;
+      // The first try over the limit counts for nothing yet, in this job or a later one.
+      const key = `${SIZES[size]} ${this.rules[rule].id}`;
+      const over = gaveUp || took > TRIAL_MS;
+      if (over && !usage.struck.has(key)) {
+        usage.struck.add(key);
+        return;
+      }
+      usage.struck.delete(key);
+    }
+    if (this.over) {
+      usage.overAt = Date.now();
+      if (this.sampling) {
+        this.sample += took;
+        usage.sampled += took;
+      } else if (!this.trying && took >= SURPRISE_RUN_MS) {
+        this.surprise[size] += took;
+        usage.cheap.delete(this.rules[rule].id);
+        this.leaveLog = this.surprise[size] > organizationLimit.jobMs * SAMPLE_PART;
+      }
+    }
+    if (took > this.slowest[rule * 2 + size]) this.slowest[rule * 2 + size] = took;
+    this.ms[rule * 2 + size] += took;
+    this.runs[rule * 2 + size]++;
+    usage.ms[SIZES[size]] += took;
+  }
+
+  /** Remembers the expensive rules of this batch, and forgets those that are not. */
+  keep(): void {
+    const usage = usageOf(this.organizationId);
+    const { rules: known } = usage;
+    const now = Date.now();
+    // A job that reached its ceiling only at the very end counts too.
+    if (this.excess + Math.max(0, this.logMs - LOG_FREE_MS) > organizationLimit.jobMs) usage.overAt = now;
+    this.runs.forEach((ran, at) => {
+      if (ran === 0) return;
+      const { ms, runs } = this.usual(at);
+      const key = `${SIZES[at % 2]} ${this.rules[at >> 1].id}`;
+      const before = this.before[at];
+      const slowest = this.slowest[at];
+      const remember = slowest >= SPIKE_MS || this.ms[at] / ran > CHEAP_MS;
+      if (ms / runs > CHEAP_MS) usage.cheap.delete(this.rules[at >> 1].id);
+      else usage.cheap.add(this.rules[at >> 1].id);
+      if (!remember && !before) return;
+      // The past counts half, so that a rule that got quicker is seen to; but
+      // only against a batch it really ran on, not one it was held back from.
+      const past = ran >= JUDGED_RUNS ? 0.5 : 1;
+      known.set(key, {
+        ms: ms + (before?.ms ?? 0) * past,
+        runs: runs + (before?.runs ?? 0) * past,
+        peak: Math.max(slowest, before?.peak ?? 0),
+        at: remember ? now : before!.at,
+      });
+    });
+  }
 }
 
 /** A rule as the engine runs it. */
@@ -180,15 +442,14 @@ export class SigmaDetectionEngine {
     log: LogEntry,
     flattened?: Record<string, any>,
     onError?: OnRuleError,
-    mapped?: MappedLog
+    mapped?: MappedLog,
+    budget = newBudget()
   ): MatchedRule | null {
     try {
       // Nearly every rule stops here on nearly every log: keep it cheap.
       if (!mapped && !matchesLogsource(rule.logsource, log)) return null;
 
       const issues: string[] = [];
-      // One budget however many ways the log is read.
-      const budget = newBudget();
       let flat = flattened;
       const run = (context?: LogsourceContext): Record<string, any> | null => {
         if (!matchesLogsource(rule.logsource, log, context?.mappings)) return null;
@@ -442,7 +703,7 @@ export class SigmaDetectionEngine {
         else errors.set(ruleId, { count: 1, message });
       });
 
-    const spent = new Map<string, number>();
+    const cost = new BatchCost(organizationId, rules);
     let yielded = performance.now();
 
     // Evaluate each log
@@ -454,34 +715,39 @@ export class SigmaDetectionEngine {
       try {
         const flattenedLog = this.flattenLogEntry(logEntry);
         const mapped = resolver ? mappedLog(resolver, logEntry) : undefined;
-        for (const rule of rules) {
-          const used = spent.get(rule.id) ?? 0;
-          if (used > RULE_BATCH_ALLOWANCE_MS) {
-            onError?.(rule.id, TOOK_TOO_LONG);
-            continue;
-          }
-          // Cheap rules always run: only the costly ones are held back, so that
-          // other organizations' batches get their turn.
-          const costly = costlyOf(organizationId);
-          if (costly.ms > organizationLimit.costlyMs && costly.rules.has(rule.id)) {
-            onError?.(rule.id, ORG_HELD_BACK);
+        const size = SIZES.indexOf(sizeOf(flattenedLog));
+        cost.nextLog();
+        const place = new Map<MatchedRule, number>();
+        for (const r of cost.order) {
+          const rule = rules[r];
+          const usage = usageOf(organizationId);
+          const held = cost.held(r, size, usage);
+          if (held) {
+            onError?.(rule.id, held);
             continue;
           }
           const started = performance.now();
-          const matched = this.matchRule(rule, logEntry, flattenedLog, onError, mapped);
-          if (matched) matchedRules.push(matched);
-          const now = performance.now();
-          // Only what is worth keeping: nearly every rule takes no time at all.
-          if (now - started > 1) spent.set(rule.id, used + now - started);
-          if (now - started > COSTLY_MS) {
-            costly.ms += now - started;
-            costly.rules.add(rule.id);
+          const budget = cost.trying ? newBudget(TRIAL_MS) : newBudget();
+          // What a try that is cut short has to say is not an error of the rule.
+          let said: string | undefined;
+          const tell: OnRuleError | undefined = cost.trying ? (_id, message) => (said = message) : onError;
+          const matched = this.matchRule(rule, logEntry, flattenedLog, tell, mapped, budget);
+          const gaveUp = cost.trying && budget.exhausted;
+          if (gaveUp) onError?.(rule.id, ORG_HELD_BACK);
+          else if (said) onError?.(rule.id, said);
+          if (matched && !gaveUp) {
+            matchedRules.push(matched);
+            place.set(matched, r);
           }
+          const now = performance.now();
+          cost.add(r, size, now - started, usage, gaveUp);
           if (now - yielded > YIELD_AFTER_MS) {
             await new Promise((resolve) => setImmediate(resolve));
             yielded = performance.now();
           }
         }
+        // As the rules are listed, whatever order they ran in.
+        matchedRules.sort((x, y) => place.get(x)! - place.get(y)!);
       } catch (error) {
         console.error('[SigmaDetectionEngine] Error reading log %d of the batch:', i, error);
       }
@@ -492,6 +758,7 @@ export class SigmaDetectionEngine {
       });
     }
 
+    cost.keep();
     return results;
   }
 
@@ -512,7 +779,8 @@ export class SigmaDetectionEngine {
           if (typeof map !== 'object' || map === null) continue;
           for (const key of Object.keys(map)) {
             const { field } = parseFieldKey(key);
-            if (field === '') continue;
+            // A field many maps ask about is read once.
+            if (field === '' || Object.prototype.hasOwnProperty.call(matchedFields, field)) continue;
             const value = SigmaFieldMatcher.getNestedField(flattenedLog, field);
             if (value === undefined) continue;
             matchedFields[field] = storable(value);

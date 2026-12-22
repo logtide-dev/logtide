@@ -17,13 +17,15 @@ import isSafeRegex from 'safe-regex2';
 import { boundedRegexTest, isRegexPoisoned } from './regex-guard.js';
 import { MAX_REGEX_PATTERN_LENGTH, splitInlineFlags } from './regex-source.js';
 import { parseFieldKey, type Comparator, type ParsedKey } from './modifiers.js';
-import { literalText, textMatcher, tooLongToMatch, WINDASH_CHARS, type TextMatcher } from './value-pattern.js';
+import { literalText, textMatcher, tooLongToMatch, WINDASH_CHARS, type Tick, type TextMatcher } from './value-pattern.js';
 
 const regexCache = new Map<string, boolean>();
 const cidrCache = new Map<string, BlockList | null>();
-const textCache = new WeakMap<object, { raw: string[]; lower: string[] }>();
-/** Keyword values with no wildcard, lowercased and unescaped; null for the others. */
-const plainKeywords = new Map<string, string | null>();
+/** Every text of a log, for keywords. */
+const textCache = new WeakMap<object, Compared>();
+/** Addresses and numbers read from values, so that a long value is read once. */
+const addressCache = new Map<string, { address: string; family: number }>();
+const numberCache = new Map<string, number>();
 
 /** Keywords and fields do not look deeper than this into a log. */
 const MAX_TEXT_DEPTH = 64;
@@ -31,8 +33,8 @@ const MAX_TEXT_DEPTH = 64;
  * What one rule may do on one log. It gives up only when it has both run for
  * longer than the limit and done more work than any healthy rule does, so that
  * a loaded server does not cost a healthy rule its turn. Work is counted in
- * units of about a nanosecond. Regular expressions and large wildcard searches
- * cannot be counted that way: their own time is measured.
+ * units of about a nanosecond, also from inside a long wildcard search. Regular
+ * expressions cannot be counted that way: their own time is measured.
  */
 export const RULE_LOG_LIMIT_MS = 250;
 export const MIN_GIVE_UP_WORK = 100_000_000;
@@ -52,6 +54,8 @@ export class ComparisonBudgetError extends Error {
 /** What one rule has done on one log. */
 export interface Budget {
   limitMs: number;
+  /** Below this much work the time is not looked at. */
+  minWork: number;
   started: number;
   work: number;
   nextCheck: number;
@@ -65,6 +69,8 @@ export interface Budget {
 
 export const newBudget = (limitMs: number = RULE_LOG_LIMIT_MS): Budget => ({
   limitMs,
+  // A short try gives up as soon as its time is out, whatever work it has done.
+  minWork: limitMs < RULE_LOG_LIMIT_MS ? CHECK_EVERY : MIN_GIVE_UP_WORK,
   started: performance.now(),
   work: 0,
   nextCheck: CHECK_EVERY,
@@ -89,7 +95,7 @@ function spend(budget: Budget, cost: number): void {
   budget.work += cost;
   if (budget.work < budget.nextCheck) return;
   budget.nextCheck = budget.work + CHECK_EVERY;
-  if (budget.work > MIN_GIVE_UP_WORK && performance.now() - budget.started > budget.limitMs) giveUp(budget);
+  if (budget.work > budget.minWork && performance.now() - budget.started > budget.limitMs) giveUp(budget);
 }
 
 /**
@@ -109,8 +115,11 @@ function measured<T>(budget: Budget, work: () => T): T {
 }
 
 const textCost = (text: string) => 32 + (text.length >> 3);
-/** A wildcard search over this much (text length times value length) is timed. */
-const HEAVY_SEARCH = 1_000_000;
+/** On top of the text: what a comparison of this kind costs by itself. */
+const ADDRESS_COST = 1000;
+const NUMBER_COST = 100;
+/** Walking one element of a list on the way to a field. */
+const WALK_COST = 50;
 
 /** The values of one field of one log, prepared once however many rules read it. */
 interface Compared {
@@ -124,14 +133,16 @@ interface Compared {
 
 const comparedCache = new WeakMap<object, Map<string, Compared>>();
 
-function compared(logData: Record<string, any>, field: string): Compared {
+function compared(logData: Record<string, any>, field: string, budget: Budget): Compared {
   let fields = comparedCache.get(logData);
   if (!fields) comparedCache.set(logData, (fields = new Map()));
   let known = fields.get(field);
   if (!known) {
-    const values = candidates(SigmaFieldMatcher.getNestedField(logData, field));
+    const walked = { elements: 0 };
+    const values = candidates(SigmaFieldMatcher.getNestedField(logData, field, walked));
     const texts = values.map((v) => (v === null || v === undefined ? '' : String(v)));
     fields.set(field, (known = { values, texts }));
+    spend(budget, (walked.elements + values.length) * WALK_COST);
   }
   return known;
 }
@@ -151,8 +162,9 @@ interface Wanted {
   /** Everything else, each distinct value once. */
   others: unknown[];
   matchers: Array<TextMatcher | undefined>;
-  /** Length of a value with wildcards, else 0. */
-  wildcards: number[];
+  /** How many texts each comparison searches for, and what it costs besides. */
+  searches: number[];
+  costs: number[];
 }
 
 const wantedCache = new WeakMap<object, Map<string, Wanted>>();
@@ -161,8 +173,12 @@ function prepare(pattern: unknown[], key: ParsedKey, cased: boolean): Wanted {
   const plain: string[] = [];
   const others: unknown[] = [];
   const matchers: Wanted['matchers'] = [];
-  const wildcards: number[] = [];
+  const searches: number[] = [];
+  const costs: number[] = [];
   const equality = !key.comparator && !key.windash && key.encodings.length === 0;
+  const comparator = key.comparator;
+  const position =
+    !comparator || comparator === 'contains' || comparator === 'startswith' || comparator === 'endswith';
 
   for (const value of new Set(pattern)) {
     const literal = equality && value !== null ? literalText(String(value)) : null;
@@ -171,20 +187,30 @@ function prepare(pattern: unknown[], key: ParsedKey, cased: boolean): Wanted {
       continue;
     }
     others.push(value);
-    const comparator = key.comparator;
-    const searched =
-      value !== null &&
-      key.encodings.length === 0 &&
-      (!comparator || comparator === 'contains' || comparator === 'startswith' || comparator === 'endswith');
-    const wanted = String(value);
-    matchers.push(
-      searched && !tooLongToMatch(wanted)
-        ? textMatcher(cased ? wanted : wanted.toLowerCase(), comparator ?? 'exact', true, key.windash)
-        : undefined
-    );
-    wildcards.push(comparator !== 're' && /[*?]/.test(wanted) ? wanted.length : 0);
+    let matcher: TextMatcher | undefined;
+    let count = 1;
+    if (value !== null && position && key.encodings.length > 0) {
+      // Each way the value can look once encoded; base64 alone implies contains.
+      const forms = SigmaFieldMatcher.encode(String(value), key).map((form) =>
+        cased ? form : form.toLowerCase()
+      );
+      const at = comparator ?? 'contains';
+      count = forms.length;
+      matcher = (text) =>
+        forms.some((form) =>
+          at === 'startswith' ? text.startsWith(form) : at === 'endswith' ? text.endsWith(form) : text.includes(form)
+        );
+    } else if (value !== null && position) {
+      const wanted = String(value);
+      if (!tooLongToMatch(wanted)) {
+        matcher = textMatcher(cased ? wanted : wanted.toLowerCase(), comparator ?? 'exact', true, key.windash);
+      }
+    }
+    matchers.push(matcher);
+    searches.push(count);
+    costs.push(comparator === 'cidr' ? ADDRESS_COST : position || comparator === 're' ? 0 : NUMBER_COST);
   }
-  return { plain, others, matchers, wildcards };
+  return { plain, others, matchers, searches, costs };
 }
 
 function wantedFor(pattern: unknown, name: string, key: ParsedKey, cased: boolean): Wanted {
@@ -196,9 +222,6 @@ function wantedFor(pattern: unknown, name: string, key: ParsedKey, cased: boolea
   if (!wanted) keys.set(id, (wanted = prepare(pattern, key, cased)));
   return wanted;
 }
-
-/** Encoded forms by key and value: windash with base64 writes many. */
-const encodedCache = new Map<string, string[]>();
 
 /** |windash before base64 writes out every combination, for this many dashes. */
 export const MAX_ENCODED_DASHES = 3;
@@ -295,7 +318,7 @@ export class SigmaFieldMatcher {
 
       // |exists is a presence check, not a value match.
       if (key.exists) {
-        const exists = this.getNestedField(logData, key.field) !== undefined;
+        const exists = compared(logData, key.field, budget).values[0] !== undefined;
         return pattern === true ? exists : !exists;
       }
 
@@ -305,7 +328,7 @@ export class SigmaFieldMatcher {
         reCased: true,
         issues,
       };
-      const found = compared(logData, key.field);
+      const found = compared(logData, key.field, budget);
       const wanted = wantedFor(pattern, name, key, context.cased);
       return this.holds(found, wanted, context, budget);
     });
@@ -320,21 +343,22 @@ export class SigmaFieldMatcher {
       // |all flips the default OR over a value list into AND.
       if (all ? !wanted.plain.every((p) => set.has(p)) : wanted.plain.some((p) => set.has(p))) return !all;
     }
+    const tick: Tick = (steps) => spend(budget, steps);
     const test = (pattern: unknown, i: number) => {
       const matcher = wanted.matchers[i];
       const texts = matcher && !context.cased ? foldedTexts(found) : found.texts;
-      const wildcard = wanted.wildcards[i];
+      if (!matcher && context.key.comparator !== 're' && typeof pattern === 'string' && tooLongToMatch(pattern)) {
+        context.issues?.push('A value with wildcards is too long and was not searched');
+        return false;
+      }
       return found.values.some((value, j) => {
-        spend(budget, textCost(texts[j]));
+        spend(budget, textCost(texts[j]) * wanted.searches[i] + wanted.costs[i]);
         if (!matcher) {
           return context.key.comparator === 're'
             ? measured(budget, () => this.matchScalar(value, pattern, context))
             : this.matchScalar(value, pattern, context);
         }
-        if (value === null || value === undefined) return false;
-        return wildcard * texts[j].length > HEAVY_SEARCH
-          ? measured(budget, () => matcher(texts[j]))
-          : matcher(texts[j]);
+        return value !== null && value !== undefined && matcher(texts[j], tick);
       });
     };
     return all ? wanted.others.every(test) : wanted.others.some(test);
@@ -358,7 +382,7 @@ export class SigmaFieldMatcher {
       this.collectText(logData, raw, 0);
       // Metadata is in a flattened log twice over, by path and by name: once is enough.
       const distinct = [...new Set(raw)];
-      textCache.set(logData, (texts = { raw: distinct, lower: distinct.map((t) => t.toLowerCase()) }));
+      textCache.set(logData, (texts = { values: distinct, texts: distinct }));
     }
     const context: ScalarContext = {
       key: { ...key, comparator: key.comparator ?? 'contains' },
@@ -366,33 +390,8 @@ export class SigmaFieldMatcher {
       reCased: true,
       issues,
     };
-    const simple = !context.cased && !key.comparator && !key.windash && key.encodings.length === 0;
-    const found = (keyword: unknown) => {
-      const literal = simple && keyword !== null ? this.plainKeyword(String(keyword)) : null;
-      return literal !== null
-        ? texts!.lower.some((text) => {
-            spend(budget, textCost(text));
-            return text.includes(literal);
-          })
-        : texts!.raw.some((text) => {
-            spend(budget, textCost(text));
-            return key.comparator === 're'
-              ? measured(budget, () => this.matchScalar(text, keyword, context))
-              : this.matchScalar(text, keyword, context);
-          });
-    };
-    const distinct = [...new Set(keywords)];
-    return key.all ? distinct.every(found) : distinct.some(found);
-  }
-
-  private static plainKeyword(value: string): string | null {
-    let literal = plainKeywords.get(value);
-    if (literal === undefined) {
-      literal = literalText(value)?.toLowerCase() ?? null;
-      if (plainKeywords.size >= 10_000) plainKeywords.clear();
-      plainKeywords.set(value, literal);
-    }
-    return literal;
+    const wanted = wantedFor(keywords, `keywords ${[key.comparator, key.windash, key.all, key.encodings, key.reFlags].join()}`, context.key, context.cased);
+    return this.holds(texts, wanted, context, budget);
   }
 
   private static collectText(value: unknown, into: string[], depth: number): void {
@@ -428,34 +427,15 @@ export class SigmaFieldMatcher {
         break;
     }
 
-    if (key.encodings.length > 0) {
-      // base64 is a substring transform in practice: imply contains.
-      const position = comparator ?? 'contains';
-      const id = `${key.encodings.join()}|${key.windash ? 1 : 0}|${String(pattern)}`;
-      let forms = encodedCache.get(id);
-      if (!forms) {
-        if (encodedCache.size >= 5000) encodedCache.clear();
-        encodedCache.set(id, (forms = this.encode(String(pattern), key)));
-      }
-      return forms.some((candidate) => {
-        const v = context.cased ? value : value.toLowerCase();
-        const p = context.cased ? candidate : candidate.toLowerCase();
-        if (position === 'startswith') return v.startsWith(p);
-        if (position === 'endswith') return v.endsWith(p);
-        return v.includes(p);
-      });
-    }
-
-    const wanted = String(pattern);
-    if (tooLongToMatch(wanted)) {
-      context.issues?.push('A value with wildcards is too long and was not searched');
-      return false;
-    }
-    return textMatcher(wanted, comparator ?? 'exact', context.cased, key.windash)(value);
+    // One value on its own, as match() asks: the same matcher a rule would use.
+    const matcher = prepare([String(pattern)], key, context.cased);
+    const text = context.cased ? value : value.toLowerCase();
+    if (matcher.plain.length > 0) return matcher.plain[0] === text;
+    return matcher.matchers[0]?.(text) ?? false;
   }
 
   /** The strings a value can look like once the transforms are applied. */
-  private static encode(pattern: string, key: ParsedKey): string[] {
+  static encode(pattern: string, key: ParsedKey): string[] {
     const text = literalText(pattern) ?? pattern;
     let items: Buffer[] = (key.windash ? this.windashVariants(text) : [text]).map((t) => Buffer.from(t, 'utf8'));
     const results: string[] = [];
@@ -526,9 +506,15 @@ export class SigmaFieldMatcher {
   /** IPv4 and IPv6 range membership. Not an address or a malformed range: no match. */
   private static matchCidr(value: string, cidr: string): boolean {
     const list = this.cidrList(cidr);
-    const address = normalizeIp(value);
-    const family = isIP(address);
-    if (!list || family === 0) return false;
+    if (!list) return false;
+    let parsed = addressCache.get(value);
+    if (!parsed) {
+      const address = normalizeIp(value);
+      if (addressCache.size >= 1000) addressCache.clear();
+      addressCache.set(value, (parsed = { address, family: isIP(address) }));
+    }
+    const { address, family } = parsed;
+    if (family === 0) return false;
     return list.check(address, family === 4 ? 'ipv4' : 'ipv6');
   }
 
@@ -545,8 +531,13 @@ export class SigmaFieldMatcher {
 
   /** Numeric comparison (gt/gte/lt/lte). Non-numeric input -> no match. */
   private static matchNumeric(value: any, pattern: string, op: 'gt' | 'gte' | 'lt' | 'lte'): boolean {
-    if (typeof value !== 'number' && (typeof value !== 'string' || value.trim() === '')) return false;
-    const a = Number(value);
+    if (typeof value !== 'number' && typeof value !== 'string') return false;
+    let a = typeof value === 'number' ? value : numberCache.get(value);
+    if (a === undefined) {
+      a = (value as string).trim() === '' ? Number.NaN : Number(value);
+      if (numberCache.size >= 1000) numberCache.clear();
+      numberCache.set(value as string, a);
+    }
     const b = Number(pattern);
     if (Number.isNaN(a) || Number.isNaN(b)) return false;
 
@@ -584,12 +575,12 @@ export class SigmaFieldMatcher {
    * Get nested field value using dot notation
    * Example: "metadata.user.id" -> logData.metadata.user.id
    */
-  static getNestedField(obj: Record<string, any>, path: string): any {
+  static getNestedField(obj: Record<string, any>, path: string, walked?: { elements: number }): any {
     if (Object.prototype.hasOwnProperty.call(obj, path)) {
       return obj[path];
     }
 
-    return follow(obj, path.split('.'), 0);
+    return follow(obj, path.split('.'), 0, 0, walked);
   }
 }
 
@@ -597,16 +588,23 @@ export class SigmaFieldMatcher {
  * Walk a path. A list met on the way stands for each of its elements, and what
  * they hold is returned as one list.
  */
-function follow(current: any, parts: string[], index: number, depth = 0): any {
+function follow(
+  current: any,
+  parts: string[],
+  index: number,
+  depth: number,
+  walked?: { elements: number }
+): any {
   if (index === parts.length) return current;
   if (current === null || typeof current !== 'object' || depth > MAX_TEXT_DEPTH) return undefined;
   if (Object.prototype.hasOwnProperty.call(current, parts[index])) {
-    return follow(current[parts[index]], parts, index + 1, depth + 1);
+    return follow(current[parts[index]], parts, index + 1, depth + 1, walked);
   }
   if (!Array.isArray(current)) return undefined;
   const found: unknown[] = [];
   for (const item of current) {
-    const value = follow(item, parts, index, depth + 1);
+    if (walked) walked.elements++;
+    const value = follow(item, parts, index, depth + 1, walked);
     if (Array.isArray(value)) {
       for (const inner of value) found.push(inner);
     } else if (value !== undefined) {
