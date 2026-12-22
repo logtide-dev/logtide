@@ -13,6 +13,7 @@ import { tacticSpellings } from '../siem/attack/read.js';
 import { db } from '../../database/connection.js';
 import { sql } from 'kysely';
 import { CapabilityError } from '../../capabilities/errors.js';
+import { withLimitLockWhenCapped } from '../../capabilities/index.js';
 import type { SigmaRuleState } from '@logtide/shared';
 import { startingState } from './service.js';
 import { assertRoomForRules, closeStoppedAlerts, switchOffWithin } from './rule-state.js';
@@ -85,7 +86,12 @@ export class SigmaSyncService {
   async syncFromSigmaHQ(options: SyncOptions): Promise<SyncResult> {
     const claim = await claimSigmaHQ(options.organizationId);
     try {
-      return await this.importRules({ ...options, initialState: options.initialState ?? claim.row.initial_state });
+      const initialState = options.initialState ?? claim.row.initial_state;
+      const run = () => this.importRules({ ...options, initialState });
+      // Rules that will run count against the plan: nobody else turns one on meanwhile.
+      return await (isRunning(initialState)
+        ? withLimitLockWhenCapped(options.organizationId, 'sigma.max_active_rules', run)
+        : run());
     } finally {
       await claim.release();
     }
