@@ -87,6 +87,11 @@
 
   const SKELETON_ROWS = 5;
 
+  // Shared by every list: when the table is wider than its box (settings menu beside it, a tablet),
+  // the actions column stays in view at the right edge instead of being scrolled away.
+  const PINNED = '[[data-overflowing]_&]:sticky [[data-overflowing]_&]:right-0 [[data-overflowing]_&]:bg-card';
+  const columnClass = (col: DataTableColumn<T>) => (col.key === 'actions' ? `${PINNED} ${col.class ?? ''}` : (col.class ?? ''));
+
   const colCount = $derived(columns.length + (selectable ? 1 : 0));
   const renderedKeys = $derived(rows.map((r) => rowKey(r)));
   const selectedSet = $derived(new Set(selected));
@@ -233,7 +238,7 @@
         </Table.Head>
       {/if}
       {#each columns as col (col.key)}
-        <Table.Head class="{dense ? 'h-9 px-3' : ''} {framed ? 'text-xs' : ''} {col.class ?? ''}" aria-sort={ariaSort(col)}>
+        <Table.Head class="{dense ? 'h-9 px-3' : ''} {framed ? 'text-xs' : ''} {columnClass(col)}" aria-sort={ariaSort(col)}>
           {#if col.sortable}
             <button
               type="button"
@@ -298,7 +303,7 @@
             </Table.Cell>
           {/if}
           {#each columns as col (col.key)}
-            <Table.Cell class="{dense ? 'px-3 py-1' : ''} {col.class ?? ''}">
+            <Table.Cell class="{dense ? 'px-3 py-1' : ''} {columnClass(col)}">
               {@render col.cell(row)}
             </Table.Cell>
           {/each}

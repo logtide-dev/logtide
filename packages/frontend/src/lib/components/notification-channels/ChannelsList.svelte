@@ -203,8 +203,7 @@
 	const actionColumn: DataTableColumn<NotificationChannel> = {
 		key: 'actions',
 		header: 'Actions',
-		// Stays in view when the table is wider than its box.
-		class: 'sticky right-0 w-[70px] bg-background px-3',
+		class: 'w-[70px] px-3',
 		cell: asCell(actionsCell),
 	};
 	const columns = $derived(canManage ? [...baseColumns, actionColumn] : baseColumns);

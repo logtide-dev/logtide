@@ -14,8 +14,11 @@
 	function scrollable(box: HTMLElement) {
 		if (typeof ResizeObserver === "undefined") return;
 		const observer = new ResizeObserver(() => {
-			if (box.scrollWidth > box.clientWidth) box.tabIndex = 0;
+			const wider = box.scrollWidth > box.clientWidth;
+			if (wider) box.tabIndex = 0;
 			else box.removeAttribute("tabindex");
+			// Pinned columns style themselves on this.
+			box.toggleAttribute("data-overflowing", wider);
 		});
 		observer.observe(box);
 		if (box.firstElementChild) observer.observe(box.firstElementChild);
