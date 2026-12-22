@@ -37,7 +37,7 @@ export async function runHttpCheck(
         headers: { 'User-Agent': 'LogTide-Monitor/1.0', ...headers },
         signal: controller.signal,
       },
-      { allowPrivate }
+      { allowPrivate, keepPost: true }
     );
 
     const responseTimeMs = Date.now() - start;
