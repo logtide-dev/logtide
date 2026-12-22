@@ -32,6 +32,12 @@ const TOOK_TOO_LONG = 'The rule took too long on a batch of logs and was not run
  */
 export const organizationLimit = { costlyMs: 10_000, windowMs: 60_000, jobMs: 8_000 };
 /**
+ * Past the ceiling, a rule not yet judged is tried with this much time a log. It
+ * takes two tries over it to count as expensive: the server stalls.
+ */
+const TRIAL_MS = 10;
+const TRIAL_PART = 0.75;
+/**
  * The ceiling of one job: what its logs take over LOG_FREE_MS each. Ordinary
  * rules stay under that whatever their number. Past jobMs of it, rules not known
  * to be cheap share a small sample (part of jobMs, and per window), in turn; and
@@ -79,6 +85,8 @@ interface Usage {
   rules: Map<string, Cost>;
   /** Rules that ran and were cheap. */
   cheap: Set<string>;
+  /** Rules over the limit of one short try, by log size: kept until a second one. */
+  struck: Set<string>;
   /** When a job last reached its ceiling, and what the samples since took. */
   overAt: number;
   sampled: number;
@@ -107,7 +115,7 @@ function usageOf(organizationId: string): Usage {
   let known = usageByOrganization.get(organizationId);
   if (!known) {
     if (usageByOrganization.size >= 10_000) usageByOrganization.clear();
-    usageByOrganization.set(organizationId, (known = { since: now, ms: { short: 0, long: 0 }, rules: new Map(), cheap: new Set(), overAt: 0, sampled: 0 }));
+    usageByOrganization.set(organizationId, (known = { since: now, ms: { short: 0, long: 0 }, rules: new Map(), cheap: new Set(), struck: new Set(), overAt: 0, sampled: 0 }));
   } else if (now - known.since >= organizationLimit.windowMs) {
     // A new share of time; which rules are expensive is still known.
     known.since = now;
@@ -139,7 +147,11 @@ class BatchCost {
   private logMs = 0;
   private excess = 0;
   private sample = 0;
-  private surprise = 0;
+  // Counted apart for short and long logs: a flood of long ones leaves the short.
+  private readonly surprise = [0, 0];
+  private readonly trials = [0, 0];
+  /** Whether the current run is a short try. */
+  trying = false;
   /** Rules that had their run of the sample, and whether the current run is one. */
   private readonly sampledRules: Uint8Array;
   private sampling = false;
@@ -180,8 +192,9 @@ class BatchCost {
     const at = rule * 2 + size;
     if (this.ms[at] > RULE_BATCH_ALLOWANCE_MS) return TOOK_TOO_LONG;
     this.sampling = false;
+    this.trying = false;
     this.over ||= this.excess + Math.max(0, this.logMs - LOG_FREE_MS) > organizationLimit.jobMs;
-    if (this.over) return this.heldPastCeiling(rule, at, usage);
+    if (this.over) return this.heldPastCeiling(rule, size, usage);
     const share = organizationLimit.costlyMs * (size === 0 ? SHORT_PART : 1 - SHORT_PART);
     const used = usage.ms[SIZES[size]];
     if (used <= share) return null;
@@ -206,8 +219,9 @@ class BatchCost {
     return { ms: this.ms[at] - stall, runs };
   }
 
-  private heldPastCeiling(rule: number, at: number, usage: Usage): string | null {
-    if (this.leaveLog || this.surprise > 2 * organizationLimit.jobMs * SAMPLE_PART) return ORG_HELD_BACK;
+  private heldPastCeiling(rule: number, size: number, usage: Usage): string | null {
+    const at = rule * 2 + size;
+    if (this.leaveLog || this.surprise[size] > 2 * organizationLimit.jobMs * SAMPLE_PART) return ORG_HELD_BACK;
     const { id } = this.rules[rule];
     const before = this.before[at];
     const { ms, runs: ran } = this.usual(at);
@@ -215,6 +229,12 @@ class BatchCost {
     const cheap = runs > 0 && (ms + (before?.ms ?? 0)) / runs <= CHEAP_MS;
     // A rule known to be cheap is not given up on for a few runs: the server stalls.
     if (cheap || (usage.cheap.has(id) && runs < JUDGED_RUNS && ms < JUDGED_MS)) return null;
+    // Nothing is known of it: a short try, and a second one on a later log.
+    if (runs === 0) {
+      if (this.trials[size] >= organizationLimit.jobMs * TRIAL_PART) return ORG_HELD_BACK;
+      this.trying = true;
+      return null;
+    }
     const expensive = !!before && before.ms / before.runs > CHEAP_MS;
     const spent =
       this.sample >= organizationLimit.jobMs * SAMPLE_PART ||
@@ -234,17 +254,29 @@ class BatchCost {
     this.leaveLog = false;
   }
 
-  add(rule: number, size: number, took: number, usage: Usage): void {
+  add(rule: number, size: number, took: number, usage: Usage, gaveUp = false): void {
     this.logMs += took;
+    if (this.trying) {
+      usage.overAt = Date.now();
+      this.trials[size] += took;
+      // The first try over the limit counts for nothing yet, in this job or a later one.
+      const key = `${SIZES[size]} ${this.rules[rule].id}`;
+      const over = gaveUp || took > TRIAL_MS;
+      if (over && !usage.struck.has(key)) {
+        usage.struck.add(key);
+        return;
+      }
+      usage.struck.delete(key);
+    }
     if (this.over) {
       usage.overAt = Date.now();
       if (this.sampling) {
         this.sample += took;
         usage.sampled += took;
-      } else if (took >= SURPRISE_RUN_MS) {
-        this.surprise += took;
+      } else if (!this.trying && took >= SURPRISE_RUN_MS) {
+        this.surprise[size] += took;
         usage.cheap.delete(this.rules[rule].id);
-        this.leaveLog = this.surprise > organizationLimit.jobMs * SAMPLE_PART;
+        this.leaveLog = this.surprise[size] > organizationLimit.jobMs * SAMPLE_PART;
       }
     }
     if (took > this.slowest[rule * 2 + size]) this.slowest[rule * 2 + size] = took;
@@ -410,15 +442,14 @@ export class SigmaDetectionEngine {
     log: LogEntry,
     flattened?: Record<string, any>,
     onError?: OnRuleError,
-    mapped?: MappedLog
+    mapped?: MappedLog,
+    budget = newBudget()
   ): MatchedRule | null {
     try {
       // Nearly every rule stops here on nearly every log: keep it cheap.
       if (!mapped && !matchesLogsource(rule.logsource, log)) return null;
 
       const issues: string[] = [];
-      // One budget however many ways the log is read.
-      const budget = newBudget();
       let flat = flattened;
       const run = (context?: LogsourceContext): Record<string, any> | null => {
         if (!matchesLogsource(rule.logsource, log, context?.mappings)) return null;
@@ -696,13 +727,20 @@ export class SigmaDetectionEngine {
             continue;
           }
           const started = performance.now();
-          const matched = this.matchRule(rule, logEntry, flattenedLog, onError, mapped);
-          if (matched) {
+          const budget = cost.trying ? newBudget(TRIAL_MS) : newBudget();
+          // What a try that is cut short has to say is not an error of the rule.
+          let said: string | undefined;
+          const tell: OnRuleError | undefined = cost.trying ? (_id, message) => (said = message) : onError;
+          const matched = this.matchRule(rule, logEntry, flattenedLog, tell, mapped, budget);
+          const gaveUp = cost.trying && budget.exhausted;
+          if (gaveUp) onError?.(rule.id, ORG_HELD_BACK);
+          else if (said) onError?.(rule.id, said);
+          if (matched && !gaveUp) {
             matchedRules.push(matched);
             place.set(matched, r);
           }
           const now = performance.now();
-          cost.add(r, size, now - started, usage);
+          cost.add(r, size, now - started, usage, gaveUp);
           if (now - yielded > YIELD_AFTER_MS) {
             await new Promise((resolve) => setImmediate(resolve));
             yielded = performance.now();

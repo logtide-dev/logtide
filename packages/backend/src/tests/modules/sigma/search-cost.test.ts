@@ -345,6 +345,28 @@ describe('one job of an organization has a ceiling, however many rules it has', 
     expect(errors.get('slow0')!.message).toContain('used their share');
   }, 60_000);
 
+  it('gives unjudged rules a short try, so a cheap one among as large expensive ones runs at once', async () => {
+    organizationLimit.costlyMs = 200;
+    organizationLimit.jobMs = 2000;
+    // as long as the others, and listed last
+    rows.rules = [...slow, stored('cheap', `${'m'.padEnd(39, 'm')}`)];
+    const real = SigmaDetectionEngine.matchRule.bind(SigmaDetectionEngine);
+    spy = vi.spyOn(SigmaDetectionEngine, 'matchRule').mockImplementation((rule, log, flat, onError, mapped, budget) => {
+      if (rule.id !== 'cheap') {
+        // as the matcher does: given up on at the limit of the budget
+        const wait = Math.min(60, budget?.limitMs ?? 60);
+        for (const until = performance.now() + wait; performance.now() < until; );
+        if (wait < 60) budget!.exhausted = true;
+      }
+      return real(rule, log, flat, onError, mapped, budget);
+    });
+    const found = await SigmaDetectionEngine.evaluateBatch(
+      logs.map(() => ({ message: 'm'.padEnd(39, 'm') })),
+      'trial'
+    );
+    expect([...found.values()].filter((r) => r.matchedRules.length > 0).length).toBe(50);
+  }, 60_000);
+
   it('does not give up on a cheap rule past the ceiling because the server stalled once', async () => {
     organizationLimit.costlyMs = 200;
     organizationLimit.jobMs = 300;

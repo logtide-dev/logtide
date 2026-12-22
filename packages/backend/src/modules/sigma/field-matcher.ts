@@ -54,6 +54,8 @@ export class ComparisonBudgetError extends Error {
 /** What one rule has done on one log. */
 export interface Budget {
   limitMs: number;
+  /** Below this much work the time is not looked at. */
+  minWork: number;
   started: number;
   work: number;
   nextCheck: number;
@@ -67,6 +69,8 @@ export interface Budget {
 
 export const newBudget = (limitMs: number = RULE_LOG_LIMIT_MS): Budget => ({
   limitMs,
+  // A short try gives up as soon as its time is out, whatever work it has done.
+  minWork: limitMs < RULE_LOG_LIMIT_MS ? CHECK_EVERY : MIN_GIVE_UP_WORK,
   started: performance.now(),
   work: 0,
   nextCheck: CHECK_EVERY,
@@ -91,7 +95,7 @@ function spend(budget: Budget, cost: number): void {
   budget.work += cost;
   if (budget.work < budget.nextCheck) return;
   budget.nextCheck = budget.work + CHECK_EVERY;
-  if (budget.work > MIN_GIVE_UP_WORK && performance.now() - budget.started > budget.limitMs) giveUp(budget);
+  if (budget.work > budget.minWork && performance.now() - budget.started > budget.limitMs) giveUp(budget);
 }
 
 /**
