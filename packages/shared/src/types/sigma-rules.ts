@@ -319,7 +319,7 @@ export interface FalsePositiveProposal {
   entities: { type: 'ip' | 'user' | 'host' | 'service'; value: string; count: number }[];
   /** Empty when no exception is narrow enough to propose: `noProposal` says why. */
   conditions: ExceptionCondition[];
-  /** `many`: too many addresses or users. `shared`: only a host or a service, which others use too. */
+  /** `many`: too many addresses or users. `shared`: only what others use too (private address, proxy, user, host, service). */
   noProposal: 'many' | 'shared' | null;
   estimate: ExceptionEstimate | null;
 }
