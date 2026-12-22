@@ -151,6 +151,40 @@ describe('tuning synced rules', () => {
     expect(settings.map((c) => c.id)).toEqual([tuned]);
   });
 
+  it('the channels an old client sets on a synced rule are the ones notified, and the rest of the tuning stays', async () => {
+    const s = await setup();
+    const add = async (orgId: string, name: string) =>
+      (await db.insertInto('notification_channels').values({
+        organization_id: orgId, name, type: 'email', enabled: true,
+        config: JSON.stringify({ recipients: [`${name}@example.com`] }) as any,
+      }).returning('id').executeTakeFirstOrThrow()).id;
+    const [source, first, second] = [await add(s.orgId, 'source'), await add(s.orgId, 'first'), await add(s.orgId, 'second')];
+    await db.insertInto('sigma_rule_channels').values({ sigma_rule_id: s.ruleId, channel_id: source }).execute();
+    await put(s, { level: 'low', notes: 'keep', channelIds: [first] });
+    const patch = (channelIds: string[], id = s.ruleId) =>
+      app.inject({ method: 'PATCH', url: `/api/v1/sigma/rules/${id}`, headers: s.headers, payload: { organizationId: s.orgId, channelIds } });
+    const notified = async (id = s.ruleId) => (await notificationChannelsService.getSigmaRuleChannels(id, s.orgId)).map((c) => c.id);
+
+    expect((await patch([second])).statusCode).toBe(200);
+    expect(await notified()).toEqual([second]);
+    expect((await detail(s)).override).toMatchObject({ level: 'low', notes: 'keep', channelIds: [second], sourceLevel: 'medium' });
+    expect((await patch([])).statusCode).toBe(200);
+    expect(await notified()).toEqual([]);
+
+    // Another organization's channel is refused and nothing changes.
+    const other = await createTestContext();
+    expect((await patch([await add(other.organization.id, 'foreign')])).statusCode).toBe(404);
+    expect((await detail(s)).override.channelIds).toEqual([]);
+
+    // The source's own come back with a reset; a custom rule keeps its own place.
+    await app.inject({ method: 'DELETE', url: `/api/v1/sigma/rules/${s.ruleId}/override?organizationId=${s.orgId}`, headers: s.headers });
+    expect(await notified()).toEqual([source]);
+    const custom = await createTestSigmaRule({ organizationId: s.orgId, title: 'Mine' });
+    expect((await patch([first], custom.id)).statusCode).toBe(200);
+    expect(await notified(custom.id)).toEqual([first]);
+    expect(await db.selectFrom('sigma_rule_overrides').select('sigma_rule_id').where('sigma_rule_id', '=', custom.id).execute()).toEqual([]);
+  });
+
   it('copies a rule into a disabled custom one that can be edited', async () => {
     const s = await setup();
     await put(s, { level: 'critical', projectIds: [s.secondId] });
@@ -169,6 +203,13 @@ describe('tuning synced rules', () => {
     });
     expect(copy.yaml).toContain('Boom (custom)');
     expect(copy.yaml).toContain('critical');
+    // The copy keeps where it comes from and under which licence.
+    const original = `https://github.com/SigmaHQ/sigma/blob/old/${PATH}`;
+    expect(copy.attribution).toMatchObject({
+      sourceUrl: original,
+      license: { name: 'Detection Rule License 1.1' },
+    });
+    expect(copy.yaml).toContain(`source: ${original}`);
   });
 
   it('is for owners and admins, on SigmaHQ and pack rules, inside their organization', async () => {

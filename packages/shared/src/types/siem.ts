@@ -2,6 +2,7 @@ import type { Severity, IncidentStatus } from '../constants/siem-constants.js';
 import type { PackCategory } from '../constants/sigma-constants.js';
 import type { IncidentSource } from '../constants/monitoring-constants.js';
 import type { PanelTimeRange } from './dashboard.js';
+import type { IncidentPriority, Tlp } from './incident.js';
 
 /** What a detection comes from: a Sigma rule, a detector or a rule of an external tool. */
 export type DetectionSourceKind = 'sigma' | 'detector' | 'external';
@@ -35,6 +36,10 @@ export interface DetectionEvent {
   entities?: DetectionEntity[] | null;
   /** The entity the detection is grouped by (the service when there is no other). */
   primaryEntity?: DetectionEntityRef | null;
+  /** Made by a rule in test: it opened nothing, notified nobody and counts nowhere. */
+  isTest?: boolean;
+  /** Author of the rule, when it has one (the rule license asks to keep it). */
+  ruleAuthor?: string;
 }
 
 export type DetectionEntityType = 'ip' | 'user' | 'host' | 'service';
@@ -76,7 +81,17 @@ export interface DetectionGroup extends DetectionGroupRef {
 /** What an incident holds, counted over all its detections. */
 export interface IncidentDetectionSummary {
   total: number;
-  rules: { ruleId: string; sourceKind: DetectionSourceKind; title: string; severity: Severity; count: number; lastTime: string; deleted: boolean }[];
+  rules: {
+    /** Id of the rule, the detector or the external rule. */
+    ruleId: string;
+    sourceKind: DetectionSourceKind;
+    title: string;
+    severity: Severity;
+    count: number;
+    lastTime: string;
+    deleted: boolean;
+    author?: string;
+  }[];
   services: { name: string; count: number }[];
   entities: (DetectionEntityRef & { count: number })[];
 }
@@ -106,6 +121,11 @@ export interface CreateDetectionEventInput {
 
 export interface Incident {
   id: string;
+  /** Chosen by hand; without it the one proposed from the severity applies. */
+  priority?: IncidentPriority | null;
+  tlp?: Tlp | null;
+  /** Ticket of another system, text or link. */
+  caseReference?: string | null;
   organizationId: string;
   projectId: string | null;
   title: string;
@@ -264,6 +284,8 @@ export interface DashboardStats {
   totalIncidents: number;
   openIncidents: number;
   criticalIncidents: number;
+  /** Security rules that raise alerts, to tell "no rules" from "nothing found". */
+  enabledRules: number;
 }
 
 export interface DashboardFilters {
@@ -272,6 +294,9 @@ export interface DashboardFilters {
   // The SIEM dashboard API keeps offering 24h/7d/30d; the wider union exists
   // for the detection_events custom-dashboard panel (#305).
   timeRange: PanelTimeRange;
+  /** A window chosen by hand; both or neither. It wins over `timeRange`. */
+  from?: Date;
+  to?: Date;
   severity?: Severity[];
 }
 

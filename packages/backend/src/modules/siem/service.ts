@@ -1,5 +1,6 @@
 import { Kysely, sql, Expression, SqlBool } from 'kysely';
 import type { Database, Severity } from '../../database/types';
+import { techniqueFilter } from './attack/read.js';
 import type { PackCategory } from '@logtide/shared';
 import type {
   DetectionEvent,
@@ -18,6 +19,7 @@ import { incidentNotificationQueue } from '../../queue/jobs/incident-notificatio
 import type { EnrichmentService } from './enrichment-service.js';
 import { mapIncidentRow } from '../incidents/mappers.js';
 import { mapDetectionEvent } from './detection-mapper.js';
+import { withRuleAuthors } from '../sigma/rule-authors.js';
 import { EMPTY_ENTITY_CONTEXT, entitiesOf } from './grouping/entity.js';
 import { groupingKey } from './grouping/key.js';
 import { entityColumns } from './grouping/record.js';
@@ -88,6 +90,8 @@ export class SiemService {
     category?: string | string[];
     startTime?: Date;
     endTime?: Date;
+    /** What `techniqueFilter` gives: sub-techniques and old identifiers too. */
+    techniques?: string[];
     limit?: number;
     offset?: number;
   }): Promise<DetectionEvent[]> {
@@ -99,6 +103,10 @@ export class SiemService {
       .selectAll()
       .where('organization_id', '=', filters.organizationId)
       .where('time', '>=', effectiveStartTime);
+
+    if (filters.techniques) {
+      query = query.where(sql<boolean>`mitre_techniques && ${filters.techniques}::text[]`);
+    }
 
     if (filters.category) {
       if (Array.isArray(filters.category)) {
@@ -254,7 +262,7 @@ export class SiemService {
     // Filter by MITRE technique (check if technique is in mitre_techniques array)
     if (filters.technique) {
       baseQuery = baseQuery.where(
-        sql<boolean>`${filters.technique} = ANY(mitre_techniques)` as Expression<SqlBool>
+        sql<boolean>`mitre_techniques && ${techniqueFilter(filters.technique)}::text[]` as Expression<SqlBool>
       );
     }
 
@@ -317,7 +325,7 @@ export class SiemService {
       .limit(limit)
       .execute();
 
-    return results.map(mapDetectionEvent);
+    return withRuleAuthors(organizationId, results.map(mapDetectionEvent));
   }
 
   /**

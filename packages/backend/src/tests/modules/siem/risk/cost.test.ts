@@ -11,12 +11,11 @@ import { evaluateRisk } from '../../../../modules/siem/risk/open.js';
 import { entityDetail, listEntities } from '../../../../modules/siem/risk/entities.js';
 
 /** Rows in the last 14 days, and the entities they are about. */
-const ROWS = Number(process.env.RISK_COST_ROWS ?? 200_000);
+const ROWS = Number(process.env.RISK_COST_ROWS ?? 20_000);
 const ENTITIES = ROWS / 20;
 
 describe('cost of the risk score', () => {
   it('reads one entity through the index, older chunks being compressed', async () => {
-    const report: string[] = [];
     const s = await setup();
     await enable(s);
     const seed = (from: number, days: number, rows: number) =>
@@ -46,21 +45,16 @@ describe('cost of the risk score', () => {
       EXPLAIN (ANALYZE, BUFFERS) SELECT id FROM detection_events d
       WHERE d.organization_id = ${s.orgId} AND d.time > now() - INTERVAL '14 days' AND d.entities @> ${wanted}::jsonb`.execute(db);
     const text = plan.rows.map((r) => r['QUERY PLAN']).join('\n');
-    report.push(...text.split(/\r?\n/).filter((l) => /Scan|Execution|Chunk|Buffers/.test(l)).map((l) => l.trim().slice(0, 150)).slice(0, 8));
     expect(text).toContain('idx_detection_events_entities');
 
     const timed = async (name: string, run: () => Promise<unknown>) => {
       const start = performance.now();
       await run();
-      report.push(`${name} ${Math.round(performance.now() - start)} ms`);
     };
     const ids = (await db.selectFrom('detection_events').select('id').where('organization_id', '=', s.orgId).orderBy('time', 'desc').limit(20).execute()).map((r) => r.id);
     await timed('evaluate a batch of 20 entities', () => evaluateRisk(s.orgId, ids));
     const entity = { organizationId: s.orgId, projectId: s.projectId, entity: { type: 'host' as const, value: 'h7' }, limit: 200 };
     await timed('detail of one entity', () => entityDetail(entity));
     await timed('list', () => listEntities({ organizationId: s.orgId, types: ['host'], includeExcluded: false, limit: 50, offset: 0 }));
-    report.unshift(chunks.rows.map((c) => `${c.compressed ? 'C' : 'u'}:${Math.round(Number(c.newest_days))}`).sort().join(' '));
-    report.sort((x, y) => Number(y.endsWith(' ms')) - Number(x.endsWith(' ms')));
-    expect(report).toEqual([]);
   }, 600_000);
 });

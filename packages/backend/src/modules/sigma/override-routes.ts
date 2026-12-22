@@ -92,8 +92,9 @@ export async function overrideRoutes(fastify: FastifyInstance) {
   fastify.post('/api/v1/sigma/rules/:id/duplicate', handled(async (request, reply) => {
     const { id } = params.parse(request.params);
     const { organizationId } = orgQuery.parse(request.body);
-    if (!(await requireAdmin(request, reply, organizationId))) return reply;
-    const copyId = await duplicateAsCustom(id, organizationId);
+    const userId = await requireAdmin(request, reply, organizationId);
+    if (!userId) return reply;
+    const copyId = await duplicateAsCustom(id, organizationId, userId);
     await auditLogService.record({
       action: 'rule.created',
       target: { type: 'sigma_rule', id: copyId },

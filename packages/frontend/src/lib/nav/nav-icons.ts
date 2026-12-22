@@ -12,7 +12,12 @@ import Siren from '@lucide/svelte/icons/siren';
 import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 import Activity from '@lucide/svelte/icons/activity';
 import Shield from '@lucide/svelte/icons/shield';
+import Grid3x3 from '@lucide/svelte/icons/grid-3x3';
+import ClipboardCheck from '@lucide/svelte/icons/clipboard-check';
 import ShieldCheck from '@lucide/svelte/icons/shield-check';
+import Cable from '@lucide/svelte/icons/cable';
+import ShieldOff from '@lucide/svelte/icons/shield-off';
+import ShieldAlert from '@lucide/svelte/icons/shield-alert';
 import FolderKanban from '@lucide/svelte/icons/folder-kanban';
 import Settings from '@lucide/svelte/icons/settings';
 import Book from '@lucide/svelte/icons/book';
@@ -38,7 +43,12 @@ const ICONS: Record<string, Component<any>> = {
   uptime: Activity as unknown as Component<any>,
   hardware: Cpu as unknown as Component<any>,
   'security-overview': Shield as unknown as Component<any>,
+  'security-detections': ShieldAlert as unknown as Component<any>,
   'security-rules': ShieldCheck as unknown as Component<any>,
+  'security-log-sources': Cable as unknown as Component<any>,
+  'security-exceptions': ShieldOff as unknown as Component<any>,
+  'security-coverage': Grid3x3 as unknown as Component<any>,
+  'security-compliance': ClipboardCheck as unknown as Component<any>,
   'security-detectors': Radar as unknown as Component<any>,
   'security-entities': Fingerprint as unknown as Component<any>,
   projects: FolderKanban as unknown as Component<any>,

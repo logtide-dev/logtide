@@ -4,10 +4,12 @@ import type {
     DetectionEvent,
     CreateExceptionInput,
     SigmaException,
+    SigmaHQSource,
     SigmaRuleDetail,
     SigmaRuleListItem,
     SigmaRuleListQuery,
     SigmaRulePreviewResult,
+  SigmaRuleState,
 } from '@logtide/shared';
 
 /** Error carrying the HTTP status so callers can tell a 429 from a 400. */
@@ -48,7 +50,7 @@ export interface SigmaRule {
     tags?: string[];
     mitreTactics?: string[];
     mitreTechniques?: string[];
-    source?: 'custom' | 'sigmahq' | 'pack';
+    source?: 'custom' | 'sigmahq' | 'pack' | 'repository';
     packId?: string | null;
     hits7d?: number;
     lastFiredAt?: string | null;
@@ -215,6 +217,7 @@ export class SigmaAPI {
         data: {
             organizationId: string;
             enabled?: boolean;
+            state?: SigmaRuleState;
             channelIds?: string[];
         }
     ): Promise<{ rule: SigmaRule }> {
@@ -253,11 +256,12 @@ export class SigmaAPI {
     async bulk(
         organizationId: string,
         ids: string[],
-        action: 'enable' | 'disable' | 'delete'
-    ): Promise<{ affected: number }> {
+        action: 'delete' | 'set_state',
+        state?: SigmaRuleState
+    ): Promise<{ affected: number; unsupported?: string[]; fromRepository?: string[] }> {
         return this.request('/api/v1/sigma/rules/bulk', {
             method: 'POST',
-            body: JSON.stringify({ organizationId, ids, action }),
+            body: JSON.stringify({ organizationId, ids, action, ...(state ? { state } : {}) }),
         });
     }
 
@@ -347,6 +351,11 @@ export class SigmaAPI {
             method: 'POST',
             body: JSON.stringify(data),
         });
+    }
+
+    async getSigmaHQ(organizationId: string): Promise<{ sigmahq: SigmaHQSource }> {
+        const queryParams = new URLSearchParams({ organizationId });
+        return this.request(`/api/v1/sigma/sigmahq?${queryParams.toString()}`);
     }
 
     async getCategories(): Promise<{ categories: SigmaCategory[] }> {

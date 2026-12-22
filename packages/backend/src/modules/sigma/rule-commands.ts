@@ -1,38 +1,36 @@
-import { context } from '@logtide/shared/context';
-import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
 import { SigmaService } from './service.js';
+import { setRuleState, stateForEnabled } from './rule-state.js';
+import { SigmaRuleUnsupportedError } from './support-state.js';
+import type { SigmaRuleState } from '@logtide/shared';
+import type { SigmaRuleRecord } from './types.js';
 
 const sigmaService = new SigmaService();
 
-type SigmaRuleRecord = NonNullable<Awaited<ReturnType<SigmaService['toggleSigmaRule']>>>;
-
 /**
- * Enables or disables a Sigma rule. A disabled to enabled transition is
- * checked against `sigma.max_active_rules` under a per-organization lock, so
- * two concurrent enables cannot race past the cap (CapabilityError when the
- * cap is reached, nothing written). Enabling an enabled rule and disabling
- * never count. Returns null when the rule is not in the organization.
- * Shared by the REST route and the MCP tool.
+ * Moves one rule to a state. Starting a rule that does not run counts against
+ * `sigma.max_active_rules` (CapabilityError when the limit is reached, nothing
+ * written). Throws SigmaRuleUnsupportedError when the engine cannot run the
+ * rule. Returns null when it is not in the organization. Shared by the REST
+ * route and the MCP tools.
  */
+export async function setSigmaRuleStateChecked(
+  id: string,
+  organizationId: string,
+  state: SigmaRuleState,
+  userId: string | null = null,
+): Promise<{ rule: SigmaRuleRecord; from: SigmaRuleState } | null> {
+  const result = await setRuleState([id], state, { organizationId, userId });
+  if (result.unsupported.length > 0) throw new SigmaRuleUnsupportedError(result.unsupported[0].problems);
+  const rule = await sigmaService.getSigmaRuleById(id, organizationId);
+  return rule && { rule, from: result.changed[0]?.from ?? state };
+}
+
+/** What writing `enabled` means: true is production, false is off. */
 export async function setSigmaRuleEnabledChecked(
   id: string,
   organizationId: string,
   enabled: boolean,
+  userId: string | null = null,
 ): Promise<SigmaRuleRecord | null> {
-  if (enabled) {
-    const existing = await sigmaService.getRuleEnabledState(id, organizationId);
-    if (!existing) return null;
-    if (!existing.enabled) {
-      return withLimitLock(organizationId, 'sigma.max_active_rules', async () => {
-        await context.runAsSystem('sigma:enable-limit-check', async () => {
-          await context.with({ organizationId }, async () => {
-            const activeCount = await sigmaService.countActiveRules(organizationId);
-            await assertWithinLimit('sigma.max_active_rules', activeCount);
-          });
-        });
-        return sigmaService.toggleSigmaRule(id, organizationId, true);
-      });
-    }
-  }
-  return sigmaService.toggleSigmaRule(id, organizationId, enabled);
+  return (await setSigmaRuleStateChecked(id, organizationId, stateForEnabled(enabled), userId))?.rule ?? null;
 }

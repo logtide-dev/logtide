@@ -13,7 +13,7 @@
 	import MetricIncidentSource from '$lib/components/alerts/metric/MetricIncidentSource.svelte';
 	import AssigneePicker from './AssigneePicker.svelte';
 	import ExternalSourceCard from './ExternalSourceCard.svelte';
-	import { buildTraceUrl, formatIncidentDuration } from './incident-model';
+	import { buildIncidentLogsUrl, buildTraceUrl, formatIncidentDuration } from './incident-model';
 
 	interface Props {
 		incident: IncidentListItem;
@@ -115,7 +115,13 @@
 				<CardContent>
 					<div class="flex flex-wrap gap-2">
 						{#each services as service (service)}
-							<Badge variant="outline" class="font-mono text-xs">{service}</Badge>
+							<a
+								class="max-w-full rounded-full hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+								href={buildIncidentLogsUrl({ ...incident, affectedServices: [service] })}
+								title="Show logs of {service}"
+							>
+								<Badge variant="outline" class="max-w-full break-all font-mono text-xs">{service}</Badge>
+							</a>
 						{/each}
 					</div>
 				</CardContent>

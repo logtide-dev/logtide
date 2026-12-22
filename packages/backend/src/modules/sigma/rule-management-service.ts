@@ -4,12 +4,15 @@ import type {
   SigmaRuleDetail,
   SigmaRuleListItem,
   SigmaRuleListQuery,
+  SigmaRuleMatching,
 } from '@logtide/shared';
-import { context } from '@logtide/shared/context';
 import { db } from '../../database/index.js';
-import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
-import { storedRuleSupport } from './support-state.js';
+import { sampleCounts } from './rule-samples.js';
+import { ignoresCount } from './rule-upgrade.js';
+import { listDetections } from '../siem/detections-query.js';
+import { ruleAttribution } from './attribution.js';
 import { classifySource, packIdFor, packSigmaIdPatterns, reconstructYaml } from './yaml.js';
+import { readAttack, tacticSpellings } from '../siem/attack/read.js';
 import { readinessByRule, type RuleReadinessSummary } from './logsource/readiness.js';
 import { loadOverrides, toOverride, type OverrideRow } from './override-service.js';
 
@@ -28,7 +31,13 @@ export type SigmaRuleListOptions = SigmaRuleListQuery & {
   offset?: number;
 };
 
-export type BulkAction = 'enable' | 'disable' | 'delete';
+/** Deleted, a rule its repository still has would be added again at the next synchronization. */
+export function comesBack(rule: { repository_id: string | null; source_removed_at: Date | string | null }): boolean {
+  return rule.repository_id !== null && rule.source_removed_at === null;
+}
+
+/** The most rules one bulk action or export takes. */
+export const MAX_BULK_RULES = 5000;
 
 const DEFAULT_PAGE_SIZE = 25;
 /** Best first. */
@@ -41,6 +50,11 @@ export function escapeLike(input: string): string {
   return input.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
 
+interface RuleHits {
+  hits: number;
+  test: number;
+}
+
 function toIso(value: Date | string | null | undefined): string | null {
   if (!value) return null;
   return new Date(value).toISOString();
@@ -48,7 +62,7 @@ function toIso(value: Date | string | null | undefined): string | null {
 
 function toListItem(
   row: any,
-  hits: Map<string, number>,
+  hits: Map<string, RuleHits>,
   exceptions: Map<string, number>,
   readiness: Map<string, RuleReadinessSummary>,
   overrides: Map<string, OverrideRow>
@@ -73,15 +87,20 @@ function toListItem(
     conversionStatus: row.conversion_status,
     conversionNotes: row.conversion_notes,
     enabled: row.enabled,
+    state: row.state,
+    stateChangedAt: toIso(row.state_changed_at),
     tags: row.tags,
-    mitreTactics: row.mitre_tactics,
-    mitreTechniques: row.mitre_techniques,
+    ...readAttack(row.mitre_techniques, row.mitre_tactics),
     sigmahqPath: row.sigmahq_path,
+    repositoryId: row.repository_id,
+    repositoryPath: row.repository_path,
+    sourceRemovedAt: toIso(row.source_removed_at),
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
     source: classifySource(row),
     packId: packIdFor(row.sigma_id),
-    hits7d: hits.get(row.id) ?? 0,
+    hits7d: hits.get(row.id)?.hits ?? 0,
+    testHits7d: hits.get(row.id)?.test ?? 0,
     lastFiredAt: toIso(row.last_fired_at),
     exceptionCount: exceptions.get(row.id) ?? 0,
     evaluationErrors: Number(row.eval_error_count ?? 0),
@@ -89,6 +108,7 @@ function toListItem(
     lastEvaluationErrorAt: toIso(row.eval_error_at),
     supported: !row.support_problems?.length,
     supportProblems: row.support_problems ?? [],
+    ignoresCount: ignoresCount(row.support_problems),
     quietUntil: toIso(row.quiet_until),
     readiness: readiness.get(row.id) ?? null,
     override: override ? toOverride(override, row.level) : null,
@@ -128,13 +148,23 @@ export class RuleManagementService {
     }
     if (q.severity?.length) query = query.where(LEVEL_SQL, 'in', q.severity);
     if (q.tactic?.length) {
-      const tactics = q.tactic.map((t) => t.toLowerCase());
+      // The page says privilege_escalation, synced rules privilege-escalation,
+      // and Stealth was stored as defense-evasion.
+      const tactics = q.tactic.flatMap((t) => tacticSpellings(t.toLowerCase()));
       query = query.where(sql<boolean>`sigma_rules.mitre_tactics && ${tactics}::text[]`);
     }
     if (q.category?.length) query = query.where('sigma_rules.category', 'in', q.category);
     if (q.enabled !== undefined) query = query.where('sigma_rules.enabled', '=', q.enabled);
+    if (q.state?.length) query = query.where('sigma_rules.state', 'in', q.state);
     if (q.supported !== undefined) {
       query = query.where('sigma_rules.support_problems', q.supported ? 'is' : 'is not', null);
+    }
+    if (q.quiet !== undefined) {
+      const quiet = sql<boolean>`COALESCE(sigma_rules.quiet_until > now(), false)`;
+      query = query.where(quiet, '=', q.quiet);
+    }
+    if (q.fired !== undefined) {
+      query = query.where('sigma_rules.last_fired_at', q.fired ? 'is not' : 'is', null);
     }
     if (q.readiness?.length) {
       // The best state of the rule, over the project asked for or all of them.
@@ -163,7 +193,8 @@ export class RuleManagementService {
       const clauses = q.source.map((s) => {
         if (s === 'pack') return isPack;
         if (s === 'sigmahq') return sql<boolean>`(sigma_rules.sigmahq_path IS NOT NULL AND NOT ${isPack})`;
-        return sql<boolean>`(sigma_rules.sigmahq_path IS NULL AND NOT ${isPack})`;
+        if (s === 'repository') return sql<boolean>`(sigma_rules.repository_id IS NOT NULL AND NOT ${isPack})`;
+        return sql<boolean>`(sigma_rules.sigmahq_path IS NULL AND sigma_rules.repository_id IS NULL AND NOT ${isPack})`;
       });
       query = query.where(sql<boolean>`(${sql.join(clauses, sql` OR `)})`);
     }
@@ -238,19 +269,49 @@ export class RuleManagementService {
     };
   }
 
-  /** hits7d for a set of rule ids (events of the last 7 days). */
-  async hitsFor(organizationId: string, ruleIds: string[]): Promise<Map<string, number>> {
-    const result = new Map<string, number>();
-    if (ruleIds.length === 0) return result;
-    const rows = await db
-      .selectFrom('detection_events')
-      .select(['sigma_rule_id', (eb) => eb.fn.countAll().as('count')])
-      .where('organization_id', '=', organizationId)
-      .where('sigma_rule_id', '=', sql<string>`ANY(${ruleIds}::uuid[])`)
-      .where('time', '>=', sql<Date>`now() - interval '7 days'`)
-      .groupBy('sigma_rule_id')
+  /**
+   * Every rule the filters match, up to what one bulk action takes, with what
+   * is needed to say which ones an action would change.
+   */
+  async matching(q: SigmaRuleListOptions): Promise<SigmaRuleMatching> {
+    const rows: any[] = await this.applyFilters(
+      db.selectFrom('sigma_rules').where('sigma_rules.organization_id', '=', q.organizationId),
+      q
+    )
+      .select(['sigma_rules.id', 'sigma_rules.enabled', 'sigma_rules.state', 'sigma_rules.support_problems'])
+      .orderBy('sigma_rules.id')
+      .limit(MAX_BULK_RULES + 1)
       .execute();
-    for (const r of rows) result.set(r.sigma_rule_id!, Number(r.count));
+    return {
+      rules: rows.slice(0, MAX_BULK_RULES).map((r) => ({
+        id: r.id,
+        enabled: r.enabled,
+        state: r.state,
+        // A rule that runs with its count ignored can be turned off and on again.
+        supported: !r.support_problems?.length || ignoresCount(r.support_problems),
+      })),
+      truncated: rows.length > MAX_BULK_RULES,
+    };
+  }
+
+  /** Detections of the last 7 days per rule, those made in test apart. */
+  async hitsFor(organizationId: string, ruleIds: string[]): Promise<Map<string, RuleHits>> {
+    const result = new Map<string, RuleHits>();
+    if (ruleIds.length === 0) return result;
+    const count = (table: 'detection_events' | 'test_detections') =>
+      db
+        .selectFrom(table)
+        .select(['sigma_rule_id', (eb) => eb.fn.countAll().as('count')])
+        .where('organization_id', '=', organizationId)
+        .where('sigma_rule_id', '=', sql<string>`ANY(${ruleIds}::uuid[])`)
+        .where('time', '>=', sql<Date>`now() - interval '7 days'`)
+        .groupBy('sigma_rule_id')
+        .execute();
+    const [real, test] = await Promise.all([count('detection_events'), count('test_detections')]);
+    for (const r of real) result.set(r.sigma_rule_id!, { hits: Number(r.count), test: 0 });
+    for (const r of test) {
+      result.set(r.sigma_rule_id!, { hits: result.get(r.sigma_rule_id!)?.hits ?? 0, test: Number(r.count) });
+    }
     return result;
   }
 
@@ -285,166 +346,96 @@ export class RuleManagementService {
       .executeTakeFirst();
     if (!row) return null;
 
-    const [hits, exceptions, readiness, overrides] = await Promise.all([
+    const [hits, exceptions, readiness, overrides, linkedAlert, samples] = await Promise.all([
       this.hitsFor(organizationId, [id]),
       this.exceptionCountsFor(organizationId, [id]),
       readinessByRule(organizationId, { ruleIds: [id] }),
       loadOverrides(organizationId, [id]),
+      this.linkedAlertOf(row, organizationId),
+      sampleCounts(id, organizationId),
     ]);
     const item = toListItem(row, hits, exceptions, readiness, overrides);
     return {
       ...item,
+      attribution: ruleAttribution(row),
       yaml: row.raw_yaml ?? reconstructYaml(row),
       yamlReconstructed: row.raw_yaml == null,
       editable: item.source === 'custom',
+      linkedAlert,
+      samples,
     };
   }
 
-  /** Recent detection events of one rule, newest first. */
+  private async linkedAlertOf(
+    row: { alert_rule_id: string | null; linked_alert_paused: boolean },
+    organizationId: string
+  ): Promise<SigmaRuleDetail['linkedAlert']> {
+    if (!row.alert_rule_id) return null;
+    const alert = await db
+      .selectFrom('alert_rules')
+      .select(['id', 'name', 'enabled'])
+      .where('id', '=', row.alert_rule_id)
+      .where('organization_id', '=', organizationId)
+      .executeTakeFirst();
+    return alert ? { ...alert, pausedByState: row.linked_alert_paused && !alert.enabled } : null;
+  }
+
+  /**
+   * Recent detections of one rule, newest first: the real ones, or with `test`
+   * the ones made while it was in test. Never both in one list.
+   */
   async listMatches(input: {
     ruleId: string;
     organizationId: string;
     limit: number;
     offset: number;
     days: number;
+    test?: boolean;
   }): Promise<{ matches: DetectionEvent[]; total: number }> {
-    const since = sql<Date>`now() - (${input.days} * interval '1 day')`;
-    const base = db
-      .selectFrom('detection_events')
-      .where('organization_id', '=', input.organizationId)
-      .where('sigma_rule_id', '=', input.ruleId)
-      .where('time', '>=', since);
-
-    const [rows, count] = await Promise.all([
-      base
-        .selectAll()
-        .orderBy('time', 'desc')
-        .orderBy('id', 'asc')
-        .limit(input.limit)
-        .offset(input.offset)
-        .execute(),
-      base.select((eb) => eb.fn.countAll().as('count')).executeTakeFirst(),
-    ]);
-
-    return {
-      matches: rows.map((row) => ({
-        id: row.id,
-        time: new Date(row.time).toISOString(),
-        organizationId: row.organization_id,
-        projectId: row.project_id,
-        sigmaRuleId: row.sigma_rule_id,
-        sourceKind: 'sigma' as const,
-        ruleId: row.sigma_rule_id!,
-        logId: row.log_id,
-        severity: row.severity,
-        ruleTitle: row.rule_title,
-        ruleDescription: row.rule_description,
-        mitreTactics: row.mitre_tactics,
-        mitreTechniques: row.mitre_techniques,
-        service: row.service,
-        logLevel: row.log_level,
-        logMessage: row.log_message,
-        traceId: row.trace_id,
-        matchedFields: row.matched_fields,
-        incidentId: row.incident_id,
-        category: row.category ?? 'security',
-      })),
-      total: Number(count?.count ?? 0),
-    };
+    const { detections, total } = await listDetections(
+      {
+        organizationId: input.organizationId,
+        ruleIds: [input.ruleId],
+        from: new Date(Date.now() - input.days * 24 * 60 * 60 * 1000),
+        test: input.test,
+      },
+      { limit: input.limit, offset: input.offset }
+    );
+    return { matches: detections, total };
   }
 
-  /**
-   * Enable, disable or delete many rules at once. Ids of other organizations
-   * are ignored silently. Enable is all-or-nothing against
-   * `sigma.max_active_rules`; CapabilityError propagates to the caller.
-   * Rules that are not supported are never enabled; their ids are added to
-   * `unsupported`. Returns the number of rules actually changed.
-   */
-  async bulk(
+  /** Delete many rules, with their linked alert rules. Ids of other organizations are ignored. */
+  async deleteMany(
     organizationId: string,
     ids: string[],
-    action: BulkAction,
-    unsupported: string[] = []
-  ): Promise<number> {
-    const uniqueIds = [...new Set(ids)];
-    const owned = await db
+    options: { withRepository?: boolean } = {}
+  ): Promise<{ deleted: number; kept: string[] }> {
+    const found = await db
       .selectFrom('sigma_rules')
-      .select(['id', 'enabled', 'alert_rule_id'])
+      .select(['id', 'alert_rule_id', 'repository_id', 'source_removed_at'])
       .where('organization_id', '=', organizationId)
-      .where('id', '=', sql<string>`ANY(${uniqueIds}::uuid[])`)
+      .where('id', '=', sql<string>`ANY(${[...new Set(ids)]}::uuid[])`)
       .execute();
-    if (owned.length === 0) return 0;
-
-    if (action === 'delete') {
-      const ruleIds = owned.map((r) => r.id);
-      const alertRuleIds = owned.map((r) => r.alert_rule_id).filter((x): x is string => !!x);
-      await db.transaction().execute(async (trx) => {
-        if (alertRuleIds.length > 0) {
-          await trx
-            .deleteFrom('alert_rules')
-            .where('organization_id', '=', organizationId)
-            .where('id', 'in', alertRuleIds)
-            .execute();
-        }
+    const owned = options.withRepository ? found : found.filter((r) => !comesBack(r));
+    const kept = found.filter((r) => !owned.includes(r)).map((r) => r.id);
+    if (owned.length === 0) return { deleted: 0, kept };
+    const ruleIds = owned.map((r) => r.id);
+    const alertRuleIds = owned.map((r) => r.alert_rule_id).filter((x): x is string => !!x);
+    await db.transaction().execute(async (trx) => {
+      if (alertRuleIds.length > 0) {
         await trx
-          .deleteFrom('sigma_rules')
+          .deleteFrom('alert_rules')
           .where('organization_id', '=', organizationId)
-          .where('id', 'in', ruleIds)
+          .where('id', 'in', alertRuleIds)
           .execute();
-      });
-      return ruleIds.length;
-    }
-
-    if (action === 'disable') {
-      const enabledIds = owned.filter((r) => r.enabled).map((r) => r.id);
-      if (enabledIds.length === 0) return 0;
-      await db
-        .updateTable('sigma_rules')
-        .set({ enabled: false, updated_at: new Date() })
+      }
+      await trx
+        .deleteFrom('sigma_rules')
         .where('organization_id', '=', organizationId)
-        .where('id', 'in', enabledIds)
-        .execute();
-      return enabledIds.length;
-    }
-
-    let disabledIds = owned.filter((r) => !r.enabled).map((r) => r.id);
-    if (disabledIds.length === 0) return 0;
-
-    const rows = await db
-      .selectFrom('sigma_rules')
-      .selectAll()
-      .where('organization_id', '=', organizationId)
-      .where('id', '=', sql<string>`ANY(${disabledIds}::uuid[])`)
-      .execute();
-    const refused = new Set(rows.filter((r) => !storedRuleSupport(r).supported).map((r) => r.id));
-    unsupported.push(...refused);
-    disabledIds = disabledIds.filter((id) => !refused.has(id));
-    if (disabledIds.length === 0) return 0;
-
-    await withLimitLock(organizationId, 'sigma.max_active_rules', async () => {
-      await context.runAsSystem('sigma:bulk-enable-limit-check', async () => {
-        await context.with({ organizationId }, async () => {
-          const row = await db
-            .selectFrom('sigma_rules')
-            .select((eb) => eb.fn.countAll().as('count'))
-            .where('organization_id', '=', organizationId)
-            .where('enabled', '=', true)
-            .executeTakeFirst();
-          await assertWithinLimit(
-            'sigma.max_active_rules',
-            Number(row?.count ?? 0),
-            disabledIds.length
-          );
-        });
-      });
-      await db
-        .updateTable('sigma_rules')
-        .set({ enabled: true, updated_at: new Date() })
-        .where('organization_id', '=', organizationId)
-        .where('id', 'in', disabledIds)
+        .where('id', 'in', ruleIds)
         .execute();
     });
-    return disabledIds.length;
+    return { deleted: ruleIds.length, kept };
   }
 }
 

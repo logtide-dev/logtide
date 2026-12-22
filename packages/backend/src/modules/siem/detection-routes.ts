@@ -7,7 +7,7 @@ import { auditLogService } from '../audit-log/service.js';
 import { listParam } from '../incidents/query-params.js';
 import { OrganizationsService } from '../organizations/service.js';
 import { sigmaExceptionsService } from '../sigma/exceptions-service.js';
-import { groupedDetections, listDetections, type DetectionFilters } from './detections-query.js';
+import { groupedDetections, listDetections, rowOf, type DetectionFilters } from './detections-query.js';
 import { estimateException } from './exception-tools.js';
 import { auditTargetOf } from './detection-source-lookup.js';
 import { parseRange } from './grouping/address.js';
@@ -28,15 +28,25 @@ export const detectionFilterSchema = z.object({
   severity: listParam(z.enum(SEVERITIES)),
   category: listParam(z.enum(PACK_CATEGORIES)),
   service: z.string().min(1).max(255).optional(),
+  technique: z
+    .string()
+    .regex(/^T\d{4}(\.\d{3})?$/i)
+    .optional(),
   entityType: z.enum(ENTITY_TYPES).optional(),
   entityValue: z.string().min(1).max(500).optional(),
   withoutIncident: z.enum(['true', 'false']).optional(),
+  /** true: only what rules in test found. Those are never in the other answer. */
+  test: z.enum(['true', 'false']).optional(),
   from: z.coerce.date().optional(),
   to: z.coerce.date().optional(),
   offset: z.coerce.number().int().min(0).default(0),
 });
 
-const listSchema = detectionFilterSchema.extend({ limit: z.coerce.number().int().min(1).max(100).default(10) });
+const listSchema = detectionFilterSchema.extend({
+  limit: z.coerce.number().int().min(1).max(100).default(10),
+  /** A detection: list those of its row of the grouped list (give its period too). */
+  like: z.string().guid().optional(),
+});
 const groupsSchema = detectionFilterSchema.extend({ limit: z.coerce.number().int().min(1).max(100).default(50) });
 
 const proxySchema = z
@@ -74,11 +84,13 @@ function filtersOf(query: z.infer<typeof detectionFilterSchema>): DetectionFilte
     severity: query.severity,
     category: query.category,
     service: query.service,
+    technique: query.technique,
     entity:
       query.entityType && query.entityValue
         ? { type: query.entityType, value: query.entityValue }
         : undefined,
     withoutIncident: query.withoutIncident === 'true',
+    test: query.test === 'true',
     from: query.from ?? new Date((query.to ?? new Date()).getTime() - DEFAULT_DAYS * DAY_MS),
     to: query.to,
   };
@@ -111,7 +123,13 @@ export async function detectionRoutes(fastify: FastifyInstance): Promise<void> {
   fastify.get('/api/v1/siem/detections', READ, async (request, reply) => {
     const query = listSchema.parse(request.query);
     if (!(await allow(request, reply, query.organizationId))) return reply;
-    return reply.send(await listDetections(filtersOf(query), { limit: query.limit, offset: query.offset }));
+    const filters = filtersOf(query);
+    if (query.like) {
+      const like = await rowOf(filters, query.like);
+      if (!like) return reply.send({ detections: [], total: 0 });
+      filters.like = like;
+    }
+    return reply.send(await listDetections(filters, { limit: query.limit, offset: query.offset }));
   });
 
   fastify.get('/api/v1/siem/detections/groups', READ, async (request, reply) => {

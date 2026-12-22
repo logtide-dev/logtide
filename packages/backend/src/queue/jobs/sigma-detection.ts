@@ -2,6 +2,7 @@ import { SigmaDetectionEngine, type LogEntry, type RuleErrorSummary } from '../.
 import { db } from '../../database/connection.js';
 import { createQueue } from '../connection.js';
 import { sql } from 'kysely';
+import { authorOf } from '../../modules/sigma/rule-authors.js';
 import { sigmaExceptionsService } from '../../modules/sigma/exceptions-service.js';
 import { partitionMatches } from '../../modules/sigma/exceptions.js';
 import { notificationChannelsService } from '../../modules/notification-channels/service.js';
@@ -41,6 +42,7 @@ export interface SigmaDetectionMatch {
   matchedFields?: Record<string, any>;
   /** Recorded, but opens nothing and notifies nobody: see MatchedRule. */
   quiet?: boolean;
+  test?: boolean;
   aliased?: Record<string, any>;
 }
 
@@ -154,6 +156,7 @@ export async function processSigmaDetection(job: any) {
             mitreTechniques,
             matchedFields: matchedRule.matchedFields,
             quiet: matchedRule.quiet,
+            test: matchedRule.test,
             aliased: matchedRule.aliased,
           });
         });
@@ -244,8 +247,11 @@ export async function processSigmaDetection(job: any) {
     const matchesByRule = new Map<string, SigmaDetectionMatch[]>();
 
     const toldMatches = new Set<SigmaDetectionMatch>();
+    // For the TLP label: the incident of each notice is read when it is sent.
+    const detectionOf = new Map<SigmaDetectionMatch, string>();
     allMatches.forEach((match, i) => {
       const id = recorded.ids[i];
+      if (id) detectionOf.set(match, id);
       if (recorded.silent[i] || (id && silenced.has(id))) return;
       if (id && told.has(id)) toldMatches.add(match);
       const existing = matchesByRule.get(match.sigmaRuleId) || [];
@@ -266,6 +272,8 @@ export async function processSigmaDetection(job: any) {
             'sigma_rules.id',
             'sigma_rules.title',
             'sigma_rules.level',
+            'sigma_rules.author',
+            'sigma_rules.raw_yaml',
             'sigma_rules.webhook_url',
             // Recipients tuned on a synced rule replace the rule's.
             sql<string[]>`COALESCE(sigma_rule_overrides.email_recipients, sigma_rules.email_recipients)`.as('email_recipients'),
@@ -286,7 +294,7 @@ export async function processSigmaDetection(job: any) {
 
         // Destinations: the rule's own channels, else the organization
         // defaults for sigma, else the owners and admins fallback (when SMTP
-        // is configured). Legacy email and webhook settings still count.
+        // is configured), and always the addresses set on the rule itself.
         const ruleChannels = await notificationChannelsService.getSigmaRuleChannels(
           sigmaRule.id,
           data.organizationId
@@ -296,19 +304,20 @@ export async function processSigmaDetection(job: any) {
           eventType: 'sigma',
           explicitChannels: ruleChannels,
         });
-        const hasLegacy =
-          (sigmaRule.email_recipients && sigmaRule.email_recipients.length > 0) ||
-          !!sigmaRule.webhook_url;
+        const ownRecipients = sigmaRule.email_recipients ?? [];
+        const hasOwn = ownRecipients.length > 0 || !!sigmaRule.webhook_url;
 
-        if (routing.source === 'none' && routing.fallback === null && !hasLegacy) {
+        if (routing.source === 'none' && routing.fallback === null && !hasOwn) {
           console.log(
             `[SigmaDetection] Sigma rule "${firstMatch.ruleTitle}" matched but has no notification settings (detection-only mode)`
           );
           continue;
         }
 
-        // Default destinations already heard about these from the incident.
-        if (routing.source !== 'explicit' && matches.every((m) => toldMatches.has(m))) {
+        // Default destinations already heard about these from the incident,
+        // the addresses of the rule did not.
+        const covered = routing.source !== 'explicit' && matches.every((m) => toldMatches.has(m));
+        if (covered && ownRecipients.length === 0) {
           console.log(`[SigmaDetection] "${firstMatch.ruleTitle}" is covered by its incident, no separate notice`);
           continue;
         }
@@ -328,6 +337,7 @@ export async function processSigmaDetection(job: any) {
         // the worker use the 1.6 path (channels, org defaults, fallback);
         // `event_type` tells it which org defaults apply.
         const notificationQueue = createQueue('alert-notifications');
+        const author = authorOf(sigmaRule);
 
         const notice = {
           historyId: null, // No alert history for Sigma rules
@@ -340,10 +350,13 @@ export async function processSigmaDetection(job: any) {
           log_count: matches.length,
           threshold: 1, // Sigma rules are match-based, not threshold-based
           time_window: 1, // Immediate detection
-          email_recipients: sigmaRule.email_recipients || [],
+          email_recipients: ownRecipients,
+          ...(covered && { own_recipients_only: true }),
           webhook_url: sigmaRule.webhook_url,
           rule_level: firstMatch.ruleLevel || sigmaRule.level,
+          detection_ids: matches.map((m) => detectionOf.get(m)).filter((id): id is string => !!id),
           service: (data.logs[firstMatch.logIndex] as { service?: string } | undefined)?.service || 'unknown',
+          ...(author && { rule_author: author }),
         };
         try {
           await notificationQueue.add('send-notification', notice);

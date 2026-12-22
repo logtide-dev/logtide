@@ -12,8 +12,13 @@ import { db } from '../../database/connection.js';
 import { notificationChannelsService } from '../notification-channels/service.js';
 import { requestReadiness } from './logsource/readiness-queue.js';
 import { SigmaParser } from './parser.js';
+import { keepAttribution } from './attribution.js';
 import { classifySource, reconstructYaml } from './yaml.js';
+import { recordVersion } from './rule-versions.js';
 import { storedRuleSupport, supportColumns, unsupportedNotes } from './support-state.js';
+import { checkRuleSupport } from './support-check.js';
+import { ignoresCount, isStale, planRuleUpgrade } from './rule-upgrade.js';
+import type { ParsedSigmaRule } from './types.js';
 
 export class OverrideError extends Error {
   constructor(message: string, readonly statusCode: 400 | 404 | 409 = 400) {
@@ -85,7 +90,7 @@ export async function setOverride(
 ): Promise<SigmaRuleOverride | null> {
   const rule = await ownRule(ruleId, organizationId);
   if (classifySource(rule) === 'custom') {
-    throw new OverrideError('Only SigmaHQ and pack rules are tuned this way: edit a custom rule directly', 409);
+    throw new OverrideError('Only synchronized and pack rules are tuned this way: edit a custom rule directly', 409);
   }
 
   const projectIds = input.projectIds ? [...new Set(input.projectIds)] : null;
@@ -129,6 +134,33 @@ export async function setOverride(
   return toOverride(row as OverrideRow, rule.level);
 }
 
+/**
+ * The channels of a synced rule, changed the way pages and clients did before
+ * there were overrides: they go into the override, which is what is notified and
+ * shown, and leave the rest of it alone. False for a custom rule, which has
+ * channels of its own.
+ */
+export async function setOverrideChannels(
+  ruleId: string,
+  organizationId: string,
+  channels: string[],
+  userId: string
+): Promise<boolean> {
+  const rule = await ownRule(ruleId, organizationId);
+  if (classifySource(rule) === 'custom') return false;
+  const channelIds = [...new Set(channels)];
+  if (channelIds.length > 0 && !(await notificationChannelsService.channelsBelongToOrg(channelIds, organizationId))) {
+    throw new OverrideError('Notification channel not found', 404);
+  }
+  const stored = { channel_ids: channelIds, updated_by: userId, updated_at: new Date() };
+  await db
+    .insertInto('sigma_rule_overrides')
+    .values({ sigma_rule_id: ruleId, organization_id: organizationId, ...stored })
+    .onConflict((oc) => oc.column('sigma_rule_id').doUpdateSet(stored).where('sigma_rule_overrides.organization_id', '=', organizationId))
+    .execute();
+  return true;
+}
+
 /** Back to the source's values. */
 export async function resetOverride(ruleId: string, organizationId: string): Promise<boolean> {
   await ownRule(ruleId, organizationId);
@@ -158,21 +190,34 @@ function copyYaml(row: Parameters<typeof reconstructYaml>[0] & { raw_yaml: strin
 
 /**
  * Copy a rule into a custom one that can be edited in full, with what the
- * override changed and the exceptions. The copy starts disabled, so that
- * nothing is detected twice until someone turns it on.
+ * override changed and the exceptions. The copy is a draft, so that nothing is
+ * detected twice until someone turns it on.
  */
-export async function duplicateAsCustom(ruleId: string, organizationId: string): Promise<string> {
+export async function duplicateAsCustom(
+  ruleId: string,
+  organizationId: string,
+  userId: string | null = null
+): Promise<string> {
   const rule = await ownRule(ruleId, organizationId);
   const override = (await loadOverrides(organizationId, [ruleId])).get(ruleId);
+  // A rule from before the upgrade is copied as the upgrade would leave it.
+  const plan = isStale(rule) ? planRuleUpgrade(rule) : null;
+  const detection = (plan?.detection ?? rule.detection) as typeof rule.detection;
+  // A copy is a new rule: it cannot keep a count that is not applied.
+  const support = ignoresCount(plan?.support.problems ?? rule.support_problems)
+    ? checkRuleSupport({ logsource: rule.logsource, detection } as unknown as ParsedSigmaRule)
+    : (plan?.support ?? storedRuleSupport(rule));
   const copy = {
     ...rule,
+    detection,
+    raw_yaml: plan?.rawYaml ?? rule.raw_yaml,
     sigma_id: crypto.randomUUID(),
     title: `${rule.title} (custom)`,
     level: override?.level ?? rule.level,
   };
-  const support = storedRuleSupport(rule);
   const scope = override?.project_ids;
 
+  const text = keepAttribution(copyYaml(copy), rule);
   return db.transaction().execute(async (trx) => {
     const inserted = await trx
       .insertInto('sigma_rules')
@@ -188,21 +233,24 @@ export async function duplicateAsCustom(ruleId: string, organizationId: string):
         level: copy.level,
         status: rule.status,
         logsource: rule.logsource,
-        detection: rule.detection,
+        detection,
         email_recipients: override?.email_recipients ?? rule.email_recipients,
         webhook_url: rule.webhook_url,
         alert_rule_id: null,
         ...supportColumns(support),
-        enabled: false,
+        state: 'draft',
+        state_changed_at: new Date(),
+        state_changed_by: userId,
         conversion_notes: support.supported ? `Copy of ${rule.title}` : unsupportedNotes(support),
         tags: rule.tags,
         mitre_tactics: rule.mitre_tactics,
         mitre_techniques: rule.mitre_techniques,
         category: rule.category,
-        raw_yaml: copyYaml(copy),
+        raw_yaml: text,
       })
       .returning('id')
       .executeTakeFirstOrThrow();
+    await recordVersion(trx, { organizationId, ruleId: inserted.id, yaml: text, origin: 'created', userId });
 
     const channelIds =
       override?.channel_ids ??

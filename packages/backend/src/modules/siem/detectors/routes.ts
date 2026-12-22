@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { SEVERITIES } from '@logtide/shared';
 import { auditLogService } from '../../audit-log/service.js';
 import { OrganizationsService } from '../../organizations/service.js';
+import { testSummaries } from '../../sigma/rule-test-summary.js';
 import { DETECTOR_KINDS } from './kinds.js';
 import * as detectors from './service.js';
 import { DetectorError, type DetectorRouteTools } from './types.js';
@@ -101,6 +102,16 @@ export async function detectorRoutes(fastify: FastifyInstance): Promise<void> {
     const { organizationId } = orgSchema.parse(request.query);
     if (!(await allow(request, reply, organizationId))) return reply;
     return answer(reply, async () => reply.send({ detector: await detectors.getDetector(organizationId, id) }));
+  });
+
+  /** What it found while in test: read before it goes to production. */
+  fastify.get(`${base}/:id/test-summary`, READ, async (request, reply) => {
+    const { id } = idSchema.parse(request.params);
+    const { organizationId } = orgSchema.parse(request.query);
+    if (!(await allow(request, reply, organizationId))) return reply;
+    const [summary] = await testSummaries(organizationId, [id], 'detector');
+    if (!summary) return reply.status(404).send({ error: 'Detector not found' });
+    return reply.send({ summary });
   });
 
   fastify.patch(`${base}/:id`, WRITE, async (request, reply) => {

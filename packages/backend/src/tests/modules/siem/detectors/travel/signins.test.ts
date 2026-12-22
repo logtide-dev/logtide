@@ -1,6 +1,7 @@
 // Real log lines: OpenSSH's "Accepted" messages and the ConsoleLogin records of
 // the AWS documentation.
 import { describe, it, expect } from 'vitest';
+import { parseLogQuery } from '@logtide/shared';
 import { expandGrok } from '../../../../../modules/log-pipeline/parsers/grok-engine.js';
 import { readFileSync } from 'node:fs';
 import { parsePipelineYaml } from '../../../../../modules/log-pipeline/yaml.js';
@@ -21,6 +22,11 @@ const log = (message: string, metadata: Record<string, unknown>): SignInLog => (
   metadata,
   time: '2026-03-02T09:00:00Z',
 });
+
+const reader = (source: unknown, find: PlaceLookup = lookup) => {
+  const read = signInReader([signInSourceSchema.parse(source)], find);
+  return async (entry: SignInLog) => (await read([entry]))[0];
+};
 
 describe('sshd', () => {
   it.each([
@@ -48,16 +54,16 @@ describe('sshd', () => {
     expect(parsePipelineYaml(yaml).steps).toEqual(sshd.pipeline);
   });
 
-  it('gives a sign-in from the fields of the pipeline', () => {
+  it('gives a sign-in from the fields of the pipeline', async () => {
     const line = 'Accepted password for Mario from 81.2.69.1 port 22 ssh2';
-    const read = signInReader([signInSourceSchema.parse(sshd.source)], lookup);
-    expect(read(log(line, fields(line)), 0)).toMatchObject({
+    const read = reader(sshd.source);
+    expect(await read(log(line, fields(line)))).toMatchObject({
       userKey: 'Mario',
       ip: '81.2.69.1',
       place: { city: 'Milan', countryCode: 'IT', accuracyKm: 20 },
     });
     // Without the pipeline there is no ssh_ip and the log is not a sign-in.
-    expect(read(log(line, {}), 0)).toBeNull();
+    expect(await read(log(line, {}))).toBeNull();
   });
 });
 
@@ -97,50 +103,58 @@ const failed = {
 };
 
 describe('CloudTrail', () => {
-  const read = signInReader([signInSourceSchema.parse(cloudtrail.source)], lookup);
-  const of = (record: object) => read(log(JSON.stringify(record), record as Record<string, unknown>), 0);
+  const read = reader(cloudtrail.source);
+  const of = (record: object) => read(log(JSON.stringify(record), record as Record<string, unknown>));
 
   it.each([
     [iam, 'arn:aws:iam::999999999999:user/anaya'],
     [root, 'arn:aws:iam::111122223333:root'],
     [assumed, 'arn:aws:sts::123456789012:assumed-role/rolename/johndoe'],
-  ])('reads a successful sign-in', (record, key) => {
-    expect(of(record)).toMatchObject({ ip: '81.2.69.1', userKey: expect.any(String) });
-    expect((of(record) as { userKey: string }).userKey.toLowerCase()).toBe(key);
+  ])('reads a successful sign-in', async (record, key) => {
+    const found = await of(record);
+    expect(found).toMatchObject({ ip: '81.2.69.1', userKey: expect.any(String) });
+    expect((found as { userKey: string }).userKey.toLowerCase()).toBe(key);
   });
 
-  it('skips a failed one and a call of an AWS service', () => {
-    expect(of(failed)).toBeNull();
-    expect(read(log('x', { ...iam, sourceIPAddress: 'signin.amazonaws.com' }), 0)).toBe('no_place');
+  it('skips a failed one and a call of an AWS service', async () => {
+    expect(await of(failed)).toBeNull();
+    expect(await read(log('x', { ...iam, sourceIPAddress: 'signin.amazonaws.com' }))).toBe('no_place');
   });
 });
 
 describe('masked values', () => {
-  const read = signInReader([signInSourceSchema.parse(sshd.source)], () => null);
+  const read = reader(sshd.source, () => null);
   const saved = { city: 'Milan', countryCode: 'IT', latitude: 45.46, longitude: 9.19, accuracy: 20 };
-  const of = (metadata: Record<string, unknown>) => read(log('Accepted password', metadata), 0);
+  const of = (metadata: Record<string, unknown>) => read(log('Accepted password', metadata));
 
-  it('uses the place the pipeline saved when the address is hidden', () => {
-    expect(of({ ssh_user: 'mario', ssh_ip: '[REDACTED_IPV4]', ssh_geo: saved })).toMatchObject({
+  it('uses the place the pipeline saved when the address is hidden', async () => {
+    expect(await of({ ssh_user: 'mario', ssh_ip: '[REDACTED_IPV4]', ssh_geo: saved })).toMatchObject({
       ip: null,
       place: { city: 'Milan' },
     });
-    expect(of({ ssh_user: 'mario', ssh_ip: '[HASH:0123456789abcdef]', ssh_geo: saved })).toMatchObject({
+    expect(await of({ ssh_user: 'mario', ssh_ip: '[HASH:0123456789abcdef]', ssh_geo: saved })).toMatchObject({
       ip: '[HASH:0123456789abcdef]',
     });
-    expect(of({ ssh_user: 'mario', ssh_ip: '[REDACTED]' })).toBe('no_place');
+    expect(await of({ ssh_user: 'mario', ssh_ip: '[REDACTED]' })).toBe('no_place');
   });
 
-  it('judges a hashed user and not a redacted one', () => {
+  it('judges a hashed user and not a redacted one', async () => {
     const base = { ssh_ip: '81.2.69.1', ssh_geo: saved };
-    expect(of({ ...base, ssh_user: '[HASH:0123456789abcdef]' })).toMatchObject({ userKey: '[HASH:0123456789abcdef]' });
+    expect(await of({ ...base, ssh_user: '[HASH:0123456789abcdef]' })).toMatchObject({ userKey: '[HASH:0123456789abcdef]' });
     for (const user of ['[REDACTED]', '[REDACTED_EMAIL]', 'm***@acme.com', 'x [HASH:0123456789abcdef]']) {
-      expect(of({ ...base, ssh_user: user })).toBe('no_user');
+      expect(await of({ ...base, ssh_user: user })).toBe('no_user');
     }
   });
 });
 
 describe('configuration', () => {
+  it('refuses a regular expression until it can run bounded', () => {
+    // Before phase 4 of the search language `/.../` is a plain word and is accepted.
+    const result = travelConfigSchema.safeParse({ signIns: [{ ...sshd.source, query: 'message:/Accepted.*/' }] });
+    const regex = JSON.stringify(parseLogQuery('message:/Accepted.*/')).includes('"kind":"regex"');
+    expect(result.success).toBe(!regex && parseLogQuery('message:/Accepted.*/').ok);
+  });
+
   it('fills the defaults and refuses a search that does not parse or a bad range', () => {
     const config = travelConfigSchema.parse({ signIns: [sshd.source] });
     expect([config.maxSpeedKmh, config.minDistanceKm, config.excludedUsers]).toEqual([900, 500, []]);

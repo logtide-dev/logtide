@@ -34,8 +34,8 @@ describe('incident types', () => {
   it('caps bulk at 100 ids', () => expect(INCIDENT_BULK_MAX_IDS).toBe(100));
 
   it('exposes sort keys and bulk actions', () => {
-    expect(INCIDENT_SORT_KEYS).toEqual(['last_event_at', 'created_at', 'severity']);
-    expect(INCIDENT_BULK_ACTIONS).toEqual(['acknowledge', 'resolve', 'assign']);
+    expect(INCIDENT_SORT_KEYS).toEqual(['last_event_at', 'created_at', 'severity', 'priority', 'tlp', 'title']);
+    expect(INCIDENT_BULK_ACTIONS).toEqual(['acknowledge', 'resolve', 'assign', 'reopen', 'false_positive', 'severity']);
   });
 
   it('is re-exported from the package root', () => {

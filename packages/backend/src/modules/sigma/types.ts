@@ -2,6 +2,14 @@
  * Sigma Rule Types
  * Based on Sigma specification: https://github.com/SigmaHQ/sigma-specification
  */
+import type { SigmaRuleState } from '@logtide/shared';
+
+/** States in which the engine evaluates a rule, and in which it counts towards the plan limit. */
+export const RUNNING_STATES = ['test', 'production'] as const satisfies readonly SigmaRuleState[];
+
+export function isRunning(state: SigmaRuleState): boolean {
+  return state === 'test' || state === 'production';
+}
 
 export interface SigmaRule {
   // Required fields
@@ -105,6 +113,10 @@ export interface SigmaRuleRecord {
   alertRuleId?: string;
   conversionStatus?: 'success' | 'partial' | 'failed';
   conversionNotes?: string;
+
+  /** True only in production. */
+  enabled?: boolean;
+  state?: SigmaRuleState;
 
   // Phase 3: SigmaHQ integration
   tags?: string[];

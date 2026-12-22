@@ -17,7 +17,12 @@ describe('nav-items', () => {
     expect(ids('monitor')).toEqual(['incidents', 'alerts', 'uptime', 'hardware']);
     expect(ids('security')).toEqual([
       'security-overview',
+      'security-detections',
       'security-rules',
+      'security-log-sources',
+      'security-exceptions',
+      'security-coverage',
+      'security-compliance',
       'security-detectors',
       'security-entities',
     ]);
@@ -44,7 +49,12 @@ describe('nav-items', () => {
       'Uptime',
       'Hardware',
       'Overview',
+      'Detections',
       'Rules',
+      'Log sources',
+      'Exceptions',
+      'Coverage',
+      'Compliance',
       'Detectors',
       'Entities',
       'Projects',

@@ -301,10 +301,7 @@ export class IngestionService {
     });
 
     // Sign-ins for the impossible travel detectors, on their own queue.
-    queueSignIns(
-      projectId,
-      completeLogs.map((log, i) => ({ ...log, id: insertedLogs[i]?.id ?? '' })),
-    ).catch((err) => {
+    queueSignIns(projectId, () => completeLogs.map((log, i) => ({ ...log, id: insertedLogs[i]?.id ?? '' }))).catch((err) => {
       console.error('[Ingestion] Failed to queue sign-ins:', err);
     });
 

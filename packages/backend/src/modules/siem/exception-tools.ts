@@ -37,8 +37,12 @@ export async function estimateException(
   ruleId: string,
   conditions: ExceptionCondition[]
 ): Promise<ExceptionEstimate> {
+  // A rule or detector in test is tuned on what it found in test.
+  const stateIn = (table: 'sigma_rules' | 'detectors') =>
+    db.selectFrom(table).select('state').where('organization_id', '=', organizationId).where('id', '=', ruleId).executeTakeFirst();
+  const rule = (await stateIn('sigma_rules')) ?? (await stateIn('detectors'));
   const rows = await db
-    .selectFrom('detection_events')
+    .selectFrom(rule?.state === 'test' ? 'test_detections' : 'detection_events')
     .select(['service', 'log_level', 'log_message', 'trace_id', 'matched_fields', 'entities'])
     .where('organization_id', '=', organizationId)
     .where(fromSources([ruleId]))

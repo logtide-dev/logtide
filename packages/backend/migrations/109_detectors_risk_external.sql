@@ -9,7 +9,9 @@
 --
 --   * detection_events: a detection comes from a Sigma rule, a detector or a
 --     rule of an external tool; exactly one of the three columns is set.
---   * sigma_rule_exceptions: the same three sources.
+--   * test_detections (migration 108) and sigma_rule_exceptions: the same three
+--     sources. What a detector in test finds goes to test_detections, like that
+--     of a rule in test, never to detection_events.
 --   * detectors, logins and known places (impossible travel), volume windows.
 --   * external_rules: the rules of an external tool, one per receiver and id.
 --   * risk score: entity groups, resets, settings of the organization.
@@ -182,6 +184,18 @@ CREATE INDEX IF NOT EXISTS idx_detection_events_detector
   ON detection_events (detector_id, time DESC) WHERE detector_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_detection_events_external_rule
   ON detection_events (external_rule_id, time DESC) WHERE external_rule_id IS NOT NULL;
+
+-- What rules and detectors in test find. The table is small and never
+-- compressed: here the one source can be a constraint.
+ALTER TABLE test_detections ADD COLUMN IF NOT EXISTS detector_id UUID NULL REFERENCES detectors(id) ON DELETE CASCADE;
+ALTER TABLE test_detections ADD COLUMN IF NOT EXISTS external_rule_id UUID NULL REFERENCES external_rules(id) ON DELETE CASCADE;
+
+ALTER TABLE test_detections DROP CONSTRAINT IF EXISTS test_detections_one_source;
+ALTER TABLE test_detections ADD CONSTRAINT test_detections_one_source
+  CHECK (num_nonnulls(sigma_rule_id, detector_id, external_rule_id) = 1);
+
+CREATE INDEX IF NOT EXISTS idx_test_detections_detector
+  ON test_detections (detector_id, time DESC) WHERE detector_id IS NOT NULL;
 
 -- Detections of one entity, whatever its position among the entities.
 CREATE INDEX IF NOT EXISTS idx_detection_events_entities

@@ -7,10 +7,12 @@ import { isIP } from 'node:net';
 import type { Severity } from '@logtide/shared';
 import { db } from '../../../../database/connection.js';
 import { geoLite2Service } from '../../geolite2-service.js';
+import { restrictedIncident, restrictedNotice } from '../../../incidents/outgoing.js';
 import { notificationChannelsService } from '../../../notification-channels/service.js';
 import { afterGrouping } from '../../grouping/after.js';
 import { groupDetections } from '../../grouping/group.js';
 import { recordDetections, type RecordedMatch } from '../../grouping/record.js';
+import { lockIncidents, RetryTransaction, withRetries } from '../../grouping/store.js';
 import type { DetectionEntity } from '../../grouping/entity.js';
 import { travelConfigSchema, type TravelConfig } from './config.js';
 import { evaluateTravel } from './evaluate.js';
@@ -74,15 +76,14 @@ export async function activeDetectors(organizationId: string, projectId: string)
 }
 
 /** Sign-ins of the batch by user, without excluded users. */
-function extract(detector: ActiveDetector, logs: SignInLog[], lookup: PlaceLookup) {
+async function extract(detector: ActiveDetector, logs: SignInLog[], lookup: PlaceLookup) {
   const read = signInReader(detector.config.signIns, lookup);
   const excluded = new Set(detector.config.excludedUsers.map(userKey));
   const byUser = new Map<string, ExtractedSignIn[]>();
-  logs.forEach((log, i) => {
-    const found = read(log, i);
-    if (!found || typeof found === 'string' || excluded.has(found.userKey)) return;
+  for (const found of await read(logs)) {
+    if (!found || typeof found === 'string' || excluded.has(found.userKey)) continue;
     byUser.set(found.userKey, [...(byUser.get(found.userKey) ?? []), found]);
-  });
+  }
   return byUser;
 }
 
@@ -90,7 +91,7 @@ export async function processSignIns(batch: SignInBatch, lookup: PlaceLookup = g
   const detectors = await activeDetectors(batch.organizationId, batch.projectId);
   const failures: unknown[] = [];
   for (const detector of detectors) {
-    for (const [user, signIns] of extract(detector, batch.logs, lookup)) {
+    for (const [user, signIns] of await extract(detector, batch.logs, lookup)) {
       try {
         await processUser(detector, batch, user, signIns);
       } catch (error) {
@@ -104,6 +105,7 @@ export async function processSignIns(batch: SignInBatch, lookup: PlaceLookup = g
 }
 
 interface Raised {
+  /** Of the detection, or of its row in test_detections: then it is silent. */
   id: string;
   alert: TravelAlert;
   /** The address the detection is grouped by, null when it is grouped by user. */
@@ -336,14 +338,17 @@ async function raise(
   madeProposals: Set<string>,
 ): Promise<Raised[]> {
   if (result.alerts.length === 0) return [];
-  const stored = await db
-    .selectFrom('detection_events')
-    .select(sql<string>`matched_fields->>'travel_key'`.as('key'))
-    .where('organization_id', '=', detector.organizationId)
-    .where('detector_id', '=', detector.id)
-    .where('time', '>', new Date(Date.now() - (HISTORY_DAYS + 1) * DAY_MS))
-    .where(sql<string>`matched_fields->>'travel_key'`, '=', sql<string>`ANY(${result.alerts.map(travelKey)}::text[])`)
-    .execute();
+  // Also what it raised in test: a trip is raised once, before or after it goes to production.
+  const raisedIn = (table: 'detection_events' | 'test_detections') =>
+    db
+      .selectFrom(table)
+      .select(sql<string>`matched_fields->>'travel_key'`.as('key'))
+      .where('organization_id', '=', detector.organizationId)
+      .where('detector_id', '=', detector.id)
+      .where('time', '>', new Date(Date.now() - (HISTORY_DAYS + 1) * DAY_MS))
+      .where(sql<string>`matched_fields->>'travel_key'`, '=', sql<string>`ANY(${result.alerts.map(travelKey)}::text[])`)
+      .execute();
+  const stored = (await Promise.all([raisedIn('detection_events'), raisedIn('test_detections')])).flat();
   const known = new Set(stored.map((s) => s.key));
   const alerts = result.alerts.filter((a) => !known.has(travelKey(a)));
   if (alerts.length === 0) return [];
@@ -382,7 +387,7 @@ async function raise(
       logIndex: i,
       ruleTitle: RULE_TITLE,
       ruleLevel: detector.severity,
-      mitreTactics: ['initial_access'],
+      mitreTactics: ['initial-access'],
       mitreTechniques: ['T1078'],
       matchedFields: {
         travel_key: travelKey(alert),
@@ -408,7 +413,7 @@ async function raise(
     };
   });
 
-  const { ids, silent } = await recordDetections({
+  const { ids, testIds, silent } = await recordDetections({
     organizationId: detector.organizationId,
     projectId: batch.projectId,
     logs,
@@ -416,7 +421,7 @@ async function raise(
     entities: (match) => entities[match.logIndex],
   });
   return alerts.flatMap((alert, i) => {
-    const id = ids[i];
+    const id = ids[i] ?? testIds[i];
     const address = addresses[i];
     return id
       ? [{ id, alert, address, silent: silent[i], newProposal: address !== null && madeProposals.has(address) }]
@@ -464,15 +469,7 @@ async function followAddresses(
 
   for (const [ip, mine] of byAddress) {
     const ids = mine.map((r) => r.id);
-    await db.transaction().execute(async (trx) => {
-      const row = await trx
-        .selectFrom('detector_addresses')
-        .select(['id', 'last_notice_at'])
-        .where('organization_id', '=', organizationId)
-        .where('detector_id', '=', detector.id)
-        .where('ip', '=', ip)
-        .forUpdate()
-        .executeTakeFirst();
+    await withRetries(() => db.transaction().execute(async (trx) => {
       const placed = await trx
         .selectFrom('detection_events')
         .select('incident_id')
@@ -482,7 +479,18 @@ async function followAddresses(
         .limit(1)
         .executeTakeFirst();
       const incidentId = placed?.incident_id;
-      if (!row || !incidentId) return;
+      if (!incidentId) return;
+      // The incident first, then the address, as merging and deleting incidents do.
+      if (!(await lockIncidents(trx, organizationId, [incidentId])).has(incidentId)) throw new RetryTransaction();
+      const row = await trx
+        .selectFrom('detector_addresses')
+        .select(['id', 'last_notice_at'])
+        .where('organization_id', '=', organizationId)
+        .where('detector_id', '=', detector.id)
+        .where('ip', '=', ip)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!row) return;
 
       const others = await trx
         .selectFrom('detection_events')
@@ -522,7 +530,7 @@ async function followAddresses(
         .where('id', '=', row.id)
         .where('organization_id', '=', organizationId)
         .execute();
-    });
+    }));
   }
 }
 
@@ -534,16 +542,19 @@ async function tellChannels(detector: ActiveDetector, organizationId: string, ra
     .select('name')
     .where('id', '=', organizationId)
     .executeTakeFirst();
-  for (const { alert, address, newProposal } of raised) {
+  for (const { id, alert, address, newProposal } of raised) {
     if (address && !newProposal) continue;
     const from = alert.from.place!;
     const to = alert.to.place!;
+    // An analyst may have put it in a TLP:RED incident already.
+    const held = await restrictedIncident(organizationId, { detectionIds: [id] });
+    const notice = held && restrictedNotice(held.incidentId);
     await notificationChannelsService.sendToChannels(detector.channelIds, organizationId, {
       organizationId,
       organizationName: organization?.name ?? '',
       eventType: 'sigma',
-      title: `${RULE_TITLE}: user ${alert.userKey}`,
-      message: `Sign-ins from ${from.city}, ${from.countryCode} and ${to.city}, ${to.countryCode}, ${Math.round(alert.distanceKm)} km apart.`,
+      title: notice ? notice.title : `${RULE_TITLE}: user ${alert.userKey}`,
+      message: notice ? `${notice.message}\n${notice.link}` : `Sign-ins from ${from.city}, ${from.countryCode} and ${to.city}, ${to.countryCode}, ${Math.round(alert.distanceKm)} km apart.`,
       severity: detector.severity,
     });
   }

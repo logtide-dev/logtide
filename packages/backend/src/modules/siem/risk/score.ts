@@ -1,4 +1,4 @@
-import type { Severity } from '@logtide/shared';
+import { normalizeTactic, type Severity } from '@logtide/shared';
 import { ipMatcher, userKey } from '../detectors/travel/places.js';
 import type { Contribution, EntityGroup, EntityType, RiskScore, ScoredDetection } from './types.js';
 
@@ -102,7 +102,8 @@ export function scoreAt(detections: ScoredDetection[], at: Date, resets: Date[])
       const decay = 0.5 ** (Math.floor((now - time) / HOUR_MS) / HALF_LIFE_HOURS);
       counted.push({ numbered, value: POINTS[detection.severity] * decay });
       for (const raw of detection.tactics) {
-        const tactic = raw.trim().toLowerCase().replaceAll('-', '_');
+        // "Defense Evasion" and "stealth" are one tactic, and count once.
+        const tactic = normalizeTactic(raw) ?? raw.trim().toLowerCase();
         tactics.add(tactic);
         // An informational detection is context: it earns no bonus.
         if (detection.severity === 'informational') continue;

@@ -75,7 +75,7 @@ export async function loadAliasRows(organizationId: string, projectId?: string):
   const rows = await scope(
     db
       .selectFrom('sigma_field_aliases')
-      .select(['project_id', 'service_pattern', 'field', 'aliases', 'quiet_aliases', 'quiet_until'])
+      .select(['project_id', 'service_pattern', 'field', 'aliases', 'quiet_aliases', 'quiet_until', 'removed_at'])
       .where('organization_id', '=', organizationId),
     projectId
   ).execute();
@@ -86,6 +86,7 @@ export async function loadAliasRows(organizationId: string, projectId?: string):
     quietUntil: r.quiet_until ? new Date(r.quiet_until) : null,
     servicePattern: r.service_pattern,
     projectScoped: r.project_id !== null,
+    ...(r.removed_at ? { removed: true } : {}),
   }));
 }
 
@@ -228,6 +229,7 @@ export async function listAliases(organizationId: string): Promise<FieldAlias[]>
     .selectFrom('sigma_field_aliases')
     .selectAll()
     .where('organization_id', '=', organizationId)
+    .where('removed_at', 'is', null)
     .orderBy('field')
     .orderBy('id')
     .execute();
@@ -262,10 +264,11 @@ export async function setAlias(input: SetAliasInput, now: Date = new Date()): Pr
     .where('field', '=', input.field)
     .execute();
   const existing = rows.find((r) => r.project_id === projectId && r.service_pattern === pattern);
-  const stillQuiet =
-    existing?.quiet_until && new Date(existing.quiet_until).getTime() > now.getTime() ? existing.quiet_aliases : [];
-  // Without a row of its own the built-in names were in use.
-  const before = existing
+  const running = !!existing?.quiet_until && new Date(existing.quiet_until).getTime() > now.getTime();
+  const stillQuiet = running && !existing!.removed_at ? existing!.quiet_aliases : [];
+  // Without a row of its own, or with one deleted long enough ago, the
+  // built-in names were in use.
+  const before = existing && (running || !existing.removed_at)
     ? existing.aliases
     : listBuiltInAliases().filter((a) => a.field === input.field).flatMap((a) => a.aliases);
   const added = aliases.filter((a) => !before.includes(a));
@@ -281,6 +284,7 @@ export async function setAlias(input: SetAliasInput, now: Date = new Date()): Pr
     aliases,
     quiet_aliases: quiet ? quietAliases : [],
     quiet_until: quietUntil,
+    removed_at: null,
     updated_at: now,
   };
 
@@ -308,14 +312,64 @@ export async function setAlias(input: SetAliasInput, now: Date = new Date()): Pr
   return toAlias(row);
 }
 
-export async function deleteAlias(id: string, organizationId: string): Promise<FieldAlias> {
-  const row = await db
-    .deleteFrom('sigma_field_aliases')
-    .where('id', '=', id)
-    .where('organization_id', '=', organizationId)
-    .returningAll()
-    .executeTakeFirst();
-  if (!row) throw new MappingError('Alias not found', 404);
+/**
+ * Delete an alias row: the names of the field are again the ones of the other
+ * rows, or the built-in ones. When that brings back names that were not in use,
+ * those are quiet for a while, like after any other change, so the row stays,
+ * out of sight, until then.
+ */
+export async function deleteAlias(
+  id: string,
+  organizationId: string,
+  quietHours: number = DEFAULT_QUIET_HOURS,
+  now: Date = new Date()
+): Promise<FieldAlias> {
+  const row = await db.transaction().execute(async (trx) => {
+    const found = await trx
+      .selectFrom('sigma_field_aliases')
+      .selectAll()
+      .where('id', '=', id)
+      .where('organization_id', '=', organizationId)
+      .where('removed_at', 'is', null)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!found) throw new MappingError('Alias not found', 404);
+
+    const others = await trx
+      .selectFrom('sigma_field_aliases')
+      .select(['id', 'aliases'])
+      .where('organization_id', '=', organizationId)
+      .where('field', '=', found.field)
+      .where('removed_at', 'is', null)
+      .execute();
+    const running = !!found.quiet_until && new Date(found.quiet_until).getTime() > now.getTime();
+    const inUse = running ? found.aliases.filter((a) => !found.quiet_aliases.includes(a)) : found.aliases;
+    const back = [
+      ...listBuiltInAliases().filter((a) => a.field === found.field).flatMap((a) => a.aliases),
+      ...others.filter((o) => o.id !== id).flatMap((o) => o.aliases),
+    ];
+    const quietUntil = back.some((name) => !inUse.includes(name)) ? quietDate(quietHours, now) : null;
+
+    // Also the rows deleted earlier whose quiet period is over.
+    await trx
+      .deleteFrom('sigma_field_aliases')
+      .where('organization_id', '=', organizationId)
+      .where((eb) =>
+        eb.or([
+          ...(quietUntil ? [] : [eb('id', '=', id)]),
+          eb.and([eb('removed_at', 'is not', null), eb('quiet_until', '<=', now)]),
+        ])
+      )
+      .execute();
+    if (!quietUntil) return found;
+    return trx
+      .updateTable('sigma_field_aliases')
+      .set({ aliases: inUse, quiet_aliases: [], quiet_until: quietUntil, removed_at: now, updated_at: now })
+      .where('id', '=', id)
+      .where('organization_id', '=', organizationId)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+  });
   await requestReadiness(organizationId, row.project_id ?? undefined);
   return toAlias(row);
 }

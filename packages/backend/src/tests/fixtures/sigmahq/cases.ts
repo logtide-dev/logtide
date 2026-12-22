@@ -303,4 +303,46 @@ export const SIGMAHQ_CASES: Record<string, RuleCase> = {
     match: [{ 'gcp.audit.method_name': 'dns.managedZones.delete' }],
     noMatch: [{ 'gcp.audit.method_name': 'dns.managedZones.get' }],
   },
+
+  // Events whose fields hold lists and objects, as cloud audit logs do
+  azure_ad_new_root_ca_added: {
+    match: [{"OperationName":"Set Company Information","TargetResources":[{"modifiedProperties":[{"displayName":"x","newValue":"[TrustedCAsForPasswordlessAuth]"}]}]}],
+    noMatch: [{}],
+  },
+  azure_user_account_mfa_disable: {
+    match: [{"LoggedByService":"Core Directory","Category":"UserManagement","OperationName":"Update user","TargetResources":[{"ModifiedProperties":[{"DisplayName":"StrongAuthenticationRequirement","NewValue":"[{\"State\":0}]"}]}]}],
+    noMatch: [{}],
+  },
+  azure_ad_certificate_based_authencation_enabled: {
+    match: [{"OperationName":"Authentication Methods Policy Update","TargetResources":[{"modifiedProperties":[{"displayName":"AuthenticationMethodsPolicy"}]}]}],
+    noMatch: [{}],
+  },
+  azure_ad_users_added_to_device_admin_roles: {
+    match: [{"Category":"RoleManagement","OperationName":"Add member to role","TargetResources":[{"id":"7698a772-787b-4ac8-901f-60d6b08affd2"}]}],
+    noMatch: [{}],
+  },
+  azure_app_role_added: {
+    match: [{"targetResources":[{"type":"User"},{"type":"Service Principal"}],"properties":{"message":"Add member to role"}}],
+    noMatch: [{}],
+  },
+  aws_ecs_task_definition_cred_endpoint_query: {
+    match: [{"eventSource":"ecs.amazonaws.com","eventName":"RegisterTaskDefinition","requestParameters":{"containerDefinitions":[{"command":["sh","-c","curl $AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"]}]}}],
+    noMatch: [{}],
+  },
+  aws_disable_bucket_versioning: {
+    match: [{"eventSource":"s3.amazonaws.com","eventName":"PutBucketVersioning","requestParameters":{"VersioningConfiguration":{"Status":"Suspended"}}}],
+    noMatch: [{}],
+  },
+  aws_new_lambda_layer_attached: {
+    match: [{"eventSource":"lambda.amazonaws.com","eventName":"UpdateFunctionConfiguration20150331v2","requestParameters":{"layers":["arn:1","arn:2"]}}],
+    noMatch: [{}],
+  },
+  gcp_access_policy_deleted: {
+    match: [{"data":{"protoPayload":{"serviceName":"accesscontextmanager.googleapis.com","authorizationInfo":[{"permission":"accesscontextmanager.accessPolicies.delete","granted":true}]}}}],
+    noMatch: [{}],
+  },
+  kubernetes_audit_privileged_pod_creation: {
+    match: [{"verb":"create","objectRef":{"resource":"pods"},"capabilities":["SYS_ADMIN","NET_ADMIN"]}],
+    noMatch: [{}],
+  },
 };

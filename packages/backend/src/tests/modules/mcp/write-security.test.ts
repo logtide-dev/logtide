@@ -149,7 +149,7 @@ describe('MCP security write tools', () => {
 
   it('offers the tools only with write on security, with write annotations; never to an API key', async () => {
     const ctx = await createTestContext();
-    const names = ['update_incident', 'acknowledge_incident', 'add_incident_comment', 'set_sigma_rule_enabled', 'enable_detection_pack'];
+    const names = ['update_incident', 'acknowledge_incident', 'add_incident_comment', 'set_sigma_rule_enabled', 'set_sigma_rule_state', 'enable_detection_pack'];
     const listed = await raw(await orgToken(ctx), 'tools/list');
     const tools = (listed.result.tools as { name: string; annotations: Record<string, boolean> }[]).filter((t) => names.includes(t.name));
     expect(tools.map((t) => t.name).sort()).toEqual([...names].sort());
@@ -514,6 +514,42 @@ describe('MCP security write tools', () => {
       expect(await auditCount(ctx.organization.id)).toBe(0);
       const full = await call(await orgToken(ctx), 'set_sigma_rule_enabled', { ruleId: wide.id, enabled: false });
       expect(full.isError).toBe(false);
+    });
+  });
+
+  describe('set_sigma_rule_state', () => {
+    it('moves a rule to test, shows it and says in the audit log that it stopped notifying', async () => {
+      const ctx = await createTestContext();
+      const rule = await createTestSigmaRule({ organizationId: ctx.organization.id, projectId: ctx.project.id });
+      const h = await orgToken(ctx);
+      const moved = await call(h, 'set_sigma_rule_state', { ruleId: rule.id, state: 'test' });
+      expect(moved.data.rule).toMatchObject({ state: 'test', enabled: false });
+      const [entry] = await audit(ctx.organization.id, 'rule.disabled');
+      expect(entry.metadata).toMatchObject({ via: 'mcp', state: 'test', from: 'production' });
+
+      const listed = await call(h, 'list_sigma_rules', { projectId: ctx.project.id, state: 'test' });
+      expect(listed.data.rules.map((r: { id: string }) => r.id)).toEqual([rule.id]);
+      const enabled = await call(h, 'set_sigma_rule_enabled', { ruleId: rule.id, enabled: true });
+      expect(enabled.data.rule).toMatchObject({ state: 'production', enabled: true });
+    });
+
+    it('holds the plan limit, the role and the reach', async () => {
+      const ctx = await createTestContext();
+      const other = await createTestContext();
+      await createTestSigmaRule({ organizationId: ctx.organization.id, projectId: ctx.project.id });
+      const off = await createTestSigmaRule({ organizationId: ctx.organization.id, projectId: ctx.project.id });
+      await db.updateTable('sigma_rules').set({ state: 'off' }).where('id', '=', off.id).execute();
+      await setLimit(ctx.organization.id, 'sigma.max_active_rules', 1);
+      expect((await call(await orgToken(ctx), 'set_sigma_rule_state', { ruleId: off.id, state: 'test' })).isError).toBe(true);
+      expect((await call(await orgToken(ctx), 'set_sigma_rule_state', { ruleId: off.id, state: 'draft' })).isError).toBe(false);
+
+      const member = await roleUser(ctx, 'member');
+      const refused = await call(await userToken(member.id), 'set_sigma_rule_state', { ruleId: off.id, state: 'off' });
+      expect(refused.text).toContain('owner or admin');
+      const foreign = await call(await orgToken(other), 'set_sigma_rule_state', { ruleId: off.id, state: 'off' });
+      expect(foreign.text).toContain('not found or not accessible');
+      const row = await db.selectFrom('sigma_rules').select('state').where('id', '=', off.id).executeTakeFirstOrThrow();
+      expect(row.state).toBe('draft');
     });
   });
 

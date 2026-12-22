@@ -25,6 +25,10 @@ export const signInSourceSchema = z.object({
     .superRefine((q, ctx) => {
       const parsed = parseLogQuery(q);
       if (!parsed.ok) ctx.addIssue({ code: 'custom', message: parsed.error.message });
+      // A pattern of a user must run bounded, on other threads: not done here yet.
+      else if (JSON.stringify(parsed.query).includes('"kind":"regex"')) {
+        ctx.addIssue({ code: 'custom', message: 'Regular expressions are not supported in sign-in searches' });
+      }
     }),
   /** Metadata paths, the first with a value wins. */
   userFields: z.array(fieldSchema).min(1).max(5),

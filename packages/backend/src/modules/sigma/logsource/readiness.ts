@@ -8,7 +8,8 @@ import { sql } from 'kysely';
 import { db } from '../../../database/connection.js';
 import { reservoir } from '../../../database/reservoir.js';
 import { isStale } from '../rule-upgrade.js';
-import { storedRuleSupport } from '../support-state.js';
+import { canRun, storedRuleSupport } from '../support-state.js';
+import { ignoresCount, withoutCount } from '../rule-upgrade.js';
 import { loadRuleScopes, appliesToProject } from '../override-scope.js';
 import { createResolver } from './resolver.js';
 import { loadAliasRows, loadMappingRows } from './mapping-service.js';
@@ -87,10 +88,12 @@ export async function computeProjectReadiness(
     for (const row of rows) {
       let result: { state: ReadinessState; missing: string[] };
       try {
+        const support = isStale(row) ? storedRuleSupport(row) : null;
+        const problems = support ? support.problems : row.support_problems;
         const rule: ReadinessRule = {
-          supported: isStale(row) ? storedRuleSupport(row).supported : !row.support_problems?.length,
+          supported: support ? canRun(support) : !problems?.length || ignoresCount(problems),
           logsource: row.logsource,
-          detection: row.detection,
+          detection: ignoresCount(problems) ? withoutCount(row.detection) : row.detection,
         };
         let branches: string[][] | undefined;
         result = evaluatePrepared(rule, prepared, () => (branches ??= requiredBranches(rule.detection)));

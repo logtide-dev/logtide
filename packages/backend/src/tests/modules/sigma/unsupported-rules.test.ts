@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import { sql } from 'kysely';
 import type { FastifyInstance } from 'fastify';
 import { db } from '../../../database/index.js';
 import { build } from '../../../server.js';
@@ -54,6 +55,9 @@ const AGGREGATION = {
   condition: 'selection | count() > 5',
 };
 
+/** Nothing the engine can run, and nothing that ran the same way before. */
+const BROKEN = { selection: 'boom', condition: 'selection' };
+
 async function ruleRow(id: string) {
   return db.selectFrom('sigma_rules').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
 }
@@ -90,6 +94,61 @@ describe('unsupported rules', () => {
       .execute();
     token = (await createTestSession(userId)).token;
     queueAdd.mockClear();
+  });
+
+  it('keeps a rule with a count running, marked, and tells the admins first about what fired', async () => {
+    const counting = await createTestSigmaRule({
+      organizationId: orgId,
+      title: 'Counting',
+      logsource: { product: 'any' },
+      detection: AGGREGATION,
+    });
+    await db.updateTable('sigma_rules').set({ last_fired_at: new Date() }).where('id', '=', counting.id).execute();
+
+    // before and after the pass reaches it
+    await processSigmaDetection({ data: { logs: logs('boom'), organizationId: orgId, projectId } });
+    await runSupportRecheck({ pauseMs: 0 });
+    await processSigmaDetection({ data: { logs: logs('boom'), organizationId: orgId, projectId } });
+
+    const row = await ruleRow(counting.id);
+    expect(row).toMatchObject({ enabled: true, conversion_status: 'partial', quiet_until: null, support_notice: null });
+    expect(row.support_problems?.map((p) => p.code)).toEqual(['ignores_count']);
+    const events = await db.selectFrom('detection_events').select('id').where('organization_id', '=', orgId).execute();
+    expect(events).toHaveLength(2);
+    const [notice] = await db.selectFrom('notifications').selectAll().where('organization_id', '=', orgId).execute();
+    expect(notice.message).toContain('fired in the last 30 days');
+    expect(notice.metadata).toMatchObject({ link: '/dashboard/security/rules', ignoresCount: [counting.id] });
+
+    // switching it off and on again stays possible, editing it into a new count does not
+    await setSigmaRuleEnabledChecked(counting.id, orgId, false);
+    await expect(setSigmaRuleEnabledChecked(counting.id, orgId, true)).resolves.toMatchObject({ enabled: true });
+  });
+
+  it('is not blocked by a stored detection that is not a map', async () => {
+    const good = await createTestSigmaRule({ organizationId: orgId, title: 'good', detection: AGGREGATION });
+    for (const json of ['[{"a":"b"}]', '"abc"', '5']) {
+      const bad = await createTestSigmaRule({ organizationId: orgId, title: `bad ${json}` });
+      await sql`update sigma_rules set detection = ${json}::jsonb where id = ${bad.id}`.execute(db);
+    }
+    await expect(recheckRuleBatch(100)).resolves.toBe(4);
+    expect((await ruleRow(good.id)).support_version).not.toBeNull();
+  });
+
+  it('keeps a rule quiet when a synchronization wakes it before the pass', async () => {
+    const rule = await createTestSigmaRule({ organizationId: orgId, title: 'Plain rule', logsource: { product: 'any' } });
+    await db
+      .updateTable('sigma_rules')
+      .set({ conversion_status: 'failed', sigmahq_path: 'rules/linux/plain.yml', sigmahq_commit: 'old' })
+      .where('id', '=', rule.id)
+      .execute();
+    await new SigmaSyncService().syncFromSigmaHQ({
+      organizationId: orgId,
+      selection: { rules: ['rules/linux/plain.yml'] },
+      autoCreateAlerts: false,
+    });
+    const row = await ruleRow(rule.id);
+    expect(row.conversion_status).toBe('success');
+    expect(row.quiet_until).not.toBeNull();
   });
 
   it('saves an imported unsupported rule off, with the reason, and never enables it', async () => {
@@ -140,9 +199,9 @@ describe('unsupported rules', () => {
     expect(result).toMatchObject({ imported: 2, unsupported: 1 });
 
     const rules = await db.selectFrom('sigma_rules').selectAll().where('organization_id', '=', orgId).orderBy('title').execute();
-    expect(rules.map((r) => [r.title, r.enabled, r.alert_rule_id !== null])).toEqual([
-      ['Aggregating rule', false, false],
-      ['Plain rule', true, true],
+    expect(rules.map((r) => [r.title, r.state, r.alert_rule_id !== null])).toEqual([
+      ['Aggregating rule', 'off', false],
+      ['Plain rule', 'test', true],
     ]);
 
     const [run] = await listSyncRuns(orgId);
@@ -161,14 +220,14 @@ describe('unsupported rules', () => {
   });
 
   it('switches off unsupported rules and quiets changed ones, once, in batches', async () => {
-    const broken = await createTestSigmaRule({ organizationId: orgId, title: 'Broken', detection: AGGREGATION });
+    const broken = await createTestSigmaRule({ organizationId: orgId, title: 'Broken', detection: BROKEN });
     const changed = await createTestSigmaRule({
       organizationId: orgId,
       title: 'Changed',
       detection: { selection: [{ 'message|contains': 'boom' }], condition: 'selection' },
     });
     const same = await createTestSigmaRule({ organizationId: orgId, title: 'Same' });
-    const off = await createTestSigmaRule({ organizationId: orgId, title: 'Disabled earlier', detection: AGGREGATION });
+    const off = await createTestSigmaRule({ organizationId: orgId, title: 'Disabled earlier', detection: BROKEN });
     // the factory always creates enabled rules
     await db.updateTable('sigma_rules').set({ enabled: false }).where('id', '=', off.id).execute();
 
@@ -211,7 +270,8 @@ describe('unsupported rules', () => {
     const events = await db.selectFrom('detection_events').selectAll().where('organization_id', '=', orgId).execute();
     expect(events).toHaveLength(4);
     expect(events.every((e) => e.grouping_state === 'apart' && e.grouping_key === null)).toBe(true);
-    expect(queueAdd).not.toHaveBeenCalled();
+    // the upgrade notice queues its own email; no alert goes out for the detections
+    expect(queueAdd.mock.calls.filter(([name]) => name === 'send-notification')).toEqual([]);
 
     await processIncidentAutoGrouping({});
     const incidents = await db.selectFrom('incidents').select('id').where('organization_id', '=', orgId).execute();
@@ -223,7 +283,7 @@ describe('unsupported rules', () => {
     const rule = await createTestSigmaRule({
       organizationId: orgId,
       logsource: { product: 'any' },
-      detection: AGGREGATION,
+      detection: { selection: { 'message|contains': 'boom' }, condition: 'selection and (' },
     });
     await processSigmaDetection({
       data: { logs: [...logs('boom'), ...logs('boom')], organizationId: orgId, projectId },

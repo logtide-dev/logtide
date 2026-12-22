@@ -10,7 +10,7 @@
  * tools record no detections. A false positive counts nothing.
  */
 import { sql, type Kysely } from 'kysely';
-import type { IncidentStatus, Severity } from '@logtide/shared';
+import type { IncidentStatus, Severity, Tlp } from '@logtide/shared';
 import type { Database, DetectionEntityRow } from '../../../database/types.js';
 import { sourceIdOf, sourceOf, type DetectionSource } from '../detection-source.js';
 import { publicAddressKey, riskKey } from '../grouping/key.js';
@@ -56,6 +56,7 @@ export interface IncidentFacts {
   createdAt: Date;
   resolvedAt: Date | null;
   merged: boolean;
+  tlp: Tlp | null;
 }
 
 /**
@@ -85,6 +86,7 @@ export async function loadHistory(
       'd.sigma_rule_id', 'd.detector_id', 'd.external_rule_id',
       'i.status as incident_status', 'i.source as incident_source', 'i.created_at as incident_created_at',
       'i.resolved_at as incident_resolved_at', 'i.merged_into_incident_id as incident_merged',
+      'i.tlp as incident_tlp',
     ])
     .where('d.organization_id', '=', opts.organizationId)
     .where('d.time', '>', new Date(opts.at.getTime() - (opts.windowMs ?? HISTORY_HOURS * HOUR_MS)))
@@ -139,6 +141,7 @@ export async function loadHistory(
           createdAt: new Date(r.incident_created_at!),
           resolvedAt: r.incident_resolved_at ? new Date(r.incident_resolved_at) : null,
           merged: r.incident_merged !== null,
+          tlp: r.incident_tlp,
         }
       : null,
   }));
@@ -173,7 +176,7 @@ export async function loadKeyFacts(
     .innerJoin('incidents as i', 'i.id', 'k.incident_id')
     .select([
       'k.project_id', 'k.grouping_key', 'k.released_at', 'k.muted_until', 'k.muted_rule_ids',
-      'i.id', 'i.status', 'i.source', 'i.created_at', 'i.resolved_at', 'i.merged_into_incident_id',
+      'i.id', 'i.status', 'i.source', 'i.created_at', 'i.resolved_at', 'i.merged_into_incident_id', 'i.tlp',
     ])
     .where('k.organization_id', '=', organizationId)
     .where('i.organization_id', '=', organizationId);
@@ -193,6 +196,7 @@ export async function loadKeyFacts(
       createdAt: new Date(row.created_at),
       resolvedAt: row.resolved_at ? new Date(row.resolved_at) : null,
       merged: row.merged_into_incident_id !== null,
+      tlp: row.tlp,
     };
     const closed = closedAt(incident);
     if (closed) known.closedAt.push(closed);

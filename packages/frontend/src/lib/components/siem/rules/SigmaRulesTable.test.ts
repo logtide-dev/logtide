@@ -23,6 +23,8 @@ function rule(over: Partial<SigmaRuleListItem> = {}): SigmaRuleListItem {
     conversionStatus: 'success',
     conversionNotes: null,
     enabled: true,
+    state: 'production',
+    stateChangedAt: null,
     tags: null,
     mitreTactics: ['initial_access', 'execution', 'impact'],
     mitreTechniques: null,
@@ -31,6 +33,7 @@ function rule(over: Partial<SigmaRuleListItem> = {}): SigmaRuleListItem {
     source: 'custom',
     packId: null,
     hits7d: 1234,
+    testHits7d: 0,
     lastFiredAt: '2026-10-20T10:00:00.000Z',
     exceptionCount: 0,
     evaluationErrors: 0,
@@ -38,25 +41,25 @@ function rule(over: Partial<SigmaRuleListItem> = {}): SigmaRuleListItem {
     lastEvaluationErrorAt: null,
     supported: true,
     supportProblems: [],
+    ignoresCount: false,
     quietUntil: null,
     ...over,
   };
 }
 
-const base = { loading: false, togglingId: null, onToggle: vi.fn() };
+const base = { loading: false, movingId: null, onState: vi.fn() };
+const stateField = (name = 'State of Suspicious login') => screen.getAllByRole('combobox', { name })[0];
 
 describe('SigmaRulesTable', () => {
-  it('for a member the toggle is disabled and rows cannot be selected', () => {
+  it('for a member the state cannot be changed and rows cannot be selected', () => {
     render(SigmaRulesTable, { ...base, canManage: false, rules: [rule()] });
-    for (const toggle of screen.getAllByRole('switch', { name: 'Enable Suspicious login' })) {
-      expect(toggle).toBeDisabled();
-    }
+    expect(stateField()).toBeDisabled();
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
   });
 
-  it('for an admin the toggle works and rows can be selected', () => {
+  it('for an admin the state can be changed and rows can be selected', () => {
     render(SigmaRulesTable, { ...base, rules: [rule()] });
-    expect(screen.getAllByRole('switch', { name: 'Enable Suspicious login' })[0]).not.toBeDisabled();
+    expect(stateField()).not.toBeDisabled();
     expect(screen.queryAllByRole('checkbox').length).toBeGreaterThan(0);
   });
 
@@ -101,17 +104,15 @@ describe('SigmaRulesTable', () => {
     expect(screen.getByText('Startup reliability')).toBeInTheDocument();
   });
 
-  it('toggle calls onToggle with the new value', async () => {
-    const onToggle = vi.fn();
-    const r = rule();
-    render(SigmaRulesTable, { ...base, onToggle, rules: [r] });
-    await fireEvent.click(screen.getByRole('switch', { name: 'Enable Suspicious login' }));
-    expect(onToggle).toHaveBeenCalledWith(r, false);
+  it('shows the state of each rule and what it found in test', () => {
+    render(SigmaRulesTable, { ...base, rules: [rule({ state: 'test', enabled: false, testHits7d: 12 })] });
+    expect(stateField()).toHaveTextContent('Test');
+    expect(screen.getAllByText('12 in test').length).toBeGreaterThan(0);
   });
 
-  it('switch and actions button have aria-labels containing the rule title', () => {
+  it('state and actions button have aria-labels containing the rule title', () => {
     render(SigmaRulesTable, { ...base, rules: [rule()] });
-    expect(screen.getByRole('switch', { name: 'Enable Suspicious login' })).toBeInTheDocument();
+    expect(stateField()).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Actions for Suspicious login' })).toBeInTheDocument();
   });
 
@@ -131,5 +132,50 @@ describe('SigmaRulesTable', () => {
     expect(header).toHaveAttribute('aria-sort', 'ascending');
     await fireEvent.click(within(header).getByRole('button'));
     expect(header).toHaveAttribute('aria-sort', 'descending');
+  });
+});
+
+describe('SigmaRulesTable, real state of a rule', () => {
+  it('shows whether the rule can match', () => {
+    render(SigmaRulesTable, {
+      ...base,
+      rules: [
+        rule({
+          readiness: { state: 'no_logs', missing: [], projects: 1, totalProjects: 1, checkedAt: '2026-10-01T00:00:00.000Z' },
+        }),
+      ],
+    });
+    expect(screen.getAllByRole('button', { name: 'No matching logs: details for Suspicious login' }).length).toBeGreaterThan(0);
+  });
+
+  it('says that a rule that is not supported cannot run', () => {
+    render(SigmaRulesTable, { ...base, rules: [rule({ supported: false, enabled: false, state: 'off' })] });
+    expect(stateField('State of Suspicious login (not supported, cannot run)')).toHaveTextContent('Off');
+  });
+
+  it('marks tuned and quiet rules', () => {
+    render(SigmaRulesTable, {
+      ...base,
+      rules: [
+        rule({
+          quietUntil: new Date(Date.now() + 3_600_000).toISOString(),
+          override: {
+            level: 'low', projectIds: null, notes: null, emailRecipients: null, channelIds: null,
+            sourceLevel: 'high', sourceLevelChanged: false, updatedAt: '2026-10-01T00:00:00.000Z', updatedBy: null,
+          },
+        }),
+      ],
+    });
+    expect(screen.getAllByText('Tuned').length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Quiet until/).length).toBeGreaterThan(0);
+  });
+});
+
+describe('SigmaRulesTable, a count that is not applied', () => {
+  it('says so, explains it and leaves the rule switchable', async () => {
+    render(SigmaRulesTable, { ...base, rules: [{ ...rule({ supported: false, enabled: false }), ignoresCount: true }] });
+    expect(stateField()).not.toBeDisabled();
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Ignores the count: what it means for Suspicious login' })[0]);
+    expect(await screen.findByText(/fires on every single one/)).toBeInTheDocument();
   });
 });

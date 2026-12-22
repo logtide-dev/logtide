@@ -5,10 +5,11 @@
  */
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
-import type { DetectionGroupRef, IncidentHistoryAction, Severity } from '@logtide/shared';
+import { stricterTlp, type DetectionGroupRef, type IncidentHistoryAction, type Severity, type Tlp } from '@logtide/shared';
 import { db } from '../../database/connection.js';
 import { withIncidentActor } from '../incidents/actor.js';
 import { IncidentError } from '../incidents/types.js';
+import { restrictDeliveriesOfDeleted } from '../incidents/outgoing.js';
 import { fromSources, sourceIdOf } from './detection-source.js';
 import { describeRules, summarize, titleFor, withDetections } from './grouping/aggregate.js';
 import { keyLocksOf } from './grouping/analyst-keys.js';
@@ -246,6 +247,8 @@ export async function createFromDetections(input: CreateFromDetectionsInput, act
         assignee_id: input.assigneeId ?? null,
         detection_count: locked.rows.length,
         ...facts,
+        // What is moved out of an incident keeps its label.
+        tlp: strictestTlp([...locked.incidents.values()]),
         severity: input.severity ?? facts.severity,
         manual_severity: input.severity ?? null,
         pending_notice: JSON.stringify({ id: randomUUID(), kind: 'opened' }),
@@ -255,6 +258,10 @@ export async function createFromDetections(input: CreateFromDetectionsInput, act
     await moveInto(trx, input.organizationId, id, true, locked, actor);
     return id;
   });
+}
+
+function strictestTlp(incidents: IncidentDbRow[]): Tlp | null {
+  return incidents.reduce<Tlp | null>((strictest, i) => stricterTlp(strictest, i.tlp), null);
 }
 
 function assertSecurity(incident: IncidentDbRow): void {
@@ -283,7 +290,11 @@ export async function addDetections(
     await moveInto(trx, input.organizationId, incidentId, isActive(incident.status), locked, actor);
     await trx
       .updateTable('incidents')
-      .set({ ...withDetections(incident, locked.rows), source: 'sigma' })
+      .set({
+        ...withDetections(incident, locked.rows),
+        source: 'sigma',
+        tlp: strictestTlp([...locked.incidents.values()]),
+      })
       .where('id', '=', incidentId)
       .where('organization_id', '=', input.organizationId)
       .execute();
@@ -382,6 +393,10 @@ export async function mergeIncidents(
             severity: highestSeverity([target.severity, absorbed.severity]),
           }),
         assignee_id: target.assignee_id ?? absorbed.assignee_id,
+        // Never less strict than either side: it now holds both.
+        tlp: stricterTlp(target.tlp, absorbed.tlp),
+        priority: target.priority ?? absorbed.priority,
+        case_reference: target.case_reference ?? absorbed.case_reference,
         ...(status !== target && {
           status: status.status,
           acknowledged_at: status.acknowledged_at,
@@ -421,7 +436,10 @@ export async function mergeIncidents(
 /** Deletes an incident; its detections stay, and no longer count towards a new one. */
 export async function deleteIncident(organizationId: string, incidentId: string, actor: Actor): Promise<boolean> {
   return analystTransaction(actor, async (trx) => {
-    if ((await lockIncidents(trx, organizationId, [incidentId])).size === 0) return false;
+    const locked = (await lockIncidents(trx, organizationId, [incidentId])).get(incidentId);
+    if (!locked) return false;
+    // Once it is gone its label cannot be looked up any more.
+    if (locked.tlp === 'RED') await restrictDeliveriesOfDeleted(trx, organizationId, incidentId);
     await trx
       .updateTable('detection_events')
       .set({

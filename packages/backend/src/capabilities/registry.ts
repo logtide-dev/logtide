@@ -126,12 +126,17 @@ export const CAPABILITIES = {
   'sigma.max_active_rules': {
     kind: 'limit',
     defaultLimit: null,
-    description: 'Maximum enabled Sigma rules per organization',
+    description: 'Maximum Sigma rules in test or production per organization',
   },
   'sigma.exceptions.max_per_rule': {
     kind: 'limit',
     defaultLimit: null,
     description: 'Maximum exceptions per detection rule',
+  },
+  'sigma.repositories.max': {
+    kind: 'limit',
+    defaultLimit: null,
+    description: 'Maximum git repositories of detection rules per organization',
   },
   'dashboards.max_custom': {
     kind: 'limit',

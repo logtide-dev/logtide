@@ -11,10 +11,11 @@ import { cleanTravelData } from '../../../modules/siem/detectors/travel/retentio
 import { processSignIns } from '../../../modules/siem/detectors/travel/service.js';
 import type { PlaceLookup, SignInLog } from '../../../modules/siem/detectors/travel/signins.js';
 import { travelConfigSchema } from '../../../modules/siem/detectors/travel/config.js';
+import { testSummaries } from '../../../modules/sigma/rule-test-summary.js';
 import { createTestSession } from '../../helpers/auth.js';
 import { createTestUser } from '../../helpers/factories.js';
 import { addOrgMember } from '../incidents/fixtures.js';
-import { detectionsOf, incidentsOf, quietConsole, setup, type Setup } from './grouping/helpers.js';
+import { detectionsOf, incidentsOf, quietConsole, setup, testDetectionsOf, type Setup } from './grouping/helpers.js';
 
 const CITIES = {
   '81.2.69.1': ['Milan', 'IT', 45.46, 9.19],
@@ -118,12 +119,39 @@ describe('impossible travel detector', () => {
     expect(await detectionsOf(s.orgId)).toHaveLength(1);
   });
 
-  it('records in test state without an incident', async () => {
+  it('in test records apart, once, opens nothing and says what it would have opened', async () => {
     const s = await setup();
-    await detector(s, { state: 'test' });
-    await run(s, login('mario', MILAN, 20), login('mario', SINGAPORE, 10));
+    const d = await detector(s, { state: 'test' });
+    const logs = [login('mario', MILAN, 20), login('mario', SINGAPORE, 10)];
+    await run(s, ...logs);
+    await run(s, ...logs);
+    expect(await detectionsOf(s.orgId)).toEqual([]);
+    expect(await incidentsOf(s.orgId)).toEqual([]);
+    const [found, ...more] = await testDetectionsOf(s.orgId);
+    expect(more).toEqual([]);
+    expect(found).toMatchObject({ detector_id: d.id, sigma_rule_id: null, mitre_tactics: ['initial-access'] });
+    // The proposal is there for the analyst, without an incident and without a notice.
+    expect(await addressesOf(s.orgId)).toMatchObject([{ ip: SINGAPORE, incident_id: null, last_notice_at: null }]);
+    const [row] = await db.selectFrom('detectors').select('last_fired_at').where('id', '=', d.id).execute();
+    expect(row.last_fired_at).not.toBeNull();
+    expect(await testSummaries(s.orgId, [d.id], 'detector')).toMatchObject([{ state: 'test', detections: 1, incidents: 1 }]);
+
+    // In production it goes on from there: the same trip is not raised again.
+    await db.updateTable('detectors').set({ state: 'production' }).where('id', '=', d.id).execute();
+    await run(s, ...logs);
+    expect(await detectionsOf(s.orgId)).toEqual([]);
+    await run(s, login('mario', LAGOS, 5));
     expect(await detectionsOf(s.orgId)).toHaveLength(1);
-    expect(await incidentsOf(s.orgId)).toHaveLength(0);
+    expect(await testDetectionsOf(s.orgId)).toHaveLength(1);
+  });
+
+  it('takes the detections made in test with it when it is deleted', async () => {
+    const s = await setup();
+    const d = await detector(s, { state: 'test' });
+    await run(s, login('mario', MILAN, 20), login('mario', SINGAPORE, 10));
+    expect(await testDetectionsOf(s.orgId)).toHaveLength(1);
+    await db.deleteFrom('detectors').where('id', '=', d.id).execute();
+    expect(await testDetectionsOf(s.orgId)).toEqual([]);
   });
 
   it('judges nothing when off, for another project or for an excluded user', async () => {

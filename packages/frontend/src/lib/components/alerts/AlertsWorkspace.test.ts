@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   getProjects: vi.fn(),
   channels: vi.fn(),
   success: vi.fn(),
+  successWithAction: vi.fn(),
   error: vi.fn(),
 }));
 
@@ -54,7 +55,7 @@ vi.mock('$lib/api/notification-routing', () => ({
   notificationRoutingAPI: { preview: vi.fn().mockResolvedValue({ destinations: [], fallback: false }) },
 }));
 vi.mock('$lib/stores/toast', () => ({
-  toastStore: { success: h.success, error: h.error, warning: vi.fn(), info: vi.fn() },
+  toastStore: { success: h.success, successWithAction: h.successWithAction, error: h.error, warning: vi.fn(), info: vi.fn() },
 }));
 
 import AlertsWorkspace from './AlertsWorkspace.svelte';
@@ -551,5 +552,43 @@ describe('AlertsWorkspace', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('AlertsWorkspace, search, filters and bulk actions', () => {
+  it('reads tab and search from the URL and says when nothing matches', async () => {
+    setUrl('?q=p2');
+    mount();
+    expect(await screen.findByText('Rule p2-rule')).toBeTruthy();
+    expect(screen.queryByText('Rule org-wide')).toBeNull();
+
+    await fireEvent.input(screen.getByRole('searchbox', { name: 'Search alerts' }), { target: { value: 'zzz' } });
+    expect(await screen.findByText('No alerts match these filters')).toBeTruthy();
+    expect(h.goto).toHaveBeenLastCalledWith('/dashboard/alerts?q=zzz', expect.objectContaining({ replaceState: true }));
+  });
+
+  it('opens on the History tab from the URL', async () => {
+    setUrl('?tab=history');
+    mount();
+    await waitFor(() =>
+      expect(screen.getByRole('tab', { name: 'History' }).getAttribute('aria-selected')).toBe('true')
+    );
+  });
+
+  it('disables many at once, says how many and can undo', async () => {
+    h.update.mockImplementation(async (_org: string, id: string, body: { enabled: boolean }) => ({
+      alertRule: rule(id, body),
+    }));
+    mount();
+    await screen.findByText('Rule org-wide');
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Select all rows' }));
+    expect(screen.getByRole('status').textContent).toContain('3 selected');
+    await fireEvent.click(screen.getByRole('button', { name: 'Disable' }));
+
+    await waitFor(() => expect(h.successWithAction).toHaveBeenCalled());
+    expect(h.successWithAction.mock.calls[0][0]).toBe('3 alert rules disabled');
+    h.successWithAction.mock.calls[0][1].onClick();
+    await waitFor(() => expect(h.update).toHaveBeenCalledTimes(6));
+    expect(h.update.mock.calls[5][2]).toEqual({ enabled: true });
   });
 });

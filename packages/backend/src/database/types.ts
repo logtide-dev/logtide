@@ -169,6 +169,8 @@ export interface OrganizationsTable {
   deleted_at: Generated<Timestamp | null>;
   /** Proxy and NAT addresses that never identify an attacker (migration 107). */
   siem_proxy_ips: Generated<string[] | null>;
+  /** Platforms and tactics counted in the ATT&CK coverage (migration 108); null = the defaults. */
+  attack_scope: ColumnType<Record<string, unknown> | null, string | null | undefined, string | null>;
   siem_summary_at: Generated<Timestamp | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
@@ -342,6 +344,7 @@ export interface SigmaRulesTable {
   alert_rule_id: string | null;
   conversion_status: string | null;
   conversion_notes: string | null;
+  /** True only in production; a trigger keeps it in step with `state` (migration 108). */
   enabled: Generated<boolean>;
   // Phase 3: SigmaHQ integration fields
   tags: string[] | null;
@@ -359,13 +362,160 @@ export interface SigmaRulesTable {
   quiet_until: Generated<Timestamp | null>;
   support_version: Generated<number | null>;
   support_problems: ColumnType<SigmaSupportProblemRow[] | null, string | null | undefined, string | null>;
-  support_notice: Generated<'disabled' | 'quiet' | null>;
+  support_notice: Generated<'disabled' | 'quiet' | 'ignores_count' | 'alerts_less' | null>;
   eval_error_count: Generated<number>;
   eval_error_message: Generated<string | null>;
   eval_error_at: Generated<Timestamp | null>;
+  // Migration 108: state, where the rule comes from, cooldown of its notices
+  state: Generated<SigmaRuleState>;
+  state_changed_at: Generated<Timestamp | null>;
+  state_changed_by: Generated<string | null>;
+  state_before_pack_off: Generated<SigmaRuleState | null>;
+  linked_alert_paused: Generated<boolean>;
+  repository_id: Generated<string | null>;
+  repository_path: Generated<string | null>;
+  repository_position: Generated<number>;
+  repository_commit: Generated<string | null>;
+  source_hash: Generated<string | null>;
+  source_removed_at: Generated<Timestamp | null>;
+  notice_cooldown_seconds: Generated<number | null>;
+  notices_held: Generated<number>;
+  last_notice_held_at: Generated<Timestamp | null>;
   last_notified_at: Generated<Timestamp | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
+}
+
+export type SigmaRuleState = 'draft' | 'test' | 'production' | 'off';
+
+// ============================================================================
+// Rule states, samples, versions, repositories, compliance tags (migration 108)
+// ============================================================================
+
+/** What rules in test find: never in detection_events, kept 30 days. */
+export interface TestDetectionsTable {
+  time: Timestamp;
+  id: Generated<string>;
+  organization_id: string;
+  project_id: string | null;
+  /** Exactly one of the three is set, as in detection_events. */
+  sigma_rule_id: string | null;
+  detector_id: Generated<string | null>;
+  external_rule_id: Generated<string | null>;
+  log_id: string;
+  log_time: Generated<Timestamp | null>;
+  severity: Severity;
+  rule_title: string;
+  rule_description: string | null;
+  mitre_tactics: string[] | null;
+  mitre_techniques: string[] | null;
+  service: string;
+  log_level: string;
+  log_message: string;
+  trace_id: string | null;
+  matched_fields: ColumnType<Record<string, unknown> | null, Record<string, unknown> | null, Record<string, unknown> | null>;
+  category: Generated<PackCategory>;
+  entities: ColumnType<DetectionEntityRow[] | null, string | null | undefined, string | null>;
+  primary_entity_type: Generated<DetectionEntityType | null>;
+  primary_entity_value: Generated<string | null>;
+  /** The key it would have been grouped by; null when it would open nothing. */
+  grouping_key: Generated<string | null>;
+}
+
+export interface SigmaRuleSamplesTable {
+  id: Generated<string>;
+  organization_id: string;
+  sigma_rule_id: string;
+  project_id: string | null;
+  name: string | null;
+  log: ColumnType<Record<string, unknown>, string, string>;
+  should_match: boolean;
+  last_matched: Generated<boolean | null>;
+  last_error: Generated<string | null>;
+  last_checked_at: Generated<Timestamp | null>;
+  created_by: string | null;
+  created_at: Generated<Timestamp>;
+}
+
+export type SigmaRuleVersionOrigin = 'created' | 'edited' | 'synced' | 'pack' | 'restored' | 'upgrade' | 'before';
+
+export interface SigmaRuleVersionsTable {
+  id: Generated<string>;
+  organization_id: string;
+  sigma_rule_id: string;
+  version: number;
+  origin: SigmaRuleVersionOrigin;
+  yaml: string;
+  source_commit: Generated<string | null>;
+  restored_from: Generated<number | null>;
+  created_by: string | null;
+  created_at: Generated<Timestamp>;
+}
+
+export interface SigmaRepositoriesTable {
+  id: Generated<string>;
+  organization_id: string;
+  project_id: string | null;
+  /** 'sigmahq' is only how SigmaHQ is updated, at most one row per organization. */
+  kind: Generated<'git' | 'sigmahq'>;
+  name: string;
+  url: string | null;
+  branch: string | null;
+  folder: Generated<string>;
+  /** Sealed (utils/secret-box.ts). */
+  token: Generated<string | null>;
+  enabled: Generated<boolean>;
+  update_mode: Generated<'auto' | 'review'>;
+  initial_state: Generated<SigmaRuleState>;
+  pinned_commit: Generated<string | null>;
+  current_commit: Generated<string | null>;
+  last_checked_at: Generated<Timestamp | null>;
+  last_success_at: Generated<Timestamp | null>;
+  next_check_at: Generated<Timestamp | null>;
+  last_error: Generated<string | null>;
+  failing_since: Generated<Timestamp | null>;
+  failure_notified_at: Generated<Timestamp | null>;
+  claimed_at: Generated<Timestamp | null>;
+  created_by: string | null;
+  created_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp>;
+}
+
+/** Instance-wide: the official packages, no tenant data. */
+export interface SigmahqReleasesTable {
+  tag: string;
+  published_at: Timestamp | null;
+  downloaded_at: Generated<Timestamp>;
+  sha256: string;
+  package: Buffer;
+}
+
+export interface SigmaSyncChangesTable {
+  id: Generated<string>;
+  run_id: string;
+  organization_id: string;
+  kind: 'added' | 'changed' | 'moved' | 'removed' | 'invalid';
+  path: string;
+  previous_path: Generated<string | null>;
+  position: Generated<number>;
+  sigma_id: Generated<string | null>;
+  title: Generated<string | null>;
+  sigma_rule_id: Generated<string | null>;
+  before_yaml: Generated<string | null>;
+  after_yaml: Generated<string | null>;
+  message: Generated<string | null>;
+}
+
+export interface SigmaRuleComplianceTagsTable {
+  sigma_rule_id: string;
+  organization_id: string;
+  framework: string;
+  control: string;
+  status: Generated<'proposed' | 'confirmed' | 'dismissed'>;
+  origin: 'pack' | 'technique' | 'manual';
+  decided_by: Generated<string | null>;
+  decided_at: Generated<Timestamp | null>;
+  created_at: Generated<Timestamp>;
 }
 
 // ============================================================================
@@ -435,6 +585,7 @@ export interface SigmaFieldAliasesTable {
   aliases: Generated<string[]>;
   quiet_aliases: Generated<string[]>;
   quiet_until: Generated<Timestamp | null>;
+  removed_at: Generated<Timestamp | null>;
   created_by: Generated<string | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
@@ -466,6 +617,17 @@ export interface SigmaSyncRunsTable {
   unsupported: Generated<number>;
   started_at: Generated<Timestamp>;
   finished_at: Generated<Timestamp>;
+  // Migration 108. Repository null = SigmaHQ.
+  repository_id: Generated<string | null>;
+  previous_commit: Generated<string | null>;
+  state: Generated<'applied' | 'waiting' | 'dismissed' | 'replaced'>;
+  added: Generated<number>;
+  changed: Generated<number>;
+  removed: Generated<number>;
+  invalid: Generated<number>;
+  started_by: Generated<string | null>;
+  decided_by: Generated<string | null>;
+  decided_at: Generated<Timestamp | null>;
 }
 
 export interface SigmaSyncEntriesTable {
@@ -721,6 +883,10 @@ export interface IncidentsTable {
   manual_severity: Generated<Severity | null>;
   notified_at: Generated<Timestamp | null>;
   pending_notice: ColumnType<PendingNoticeRow | null, string | null | undefined, string | null>;
+  // Migration 108: case fields. Priority null = the one proposed from the severity.
+  priority: Generated<'P1' | 'P2' | 'P3' | 'P4' | null>;
+  tlp: Generated<'RED' | 'AMBER+STRICT' | 'AMBER' | 'GREEN' | 'CLEAR' | null>;
+  case_reference: Generated<string | null>;
   // Migration 109, `external` incidents only.
   receiver_id: Generated<string | null>;
   external_url: Generated<string | null>;
@@ -1663,6 +1829,13 @@ export interface Database {
   sigma_rule_overrides: SigmaRuleOverridesTable;
   sigma_sync_runs: SigmaSyncRunsTable;
   sigma_sync_entries: SigmaSyncEntriesTable;
+  test_detections: TestDetectionsTable;
+  sigma_rule_samples: SigmaRuleSamplesTable;
+  sigma_rule_versions: SigmaRuleVersionsTable;
+  sigma_repositories: SigmaRepositoriesTable;
+  sigmahq_releases: SigmahqReleasesTable;
+  sigma_sync_changes: SigmaSyncChangesTable;
+  sigma_rule_compliance_tags: SigmaRuleComplianceTagsTable;
   sigma_rule_readiness: SigmaRuleReadinessTable;
   sigma_readiness_state: SigmaReadinessStateTable;
   // Continuous aggregates (TimescaleDB materialized views)
