@@ -104,7 +104,9 @@ describe('the line in the database', () => {
   });
 
   it.each([0, 3])('eight slow rules of one organization all get their tries, with %i others like it', async (others) => {
-    // 150 times faster than real, and a day of its own.
+    // 150 times faster than real, and a day of its own. The turns of the organizations are measured too: on the same clock.
+    const elapsed = performance.now.bind(performance);
+    vi.spyOn(performance, 'now').mockImplementation(() => elapsed() * 150);
     const DAY = (others + 1) * 24 * 60;
     const mine = await slowRules(8, DAY);
     for (let i = 0; i < others; i++) await slowRules(8, DAY);
