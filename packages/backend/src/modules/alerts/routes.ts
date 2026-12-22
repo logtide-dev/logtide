@@ -21,6 +21,7 @@ import { metricAlertConfigSchema } from './metric-config.js';
 import { spanAlertConfigSchema } from './span-config.js';
 import { previewSpanAlert } from './span-preview.js';
 import { sendQueryError } from '../traces/query-errors.js';
+import { hostOnly } from '../sigma/webhook-address.js';
 
 const organizationsService = new OrganizationsService();
 
@@ -240,6 +241,16 @@ async function isRuleAdmin(request: any, organizationId: string): Promise<boolea
   return organizationsService.isOwnerOrAdmin(organizationId, request.user.id);
 }
 
+/** Members read the rules without what a webhook address can hold besides its host. */
+async function asSeenBy<T extends { webhookUrl: string | null }>(
+  request: any,
+  organizationId: string,
+  alertRules: T[]
+): Promise<T[]> {
+  if (await isRuleAdmin(request, organizationId)) return alertRules;
+  return alertRules.map((rule) => ({ ...rule, webhookUrl: hostOnly(rule.webhookUrl) }));
+}
+
 /**
  * Shared body of POST/DELETE /:id/snooze: membership (403), rule in the
  * organization (404), update, audit `rule.updated`, enriched response.
@@ -373,7 +384,7 @@ export async function alertsRoutes(fastify: FastifyInstance) {
         organizationId,
         await enrichAlertRulesWithChannels(alertRules)
       );
-      return reply.send({ alertRules: enrichedRules });
+      return reply.send({ alertRules: await asSeenBy(request, organizationId, enrichedRules) });
     } catch (error) {
       if (error instanceof z.ZodError) {
         return reply.status(400).send({
@@ -555,7 +566,8 @@ export async function alertsRoutes(fastify: FastifyInstance) {
       const [enrichedRule] = await withTriggersLast24h(organizationId, [
         await enrichAlertRuleWithChannels(alertRule),
       ]);
-      return reply.send({ alertRule: enrichedRule });
+      const [shown] = await asSeenBy(request, organizationId, [enrichedRule]);
+      return reply.send({ alertRule: shown });
     } catch (error) {
       if (error instanceof z.ZodError) {
         return reply.status(400).send({
