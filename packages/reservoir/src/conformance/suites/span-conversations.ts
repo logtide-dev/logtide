@@ -494,6 +494,46 @@ export function describeSpanConversationsConformance(ctx: ConformanceContext): v
       }
     });
 
+    it('SC25 filters by service, model and errors keep whole conversations', async () => {
+      const all = (await main({ limit: 500 })).conversations;
+      const only = (...wanted: string[]) => all.filter((c) => wanted.includes(c.id));
+      const worker = await main({ hasService: 'worker' });
+      expect(worker.conversations).toEqual(only('alpha', 'omega'));
+      expect(worker.total).toBe(2);
+      // The numbers of alpha are those of all its spans, not only of the worker's.
+      expect(worker.conversations.find((c) => c.id === 'alpha')).toMatchObject({ turns: 2, calls: 3 });
+      expect((await main({ hasService: ['worker', 'nobody'] })).total).toBe(2);
+      const errors = await main({ hasErrors: true });
+      expect(errors.conversations).toEqual(only('alpha', 'gamma'));
+      expect(errors.total).toBe(2);
+      expect((await main({ hasErrors: true, hasService: 'worker' })).conversations).toEqual(only('alpha'));
+      expect((await main({ hasErrors: true, search: 'gam' })).conversations).toEqual(only('gamma'));
+      expect((await main({ hasService: 'nobody' })).total).toBe(0);
+      expect((await main({ hasErrors: false })).total).toBe(all.length);
+
+      const model = async (name: string, params: Partial<SpanConversationsParams> = {}) =>
+        ids((await list('u1', U1_SPANS, U1, { model: name, ...params })).conversations).sort();
+      expect(await model('claude-x')).toEqual(['m']);
+      // The response model wins over the requested one, as getSpanModels names them.
+      expect(await model('gpt-4o-2024-08-06')).toEqual(['m']);
+      expect(await model('gem')).toEqual(['m']);
+      expect(await model('embed')).toEqual(['m']);
+      expect(await model('k')).toEqual(['cache']);
+      expect(await model('GEM')).toEqual([]);
+      expect(await model("it's")).toEqual([]);
+      expect((await list('u1', U1_SPANS, U1, { model: 'r' })).total).toBe(5);
+      expect(await model('k', { hasErrors: true })).toEqual([]);
+      expect((await list('shared', SHARED_SPANS, [C6, C7], { hasService: 'api' })).total).toBe(2);
+    });
+
+    it('SC26 sort by model calls, and more conversations than a page in one read', async () => {
+      const byCalls = (await main({ sortBy: 'calls', limit: 500 })).conversations;
+      expect(byCalls.map((c) => c.calls)).toEqual(byCalls.map((c) => c.calls).sort((a, b) => b - a));
+      expect(byCalls[0].id).toBe('beta');
+      expect((await main({ sortBy: 'calls', sortOrder: 'asc', limit: 500 })).conversations.at(-1)?.id).toBe('beta');
+      expect((await list('c9', C9_SPANS, project(9), { limit: 500 })).conversations).toHaveLength(500);
+    });
+
     it('SC13 invalid parameters are refused', async () => {
       await seed('c1', C1_SPANS);
       const subject = ctx.subject();

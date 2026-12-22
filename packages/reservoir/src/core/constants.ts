@@ -100,6 +100,8 @@ export const SPAN_CONVERSATION_MAX_TOKEN_VALUE = 1e15;
 /** Conversations returned by getSpanConversations when `limit` is omitted, the most it may ask for, and the largest `offset`. */
 export const SPAN_CONVERSATIONS_DEFAULT_LIMIT = 50;
 export const SPAN_CONVERSATIONS_MAX_LIMIT = 100;
+/** The most conversations one list read returns: what a search of their first messages looks through. */
+export const SPAN_CONVERSATIONS_MAX_CANDIDATES = 500;
 export const SPAN_CONVERSATIONS_MAX_OFFSET = 10_000;
 /** Longest conversation id and search text. */
 export const SPAN_CONVERSATION_ID_MAX_LENGTH = 500;

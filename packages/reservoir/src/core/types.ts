@@ -564,7 +564,7 @@ export interface SpanAggregateResult {
 }
 
 /** Sort keys of getSpanConversations; `tokens` is input plus output. */
-export type SpanConversationSortBy = 'lastAt' | 'turns' | 'tokens' | 'errors';
+export type SpanConversationSortBy = 'lastAt' | 'turns' | 'calls' | 'tokens' | 'errors';
 
 /**
  * Parameters of getSpanConversations. A conversation is the spans of the
@@ -581,11 +581,17 @@ export interface SpanConversationsParams {
   service?: string | string[];
   /** Case-insensitive substring of the conversation id; `%`, `_` and the backslash are plain characters. */
   search?: string;
+  /** Only conversations with a span of one of these services. Unlike `service`, the numbers stay whole. */
+  hasService?: string | string[];
+  /** Only conversations with a billed call of this model (the name getSpanModels returns). */
+  model?: string;
+  /** Only conversations with a span of status ERROR. */
+  hasErrors?: boolean;
   /** Default `lastAt`. */
   sortBy?: SpanConversationSortBy;
   /** Default `desc`. Ties break by id ascending in byte order, whatever the direction. */
   sortOrder?: 'asc' | 'desc';
-  /** 1 to SPAN_CONVERSATIONS_MAX_LIMIT, default SPAN_CONVERSATIONS_DEFAULT_LIMIT. */
+  /** 1 to SPAN_CONVERSATIONS_MAX_CANDIDATES, default SPAN_CONVERSATIONS_DEFAULT_LIMIT. */
   limit?: number;
   /** 0 to SPAN_CONVERSATIONS_MAX_OFFSET. */
   offset?: number;

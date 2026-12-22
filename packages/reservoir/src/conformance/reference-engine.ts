@@ -923,14 +923,21 @@ export class ReferenceEngine {
         sampled: spans.some((s) => (s.sampleWeight ?? 1) > 1),
       };
     });
+    const hasService = asList(params.hasService);
+    const kept = rows.filter((c) => {
+      const spans = groups.get(c.id)!;
+      if (hasService && !spans.some((s) => hasService.includes(s.serviceName))) return false;
+      if (params.model && !spans.some((s) => isBilledCall(s.attributes) && modelOf(s.attributes) === params.model)) return false;
+      return !params.hasErrors || c.errors > 0;
+    });
     const measure = (c: SpanConversation): number =>
       sortBy === 'lastAt' ? c.lastAt.getTime() : sortBy === 'tokens' ? c.inputTokens + c.outputTokens : c[sortBy];
     const direction = params.sortOrder === 'asc' ? 1 : -1;
-    rows.sort((a, b) => direction * (measure(a) - measure(b)) || compareByteOrder(a.id, b.id));
+    kept.sort((a, b) => direction * (measure(a) - measure(b)) || compareByteOrder(a.id, b.id));
     const offset = params.offset ?? 0;
     return {
-      conversations: rows.slice(offset, offset + (params.limit ?? SPAN_CONVERSATIONS_DEFAULT_LIMIT)),
-      total: Math.min(rows.length, SPAN_AGGREGATE_TOTAL_GROUPS_CAP),
+      conversations: kept.slice(offset, offset + (params.limit ?? SPAN_CONVERSATIONS_DEFAULT_LIMIT)),
+      total: Math.min(kept.length, SPAN_AGGREGATE_TOTAL_GROUPS_CAP),
     };
   }
 

@@ -30,6 +30,7 @@ import {
   SPAN_CONVERSATION_ID_MAX_LENGTH,
   SPAN_CONVERSATION_TURNS_MAX_LIMIT,
   SPAN_CONVERSATIONS_DEFAULT_LIMIT,
+  SPAN_CONVERSATIONS_MAX_CANDIDATES,
   SPAN_CONVERSATIONS_MAX_LIMIT,
   SPAN_CONVERSATIONS_MAX_OFFSET,
   SPAN_GROUP_ATTRIBUTE_MAX_LENGTH,
@@ -591,7 +592,7 @@ export function normalizeSpanAggregateParams(params: SpanAggregateParams): SpanA
   };
 }
 
-const CONVERSATION_SORTS = new Set<string>(['lastAt', 'turns', 'tokens', 'errors'] satisfies SpanConversationSortBy[]);
+const CONVERSATION_SORTS = new Set<string>(['lastAt', 'turns', 'calls', 'tokens', 'errors'] satisfies SpanConversationSortBy[]);
 
 /** A valid range of at most SPAN_ANALYTICS_MAX_RANGE_MS and the projects (normalizeProjectScope). */
 function checkConversationScope(params: { projectId: unknown; from: Date; to: Date }): string | string[] {
@@ -603,8 +604,9 @@ function checkConversationScope(params: { projectId: unknown; from: Date; to: Da
 }
 
 /** getSpanConversations params as engines receive them. */
-export type SpanConversationsScope = Omit<SpanConversationsParams, 'service' | 'search'> & {
+export type SpanConversationsScope = Omit<SpanConversationsParams, 'service' | 'hasService' | 'search'> & {
   service?: string[];
+  hasService?: string[];
   search?: string;
   sortBy: SpanConversationSortBy;
   sortOrder: 'asc' | 'desc';
@@ -623,6 +625,8 @@ export type SpanConversationsScope = Omit<SpanConversationsParams, 'service' | '
 export function normalizeSpanConversationsParams(params: SpanConversationsParams): SpanConversationsScope {
   const projectId = checkConversationScope(params);
   const service = normalizeNameFilter(params.service, 'service');
+  const hasService = normalizeNameFilter(params.hasService, 'hasService');
+  if (params.model !== undefined && typeof params.model !== 'string') throw new RangeError('model must be a string');
   const { search } = params;
   if (search !== undefined && typeof search !== 'string') throw new RangeError('search must be a string');
   if (search !== undefined && search.length > SPAN_CONVERSATION_ID_MAX_LENGTH) {
@@ -642,9 +646,12 @@ export function normalizeSpanConversationsParams(params: SpanConversationsParams
     to: params.to,
     ...(service !== undefined ? { service: Array.isArray(service) ? service : [service] } : {}),
     ...(search ? { search } : {}),
+    ...(hasService !== undefined ? { hasService: Array.isArray(hasService) ? hasService : [hasService] } : {}),
+    ...(params.model ? { model: params.model } : {}),
+    ...(params.hasErrors ? { hasErrors: true } : {}),
     sortBy,
     sortOrder,
-    limit: clampLimit(params.limit, SPAN_CONVERSATIONS_DEFAULT_LIMIT, SPAN_CONVERSATIONS_MAX_LIMIT, 'limit'),
+    limit: clampLimit(params.limit, SPAN_CONVERSATIONS_DEFAULT_LIMIT, SPAN_CONVERSATIONS_MAX_CANDIDATES, 'limit'),
     offset,
   };
 }
