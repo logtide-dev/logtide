@@ -59,7 +59,8 @@ describe('cost of the risk score', () => {
     const entity = { organizationId: s.orgId, projectId: s.projectId, entity: { type: 'host' as const, value: 'h7' }, limit: 200 };
     await timed('detail of one entity', () => entityDetail(entity));
     await timed('list', () => listEntities({ organizationId: s.orgId, types: ['host'], includeExcluded: false, limit: 50, offset: 0 }));
-    report.push(...chunks.rows.map((c) => `chunk compressed=${c.compressed} newestDays=${Math.round(Number(c.newest_days))}`));
+    report.unshift(chunks.rows.map((c) => `${c.compressed ? 'C' : 'u'}:${Math.round(Number(c.newest_days))}`).sort().join(' '));
+    report.sort((x, y) => Number(y.endsWith(' ms')) - Number(x.endsWith(' ms')));
     expect(report).toEqual([]);
   }, 600_000);
 });
