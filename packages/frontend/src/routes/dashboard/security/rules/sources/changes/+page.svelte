@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ListKeys from '$lib/components/app/ListKeys.svelte';
   import { onDestroy, untrack, type Snippet } from 'svelte';
   import { browser } from '$app/environment';
   import { page } from '$app/state';
@@ -187,6 +188,8 @@
 
   // svelte-check sees two copies of the Snippet type.
   const asSnippet = (s: unknown) => s as Snippet;
+
+  let list = $state<HTMLElement | null>(null);
 </script>
 
 <svelte:head>
@@ -268,11 +271,12 @@
             description={kind ? 'Choose another kind of change.' : 'Your rules were already as they are in the source.'}
           />
         {:else}
-          <ul class="divide-y divide-border rounded-md border" aria-busy={changesLoading}>
+          <ListKeys {list} />
+          <ul bind:this={list} class="divide-y divide-border rounded-md border" aria-busy={changesLoading}>
             {#each changes as change (change.id)}
               {@const detail = opened[change.id]}
               {@const name = change.title ?? change.path}
-              <li class="px-3 py-2 text-sm">
+              <li data-list-row class="px-3 py-2 text-sm">
                 <div class="flex flex-wrap items-start gap-x-3 gap-y-1">
                   <span class="w-24 shrink-0 pt-px"><span class="rounded-full border px-2 py-0.5 text-xs font-medium">{CHANGE_KINDS[change.kind].label}</span></span>
                   <div class="min-w-0 flex-1 basis-60">
@@ -287,7 +291,7 @@
                       {change.previousPath ? `${change.previousPath} to ` : ''}{change.path}
                     </p>
                   </div>
-                  <Button variant="link" size="sm" class="h-auto p-0 max-md:min-h-11" aria-expanded={!!detail} aria-label="{detail ? 'Hide' : 'Show'} the difference for {name}" onclick={() => toggle(change)}>
+                  <Button data-list-open variant="link" size="sm" class="h-auto p-0 max-md:min-h-11" aria-expanded={!!detail} aria-label="{detail ? 'Hide' : 'Show'} the difference for {name}" onclick={() => toggle(change)}>
                     {detail ? 'Hide' : 'Show difference'}
                   </Button>
                 </div>

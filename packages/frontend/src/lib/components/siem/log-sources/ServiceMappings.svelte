@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ListKeys from '$lib/components/app/ListKeys.svelte';
   import type { Snippet } from 'svelte';
   import {
     sigmaTuningAPI,
@@ -201,6 +202,8 @@
     ...(canManage ? [{ key: 'actions', header: '', class: 'w-10', cell: snip(actionsCell) }] : []),
   ]);
   const selecting = $derived(canManage && selected.length > 0);
+
+  let list = $state<HTMLElement | null>(null);
 </script>
 
 {#snippet serviceCell(m: LogsourceMapping)}
@@ -268,14 +271,15 @@
       {:else if suggestions.length === 0}
         <p class="flex min-h-11 items-center px-1 text-sm text-muted-foreground">Nothing to confirm. New services are looked at on their own.</p>
       {:else}
-        <ul class="divide-y divide-border rounded-md border">
+        <ListKeys {list} />
+        <ul bind:this={list} class="divide-y divide-border rounded-md border">
           {#each suggestions as s (s.service)}
-            <li class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-3 py-1.5">
+            <li data-list-row class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-3 py-1.5">
               <div class="min-w-0 flex-1 basis-52">
                 <p class="break-all font-mono text-sm font-medium">{s.service}</p>
                 <p class="text-xs text-muted-foreground">Looks like {s.targets.map(describeLogsource).join(' and ')}</p>
               </div>
-              <Button variant="outline" size="sm" class="max-md:h-11 max-md:w-full" aria-label="Review and confirm {s.service}" onclick={() => review(s)}>
+              <Button data-list-open variant="outline" size="sm" class="max-md:h-11 max-md:w-full" aria-label="Review and confirm {s.service}" onclick={() => review(s)}>
                 Review and confirm
               </Button>
             </li>

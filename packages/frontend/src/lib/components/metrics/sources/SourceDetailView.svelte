@@ -10,6 +10,7 @@
   SourceTemplateView; Hardware embeds the hardware host panel.
 -->
 <script lang="ts">
+  import { keyboardTabs } from '$lib/utils/page-shortcuts';
   import RefreshControl from '$lib/components/app/RefreshControl.svelte';
   import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import { untrack } from 'svelte';
@@ -396,7 +397,7 @@
   {:else if detail && org}
     <div class="flex gap-5 overflow-x-auto border-b border-border">
       <!-- Only tabs inside the tab list: the catalog link sits beside it. -->
-      <div class="flex gap-5" role="tablist" aria-label="{kind === 'host' ? 'Host' : 'Service'} views">
+      <div {@attach keyboardTabs()} class="flex gap-5" role="tablist" aria-label="{kind === 'host' ? 'Host' : 'Service'} views">
       {#each tabs as tab (tab.id)}
         <button
           type="button"

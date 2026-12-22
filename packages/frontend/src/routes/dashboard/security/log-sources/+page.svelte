@@ -1,5 +1,6 @@
 <!-- In the order a person needs it: what to confirm, what is confirmed, and below them, closed, what few ever touch. -->
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import type { Snippet } from 'svelte';
   import { browser } from '$app/environment';
   import { page } from '$app/state';
@@ -57,7 +58,7 @@
 </svelte:head>
 
 {#snippet addButton()}
-  <Button size="sm" class="max-md:h-11 max-md:flex-1" onclick={() => mappings?.add()}>
+  <Button {@attach shortcutKey(PAGE_KEYS.create, 'Add log source')} size="sm" class="max-md:h-11 max-md:flex-1" onclick={() => mappings?.add()}>
     <Plus aria-hidden="true" />
     Add log source
   </Button>

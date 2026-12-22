@@ -158,6 +158,14 @@
     scrollbar-gutter: stable;
   }
 
+  /* An open menu, select or dialog locks the scroll and pads the body by the width of the scrollbar.
+     The gutter above already keeps that place: with both, the page moves. */
+  @supports (scrollbar-gutter: stable) {
+    body {
+      padding-right: 0 !important;
+    }
+  }
+
   body {
     @apply bg-background text-foreground;
   }

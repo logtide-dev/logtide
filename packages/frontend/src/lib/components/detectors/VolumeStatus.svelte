@@ -1,5 +1,7 @@
 <!-- What a log volume detector is doing, service by service. -->
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+  import ListKeys from '$lib/components/app/ListKeys.svelte';
   import type { Snippet } from 'svelte';
   import ListPanel from '$lib/components/app/ListPanel.svelte';
   import { Skeleton } from '$lib/components/ui/skeleton';
@@ -58,6 +60,8 @@
       .sort((a, b) => order[a.status] - order[b.status] || a.service.localeCompare(b.service));
   });
   const asSnippet = (s: unknown) => s as Snippet;
+
+  let list = $state<HTMLElement | null>(null);
 </script>
 
 {#snippet title()}<h2 class="font-medium">Watched services</h2>{/snippet}
@@ -106,11 +110,12 @@
       </p>
     {/if}
     {#if status.services.length > PAGE_SIZE}
-      <Input class="md:w-64" aria-label="Search watched services" placeholder="Search services" bind:value={search} oninput={() => (pageNumber = 1)} />
+      <div class="relative md:w-64"><Input {@attach shortcutKey(PAGE_KEYS.search, 'Search watched services')} aria-label="Search watched services" placeholder="Search services" bind:value={search} oninput={() => (pageNumber = 1)} /></div>
     {/if}
-    <ul class="divide-y divide-border rounded-md border">
+    <ListKeys {list} />
+    <ul bind:this={list} class="divide-y divide-border rounded-md border">
       {#each filtered.slice((pageNumber - 1) * PAGE_SIZE, pageNumber * PAGE_SIZE) as s (`${s.projectId} ${s.service}`)}
-        <li class="flex flex-wrap items-center gap-3 px-3 py-1.5 text-sm">
+        <li data-list-row class="flex flex-wrap items-center gap-3 px-3 py-1.5 text-sm">
           <span class="min-w-0 basis-48">
             <span class="break-all font-mono font-medium">{s.service}</span>
             <span class="block text-xs text-muted-foreground">{s.projectName ?? 'Project removed'}</span>

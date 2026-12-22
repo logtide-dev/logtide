@@ -11,7 +11,7 @@
 
   let { list, loading = false }: Props = $props();
 
-  let can = $state.raw<ListAbilities>({ move: false, open: false, select: false });
+  let can = $state.raw<ListAbilities>({ rows: false, move: false, open: false, select: false });
 
   $effect(() => {
     if (!list) return;
@@ -38,4 +38,5 @@
   ]);
 </script>
 
-{#if items.length > 0 || !settled}<KeyLegend {items} />{/if}
+<!-- The place stays while another list has the keys, so that nothing moves when they change list. -->
+{#if can.rows || !settled}<KeyLegend {items} />{/if}

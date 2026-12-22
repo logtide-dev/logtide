@@ -107,9 +107,12 @@ describe('rule sources page', () => {
     await choose('Our rules', 'Edit');
     const field = (await screen.findByLabelText('Stay on commit (optional)')) as HTMLInputElement;
     await fireEvent.input(field, { target: { value: 'abc' } });
-    expect(screen.getByText('Enter the full id of the commit, 40 characters.')).toBeTruthy();
     const save = () => within(screen.getByRole('dialog')).getByRole('button', { name: 'Save' });
-    expect(save()).toBeDisabled();
+    await fireEvent.click(save());
+    await waitFor(() => expect(field).toHaveAttribute('aria-invalid', 'true'));
+    expect(field).toHaveAccessibleDescription('Enter the full id of the commit, 40 characters.');
+    expect(document.activeElement).toBe(field);
+    expect(h.updateRepository).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByRole('button', { name: /Use the current commit, bbbbbbbb/ }));
     await fireEvent.click(save());
     await waitFor(() => expect(h.updateRepository).toHaveBeenCalled());
@@ -145,7 +148,7 @@ describe('rule sources page', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Add repository' }));
     await screen.findByLabelText('Address');
-    expect(screen.queryByLabelText('Access token (read only is enough)')).toBeNull();
+    expect(screen.queryByLabelText('Access token')).toBeNull();
   });
 
   it('sends the token once and never shows a saved one', async () => {
@@ -164,11 +167,93 @@ describe('rule sources page', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Add repository' }));
     await fireEvent.input(await screen.findByLabelText('Name'), { target: { value: 'Two' } });
     await fireEvent.input(screen.getByLabelText('Address'), { target: { value: 'https://git.example.com/two.git' } });
-    await fireEvent.input(screen.getByLabelText('Access token (read only is enough)'), { target: { value: 's3cret' } });
+    await fireEvent.input(screen.getByLabelText('Access token'), { target: { value: 's3cret' } });
     await fireEvent.submit(screen.getByLabelText('Name').closest('form')!);
     await waitFor(() => expect(h.addRepository).toHaveBeenCalled());
     expect(h.addRepository.mock.calls[0][1]).toMatchObject({ token: 's3cret', updateMode: 'review', initialState: 'test' });
     expect(document.body.innerHTML).not.toContain('s3cret');
+  });
+
+  describe('the dialog of a repository', () => {
+    const type = (label: string, value: string) => fireEvent.input(screen.getByLabelText(label), { target: { value } });
+    const add = () => fireEvent.submit(screen.getByLabelText('Address').closest('form')!);
+
+    async function openAdd(repositories: unknown[] = []) {
+      h.repositories.mockResolvedValue({ repositories, encryptionAvailable: true });
+      at('/dashboard/security/rules/sources');
+      render(Sources);
+      await screen.findByText(/^\d sources$/);
+      await fireEvent.click(screen.getByRole('button', { name: 'Add repository' }));
+      await screen.findByLabelText('Address');
+    }
+
+    it('says beside each field what is wrong, and moves to the first', async () => {
+      await openAdd();
+      await type('Address', 'git@github.com:acme/rules.git');
+      await type('Folder (optional)', '../etc');
+      expect(screen.getByLabelText('Address')).not.toHaveAccessibleDescription(/SSH/);
+      await add();
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Address')));
+      expect(screen.getByLabelText('Address')).toHaveAccessibleDescription('This is an SSH address. Use the one that starts with https://.');
+      expect(screen.getByLabelText('Name')).toHaveAccessibleDescription('Enter a name.');
+      expect(screen.getByLabelText('Folder (optional)')).toHaveAttribute('aria-invalid', 'true');
+      expect(h.addRepository).not.toHaveBeenCalled();
+    });
+
+    it('takes the name from the address until someone writes one', async () => {
+      await openAdd();
+      const name = screen.getByLabelText('Name') as HTMLInputElement;
+      await type('Address', 'https://github.com/acme/detections.git');
+      expect(name.value).toBe('detections');
+      await type('Name', 'Ours');
+      await type('Address', 'https://github.com/acme/other.git');
+      expect(name.value).toBe('Ours');
+    });
+
+    it('shows a refusal of the server at the address and keeps what was typed', async () => {
+      h.addRepository.mockRejectedValue(Object.assign(new Error('This repository is already connected with the same branch and folder'), { status: 409 }));
+      await openAdd();
+      await type('Address', 'https://github.com/acme/rules.git');
+      await add();
+      await waitFor(() => expect(screen.getByLabelText('Address')).toHaveAccessibleDescription(/already connected/));
+      expect(screen.getByLabelText('Address')).toHaveValue('https://github.com/acme/rules.git');
+    });
+
+    it('asks for the token again when the address changes, and saves a user name changed on its own', async () => {
+      const saved = { ...repo, credentials: { username: 'bot', readable: true } };
+      h.repositories.mockResolvedValue({ repositories: [saved], encryptionAvailable: true });
+      at('/dashboard/security/rules/sources');
+      render(Sources);
+      await choose('Our rules', 'Edit');
+      await screen.findByLabelText('Address');
+      await type('Address', 'https://git.example.com/soc/new.git');
+      await add();
+      await waitFor(() => expect(screen.getByLabelText('New token')).toHaveAccessibleDescription(/The address has changed/));
+      await type('Address', saved.url);
+      await type('User name for the token (optional)', 'other');
+      await add();
+      await waitFor(() => expect(h.updateRepository).toHaveBeenCalled());
+      expect(h.updateRepository.mock.calls[0][2]).toMatchObject({ username: 'other' });
+      expect(h.updateRepository.mock.calls[0][2]).not.toHaveProperty('token');
+    });
+
+    it('follows a new repository until its first sync, without a reload', async () => {
+      await openAdd();
+      const added = { ...repo, waitingRunId: null };
+      h.repositories.mockResolvedValue({ repositories: [added], encryptionAvailable: true });
+      await type('Address', 'https://github.com/acme/rules.git');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        await add();
+        await vi.advanceTimersByTimeAsync(100);
+        expect(screen.getByText('Waiting for the first sync')).toBeInTheDocument();
+        h.repositories.mockResolvedValue({ repositories: [{ ...added, syncing: true }], encryptionAvailable: true });
+        await vi.advanceTimersByTimeAsync(5100);
+        expect(screen.getByText(/Syncing now/)).toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it('gives members nothing to change', async () => {

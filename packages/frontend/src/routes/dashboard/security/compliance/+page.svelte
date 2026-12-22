@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { PAGE_KEYS } from '$lib/utils/page-shortcuts';
+	import ListKeys from '$lib/components/app/ListKeys.svelte';
 	import { browser } from '$app/environment';
 	import { untrack, type Snippet } from 'svelte';
 	import {
@@ -180,6 +182,9 @@
 			load();
 		});
 	});
+
+	const PERIOD_KEY = { key: PAGE_KEYS.time, label: 'Choose the period' };
+	let controlList = $state<HTMLElement | null>(null);
 </script>
 
 <svelte:head>
@@ -198,8 +203,9 @@
 		{#snippet scope()}
 			<ScopeBar mode="multi" {projects} showTime={false} />
 			<SelectField
-				class="w-36 max-md:h-11"
+				class="w-auto min-w-36 max-md:h-11"
 				aria-label="Period"
+				shortcut={PERIOD_KEY}
 				value={String(days)}
 				onValueChange={(v) => (days = Number(v) as typeof days)}
 				options={PERIODS.map((period) => ({ value: String(period), label: `Last ${period} days` }))}
@@ -229,7 +235,8 @@
 				{#each [1, 2, 3, 4, 5, 6] as row (row)}<Skeleton class="w-full" height="3.25rem" />{/each}
 			</div>
 		{:else}
-			<div class="overflow-hidden rounded-md border print:border-0" aria-busy={loading}>
+			<div class="print:hidden"><ListKeys list={controlList} /></div>
+			<div bind:this={controlList} class="overflow-hidden rounded-md border print:border-0" aria-busy={loading}>
 				<div class="{GRID} bg-muted py-2 text-xs font-medium text-muted-foreground max-md:hidden print:hidden" aria-hidden="true">
 					<span></span>
 					<span>Control</span>
@@ -247,6 +254,8 @@
 							<h2>
 								<button
 									type="button"
+									data-list-row
+									data-list-open
 									class="{GRID} w-full py-2 text-left text-sm hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
 									aria-expanded={open}
 									aria-controls="{id}-rules"

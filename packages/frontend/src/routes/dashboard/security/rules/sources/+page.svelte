@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { onDestroy, untrack, type Snippet } from 'svelte';
   import { browser } from '$app/environment';
   import { currentOrganization } from '$lib/stores/organization';
@@ -29,6 +30,8 @@
   import Plus from '@lucide/svelte/icons/plus';
 
   const POLL_MS = 5000;
+  /** How long the page looks for a sync that was asked for and has not started yet. */
+  const START_MS = 60_000;
 
   let repositories = $state<SigmaRepository[]>([]);
   let sigmahq = $state<SigmaHQSource | null>(null);
@@ -58,6 +61,7 @@
   );
 
   let sequence = 0;
+  let followUntil = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   onDestroy(() => clearTimeout(timer));
 
@@ -86,8 +90,10 @@
     } finally {
       if (current === sequence) {
         loading = false;
-        // While something is being synced the page follows it.
-        if (repositories.some((r) => r.syncing) || sigmahq?.syncing) {
+        // While something is being synced, or about to be, the page follows it.
+        const syncing = repositories.some((r) => r.syncing) || !!sigmahq?.syncing;
+        if (syncing) followUntil = 0;
+        if (syncing || Date.now() < followUntil) {
           timer = setTimeout(() => load(organizationId, true), POLL_MS);
         }
       }
@@ -149,14 +155,19 @@
     }
   }
 
+  /** A sync starts a few seconds after it is asked for: the page looks for it. */
+  function follow(work: Promise<unknown>) {
+    return work.then(() => (followUntil = Date.now() + START_MS));
+  }
+
   const syncRepository = (r: SigmaRepository) =>
-    act(r.id, (org) => sourcesAPI.syncRepository(r.id, org), 'Sync asked for. It starts in a few seconds.');
+    act(r.id, (org) => follow(sourcesAPI.syncRepository(r.id, org)), 'Sync asked for. It starts in a few seconds.');
   const setEnabled = (r: SigmaRepository, enabled: boolean) =>
-    act(r.id, (org) => sourcesAPI.updateRepository(r.id, org, { enabled }), enabled ? 'Resumed' : 'Paused');
+    act(r.id, (org) => follow(sourcesAPI.updateRepository(r.id, org, { enabled })), enabled ? 'Resumed' : 'Paused');
   const followBranch = (r: SigmaRepository) =>
-    act(r.id, (org) => sourcesAPI.updateRepository(r.id, org, { pinnedCommit: null }), 'Following the branch again. A sync starts in a few seconds.');
+    act(r.id, (org) => follow(sourcesAPI.updateRepository(r.id, org, { pinnedCommit: null })), 'Following the branch again. A sync starts in a few seconds.');
   const syncSigmaHQ = () =>
-    act('sigmahq', (org) => sourcesAPI.syncSigmaHQ(org), 'Sync asked for. It starts in a few seconds.');
+    act('sigmahq', (org) => follow(sourcesAPI.syncSigmaHQ(org)), 'Sync asked for. It starts in a few seconds.');
 
   async function remove() {
     const org = $currentOrganization?.id;
@@ -330,6 +341,8 @@
       <p>Paused</p>
     {:else if status.lastSuccessAt}
       <p>Synced <Timestamp value={status.lastSuccessAt} relative /></p>
+    {:else if row.kind === 'repository' && !status.lastCheckedAt}
+      <p class="text-muted-foreground">Waiting for the first sync</p>
     {:else}
       <p class="text-muted-foreground">Never synced</p>
     {/if}
@@ -387,7 +400,7 @@
   >
     {#snippet primary()}
       {#if canManage}
-        <Button
+        <Button {@attach shortcutKey(PAGE_KEYS.create, 'Add repository')}
           size="sm"
           class="max-md:h-11 max-md:flex-1"
           disabled={loading || !!error}
@@ -443,7 +456,10 @@
     {projects}
     {encryptionAvailable}
     repository={editing}
-    onSaved={() => $currentOrganization && load($currentOrganization.id, true)}
+    onSaved={() => {
+      followUntil = Date.now() + START_MS;
+      if ($currentOrganization) void load($currentOrganization.id, true);
+    }}
   />
   {#if sigmahq}
     <SigmaHQSettingsDialog

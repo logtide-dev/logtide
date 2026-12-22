@@ -69,6 +69,12 @@ function ariaCombo(combo: string): string {
     .join('+');
 }
 
+/** A select opens on a press or on an arrow, never on a click. */
+function press(node: HTMLElement) {
+  if (node.matches('[role="combobox"]')) node.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+  else node.click();
+}
+
 /** An icon button of a fixed size has no room for a key: it keeps it in the tooltip. */
 const hasRoom = (node: HTMLElement) => !/(^|\s)(size-\d|w-\d)/.test(node.className);
 
@@ -108,7 +114,7 @@ export function shortcutKey(combo: string, label: string, visible = true): Attac
       action: () => {
         node.focus();
         if (field) (node as HTMLInputElement).select();
-        else node.click();
+        else press(node);
       },
     });
     node.setAttribute('aria-keyshortcuts', ariaCombo(combo));
@@ -117,6 +123,12 @@ export function shortcutKey(combo: string, label: string, visible = true): Attac
     if (!field && !title?.includes(hint)) node.setAttribute('title', `${title ?? label} ${hint}`);
     return () => {
       hideKey();
+      // The control may stay without the key.
+      if (node.title.endsWith(hint)) {
+        if (title === null) node.removeAttribute('title');
+        else node.title = title;
+      }
+      node.removeAttribute('aria-keyshortcuts');
       shortcutsStore.unregister(id);
     };
   };
@@ -132,17 +144,30 @@ const lists = new Set<HTMLElement>();
 const rowsOf = (list: HTMLElement) => Array.from(list.querySelectorAll<HTMLElement>(ROW)).filter(isShown);
 const focusedRow = () => document.activeElement?.closest<HTMLElement>(ROW) ?? null;
 
-/** With several lists on a page: the one in use, else the first that has rows. */
-function currentList(): HTMLElement | null {
+const inPageOrder = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+
+/** The dialog or menu an element is in, null on the page itself. A panel beside the page is part of it. */
+const layerOf = (el: Element) => el.closest('[role="dialog"]:not([data-nonmodal]), [role="alertdialog"], [role="menu"]');
+
+/** The list used last: it stays the one in use while the focus is in a menu of one of its rows. */
+let lastUsed: HTMLElement | null = null;
+
+/** With several lists: the one in use, else the first that has rows. */
+function listInUse(among: (list: HTMLElement) => boolean): HTMLElement | null {
   const row = focusedRow();
-  const usable = [...lists]
-    .filter((l) => isReachable(l) && rowsOf(l).length > 0)
-    .sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
-  return usable.find((l) => row && l.contains(row)) ?? usable[0] ?? null;
+  const usable = [...lists].filter((l) => among(l) && rowsOf(l).length > 0).sort(inPageOrder);
+  return usable.find((l) => row && l.contains(row)) ?? usable.find((l) => l === lastUsed) ?? usable[0] ?? null;
 }
 
-/** What the keys can do in a list right now; all false while another list of the page has them. */
+/** The list the keys act on. */
+const currentList = () => listInUse(isReachable);
+/** The list that shows the keys. A layer opened over the page takes the keys, but what the page shows must not move. */
+const drawnList = (list: HTMLElement) => listInUse((l) => layerOf(l) === layerOf(list));
+
+/** What the keys can do in a list; move, open and select are false while another list beside it has them. */
 export interface ListAbilities {
+  /** It has rows: the hints keep their place even while another list shows them. */
+  rows: boolean;
   move: boolean;
   open: boolean;
   select: boolean;
@@ -220,16 +245,27 @@ export function keyboardList(onChange?: (can: ListAbilities) => void): (list: HT
     ];
     const items = keys.map((k): Shortcut => ({ ...k, id: uid(), scope: 'page' }));
     lists.add(list);
+    const use = () => (lastUsed = list);
+    list.addEventListener('focusin', use);
     shortcutsStore.register(items);
     let last = '';
     const unwatch = watch(list, () => {
-      const can = { move: inUse(), open: canOpen(), select: canSelect() };
+      const rows = rowsOf(list);
+      const drawn = drawnList(list) === list;
+      const can = {
+        rows: rows.length > 0,
+        move: drawn,
+        open: drawn && rows.some((r) => opener(r) !== null),
+        select: drawn && rows.some((r) => checkbox(r) !== null),
+      };
       if (JSON.stringify(can) === last) return;
       last = JSON.stringify(can);
       onChange?.(can);
     });
     return () => {
       unwatch();
+      list.removeEventListener('focusin', use);
+      if (lastUsed === list) lastUsed = null;
       lists.delete(list);
       shortcutsStore.unregister(items.map((i) => i.id));
     };
@@ -241,17 +277,15 @@ export function keyboardList(onChange?: (can: ListAbilities) => void): (list: HT
 // ---------------------------------------------------------------------------
 
 const tabLists = new Set<HTMLElement>();
+/** Tabs of a panel, or tabs that are links, marked by hand. */
+const TAB = '[role="tab"], [data-tab]';
 
 /** Number keys for the first tab list of the page (or of the open dialog). */
 export function keyboardTabs(): Attachment<HTMLElement> {
   return (list: HTMLElement) => {
-    const tabs = () => Array.from(list.querySelectorAll<HTMLElement>('[role="tab"]')).filter(isShown);
-    const inUse = () => {
-      const usable = [...tabLists]
-        .filter((l) => isShown(l) && isReachable(l))
-        .sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
-      return usable[0] === list;
-    };
+    const tabs = () => Array.from(list.querySelectorAll<HTMLElement>(TAB)).filter(isShown);
+    const isFirst = (among: (l: HTMLElement) => boolean) => [...tabLists].filter((l) => isShown(l) && among(l)).sort(inPageOrder)[0] === list;
+    const inUse = () => isFirst(isReachable);
     const items = Array.from({ length: 9 }, (_, i): Shortcut => ({
       id: uid(),
       combo: String(i + 1),
@@ -267,13 +301,15 @@ export function keyboardTabs(): Attachment<HTMLElement> {
       action: () => {
         const tab = tabs()[i];
         tab?.focus();
-        tab?.click();
+        // The link of this very page would drop its filters.
+        if (tab?.getAttribute('aria-current') !== 'page') tab?.click();
       },
     }));
     tabLists.add(list);
     shortcutsStore.register(items);
     const unwatch = watch(list, () => {
-      const on = inUse();
+      // As with the lists: a layer over the page does not change what the page shows.
+      const on = isFirst((l) => layerOf(l) === layerOf(list));
       tabs().forEach((tab, i) => {
         if (on && i < 9) tab.setAttribute('data-key', String(i + 1));
         else tab.removeAttribute('data-key');

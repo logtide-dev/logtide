@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { onMount, onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
   import { authStore } from '$lib/stores/auth';
@@ -464,7 +465,7 @@
   >
     {#snippet actions()}
       {#if canManage}
-        <Button onclick={() => (inviteDialogOpen = true)} class="gap-2">
+        <Button {@attach shortcutKey(PAGE_KEYS.create, 'Invite member')} onclick={() => (inviteDialogOpen = true)} class="gap-2">
           <UserPlus class="w-4 h-4" aria-hidden="true" />
           Invite member
         </Button>
