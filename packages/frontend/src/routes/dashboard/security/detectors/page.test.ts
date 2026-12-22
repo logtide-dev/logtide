@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => ({ list: vi.fn(), getProjects: vi.fn() }));
 vi.mock('$lib/api/detectors', () => ({ detectorsAPI: h }));
@@ -39,7 +39,9 @@ describe('detectors list', () => {
       '/dashboard/security/detectors/d1#decisions',
     );
     expect(screen.getByText('Test')).toBeInTheDocument();
-    expect(screen.getByText(/Nothing is sent and no incident is opened/)).toBeInTheDocument();
+    expect(screen.getByText('Records only, tells nobody')).toBeInTheDocument();
+    expect(screen.getByText('Impossible travel · Sign-ins in all projects')).toBeInTheDocument();
+    expect(screen.getByText('Nothing yet')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /New detector/ })).toBeInTheDocument();
   });
 
@@ -56,5 +58,16 @@ describe('detectors list', () => {
     render(Page);
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('boom'));
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  });
+
+  it('says what stands out in a volume detector, and finds one by name', async () => {
+    const volume = { ...travel, id: 'd2', type: 'log_volume', name: 'Order intake', state: 'production', summary: { services: 2, watching: 1, learning: 1, anomalous: 1, held: null } };
+    h.list.mockResolvedValue([travel, volume]);
+    render(Page);
+    expect(await screen.findByText('1 out of line now, 1 still learning')).toBeInTheDocument();
+    expect(screen.getByText('Log volume · How much 2 services write')).toBeInTheDocument();
+    await fireEvent.input(screen.getByRole('searchbox', { name: 'Search detectors' }), { target: { value: 'order' } });
+    expect(screen.queryByRole('link', { name: 'SSH travel' })).not.toBeInTheDocument();
+    expect(screen.getByText('1 detector')).toBeInTheDocument();
   });
 });

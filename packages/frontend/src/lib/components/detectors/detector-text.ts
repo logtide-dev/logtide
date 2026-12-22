@@ -8,6 +8,8 @@ export const KIND_LABELS: Record<DetectorType, string> = {
 
 export interface KindText {
   sees: string;
+  /** One case it would notice, for somebody who has never used one. */
+  example: string;
   needs: string;
   /** Null when the server gives the text. */
   cannotSee: string[];
@@ -17,6 +19,7 @@ export interface KindText {
 export const KIND_TEXT: Record<DetectorType, KindText> = {
   impossible_travel: {
     sees: 'One user signing in successfully from two places that are too far apart to travel between in the time.',
+    example: 'Anna signs in from Milan at 9:00 and from Singapore at 9:40: one of the two is probably not Anna.',
     needs: 'Logs of successful sign-ins with the user and the public IP address. The place comes from the address.',
     cannotSee: [
       'Failed sign-ins: only successful ones are compared.',
@@ -27,6 +30,7 @@ export const KIND_TEXT: Record<DetectorType, KindText> = {
   },
   log_volume: {
     sees: 'A service that writes far more logs or far more errors than usual, or that stops writing, compared with the same hour of the week.',
+    example: 'The nightly export usually writes 2,000 logs on Monday at 3:00. This Monday it wrote none.',
     needs: 'At least 14 days of logs for the service. You choose the services one by one and try each on its own past first.',
     cannotSee: [
       'Anything written inside the logs: only how many there are, and how many are errors.',
@@ -43,16 +47,19 @@ export const KIND_TEXT: Record<DetectorType, KindText> = {
 export interface StateText {
   label: string;
   does: string;
+  /** The same in a few words, for a list. */
+  short: string;
 }
 
 export const STATE_TEXT: Record<DetectorState, StateText> = {
-  draft: { label: 'Draft', does: 'Saved, not looking at anything.' },
+  draft: { label: 'Draft', does: 'Saved, not looking at anything.', short: 'Not looking yet' },
   test: {
     label: 'Test',
     does: 'Looks at new logs and records what it finds. Nothing is sent and no incident is opened.',
+    short: 'Records only, tells nobody',
   },
-  production: { label: 'Production', does: 'Looks at new logs and acts on what it finds.' },
-  off: { label: 'Off', does: 'Switched off. Past detections are kept.' },
+  production: { label: 'Production', does: 'Looks at new logs and acts on what it finds.', short: 'Acts on what it finds' },
+  off: { label: 'Off', does: 'Switched off. Past detections are kept.', short: 'Not looking' },
 };
 
 export function productionActions(detector: {
