@@ -4,8 +4,8 @@
 -- Additive: no existing row changes and nothing is switched on. detection_events
 -- is a hypertable with compression: dropping NOT NULL and adding nullable
 -- columns without a default only touch the catalog, no chunk is rewritten or
--- decompressed. A CHECK constraint cannot be added to it (TimescaleDB refuses
--- it on compressed hypertables), so "exactly one source" is kept by the code.
+-- decompressed. "Exactly one source" is kept by the code: a constraint would
+-- have to be checked against the compressed chunks.
 --
 --   * detection_events: a detection comes from a Sigma rule, a detector or a
 --     rule of an external tool; exactly one of the three columns is set.
