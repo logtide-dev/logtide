@@ -1,7 +1,9 @@
 /** The scores as the pages read them, computed from the stored detections. */
+import { sql } from 'kysely';
 import { db } from '../../../database/connection.js';
 import type { Severity, DetectionSourceKind, IncidentStatus } from '@logtide/shared';
-import { sourceId } from '../detection-source.js';
+import { sourceId, sourceIdOf, sourceOf } from '../detection-source.js';
+import { groupedScore } from './grouped.js';
 import { riskKey } from '../grouping/key.js';
 import { listGroups, standings } from './groups.js';
 import {
@@ -21,7 +23,7 @@ import {
   type KeyFacts,
   type ProjectHistoryRow,
 } from './history.js';
-import { HISTORY_HOURS, scoreAt } from './score.js';
+import { HALF_LIFE_HOURS, HISTORY_HOURS, POINTS, scoreAt } from './score.js';
 import { loadRiskSettings, scoredSince, type RiskSettings } from './settings.js';
 import type { EntityType } from './types.js';
 
@@ -293,6 +295,19 @@ export async function entityDetail(opts: {
   ]);
   const history = entityHistory(projectId, entity, rows, keys, resets, since);
   const standing = standings(groups)(entity.type, entity.value);
+  const cut = rows.length >= MAX_HISTORY && rows[rows.length - 1].detection.recordedAt.getTime() > now.getTime() - HISTORY_HOURS * HOUR_MS;
+  if (cut) {
+    const noisy = await noisyDetail({ organizationId, projectId, entity, since, at: now, limit: opts.limit });
+    if (noisy) {
+      return {
+        ...noisy,
+        threshold: standing.threshold,
+        excluded: standing.excluded,
+        countingFrom: since.toISOString(),
+        resets: history.manual.map((r) => ({ at: r.at.toISOString(), by: r.by, reason: r.reason })),
+      };
+    }
+  }
   const current = scoreAt(history.detections, now, history.resets);
   const scoreThen = (moment: Date) =>
     scoreAt(
@@ -334,7 +349,7 @@ export async function entityDetail(opts: {
     multiplier: current.multiplier,
     tactics: current.tactics,
     countingFrom: since.toISOString(),
-    partial: rows.length >= MAX_HISTORY && rows[rows.length - 1].detection.recordedAt.getTime() > now.getTime() - HISTORY_HOURS * HOUR_MS,
+    partial: cut,
     pointsElsewhere: current.contributions.reduce((sum, c) => {
       const incident = byId.get(c.detectionId)!;
       return incident.incidentId && !history.own.has(incident.incidentId) ? sum + c.points : sum;
@@ -361,6 +376,82 @@ export async function entityDetail(opts: {
       return { at: moment.toISOString(), score: scoreThen(moment) };
     }),
     resets: history.manual.map((r) => ({ at: r.at.toISOString(), by: r.by, reason: r.reason })),
+    incidents,
+  };
+}
+
+/**
+ * The page of an entity with more detections than can be read: the database
+ * computes the score and picks the largest detections. No trend: it would take
+ * one computation per point. Null when the database did not answer in time.
+ */
+async function noisyDetail(opts: {
+  organizationId: string;
+  projectId: string | null;
+  entity: EntityRef;
+  since: Date;
+  at: Date;
+  limit: number;
+}) {
+  const asked = { ...opts, top: opts.limit };
+  const found = await groupedScore(db, asked);
+  if (!found) return null;
+  const before = await groupedScore(db, { ...opts, at: new Date(opts.at.getTime() - DAY_MS) });
+
+  const details = found.top.length
+    ? await db
+        .selectFrom('detection_events')
+        .select(['id', 'rule_title', 'service', 'sigma_rule_id', 'detector_id', 'external_rule_id'])
+        .where('organization_id', '=', opts.organizationId)
+        .where('id', '=', sql<string>`ANY(${found.top.map((t) => t.id)}::uuid[])`)
+        .execute()
+    : [];
+  const byId = new Map(details.map((d) => [d.id, d]));
+  // Values are before the multiplier and the cap on file changes: scale them by what both did.
+  const raw = found.terms.reduce((sum, t) => sum + POINTS[t.severity] * 0.5 ** (t.ageHours / HALF_LIFE_HOURS) * t.inverse, 0);
+  const scale = raw > 0 ? found.shown.score / raw : 0;
+  const contributions = found.top.flatMap((t) => {
+    const row = byId.get(t.id);
+    if (!row) return [];
+    return {
+      detectionId: t.id,
+      ruleId: sourceIdOf(row),
+      sourceKind: sourceOf(row).kind,
+      ruleTitle: row.rule_title,
+      service: row.service,
+      severity: t.severity,
+      at: t.at.toISOString(),
+      repeat: t.repeat,
+      points: Math.floor(t.value * scale),
+      incidentId: t.incidentId,
+    };
+  });
+  const total = found.terms.reduce((sum, t) => sum + t.detections, 0);
+  const incidentIds = [...new Set(found.terms.flatMap((t) => t.incidentId ?? []))];
+  const incidents = incidentIds.length
+    ? await db
+        .selectFrom('incidents')
+        .select(['id', 'title', 'status'])
+        .where('organization_id', '=', opts.organizationId)
+        .where('id', 'in', incidentIds)
+        .orderBy('created_at', 'desc')
+        .limit(20)
+        .execute()
+    : [];
+  return {
+    projectId: opts.projectId,
+    type: opts.entity.type,
+    value: opts.entity.value,
+    score: found.shown.score,
+    previousScore: before?.shown.score ?? found.shown.score,
+    multiplier: found.shown.multiplier,
+    tactics: found.shown.tactics,
+    partial: false,
+    pointsElsewhere: found.shown.score - found.opening.score,
+    contributions,
+    otherContributions: total - contributions.length,
+    otherPoints: found.shown.score - contributions.reduce((sum, c) => sum + c.points, 0),
+    history: [] as { at: string; score: number }[],
     incidents,
   };
 }
