@@ -20,6 +20,16 @@ export function groupingKey(e: DetectionEntity, ruleId: string): string {
   return e.isPublicIp ? `${PUBLIC_PREFIX}${keyValue(e.value)}` : `rule:${ruleId}:${e.type}:${keyValue(e.value)}`;
 }
 
+/** Key of the incident the risk score of an entity feeds. */
+export function riskKey(type: string, value: string): string {
+  return `risk:${type}:${keyValue(value)}`;
+}
+
+/** Key rule grouping gives a public address, whatever the rule. */
+export function publicAddressKey(value: string): string {
+  return `${PUBLIC_PREFIX}${keyValue(value)}`;
+}
+
 /** Key of the incident that collects one rule firing from many addresses. */
 export function campaignKey(ruleId: string): string {
   return `${CAMPAIGN_PREFIX}${ruleId}`;
