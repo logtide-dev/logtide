@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { db } from '../../../database/index.js';
 import { notificationsRoutes } from '../../../modules/notifications/routes.js';
 import { notificationsService } from '../../../modules/notifications/service.js';
+import { OrganizationsService } from '../../../modules/organizations/service.js';
 import { createTestContext } from '../../helpers/factories.js';
 
 async function session(userId: string) {
@@ -33,6 +34,9 @@ describe('notification bell and "all notifications"', () => {
       organizationId: organizationId ?? ctx.organization.id,
     });
 
+  const join = (userId: string, organizationId: string) =>
+    db.insertInto('organization_members').values({ user_id: userId, organization_id: organizationId, role: 'member' }).execute();
+
   beforeAll(async () => {
     app = Fastify();
     await app.register(notificationsRoutes, { prefix: '/api/v1/notifications' });
@@ -45,6 +49,70 @@ describe('notification bell and "all notifications"', () => {
     mine = await createTestContext();
     other = await createTestContext();
     token = await session(mine.user.id);
+  });
+
+  it('hides what an organization sent once the person is removed, except the removal notice', async () => {
+    await join(mine.user.id, other.organization.id);
+    await notify(mine, 'alert', 'from there', other.organization.id);
+    await notify(mine, 'alert', 'from here');
+    const member = await db
+      .selectFrom('organization_members')
+      .select('id')
+      .where('organization_id', '=', other.organization.id)
+      .where('user_id', '=', mine.user.id)
+      .executeTakeFirstOrThrow();
+
+    await new OrganizationsService().removeMember(other.organization.id, member.id, other.user.id);
+    // A removal from before this version carries no mark.
+    await notificationsService.createNotification({
+      userId: mine.user.id,
+      type: 'system',
+      title: 'Removed from Old Org',
+      message: 'You have been removed from Old Org',
+      organizationId: other.organization.id,
+    });
+
+    const list = (await call('GET', '')).json();
+    const titles = list.notifications.map((n: { title: string }) => n.title);
+    expect(titles).not.toContain('from there');
+    expect(titles).toContain('from here');
+    expect(titles).toContain(`Removed from ${other.organization.name}`);
+    expect(titles).toContain('Removed from Old Org');
+    expect(list.total).toBe(3);
+    expect((await call('GET', '/summary')).json().unreadCount).toBe(3);
+  });
+
+  it('keeps an invitation to an organization the person is not in yet', async () => {
+    await notificationsService.createNotification({
+      userId: mine.user.id,
+      type: 'organization_invite',
+      title: 'Organization Invitation',
+      message: 'join us',
+      organizationId: other.organization.id,
+    });
+
+    expect((await call('GET', '')).json().total).toBe(1);
+  });
+
+  it('deletes nothing that arrived after the list was loaded', async () => {
+    await notify(mine, 'alert', 'seen');
+    const newest = (await call('GET', '')).json().newest;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await notify(mine, 'alert', 'arrived later');
+
+    expect((await call('DELETE', `/all?before=${encodeURIComponent(newest)}`)).statusCode).toBe(204);
+
+    const left = await db.selectFrom('notifications').select('title').execute();
+    expect(left).toEqual([{ title: 'arrived later' }]);
+  });
+
+  it('deletes nothing when a filter is misspelled', async () => {
+    await notify(mine, 'alert', 'a');
+
+    for (const query of ['organisationId=x', `organizationID=${mine.organization.id}`, 'tpye=alert', 'before=yesterday']) {
+      expect((await call('DELETE', `/all?${query}`)).statusCode).toBe(400);
+    }
+    expect(await db.selectFrom('notifications').select('id').execute()).toHaveLength(1);
   });
 
   it('summarises only the caller: unread count and newest unread', async () => {
@@ -68,6 +136,7 @@ describe('notification bell and "all notifications"', () => {
   });
 
   it('filters the list and its total by organization and type', async () => {
+    await join(mine.user.id, other.organization.id);
     await notify(mine, 'alert', 'a');
     await notify(mine, 'system', 'b');
     await notify(mine, 'alert', 'elsewhere', other.organization.id);

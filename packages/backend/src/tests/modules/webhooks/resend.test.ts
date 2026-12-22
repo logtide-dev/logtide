@@ -123,6 +123,90 @@ describe('delivery detail and resend', () => {
     expect((await call('POST', `/${delivery.id}/replay`)).statusCode).toBe(409);
   });
 
+  it('sends again with the credentials of the destination as they are now', async () => {
+    await db
+      .updateTable('notification_channels')
+      .set({ config: { url: URL_, method: 'PUT', auth: { type: 'bearer', token: 'rotated-token-value' } } })
+      .where('id', '=', channelId)
+      .execute();
+    for (const status of ['delivered', 'dead'] as const) {
+      const delivery = await make();
+      await webhookDeliveryService.recordAttempt(
+        delivery.id,
+        { attemptNumber: 1, responseExcerpt: 'you sent header-secret-value' },
+        10
+      );
+      if (status === 'dead') await webhookDeliveryService.markDead(delivery.id, 1, 'x');
+      else await webhookDeliveryService.markDelivered(delivery.id);
+
+      const res = await call('POST', `/${delivery.id}/replay`);
+
+      expect(res.statusCode).toBe(200);
+      const queued = await webhookDeliveryService.getDelivery(res.json().delivery.id);
+      expect(queued?.metadata).toMatchObject({ method: 'PUT', headers: { Authorization: 'Bearer rotated-token-value' } });
+      // What the old credential left in the history stays hidden.
+      expect((await call('GET', `/${delivery.id}`)).payload).not.toContain('header-secret-value');
+    }
+  });
+
+  it('closes the delivery when it cannot be queued, so it can be tried again', async () => {
+    const delivery = await make();
+    await webhookDeliveryService.markDelivered(delivery.id);
+    vi.mocked(webhookDispatcher.enqueueExisting).mockRejectedValueOnce(new Error('redis://user:pw@queue down'));
+
+    const failed = await call('POST', `/${delivery.id}/replay`);
+
+    expect(failed.statusCode).toBe(503);
+    const copy = await db
+      .selectFrom('webhook_deliveries')
+      .select(['status', 'last_error'])
+      .where('id', '!=', delivery.id)
+      .executeTakeFirstOrThrow();
+    expect(copy).toEqual({ status: 'dead', last_error: 'Could not be queued' });
+    expect((await call('POST', `/${delivery.id}/replay`)).statusCode).toBe(200);
+  });
+
+  it('refuses an on-call message when a newer one exists for the same alert and destination', async () => {
+    const pagerduty = await notificationChannelsService.createChannel(ctx.organization.id, {
+      name: 'pd',
+      type: 'pagerduty',
+      config: { routingKey: 'R'.repeat(32) },
+    });
+    const page = (dedup: string, action: string) =>
+      make({ channelId: pagerduty.id, payload: { routing_key: 'R'.repeat(32), dedup_key: dedup, event_action: action } });
+    const jsm = await notificationChannelsService.createChannel(ctx.organization.id, {
+      name: 'jsm',
+      type: 'jsm',
+      config: { apiKey: 'k'.repeat(36) },
+    });
+    const rendered = (action: string) =>
+      webhookDeliveryService.createDelivery({
+        organizationId: ctx.organization.id,
+        eventType: 'alert',
+        eventId: `jsm-${action}`,
+        url: 'https://api.atlassian.com',
+        maxAttempts: 3,
+        metadata: { channelId: jsm.id, render: { kind: 'jsm', message: { dedupKey: 'alert:1', action } } },
+      });
+
+    const oldResolve = await page('alert:1', 'resolve');
+    const otherAlert = await page('alert:2', 'trigger');
+    const trigger = await page('alert:1', 'trigger');
+    const oldTrigger = await rendered('trigger');
+    const recovery = await rendered('resolve');
+    for (const d of [oldResolve, otherAlert, trigger, recovery]) await webhookDeliveryService.markDelivered(d.id);
+    await webhookDeliveryService.markDead(oldTrigger.id, 1, 'x');
+
+    for (const stale of [oldResolve, oldTrigger]) {
+      const res = await call('POST', `/${stale.id}/replay`);
+      expect(res.statusCode).toBe(409);
+      expect(res.json().error).toContain('A newer message');
+    }
+    for (const latest of [otherAlert, trigger, recovery]) {
+      expect((await call('POST', `/${latest.id}/replay`)).statusCode).toBe(200);
+    }
+  });
+
   it('refuses to send again when the destination is gone, disabled or changed', async () => {
     const delivery = await make();
     await webhookDeliveryService.markDelivered(delivery.id);

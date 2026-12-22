@@ -30,4 +30,25 @@ describe('redactText', () => {
     expect(redactText(null, ['x'])).toBeNull();
     expect(deliverySecrets({ url: 'https://e.com/services', metadata: null })).not.toContain('services');
   });
+
+  it('masks a secret cut in half at the end of a truncated reply', () => {
+    const delivery = { url: 'https://e.com/x', metadata: { headers: { Authorization: 'Bearer hdr-secret-0123456789' } } };
+    const stored = ('x'.repeat(480) + ' Bearer hdr-secret-0123456789').slice(0, 500);
+
+    const text = redactText(stored, deliverySecrets(delivery))!;
+
+    expect(text).not.toContain('hdr-s');
+    expect(text.endsWith('***')).toBe(true);
+  });
+
+  it('removes a short path token', () => {
+    const secrets = deliverySecrets({ url: 'https://example.com/h/s3cr3tTok3n', metadata: null });
+    expect(redactText('Cannot POST /h/s3cr3tTok3n', secrets)).not.toContain('s3cr3tTok3n');
+    expect(redactText('bad token s3cr3tTok3n', secrets)).toBe('bad token ***');
+  });
+
+  it('does not blank ordinary words because of a short user name or password', () => {
+    const secrets = deliverySecrets({ url: 'https://api:pw@example.com/x', metadata: null });
+    expect(redactText('invalid api message', secrets)).toBe('invalid api message');
+  });
 });

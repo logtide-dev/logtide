@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { db } from '../../../database/index.js';
-import { getChannelUsage } from '../../../modules/notification-channels/usage.js';
+import { sql } from 'kysely';
+import { getChannelUsage, historyQuery } from '../../../modules/notification-channels/usage.js';
 import { notificationChannelsService } from '../../../modules/notification-channels/service.js';
 import { webhookDeliveryService } from '../../../modules/webhooks/service.js';
 import { createTestContext, createTestAlertRule } from '../../helpers/factories.js';
@@ -74,6 +75,37 @@ describe('destination usage', () => {
     await webhookDeliveryService.markDelivered(ok.id);
 
     expect((await getChannelUsage(ctx.organization.id))[a.id].lastError).toBeNull();
+  });
+
+  it('lists the projects that send their health notifications there', async () => {
+    const a = await channel(ctx.organization.id, 'a');
+    await db
+      .insertInto('project_notification_settings')
+      .values({ organization_id: ctx.organization.id, project_id: ctx.project.id, health_channel_ids: [a.id] })
+      .execute();
+
+    const usage = await getChannelUsage(ctx.organization.id);
+
+    expect(usage[a.id].rules).toEqual([
+      { kind: 'project_health', id: ctx.project.id, name: ctx.project.name, otherDestinations: 0 },
+    ]);
+  });
+
+  it('reads the history through the partial indexes, not the whole of it', async () => {
+    const a = await channel(ctx.organization.id, 'a');
+    await sql`
+      INSERT INTO webhook_deliveries (organization_id, event_type, event_id, url, status, metadata)
+      SELECT ${ctx.organization.id}, 'alert', 'e' || g, 'https://e.com', 'delivered',
+             jsonb_build_object('channelId', ${a.id}::text)
+      FROM generate_series(1, 5000) g
+    `.execute(db);
+    await sql`ANALYZE webhook_deliveries`.execute(db);
+
+    const plan = await sql<Record<string, string>>`EXPLAIN ${historyQuery(ctx.organization.id)}`.execute(db);
+    const text = plan.rows.map((row) => Object.values(row)[0]).join('\n');
+
+    expect(text).toContain('idx_webhook_deliveries_channel_delivered');
+    expect(text).toContain('idx_webhook_deliveries_channel_failed');
   });
 
   it('never shows another organization', async () => {
