@@ -48,6 +48,7 @@ import {
   MAX_HISTORY,
   ownKeys,
   scoredEntities,
+  statusVersion,
   type EntityHistory,
   type EntityRef,
   type HistoryRow,
@@ -344,6 +345,7 @@ async function evaluateEntity(
     if (must) return putOff(scope, turn, outcome);
     // Without locks first: most entities are far from their threshold.
     const started = Date.now();
+    const version = await statusVersion(db, scope.organizationId);
     const first = await read(db, scope, entity, since);
     // More than can be read: the database numbers and sums them, only outside the jobs.
     const grouped = first.partial && sweep ? await askDatabase(scope, entity, first.at, since) : null;
@@ -367,8 +369,11 @@ async function evaluateEntity(
       await lockNames(trx, locks);
       const { history, at, partial } = await read(trx, scope, entity, stillSince);
       if (locksOf(scope, history).some((name) => !locks.includes(name))) throw new RetryTransaction();
-      // Closed or reset in between: the sum asked before no longer holds.
-      if (grouped && latest(history.resets) !== latest(first.history.resets)) throw new RetryTransaction();
+      // Closed, marked or reset in between: the sum asked before no longer holds.
+      const changed =
+        latest(history.resets) !== latest(first.history.resets) ||
+        (await statusVersion(trx, scope.organizationId)) !== version;
+      if (grouped && changed) throw new RetryTransaction();
       return decide(trx, scope, history, at, standing, partial, grouped);
     });
   }

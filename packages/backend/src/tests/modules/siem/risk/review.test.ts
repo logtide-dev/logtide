@@ -374,6 +374,35 @@ describe('risk score beside rule grouping', () => {
     }
   }, 120_000);
 
+  it('a false positive marked between the sum and the locks is not missed', async () => {
+    const s = await setup();
+    await enable(s);
+    const before = { ...limits };
+    try {
+      // An incident of the host itself, then the database sums it.
+      await batch(s, [{ rule: await s.rule('critical', 'Own'), ...host }]);
+      const [own] = await incidentsOf(s.orgId);
+      const rules = [];
+      for (let i = 0; i < 20; i++) rules.push(await s.rule('low'));
+      const ids = await record(s, rules.map((rule) => ({ rule, ...host })));
+      await db.updateTable('detection_events').set({ grouping_state: 'apart' }).where('id', 'in', ids).execute();
+      await db.deleteFrom('incident_grouping_keys').where('organization_id', '=', s.orgId).where('grouping_key', 'like', 'risk:%').execute();
+      limits.history = 10;
+      let marked = false;
+      limits.afterSum = async () => {
+        if (marked) return;
+        marked = true;
+        await close(s, own.id, 'false_positive');
+      };
+      await evaluateRisk(s.orgId, ids, { sweep: true });
+      expect(marked).toBe(true);
+      // Counted again after the mark: the critical is gone, what is left is not yet 100 with it.
+      expect((await incidentsOf(s.orgId)).filter((i) => i.status === 'open')).toEqual([]);
+    } finally {
+      Object.assign(limits, before);
+    }
+  });
+
   it('forgets a reset, and the name in it, after 21 days', async () => {
     const s = await setup();
     const entity = { type: 'user' as const, value: 'mario' };
