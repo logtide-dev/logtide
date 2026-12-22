@@ -16,7 +16,9 @@ export async function recoverPending(now = new Date()): Promise<number> {
   const before = new Date(now.getTime() - LEFT_BEHIND_AFTER_MS);
   // tenant-scope-ok: finds the organizations with work, each one is then handled on its own
   const orgs = await sql<{ organization_id: string }>`
-    SELECT DISTINCT organization_id FROM detection_events WHERE grouping_state = 'pending' AND time < ${before}
+    SELECT DISTINCT d.organization_id
+    FROM detection_events d JOIN organizations o ON o.id = d.organization_id AND o.deleted_at IS NULL
+    WHERE d.grouping_state = 'pending' AND d.time < ${before}
   `.execute(db);
 
   let recovered = 0;
