@@ -7,7 +7,6 @@ import type { AlertRulesTable } from '../../database/types.js';
 import { hookAllowsEvaluation } from './evaluation-hook.js';
 import { whileRuleEnabled } from './metric-evaluator.js';
 import {
-  claimChecksMessages,
   hasFailure,
   hasOpenChecks,
   lastAttempt,
@@ -15,9 +14,10 @@ import {
   pauseIsOver,
   recordRuleFailure,
   recordRuleSuccess,
+  tellAboutChecks,
 } from './rule-health.js';
 import { evaluateSpanRule, isTrafficMeasure, lockLiveProject } from './span-evaluator.js';
-import type { AlertEvaluationResult } from './types.js';
+import type { AlertChecksNotificationData, AlertEvaluationResult } from './types.js';
 
 export { timeoutPauseMinutes } from './rule-health.js';
 
@@ -205,13 +205,14 @@ async function withPassLock<T>(fn: () => Promise<T>): Promise<T | null> {
 /**
  * `deliver`, waited for at most `timeoutMs`. With the queue down the client keeps
  * the jobs and sends them when it is back, without a time limit of its own.
+ * Returns whether the queue answered in time; rejects when it refused.
  */
 export async function deliverInTime(
   rule: Pick<SpanRule, 'id'>,
   results: AlertEvaluationResult[],
   deliver: DeliverAlertResults,
   timeoutMs: number = DELIVER_TIMEOUT_MS
-): Promise<void> {
+): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<'timeout'>((resolve) => {
     timer = setTimeout(() => resolve('timeout'), timeoutMs);
@@ -221,9 +222,25 @@ export async function deliverInTime(
     if ((await Promise.race([handedOver, timeout])) === 'timeout') {
       console.error(`[Alerts] The queue did not take the notifications of rule ${rule.id} in ${timeoutMs} ms`);
       handedOver.catch((err) => console.error(`[Alerts] Late hand over failed for rule ${rule.id}:`, err));
+      return false;
     }
+    return true;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/** Hands a message about failing rules over and says whether the queue took it. Never rejects. */
+export async function offerMessage(
+  message: AlertChecksNotificationData,
+  deliver: DeliverAlertResults | undefined
+): Promise<boolean> {
+  if (!deliver) return true;
+  try {
+    return await deliverInTime({ id: message.rule_id }, [message], deliver);
+  } catch (err) {
+    console.error('[Alerts] The queue refused a message about rules that cannot be checked, trying again in a minute:', err);
+    return false;
   }
 }
 
@@ -326,10 +343,7 @@ export async function runSpanAlertPass(options: {
     );
     for (const organizationId of toTell) {
       try {
-        const messages = await claimChecksMessages(organizationId, clock());
-        if (messages.length === 0) continue;
-        evaluated.push(messages);
-        if (deliver) await deliverInTime({ id: messages[0].rule_id }, messages, deliver);
+        evaluated.push(await tellAboutChecks(organizationId, clock(), (message) => offerMessage(message, deliver)));
       } catch (err) {
         console.error(`[Alerts] Failed to tell about the failing rules of organization ${organizationId}:`, err);
       }

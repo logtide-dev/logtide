@@ -131,12 +131,16 @@ export interface ResolvedMetricQuery extends Omit<MetricQueryRequest, 'projectId
    *   ones in that direction (mean of the points from `rank.from` on). Any
    *   dropped group is reported by a partial result warning
    *   (isPartialResultWarning).
+   * - engineReads lowers MAX_ENGINE_CONCURRENCY for this query.
+   * - signal: once it fires no further engine read starts.
    */
   internal?: {
     maxSeries?: number;
     unfoldedGroups?: boolean;
     maxRawSeries?: number;
     rank?: { direction: 'highest' | 'lowest'; from?: string };
+    engineReads?: number;
+    signal?: AbortSignal;
   };
 }
 
@@ -877,6 +881,17 @@ function metricDays(
   return foldable ? planDays(from, to, query.timezone, 'hourly') : null;
 }
 
+function engineLimiter(internal: ResolvedMetricQuery['internal']): Limiter {
+  const limiter = createLimiter(Math.min(internal?.engineReads ?? MAX_ENGINE_CONCURRENCY, MAX_ENGINE_CONCURRENCY));
+  const signal = internal?.signal;
+  if (!signal) return limiter;
+  return (fn) =>
+    limiter(async () => {
+      signal.throwIfAborted();
+      return fn();
+    });
+}
+
 export async function runMetricQuery(query: ResolvedMetricQuery, now: Date = new Date()): Promise<MetricQueryResponse> {
   const from = new Date(query.from);
   const to = new Date(query.to);
@@ -945,7 +960,7 @@ export async function runMetricQuery(query: ResolvedMetricQuery, now: Date = new
     rank: rankOf(query.internal?.rank, grid),
     // One limiter for the whole request: partitions, queries, key discovery
     // and the compareTo copy all share it.
-    engine: createLimiter(MAX_ENGINE_CONCURRENCY),
+    engine: engineLimiter(query.internal),
   };
 
   const offset = compareOffsetMs(query.compareTo);

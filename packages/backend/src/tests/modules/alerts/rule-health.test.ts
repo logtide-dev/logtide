@@ -6,7 +6,7 @@ import { alertsService } from '../../../modules/alerts/service.js';
 import { logAlertConcurrency } from '../../../modules/alerts/log-pass.js';
 import { ProcessLock } from '../../../modules/alerts/process-lock.js';
 import { withinReadLimit } from '../../../modules/alerts/query-limit.js';
-import { claimChecksMessages, dueMessages } from '../../../modules/alerts/rule-health.js';
+import { claimChecksMessages, confirmChecksMessage, dueMessages, recordRuleSuccess } from '../../../modules/alerts/rule-health.js';
 import { Slots } from '../../../utils/slots.js';
 import { createTestAlertRule, createTestContext } from '../../helpers/factories.js';
 import { getRuleRow } from './lifecycle-test-helpers.js';
@@ -20,7 +20,20 @@ vi.mock('../../../queue/connection.js', async (importOriginal) => ({
 const NOW = new Date('2026-12-20T12:00:00.000Z');
 const ago = (minutes: number) => new Date(NOW.getTime() - minutes * 60_000).toISOString();
 
-type Checks = { failingSince?: string; told?: boolean; toldAt?: string; recoveredAt?: string };
+const MINUTE = Math.floor(NOW.getTime() / 60_000);
+/** The last `n` minutes, or `n` minutes that ended `before` minutes ago. */
+const blind = (n: number, before = 0): Array<[number, number]> => [[MINUTE - before - n, MINUTE - before - 1]];
+
+type Checks = {
+  failingSince?: string;
+  okSince?: string;
+  blind?: Array<[number, number]>;
+  told?: boolean;
+  toldAt?: string;
+  tells?: number;
+  sending?: { kind: string; at: string };
+};
+const failingFor = (minutes: number, o: Checks = {}): Checks => ({ failingSince: ago(minutes), blind: blind(minutes), ...o });
 const rule = (id: string, checks: Checks, o: { last_error?: string | null; snoozed_until?: Date | null } = {}) => ({
   id,
   last_error: checks.failingSince ? 'The query failed.' : null,
@@ -39,34 +52,52 @@ afterEach(() => {
 });
 
 describe('which rules are due in a message', () => {
-  it('a rule that has been failing for 15 minutes', () => {
-    expect(due(rule('a', { failingSince: ago(15) }), rule('b', { failingSince: ago(14) })).failing).toEqual(['a']);
+  it('a rule that was not checked for 15 of the last 60 minutes, in a row or not', () => {
+    expect(due(rule('a', failingFor(15)), rule('b', failingFor(14))).failing).toEqual(['a']);
+    const pieces = [...blind(8, 40), ...blind(7)];
+    expect(due(rule('a', { failingSince: ago(7), blind: pieces })).failing).toEqual(['a']);
+    expect(due(rule('a', { failingSince: ago(7), blind: [...blind(8, 60), ...blind(7)] })).failing).toEqual([]);
   });
 
   it('not while it is snoozed, nor just after an edit that has not been tried yet', () => {
     const later = new Date(NOW.getTime() + 60_000);
-    expect(due(rule('a', { failingSince: ago(60) }, { snoozed_until: later })).failing).toEqual([]);
-    expect(due(rule('a', { failingSince: ago(60) }, { last_error: null })).failing).toEqual([]);
+    expect(due(rule('a', failingFor(60), { snoozed_until: later })).failing).toEqual([]);
+    expect(due(rule('a', failingFor(60), { last_error: null })).failing).toEqual([]);
   });
 
   it('the rules of the half hour after a message share the next one', () => {
-    const told = rule('a', { failingSince: ago(60), told: true, toldAt: ago(29) });
-    const late = [rule('b', { failingSince: ago(20) }), rule('c', { failingSince: ago(40) })];
+    const told = rule('a', failingFor(60, { told: true, toldAt: ago(29) }));
+    const late = [rule('b', failingFor(20)), rule('c', failingFor(40))];
     expect(due(told, ...late).failing).toEqual([]);
     told.metadata.checks.toldAt = ago(30);
     expect(due(told, ...late).failing).toEqual(['b', 'c']);
+    // Nor while one is on its way.
+    expect(due(rule('d', failingFor(20, { sending: { kind: 'checks_failing', at: ago(1) } })), ...late).failing).toEqual([]);
   });
 
-  it('a rule that failed and recovered is told again after six hours at the earliest', () => {
-    expect(due(rule('a', { failingSince: ago(60), toldAt: ago(359) })).failing).toEqual([]);
-    expect(due(rule('a', { failingSince: ago(60), toldAt: ago(360) })).failing).toEqual(['a']);
+  it('a rule that failed and recovered is told again after an hour at the earliest', () => {
+    expect(due(rule('a', failingFor(20, { toldAt: ago(59) }))).failing).toEqual([]);
+    expect(due(rule('a', failingFor(20, { toldAt: ago(60) }))).failing).toEqual(['a']);
+  });
+
+  it('a clock that was moved back does not silence anything', () => {
+    const later = new Date(NOW.getTime() + 5 * 60 * 60_000).toISOString();
+    expect(due(rule('a', failingFor(20, { toldAt: later }))).failing).toEqual(['a']);
+  });
+
+  it('a rule works again after five minutes, longer when it already came back and failed again', () => {
+    const works = (minutes: number, tells: number) => due(rule('a', { told: true, toldAt: ago(90), tells, okSince: ago(minutes) })).recovered;
+    expect([works(4, 1), works(5, 1)]).toEqual([[], ['a']]);
+    expect([works(19, 2), works(20, 2)]).toEqual([[], ['a']]);
+    expect([works(59, 7), works(60, 7)]).toEqual([[], ['a']]);
   });
 
   it('rules that work again wait a while for the others of the message', () => {
-    const still = rule('b', { failingSince: ago(90), told: true, toldAt: ago(60) });
-    expect(due(rule('a', { told: true, toldAt: ago(60), recoveredAt: ago(1) }), still).recovered).toEqual([]);
-    expect(due(rule('a', { told: true, toldAt: ago(60), recoveredAt: ago(15) }), still).recovered).toEqual(['a']);
-    expect(due(rule('a', { told: true, toldAt: ago(60), recoveredAt: ago(1) })).recovered).toEqual(['a']);
+    const still = rule('b', failingFor(60, { told: true, toldAt: ago(60) }));
+    const works = (minutes: number) => rule('a', { told: true, toldAt: ago(60), tells: 1, okSince: ago(minutes) });
+    expect(due(works(6), still).recovered).toEqual([]);
+    expect(due(works(20), still).recovered).toEqual(['a']);
+    expect(due(works(6)).recovered).toEqual(['a']);
   });
 });
 
@@ -86,23 +117,37 @@ describe('what is told about the rules in the database', () => {
     return { organization, rule: created };
   }
 
-  it('two workers tell once, and the other metadata of the rule stays', async () => {
-    const { organization, rule: r } = await failingRule({ failingSince: ago(20) }, { state: 'firing' });
-    const told = (await Promise.all([claimChecksMessages(organization.id, NOW), claimChecksMessages(organization.id, NOW)])).flat();
-    expect(told).toHaveLength(1);
-    expect(told[0]).toMatchObject({
+  it('two workers offer a message once, and the other metadata of the rule stays', async () => {
+    const { organization, rule: r } = await failingRule(failingFor(20), { state: 'firing' });
+    const offered = (await Promise.all([claimChecksMessages(organization.id, NOW), claimChecksMessages(organization.id, NOW)])).flat();
+    expect(offered).toHaveLength(1);
+    expect(offered[0]).toMatchObject({
       kind: 'checks_failing',
       still_failing: 1,
       rules: [{ id: r.id, firing: true, since: ago(20), error: 'The query failed.' }],
     });
+    // Told only once the queue has it.
+    expect((await getRuleRow(r.id)).metadata).toMatchObject({ checks: { sending: { kind: 'checks_failing', at: NOW.toISOString() } } });
+    expect((await getRuleRow(r.id)).metadata).not.toHaveProperty('checks.told');
+    await confirmChecksMessage(offered[0]);
     expect((await getRuleRow(r.id)).metadata).toEqual({
       packId: 'x',
-      checks: { failingSince: ago(20), told: true, toldAt: NOW.toISOString() },
+      checks: { ...failingFor(20), told: true, toldAt: NOW.toISOString(), tells: 1 },
     });
   });
 
+  it('a success of a rule that was edited meanwhile says nothing about the new query', async () => {
+    const { organization, rule: r } = await failingRule(failingFor(60, { told: true, toldAt: ago(40) }), { last_error_at: new Date(ago(1)) });
+    const read = await getRuleRow(r.id);
+    await alertsService.updateAlertRule(r.id, organization.id, { query: 'edited' });
+    await recordRuleSuccess(read, NOW);
+    expect((await getRuleRow(r.id)).metadata).toMatchObject({ checks: { told: true, failingSince: ago(60) } });
+    await recordRuleSuccess(await getRuleRow(r.id), NOW);
+    expect((await getRuleRow(r.id)).metadata).toMatchObject({ checks: { told: true, okSince: NOW.toISOString() } });
+  });
+
   it('reads only the rules of its organization', async () => {
-    await failingRule({ failingSince: ago(20) });
+    await failingRule(failingFor(20));
     const other = await createTestContext();
     expect(await claimChecksMessages(other.organization.id, NOW)).toEqual([]);
   });
@@ -126,6 +171,32 @@ describe('bounds of the pass', () => {
     expect(logAlertConcurrency(5, 20)).toBe(5);
     expect(logAlertConcurrency(16, 20)).toBe(5);
     expect(logAlertConcurrency(5, 5)).toBe(2);
+  });
+
+  it('a baseline whose first hour fails starts no further query, and none goes on behind it', async () => {
+    const { organization, project } = await createTestContext();
+    const created = await createTestAlertRule({
+      organizationId: organization.id, projectId: project.id, name: 'p95', alertType: 'rate_of_change', baselineType: 'percentile_p95',
+      deviationMultiplier: 2, minBaselineValue: 1, sustainedMinutes: 5,
+    });
+    await db
+      .updateTable('alert_rules')
+      .set({ metadata_filters: JSON.stringify([{ key: 'env', op: 'equals', value: 'prod' }]) as never })
+      .where('id', '=', created.id)
+      .where('organization_id', '=', organization.id)
+      .execute();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    let calls = 0;
+    vi.spyOn(reservoir, 'count').mockImplementation(async () => {
+      const call = ++calls;
+      await new Promise((r) => setTimeout(r, 10));
+      if (call === 1) throw new QueryTimeoutError(30_000);
+      return { count: 1 };
+    });
+    await alertsService.checkAlertRules({ now: NOW });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(calls).toBeLessThanOrEqual(2);
+    expect((await getRuleRow(created.id)).consecutive_timeouts).toBe(1);
   });
 
   it('gives up reads that last too long, whatever they answer later', async () => {

@@ -5,17 +5,12 @@ import type { LogLevel, MetadataFilter } from '@logtide/shared';
 import type { LogLevel as ReservoirLogLevel } from '@logtide/reservoir';
 import type { BaselineType } from '../../database/types.js';
 import { mapWithConcurrency } from '../../utils/concurrency.js';
+import { RULE_CONNECTIONS } from './query-limit.js';
 
 export interface BaselineResult {
   value: number;
   samplesUsed: number;
 }
-
-/**
- * Hour buckets counted at the same time for one rule. Several rules run at once, so one
- * of them must not take the whole database pool.
- */
-const BUCKET_CONCURRENCY = 3;
 
 /**
  * Every number here comes from a read that is whole or throws: a count that runs out of
@@ -84,7 +79,7 @@ export class BaselineCalculatorService {
     metadataFilters: MetadataFilter[],
     abort: AbortSignal | undefined,
   ): Promise<number[]> {
-    return mapWithConcurrency(starts, BUCKET_CONCURRENCY, (start) => {
+    return mapWithConcurrency(starts, RULE_CONNECTIONS, (start) => {
       abort?.throwIfAborted();
       return this.countBucket(projectIds, levels, service, start, new Date(start.getTime() + 60 * 60 * 1000), metadataFilters);
     });
@@ -236,7 +231,7 @@ export class BaselineCalculatorService {
 
     const results = await mapWithConcurrency(
       bucketTimes,
-      BUCKET_CONCURRENCY,
+      RULE_CONNECTIONS,
       async (bucketStart) => {
         abort?.throwIfAborted();
         const bucketEnd = new Date(bucketStart.getTime() + 60 * 60 * 1000);

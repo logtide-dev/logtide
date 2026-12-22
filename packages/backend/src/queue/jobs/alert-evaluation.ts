@@ -28,8 +28,28 @@ export function alertNotificationJobKey(result: AlertEvaluationResult): string {
 }
 
 /**
- * Enqueue the notifications produced by one evaluation run on the
- * `alert-notifications` queue. Only the job key is passed, so the queue
+ * Messages about rules that cannot be checked have a queue of their own: a worker older
+ * than 1.10 does not read it. On `alert-notifications` it would take them for firing
+ * alerts and page people on the key of the rule, which nothing closes.
+ */
+export const ALERT_CHECKS_QUEUE = 'alert-checks';
+
+/** Every result on the queue of its kind. Returns the number of jobs enqueued. */
+export async function enqueueAlertResults(
+  results: AlertEvaluationResult[],
+  createQueue: (name: string) => Pick<IQueueAdapter<AlertNotificationJobData>, 'add'>
+): Promise<number> {
+  const checks = results.filter((result) => 'rules' in result);
+  const alerts = results.filter((result) => !('rules' in result));
+  return (
+    (alerts.length > 0 ? await enqueueAlertNotifications(alerts, createQueue('alert-notifications')) : 0) +
+    (checks.length > 0 ? await enqueueAlertNotifications(checks, createQueue(ALERT_CHECKS_QUEUE)) : 0)
+  );
+}
+
+/**
+ * Enqueue the notifications produced by one evaluation run on `queue`
+ * (`alert-notifications` for alerts, see enqueueAlertResults). Only the job key is passed, so the queue
  * cleanup defaults stay in force. The worker dispatches on `job.data.kind`;
  * the job name is informational (graphile reports the queue name instead).
  *

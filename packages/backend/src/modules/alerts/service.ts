@@ -594,8 +594,8 @@ export class AlertsService {
       const message = await checksStopped(rule, new Date());
       if (!message) return;
       const { createQueue } = await import('../../queue/connection.js');
-      const { enqueueAlertNotifications } = await import('../../queue/jobs/alert-evaluation.js');
-      await enqueueAlertNotifications([message], createQueue<AlertNotificationJobData>('alert-notifications'));
+      const { enqueueAlertResults } = await import('../../queue/jobs/alert-evaluation.js');
+      await enqueueAlertResults([message], (name) => createQueue<AlertNotificationJobData>(name));
     } catch (error) {
       console.error(`[Alerts] Failed to close the failing checks of rule ${rule.id}:`, error);
     }

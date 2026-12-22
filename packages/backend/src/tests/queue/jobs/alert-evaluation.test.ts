@@ -26,6 +26,7 @@ vi.mock('graphile-worker', () => ({
 import {
   alertNotificationJobKey,
   enqueueAlertNotifications,
+  enqueueAlertResults,
 } from '../../../queue/jobs/alert-evaluation.js';
 
 /**
@@ -152,6 +153,24 @@ describe('enqueueAlertNotifications', () => {
     const queue = fakeQueue();
     expect(await enqueueAlertNotifications([], queue)).toBe(0);
     expect(queue.add).not.toHaveBeenCalled();
+  });
+});
+
+describe('enqueueAlertResults', () => {
+  it('messages about failing rules never go where an older worker would take them for alerts', async () => {
+    const added: Array<[string, string]> = [];
+    const createQueue = (name: string) => ({
+      add: vi.fn(async (_job: string, data: AlertNotificationJobData) => void added.push([name, data.kind as string])) as never,
+    });
+    const checks = (kind: 'checks_failing' | 'checks_recovered' | 'checks_stopped') => ({
+      kind, rule_id: RULE_ID, rule_name: 'x', organization_id: ORG_ID, at: FIRING_SINCE, still_failing: 0, rules: [],
+    });
+    const results = [triggered, checks('checks_failing'), resolved, checks('checks_recovered'), checks('checks_stopped')];
+    expect(await enqueueAlertResults(results, createQueue)).toBe(5);
+    expect(added).toEqual([
+      ['alert-notifications', 'triggered'], ['alert-notifications', 'resolved'],
+      ['alert-checks', 'checks_failing'], ['alert-checks', 'checks_recovered'], ['alert-checks', 'checks_stopped'],
+    ]);
   });
 });
 

@@ -7,10 +7,13 @@ import { QueryTimeoutError } from '@logtide/reservoir';
  */
 export const RULE_READ_LIMIT_MS = 60_000;
 
+/** Connections of the database pool one rule evaluation may hold at once, reads and writes alike. */
+export const RULE_CONNECTIONS = 2;
+
 /**
  * `read`, given up with a QueryTimeoutError after `limitMs`. Only the reads belong in
  * here: what comes back late is dropped, so it can never change the state of a rule.
- * `read` checks the signal between its queries.
+ * `read` checks the signal before each of its queries: it fires as soon as the evaluation is over.
  */
 export async function withinReadLimit<T>(
   read: (signal: AbortSignal) => Promise<T>,
@@ -29,5 +32,7 @@ export async function withinReadLimit<T>(
     return await Promise.race([read(abort.signal), expired]);
   } finally {
     clearTimeout(timer);
+    // Also when one read failed: the others of this evaluation are of no use any more.
+    abort.abort();
   }
 }
