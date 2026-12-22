@@ -230,7 +230,7 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
       organizationName: organization.name,
       link,
     });
-    const tag = destinationTag(reached, [target]);
+    const tag = destinationTag(reached, target);
     await attempt('email', () => sendMail({ ...tag, to: target, subject: `[Alert] ${copy.title}`, text, html }));
   }
 
