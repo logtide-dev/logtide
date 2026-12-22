@@ -161,6 +161,14 @@ const SERIES_IDENTITY: Record<string, readonly string[]> = {
   'hw.network.up': ['hw.id'],
 };
 
+/**
+ * A sensor whose `hw.type` changed (the agent's IPMI entity lookup can time out
+ * for a pass) is one sensor in two series: the one that stopped is dropped.
+ * Types reporting together are two sensors and both stay. Points of one agent
+ * batch share a timestamp, the margin covers other senders.
+ */
+const SAME_BATCH_MS = 5_000;
+
 function seriesKey(metric: string, attrs: Record<string, HardwareAttributeValue>): string {
   const keys = SERIES_IDENTITY[metric] ?? Object.keys(attrs).filter((k) => k !== 'host.name').sort();
   return `${metric}\u0000${keys.map((k) => attr(attrs, k) ?? '').join('\u0001')}`;
@@ -245,9 +253,21 @@ class Context {
       if (!Number.isFinite(p.value)) continue;
       const k = seriesKey(p.metric, p.attributes);
       const cur = newest.get(k);
-      if (!cur || p.time.getTime() >= cur.time.getTime()) newest.set(k, p);
+      const age = cur ? p.time.getTime() - cur.time.getTime() : 1;
+      // Power supplies sharing a name (Dell: "Status") arrive as one series
+      // with one timestamp: the failed one must not be hidden.
+      const hidesFailure = age === 0 && p.metric === 'hw.power_supply.status' && p.value > cur!.value;
+      if (age >= 0 && !hidesFailure) newest.set(k, p);
     }
-    this.points = [...newest.values()];
+    const lastReading = new Map<string, number>();
+    for (const p of newest.values()) {
+      if (p.metric !== 'hw.temperature') continue;
+      const k = sensorKey(p);
+      lastReading.set(k, Math.max(lastReading.get(k) ?? 0, p.time.getTime()));
+    }
+    this.points = [...newest.values()].filter(
+      (p) => p.metric !== 'hw.temperature' || lastReading.get(sensorKey(p))! - p.time.getTime() <= SAME_BATCH_MS
+    );
 
     const merge = (a: number | null, b: number | null, fn: (x: number, y: number) => number): number | null =>
       a === null ? b : b === null ? a : fn(a, b);
@@ -328,6 +348,13 @@ function sensorKey(p: HardwareLatestPoint): string {
   return `${hwIdOf(p)}\u0000${sensorOf(p)}`;
 }
 
+/** The limit of a temperature reading: its own `hw.type` first, else any of the same sensor. */
+function temperatureLimit(limits: HardwareLatestPoint[], p: HardwareLatestPoint, type: string): number | null {
+  const own = limits.filter((x) => sensorKey(x) === sensorKey(p) && attr(x.attributes, 'limit_type') === type);
+  const sameType = own.find((x) => attr(x.attributes, 'hw.type') === attr(p.attributes, 'hw.type'));
+  return (sameType ?? own[0])?.value ?? null;
+}
+
 function statusFromFindings(findings: HardwareFinding[]): HardwareComponentStatus {
   if (findings.some((f) => f.severity === 'critical')) return 'critical';
   if (findings.length > 0) return 'warning';
@@ -341,9 +368,11 @@ function finding(
   code: HardwareFindingCode,
   message: string,
   value?: number,
-  threshold?: number
+  threshold?: number,
+  sensor?: string | null
 ): HardwareFinding {
   const f: HardwareFinding = { component, hwId, severity, code, message };
+  if (sensor) f.sensor = sensor;
   if (value !== undefined) f.value = value;
   if (threshold !== undefined) f.threshold = threshold;
   return f;
@@ -544,24 +573,19 @@ function evaluateCpu(ctx: Context): HardwareCpuSnapshot {
   const c = T.cpu;
   const temps = ctx.byMetric('hw.temperature').filter((p) => attr(p.attributes, 'hw.type') === 'cpu');
   const limits = ctx.byMetric('hw.temperature.limit');
-  const limitOf = (p: HardwareLatestPoint, type: string): number | null => {
-    const l = limits.find((x) => sensorKey(x) === sensorKey(p) && attr(x.attributes, 'limit_type') === type);
-    return l ? l.value : null;
-  };
-
   const sensors = temps
     .map((p) => {
-      const high = limitOf(p, 'high');
-      const critical = limitOf(p, 'critical');
+      const high = temperatureLimit(limits, p, 'high');
+      const critical = temperatureLimit(limits, p, 'critical');
       const highLimit = high ?? c.temperatureHighFallback;
       const critLimit = critical ?? c.temperatureCriticalFallback;
       const hwId = hwIdOf(p);
       const label = sensorOf(p) ? `${hwId} ${sensorOf(p)}`.trim() : hwId;
       const found: HardwareFinding[] = [];
       if (p.value >= critLimit) {
-        found.push(finding('cpu', hwId, 'critical', 'cpu.temperature_critical', `CPU sensor ${label} is at ${fmt(p.value)} °C (critical at ${fmt(critLimit)} °C)`, p.value, critLimit));
+        found.push(finding('cpu', hwId, 'critical', 'cpu.temperature_critical', `CPU sensor ${label} is at ${fmt(p.value)} °C (critical at ${fmt(critLimit)} °C)`, p.value, critLimit, sensorOf(p)));
       } else if (p.value >= highLimit) {
-        found.push(finding('cpu', hwId, 'warning', 'cpu.temperature_high', `CPU sensor ${label} is at ${fmt(p.value)} °C (high at ${fmt(highLimit)} °C)`, p.value, highLimit));
+        found.push(finding('cpu', hwId, 'warning', 'cpu.temperature_high', `CPU sensor ${label} is at ${fmt(p.value)} °C (high at ${fmt(highLimit)} °C)`, p.value, highLimit, sensorOf(p)));
       }
       found.forEach((f) => ctx.add(f));
       return { hwId, sensor: sensorOf(p), status: statusFromFindings(found), temperature: p.value, high, critical };
@@ -608,9 +632,9 @@ function evaluateCooling(ctx: Context): HardwareCoolingSnapshot {
       const max24h = ctx.history(p)?.max24h ?? null;
       const found: HardwareFinding[] = [];
       if (lowCritical !== null && p.value < lowCritical) {
-        found.push(finding('cooling', hwId, 'critical', 'cooling.fan_below_limit', `Fan ${label} runs at ${fmt(p.value)} rpm, below its ${fmt(lowCritical)} rpm limit`, p.value, lowCritical));
+        found.push(finding('cooling', hwId, 'critical', 'cooling.fan_below_limit', `Fan ${label} runs at ${fmt(p.value)} rpm, below its ${fmt(lowCritical)} rpm limit`, p.value, lowCritical, sensor));
       } else if (p.value <= T.cooling.stoppedAtMostRpm && max24h !== null && max24h > T.cooling.stoppedAtMostRpm) {
-        found.push(finding('cooling', hwId, 'critical', 'cooling.fan_stopped', `Fan ${label} stopped (it ran at up to ${fmt(max24h)} rpm in the last 24 hours)`, p.value, T.cooling.stoppedAtMostRpm));
+        found.push(finding('cooling', hwId, 'critical', 'cooling.fan_stopped', `Fan ${label} stopped (it ran at up to ${fmt(max24h)} rpm in the last 24 hours)`, p.value, T.cooling.stoppedAtMostRpm, sensor));
       }
       found.forEach((f) => ctx.add(f));
       return { hwId, sensor, status: statusFromFindings(found), rpm: p.value, lowCritical, max24h };
@@ -629,17 +653,13 @@ function evaluateCooling(ctx: Context): HardwareCoolingSnapshot {
       const hwId = hwIdOf(p);
       const sensor = sensorOf(p);
       const label = sensor ? `${hwId} ${sensor}`.trim() : hwId;
-      const limit = (type: string) => {
-        const l = tempLimits.find((x) => sensorKey(x) === sensorKey(p) && attr(x.attributes, 'limit_type') === type);
-        return l ? l.value : null;
-      };
-      const high = limit('high');
-      const critical = limit('critical');
+      const high = temperatureLimit(tempLimits, p, 'high');
+      const critical = temperatureLimit(tempLimits, p, 'critical');
       const found: HardwareFinding[] = [];
       if (critical !== null && p.value >= critical) {
-        found.push(finding('cooling', hwId, 'critical', 'cooling.temperature_critical', `Sensor ${label} is at ${fmt(p.value)} °C (critical at ${fmt(critical)} °C)`, p.value, critical));
+        found.push(finding('cooling', hwId, 'critical', 'cooling.temperature_critical', `Sensor ${label} is at ${fmt(p.value)} °C (critical at ${fmt(critical)} °C)`, p.value, critical, sensor));
       } else if (high !== null && p.value >= high) {
-        found.push(finding('cooling', hwId, 'warning', 'cooling.temperature_high', `Sensor ${label} is at ${fmt(p.value)} °C (high at ${fmt(high)} °C)`, p.value, high));
+        found.push(finding('cooling', hwId, 'warning', 'cooling.temperature_high', `Sensor ${label} is at ${fmt(p.value)} °C (high at ${fmt(high)} °C)`, p.value, high, sensor));
       }
       found.forEach((f) => ctx.add(f));
       return { hwId, sensor, type: attr(p.attributes, 'hw.type') ?? 'other', status: statusFromFindings(found), temperature: p.value, high, critical };
@@ -668,7 +688,7 @@ function evaluatePower(ctx: Context): HardwarePowerSnapshot {
       const label = sensor || hwId;
       const ok = p.value !== 0;
       if (!ok) {
-        ctx.add(finding('power', hwId, 'critical', 'power.supply_failed', `Power supply ${label} reports a failure`, 0, 1));
+        ctx.add(finding('power', hwId, 'critical', 'power.supply_failed', `Power supply ${label} reports a failure`, 0, 1, sensor));
       }
       return { hwId, sensor, status: (ok ? 'ok' : 'critical') as HardwareComponentStatus, ok };
     })
@@ -693,7 +713,7 @@ function evaluatePower(ctx: Context): HardwarePowerSnapshot {
       const flag = (severity: 'warning' | 'critical', code: 'power.voltage_low' | 'power.voltage_high', limit: number) => {
         status = severity;
         const dir = code === 'power.voltage_low' ? 'below' : 'above';
-        ctx.add(finding('power', hwId, severity, code, `Voltage ${label} is ${fmt(p.value)} V, ${dir} its ${severity === 'critical' ? 'critical ' : ''}limit of ${fmt(limit)} V`, p.value, limit));
+        ctx.add(finding('power', hwId, severity, code, `Voltage ${label} is ${fmt(p.value)} V, ${dir} its ${severity === 'critical' ? 'critical ' : ''}limit of ${fmt(limit)} V`, p.value, limit, sensor));
       };
       if (lowCritical !== null && p.value < lowCritical) flag('critical', 'power.voltage_low', lowCritical);
       else if (highCritical !== null && p.value > highCritical) flag('critical', 'power.voltage_high', highCritical);
@@ -870,7 +890,8 @@ export function evaluateHost(input: EvaluateHostInput): EvaluateHostResult {
       const list = ctx.vanished(metric);
       for (const m of list) {
         const label = m.sensor ? `${m.hwId} ${m.sensor}`.trim() : m.hwId;
-        ctx.add(finding(comp, m.hwId, 'warning', code, `${noun} ${label} was reporting in the last 24 hours but is gone`));
+        const message = `${noun} ${label} was reporting in the last 24 hours but is gone`;
+        ctx.add(finding(comp, m.hwId, 'warning', code, message, undefined, undefined, m.sensor));
       }
       return list.map((m) => ({ hwId: m.hwId, sensor: m.sensor, metric }));
     };
@@ -893,7 +914,7 @@ export function evaluateHost(input: EvaluateHostInput): EvaluateHostResult {
     const ca = HARDWARE_COMPONENT_KEYS.indexOf(a.component);
     const cb = HARDWARE_COMPONENT_KEYS.indexOf(b.component);
     if (ca !== cb) return ca - cb;
-    return a.hwId.localeCompare(b.hwId) || a.code.localeCompare(b.code);
+    return a.hwId.localeCompare(b.hwId) || a.code.localeCompare(b.code) || (a.sensor ?? '').localeCompare(b.sensor ?? '');
   });
 
   let status: HardwareStatus;
