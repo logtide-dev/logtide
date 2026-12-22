@@ -961,22 +961,6 @@ export class DigestGeneratorService {
       .where(UNRESTRICTED)
       .executeTakeFirst();
 
-    const restricted = await db
-      .selectFrom('incidents')
-      .select('id')
-      .where('organization_id', '=', organizationId)
-      .where('tlp', '=', 'RED')
-      .where('source', 'in', SECURITY_INCIDENT_SOURCES)
-      .where((eb) =>
-        eb.or([
-          eb.and([eb('created_at', '>=', period.from), eb('created_at', '<', period.to)]),
-          eb.and([eb('resolved_at', '>=', period.from), eb('resolved_at', '<', period.to)]),
-        ])
-      )
-      .orderBy('created_at', 'desc')
-      .limit(MAX_RESTRICTED_LINKS)
-      .execute();
-
     // Only mitre_techniques is unnested here. Unnesting mitre_techniques and
     // mitre_tactics in the same SELECT makes PostgreSQL evaluate them in
     // lockstep and NULL-pad the shorter array, which is bug #200.
@@ -994,6 +978,22 @@ export class DigestGeneratorService {
       .groupBy('technique')
       .orderBy('count', 'desc')
       .limit(5)
+      .execute();
+
+    const restricted = await db
+      .selectFrom('incidents')
+      .select('id')
+      .where('organization_id', '=', organizationId)
+      .where('tlp', '=', 'RED')
+      .where('source', 'in', SECURITY_INCIDENT_SOURCES)
+      .where((eb) =>
+        eb.or([
+          eb.and([eb('created_at', '>=', period.from), eb('created_at', '<', period.to)]),
+          eb.and([eb('resolved_at', '>=', period.from), eb('resolved_at', '<', period.to)]),
+        ])
+      )
+      .orderBy('created_at', 'desc')
+      .limit(MAX_RESTRICTED_LINKS)
       .execute();
 
     const openedBySeverity = openedRows
