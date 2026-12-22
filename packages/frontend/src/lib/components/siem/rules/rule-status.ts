@@ -1,5 +1,5 @@
 import type { SigmaRuleListItem } from '@logtide/shared';
-import { cannotRun, ignoresCount } from './readiness';
+import { cannotRun, firedLately, ignoresCount } from './readiness';
 import { formatDateTime } from '$lib/utils/datetime';
 
 export type RuleStatusTone = 'good' | 'test' | 'warning' | 'bad' | 'idle';
@@ -10,7 +10,8 @@ export interface RuleStatusView {
   tone: RuleStatusTone;
 }
 
-type Rule = Pick<SigmaRuleListItem, 'state' | 'supported' | 'readiness' | 'evaluationErrors' | 'quietUntil'>;
+type Rule = Pick<SigmaRuleListItem, 'state' | 'supported' | 'readiness' | 'evaluationErrors' | 'quietUntil'> &
+  Partial<Pick<SigmaRuleListItem, 'hits7d' | 'testHits7d' | 'lastFiredAt'>>;
 
 export const isQuiet = (rule: Pick<SigmaRuleListItem, 'quietUntil'>, now = Date.now()) =>
   !!rule.quietUntil && new Date(rule.quietUntil).getTime() > now;
@@ -22,8 +23,12 @@ export function ruleStatus(rule: Rule, now = Date.now()): RuleStatusView {
   if (rule.state === 'draft') return { label: 'Draft', tone: 'idle' };
 
   const test = rule.state === 'test';
-  if (rule.readiness?.state === 'missing_fields') return { label: 'Cannot match: missing fields', tone: 'warning' };
-  if (rule.readiness?.state === 'no_logs') return { label: 'Cannot match: no such logs', tone: 'warning' };
+  // A rule in test always says so.
+  const cannot = test ? 'In test, cannot match' : 'Cannot match';
+  if (!firedLately(rule, now)) {
+    if (rule.readiness?.state === 'missing_fields') return { label: `${cannot}: missing fields`, tone: 'warning' };
+    if (rule.readiness?.state === 'no_logs') return { label: `${cannot}: no such logs`, tone: 'warning' };
+  }
   const doing = test ? 'In test' : 'Running';
   if (rule.evaluationErrors > 0) return { label: `${doing}, some logs not checked`, tone: 'warning' };
   if (ignoresCount(rule)) return { label: `${doing}, fires on every match`, tone: 'warning' };
