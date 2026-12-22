@@ -494,6 +494,18 @@ describe('ClickHouse traces by hour (integration)', { timeout: slow(30_000) }, (
     }
   }, slow(90_000));
 
+  /**
+   * After an arrival: no hour that changed is answered by its total, and what
+   * else was taken out is at most the other hours of the same trace. All of
+   * those are touched when a record is slow, or a partial was stored while it
+   * ran: they are counted again, nothing is wrong meanwhile.
+   */
+  function expectOut(answered: number[], hours: number[], changed: number[], ofTrace: number[], why: string): void {
+    const out = hours.filter((h) => !answered.includes(h));
+    expect(out, why).toEqual(expect.arrayContaining(changed));
+    expect(out.filter((h) => !changed.includes(h) && !ofTrace.includes(h)), why).toEqual([]);
+  }
+
   it('a late partial takes the hours it changes out of the totals before the next read', async () => {
     const engine = await start({ tracesByHourOptions: { ...FAST, totals: { ...QUICK, quietMs: 1_500 } } });
     await engine.upsertTraces(Array.from({ length: 20 }, (_, h) => [
@@ -501,6 +513,8 @@ describe('ClickHouse traces by hour (integration)', { timeout: slow(30_000) }, (
     ]).flat());
     const hours = Array.from({ length: 20 }, (_, h) => h);
     const range = { projectId: 'p1', from: at(0), to: at(20 * HOUR - 1) };
+    /** The hours each trace of a case has partials in. */
+    const hoursOf = new Map<string, Set<number>>([['t3', new Set([3])], ['t5', new Set([5])], ['t10', new Set([10])]]);
     const cases: [string, TraceRecord, number[]][] = [
       ['same hour', partial('t3', 3 * HOUR, 3 * HOUR + 999, { error: true }), [3]],
       ['new trace', partial('new', 4 * HOUR, 4 * HOUR + 7), [4]],
@@ -515,7 +529,9 @@ describe('ClickHouse traces by hour (integration)', { timeout: slow(30_000) }, (
       await allTotalled(0, 20 * HOUR);
       const before = await engine.getTraceStats(range);
       await engine.upsertTraces([late]);
-      expect(await totalled(0, 20 * HOUR - 1), name).toEqual(hours.filter((h) => !touched.includes(h)));
+      const of = hoursOf.get(late.traceId) ?? new Set<number>();
+      hoursOf.set(late.traceId, of.add(traceHour(late.startTime.getTime()) - traceHour(BASE)));
+      expectOut(await totalled(0, 20 * HOUR - 1), hours, touched, [...of], name);
       expect(await totalled(0, 20 * HOUR - 1, ['p2']), name).toEqual(hours);
       expect(await engine.getTraceStats(range), name).not.toEqual(before);
       await expectSameTotals(engine, 0, 20 * HOUR - 1, name);
@@ -523,6 +539,39 @@ describe('ClickHouse traces by hour (integration)', { timeout: slow(30_000) }, (
       await expectSameTotals(engine, 0, 20 * HOUR - 1, name);
     }
   }, slow(120_000));
+
+  it.each([
+    ['a record in time touches the hours that changed', 0, [5, 12]],
+    ['a slow record touches the other hours of the trace too, and no more', 1_300, [5, 7, 12]],
+  ] as [string, number, number[]][])('%s', async (_name, delay, expected) => {
+    // Quiet for 1.5 s: a record that takes more than 1.2 s counts as slow.
+    const options = { totals: { ...QUICK, quietMs: 1_500 } };
+    const engine = await start({ tracesByHourOptions: { ...FAST, ...options } });
+    (engine as any).tracesByHour.stop(); // every step is taken here
+    const writer = await plain();
+    const hours = Array.from({ length: 20 }, (_, h) => h);
+    await writer.upsertTraces(hours.map((h) => partial(`t${h}`, h * HOUR, h * HOUR + 5)));
+    await writer.upsertTraces([partial('t5', 7 * HOUR, 7 * HOUR + 5)]);
+    const keeper = byHour(options);
+    await expect.poll(async () => { await keeper.pass(); return (await totalled(0, 20 * HOUR)).length; }, { timeout: slow(30_000), interval: 200 }).toBe(20);
+    await command(`TRUNCATE TABLE ${HOURLY_NEW} SYNC`); // only the arrival below is looked at
+
+    await writer.upsertTraces([partial('t5', 12 * HOUR, 12 * HOUR + 50)]);
+    await byHour(options, runner({
+      command: async (query, query_params) => {
+        if (query.startsWith(`INSERT INTO ${HOURLY_SPLIT}`)) await new Promise((r) => setTimeout(r, delay));
+        await command(query, query_params);
+      },
+    })).settle();
+
+    const answered = await totalled(0, 20 * HOUR - 1);
+    const out = hours.filter((h) => !answered.includes(h));
+    // A server so slow that the quick record is slow too takes hour 7 out, which is right as well.
+    if (delay === 0 && out.length === 3) expect(out).toEqual([5, 7, 12]);
+    else expect(out).toEqual(expected);
+    expectOut(answered, hours, [5, 12], [5, 7, 12], _name);
+    await expectSameTotals(engine, 0, 20 * HOUR - 1, _name);
+  }, slow(60_000));
 
   it('stays right while partials of any age arrive and the hours are counted again and again', async () => {
     const engine = await start({ tracesByHourOptions: { ...FAST, totals: QUICK } });
@@ -575,7 +624,10 @@ describe('ClickHouse traces by hour (integration)', { timeout: slow(30_000) }, (
 
   // The touch of an arrival and the record of its splits are two statements: a
   // partial stored between them is recorded by the second, unseen by the first.
-  it('a partial of a new hour that arrives while splits are recorded leaves no total behind', async () => {
+  it.each([
+    ['a partial of a new hour that arrives while splits are recorded leaves no total behind', false],
+    ['nor does it when the parts of new traces are merged meanwhile', true],
+  ] as [string, boolean][])('%s', async (_name, merged) => {
     // As in real life, where a record takes far less than the quiet time of an hour: the touch again of a slow one stays out of it.
     const patient = { totals: { ...QUICK, quietMs: 600_000 } };
     const engine = await start({ tracesByHourOptions: { ...FAST, ...patient } });
@@ -603,6 +655,8 @@ describe('ClickHouse traces by hour (integration)', { timeout: slow(30_000) }, (
           await writer.upsertTraces([partial('x', 5 * HOUR + 10, 5 * HOUR + 20)]);
           await (byHour({ totals: QUICK }) as any).totals.keep(1, () => false);
           counted = await rows(`SELECT toString(argMax(traces, at)) AS n FROM ${HOURLY_TOTALS} WHERE project_id = 'p1' AND hour = ${hour(5)}`);
+          // The part that settle() is looking at is gone before it can touch again.
+          if (merged) await command(`OPTIMIZE TABLE ${HOURLY_NEW} FINAL`);
         }
         await command(query, query_params);
       },
@@ -912,7 +966,8 @@ describe('ClickHouse traces by hour (integration)', { timeout: slow(30_000) }, (
   }, slow(60_000));
 
   it('a lost write of the new keys, and a wrong total, are found by the checks', async () => {
-    const engine = await start();
+    // Totals are counted from today back to the first hour of the tables: from the hours of this case on, or a slow server never gets there.
+    const engine = await start({ tracesByHourOptions: { ...FAST, firstHour: traceHour(BASE) } });
     await engine.upsertTraces([partial('a', 0, 10), partial('b', 3 * HOUR, 3 * HOUR + 10)]);
     await audit();
     await allTotalled(0, 5 * HOUR);
@@ -1279,8 +1334,11 @@ describe('ClickHouse traces by hour (integration)', { timeout: slow(30_000) }, (
 
   it('an audit costs what arrived, not the table', async () => {
     const engine = await start({ tracesByHourOptions: NO_TOTALS });
+    (engine as any).tracesByHour.stop(); // only the statements of the audits are counted
     await fill();
     await audit();
+    // What arrives stays in parts of its own: merged with the old rows it would be read with them, which a slow server makes likely.
+    await command('SYSTEM STOP MERGES traces');
     await engine.upsertTraces(Array.from({ length: 100 }, (_, i) => partial(`new-${i}`, 10 * DAY + i, 10 * DAY + i + 5)));
     for (const table of ['traces', HOURLY]) {
       const read = await rowsRead(table, async () => {
