@@ -5,6 +5,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { incidentsService } from '../../incidents/service.js';
 import { db } from '../../../database/connection.js';
 import { SiemService } from '../../siem/service.js';
+import { listDetections } from '../../siem/detections-query.js';
 import { SiemDashboardService } from '../../siem/dashboard-service.js';
 import { IncidentError } from '../../incidents/types.js';
 import { setSigmaRuleEnabledChecked } from '../../sigma/rule-commands.js';
@@ -188,18 +189,25 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
           Promise.all([
             args.comments > 0 ? incidentsService.listComments(incident.id, organizationId) : Promise.resolve([]),
             args.history > 0 ? incidentsService.listHistory(incident.id, organizationId) : Promise.resolve([]),
-            siemService.getIncidentDetections(incident.id, organizationId),
+            listDetections(
+              {
+                organizationId,
+                incidentId: incident.id,
+                projectIds: ctx.fullOrganizations.has(organizationId)
+                  ? undefined
+                  : [...reachableProjectIds(ctx, organizationId)],
+              },
+              { limit: 20, offset: 0 },
+            ),
           ]),
         );
         const crossProject = (await crossProjectIncidents(ctx, base, organizationId, [incident.id])).has(incident.id);
-        const reachable = detections.filter((d) => isRowReachable(ctx, d));
-        const shown = reachable.slice(0, 20);
         return {
           incident: viewIncidentDetail(incident, crossProject),
           comments: (comments ?? []).slice(-args.comments).map(viewIncidentComment),
           history: (history ?? []).slice(0, args.history).map(viewIncidentHistory),
-          detections: shown.map(viewDetection),
-          detectionsTotal: reachable.length,
+          detections: detections.detections.filter((d) => isRowReachable(ctx, d)).map(viewDetection),
+          detectionsTotal: detections.total,
         };
       }),
   );

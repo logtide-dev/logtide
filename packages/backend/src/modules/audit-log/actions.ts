@@ -113,7 +113,9 @@ export const AUDIT_ACTIONS = {
   'auth.provider_deleted': 'config_change',
   'auth.providers_reordered': 'config_change',
   // incidents
+  'incident.created': 'config_change',
   'incident.updated': 'config_change',
+  'incident.merged': 'config_change',
   'incident.status_changed': 'config_change',
   'incident.commented': 'config_change',
   'incident.deleted': 'data_modification',

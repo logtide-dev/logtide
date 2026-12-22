@@ -168,6 +168,7 @@ export interface OrganizationsTable {
   deleted_at: Generated<Timestamp | null>;
   /** Proxy and NAT addresses that never identify an attacker (migration 107). */
   siem_proxy_ips: Generated<string[] | null>;
+  siem_summary_at: Generated<Timestamp | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
 }
@@ -361,6 +362,7 @@ export interface SigmaRulesTable {
   eval_error_count: Generated<number>;
   eval_error_message: Generated<string | null>;
   eval_error_at: Generated<Timestamp | null>;
+  last_notified_at: Generated<Timestamp | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
 }
@@ -384,12 +386,25 @@ export interface DetectionEntityRow {
   isPublicIp: boolean;
 }
 
+/** Notice of a security incident still to be queued. */
+export interface PendingNoticeRow {
+  id: string;
+  kind: 'opened' | 'updated';
+  /** Severity before it rose. */
+  severityFrom?: Severity;
+  /** Critical and high rules that joined since the last notice. */
+  rules?: string[];
+  /** Waits for the next summary instead of going out alone. */
+  held?: boolean;
+}
+
 export interface IncidentGroupingKeysTable {
   id: Generated<string>;
   organization_id: string;
   project_id: string | null;
   grouping_key: string;
   incident_id: string | null;
+  released_at: Generated<Timestamp | null>;
   last_detection_at: Generated<Timestamp>;
   muted_until: Generated<Timestamp | null>;
   muted_rule_ids: Generated<string[] | null>;
@@ -652,6 +667,8 @@ export interface DetectionEventsTable {
   primary_entity_value: Generated<string | null>;
   grouping_state: Generated<DetectionGroupingState | null>;
   grouping_key: Generated<string | null>;
+  /** Time of the log; `time` is when the detection was stored. */
+  log_time: Generated<Timestamp | null>;
 }
 
 export interface IncidentsTable {
@@ -688,6 +705,7 @@ export interface IncidentsTable {
   merged_into_incident_id: Generated<string | null>;
   manual_severity: Generated<Severity | null>;
   notified_at: Generated<Timestamp | null>;
+  pending_notice: ColumnType<PendingNoticeRow | null, string | null | undefined, string | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
   resolved_at: Timestamp | null;

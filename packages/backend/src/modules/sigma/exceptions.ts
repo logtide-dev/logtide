@@ -1,4 +1,6 @@
 import type { ExceptionCondition } from '@logtide/shared';
+import { addressMatcher, parseAddress } from '../siem/grouping/address.js';
+import { EMPTY_ENTITY_CONTEXT, entitiesOf, type DetectionEntity } from '../siem/grouping/entity.js';
 import { SigmaDetectionEngine, type LogEntry } from './detection-engine.js';
 
 /**
@@ -33,9 +35,42 @@ function candidateStrings(value: unknown): string[] | null {
   return out.length > 0 ? out : null;
 }
 
-function conditionMatches(flattened: Record<string, any>, cond: ExceptionCondition): boolean {
-  const candidates = candidateStrings(flattened[cond.field]);
+const ENTITY_FIELD: Record<string, DetectionEntity['type']> = {
+  'entity.ip': 'ip',
+  'entity.user': 'user',
+  'entity.host': 'host',
+};
+
+/** What a condition can look at besides the fields of the log. */
+export interface ExceptionScope {
+  entities: DetectionEntity[];
+  /** Other names of a field; the exact one wins. */
+  aliases?: Map<string, string[]>;
+}
+
+function valueOf(flattened: Record<string, any>, field: string, scope: () => ExceptionScope): unknown {
+  const type = ENTITY_FIELD[field];
+  if (type) return scope().entities.filter((e) => e.type === type).map((e) => e.value);
+  if (flattened[field] !== undefined && flattened[field] !== null) return flattened[field];
+  const alias = scope().aliases?.get(field)?.find((name) => flattened[name] !== undefined);
+  return alias === undefined ? undefined : flattened[alias];
+}
+
+function conditionMatches(
+  flattened: Record<string, any>,
+  cond: ExceptionCondition,
+  scope: () => ExceptionScope
+): boolean {
+  const candidates = candidateStrings(valueOf(flattened, cond.field, scope));
   if (!candidates) return false;
+
+  if (cond.operator === 'cidr') {
+    const ranges = addressMatcher(cond.values);
+    return candidates.some((c) => {
+      const address = parseAddress(c);
+      return address !== null && ranges.has(address);
+    });
+  }
 
   const wanted = cond.values.map((v) => v.toLowerCase());
   switch (cond.operator) {
@@ -53,10 +88,19 @@ function conditionMatches(flattened: Record<string, any>, cond: ExceptionConditi
 /** All conditions are AND-ed. An exception without conditions never matches. */
 export function matchesException(
   flattened: Record<string, any>,
-  e: { conditions: ExceptionCondition[] }
+  e: { conditions: ExceptionCondition[] },
+  scope?: ExceptionScope
 ): boolean {
   if (e.conditions.length === 0) return false;
-  return e.conditions.every((cond) => conditionMatches(flattened, cond));
+  // Without a scope the entities are read from the flattened log itself.
+  const known = (): ExceptionScope =>
+    (scope ??= {
+      entities: entitiesOf(
+        { ...flattened, message: String(flattened.message ?? ''), metadata: flattened },
+        EMPTY_ENTITY_CONTEXT
+      ).all,
+    });
+  return e.conditions.every((cond) => conditionMatches(flattened, cond, known));
 }
 
 export interface PartitionableMatch {
@@ -73,7 +117,8 @@ export function partitionMatches<M extends PartitionableMatch>(
   matches: M[],
   logs: LogEntry[],
   exceptions: Map<string, ActiveException[]> | ActiveException[],
-  now: Date
+  now: Date,
+  entitiesFor?: (logIndex: number) => DetectionEntity[]
 ): { kept: M[]; suppressed: Map<string, number> } {
   const byRule = new Map<string, ActiveException[]>();
   if (exceptions instanceof Map) {
@@ -106,7 +151,8 @@ export function partitionMatches<M extends PartitionableMatch>(
     }
     const flatLog = flat;
 
-    const hit = candidates.find((e) => matchesException(flatLog, e));
+    const scope = entitiesFor && { entities: entitiesFor(match.logIndex) };
+    const hit = candidates.find((e) => matchesException(flatLog, e, scope));
     if (hit) {
       suppressed.set(hit.id, (suppressed.get(hit.id) ?? 0) + 1);
     } else {

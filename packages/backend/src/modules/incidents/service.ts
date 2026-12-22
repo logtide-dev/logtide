@@ -28,6 +28,8 @@ import type { Database, IncidentsTable } from '../../database/types.js';
 import { withIncidentActor } from './actor.js';
 import { mapIncidentListRow, mapIncidentRow } from './mappers.js';
 import { planStatusChange } from './status.js';
+import { keyLocksOf, muteKeys, takeKeysBack } from '../siem/grouping/analyst-keys.js';
+import { isActive, lockNames, withRetries } from '../siem/grouping/store.js';
 import {
   IncidentError,
   type IncidentBulkInput,
@@ -491,23 +493,31 @@ export class IncidentsService {
    * Applies a user patch. History rows name `actorId` (null = no user).
    * Returns null when the incident is not in the organization. Throws
    * IncidentError `invalid_transition` for false positive on a non-security
-   * incident and `invalid_assignee` for an assignee outside the organization;
-   * nothing is written in either case.
+   * incident, `invalid_assignee` for an assignee outside the organization,
+   * `merged` for the status of an incident merged into another one and
+   * `key_in_use` when a security incident is reopened while a newer one
+   * follows the same attacker; nothing is written in these cases.
+   *
+   * A security incident marked as false positive silences its keys for a day,
+   * unless `mute` is false (exceptions were created instead).
    */
   async update(
     id: string,
     organizationId: string,
     patch: IncidentPatch,
-    actorId: string | null
+    actorId: string | null,
+    opts: { mute?: boolean } = {}
   ): Promise<IncidentListItem | null> {
     if (patch.assigneeId) {
       await this.assertAssignableUser(organizationId, patch.assigneeId);
     }
 
-    const found = await withIncidentActor(this.db, { userId: actorId }, async (trx) => {
+    const activates = patch.status !== undefined && isActive(patch.status);
+    const found = await withRetries(() => withIncidentActor(this.db, { userId: actorId }, async (trx) => {
+      if (activates) await lockNames(trx, await keyLocksOf(trx, organizationId, [id]));
       const current = await trx
         .selectFrom('incidents')
-        .select(['id', 'status', 'source'])
+        .select(['id', 'status', 'source', 'title', 'description', 'merged_into_incident_id'])
         .where('id', '=', id)
         .where('organization_id', '=', organizationId)
         .forUpdate()
@@ -515,7 +525,12 @@ export class IncidentsService {
       if (!current) return false;
 
       const set: Updateable<IncidentsTable> = {};
-      if (patch.status !== undefined) {
+      if (patch.status !== undefined && patch.status !== current.status) {
+        if (current.merged_into_incident_id) {
+          throw new IncidentError('merged', 'This incident was merged into another one', {
+            mergedIntoIncidentId: current.merged_into_incident_id,
+          });
+        }
         const plan = planStatusChange(
           { status: current.status, source: current.source as IncidentSource },
           patch.status,
@@ -526,10 +541,16 @@ export class IncidentsService {
           throw new IncidentError('invalid_transition', 'False positive applies to security incidents only');
         }
         Object.assign(set, plan.set);
+        if (activates && !isActive(current.status)) await takeKeysBack(trx, organizationId, id);
+        if (patch.status === 'false_positive' && opts.mute !== false) await muteKeys(trx, organizationId, id);
       }
       if (patch.title !== undefined) set.title = patch.title;
       if (patch.description !== undefined) set.description = patch.description;
-      if (patch.severity !== undefined) set.severity = patch.severity;
+      if (patch.severity !== undefined) {
+        set.severity = patch.severity;
+        // From now on detections do not raise it. The other sources set their own.
+        if (current.source === 'sigma' || current.source === 'manual') set.manual_severity = patch.severity;
+      }
       if (patch.assigneeId !== undefined) set.assignee_id = patch.assigneeId;
 
       if (Object.keys(set).length > 0) {
@@ -552,8 +573,23 @@ export class IncidentsService {
           throw error;
         }
       }
+      for (const field of ['title', 'description'] as const) {
+        if (patch[field] === undefined || patch[field] === current[field]) continue;
+        await trx
+          .insertInto('incident_history')
+          .values({
+            incident_id: id,
+            user_id: actorId,
+            action: `${field}_change`,
+            field_name: field,
+            old_value: current[field],
+            new_value: patch[field],
+            metadata: null,
+          })
+          .execute();
+      }
       return true;
-    });
+    }));
 
     return found ? this.getItem(id, organizationId) : null;
   }

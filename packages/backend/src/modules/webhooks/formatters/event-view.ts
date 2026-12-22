@@ -159,7 +159,8 @@ function describe(envelope: Envelope): EventView {
       tone = 'success';
       break;
     }
-    case 'incident.created': {
+    case 'incident.created':
+    case 'incident.updated': {
       push(fields, field('Incident', data.incident_id));
       const services = data.affected_services;
       if (Array.isArray(services) && services.length > 0) {

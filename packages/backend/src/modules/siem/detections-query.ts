@@ -1,0 +1,188 @@
+import { sql, type SqlBool } from 'kysely';
+import type {
+  DetectionEntityRef,
+  DetectionEntityType,
+  DetectionEvent,
+  DetectionGroup,
+  IncidentDetectionSummary,
+  PackCategory,
+  Severity,
+} from '@logtide/shared';
+import { db } from '../../database/connection.js';
+import { mapDetectionEvent } from './detection-mapper.js';
+
+export interface DetectionFilters {
+  organizationId: string;
+  /** Undefined = every project, an empty list = none. */
+  projectIds?: string[];
+  ruleIds?: string[];
+  severity?: Severity[];
+  category?: PackCategory[];
+  service?: string;
+  /** Any entity of the detection, not only the one it is grouped by. */
+  entity?: DetectionEntityRef;
+  incidentId?: string;
+  withoutIncident?: boolean;
+  from?: Date;
+  to?: Date;
+}
+
+const TOP = 50;
+
+function filtered(filters: DetectionFilters) {
+  let query = db.selectFrom('detection_events').where('organization_id', '=', filters.organizationId);
+  if (filters.projectIds) query = query.where('project_id', '=', sql<string>`ANY(${filters.projectIds}::uuid[])`);
+  if (filters.ruleIds?.length) query = query.where('sigma_rule_id', 'in', filters.ruleIds);
+  if (filters.severity?.length) query = query.where('severity', 'in', filters.severity);
+  if (filters.category?.length) query = query.where('category', 'in', filters.category);
+  if (filters.service) query = query.where('service', '=', filters.service);
+  if (filters.entity) {
+    const { type, value } = filters.entity;
+    query = query.where((eb) =>
+      eb.or([
+        eb.and([eb('primary_entity_type', '=', type), eb('primary_entity_value', '=', value)]),
+        sql<SqlBool>`entities @> ${JSON.stringify([{ type, value }])}::jsonb`,
+      ])
+    );
+  }
+  if (filters.incidentId) query = query.where('incident_id', '=', filters.incidentId);
+  if (filters.withoutIncident) query = query.where('incident_id', 'is', null);
+  if (filters.from) query = query.where('time', '>=', filters.from);
+  if (filters.to) query = query.where('time', '<=', filters.to);
+  return query;
+}
+
+export async function listDetections(
+  filters: DetectionFilters,
+  page: { limit: number; offset: number }
+): Promise<{ detections: DetectionEvent[]; total: number }> {
+  const [rows, count] = await Promise.all([
+    filtered(filters)
+      .selectAll()
+      .orderBy('time', 'desc')
+      .orderBy('id')
+      .limit(page.limit)
+      .offset(page.offset)
+      .execute(),
+    filtered(filters).select(sql<number>`count(*)::int`.as('n')).executeTakeFirstOrThrow(),
+  ]);
+  return { detections: rows.map(mapDetectionEvent), total: count.n };
+}
+
+/** Same rule, service, severity, project, entity and incident in one row with its count, newest first. */
+export async function groupedDetections(
+  filters: DetectionFilters,
+  page: { limit: number; offset: number }
+): Promise<{ groups: DetectionGroup[]; total: number }> {
+  const by = [
+    'sigma_rule_id', 'project_id', 'service', 'severity', 'primary_entity_type', 'primary_entity_value', 'incident_id',
+  ] as const;
+  const rows = await filtered(filters)
+    .select(by)
+    .select([
+      sql<string>`(array_agg(rule_title ORDER BY time DESC))[1]`.as('rule_title'),
+      sql<PackCategory>`max(category)`.as('category'),
+      sql<string>`(array_agg(id ORDER BY time DESC))[1]`.as('latest_id'),
+      sql<number>`count(*)::int`.as('count'),
+      sql<Date>`min(time)`.as('first'),
+      sql<Date>`max(time)`.as('last'),
+      sql<number>`count(*) OVER ()::int`.as('total'),
+    ])
+    .groupBy(by)
+    .orderBy(sql`max(time)`, 'desc')
+    .orderBy(sql`(array_agg(id ORDER BY time DESC))[1]`)
+    .limit(page.limit)
+    .offset(page.offset)
+    .execute();
+
+  let total = rows[0]?.total ?? 0;
+  if (rows.length === 0 && page.offset > 0) {
+    total = (await groupedDetections(filters, { limit: 1, offset: 0 })).total;
+  }
+  return {
+    total,
+    groups: rows.map((r) => ({
+      sigmaRuleId: r.sigma_rule_id,
+      ruleTitle: r.rule_title,
+      projectId: r.project_id,
+      service: r.service,
+      severity: r.severity,
+      category: r.category ?? 'security',
+      entity: entityRef(r.primary_entity_type, r.primary_entity_value),
+      incidentId: r.incident_id,
+      count: r.count,
+      from: new Date(r.first).toISOString(),
+      to: new Date(r.last).toISOString(),
+      latestDetectionId: r.latest_id,
+    })),
+  };
+}
+
+function entityRef(type: DetectionEntityType | null, value: string | null): DetectionEntityRef | null {
+  return type && value !== null ? { type, value } : null;
+}
+
+/** Counted over every detection of the incident, however many the page shows. */
+export async function summarizeIncident(
+  organizationId: string,
+  incidentId: string,
+  only: { ruleId?: string } = {}
+): Promise<IncidentDetectionSummary> {
+  const all = () => filtered({ organizationId, incidentId, ruleIds: only.ruleId ? [only.ruleId] : undefined });
+  const [rules, services, entities, total] = await Promise.all([
+    // By id: two rules can have the same name. The title comes from the
+    // detections, so a deleted rule keeps it.
+    all()
+      .select([
+        'sigma_rule_id',
+        sql<string>`(array_agg(rule_title ORDER BY time DESC))[1]`.as('title'),
+        sql<Severity>`(array_agg(severity ORDER BY time DESC))[1]`.as('severity'),
+        sql<number>`count(*)::int`.as('count'),
+        sql<Date>`max(time)`.as('last'),
+      ])
+      .groupBy('sigma_rule_id')
+      .orderBy(sql`count(*)`, 'desc')
+      .limit(TOP)
+      .execute(),
+    all()
+      .select(['service', sql<number>`count(*)::int`.as('count')])
+      .groupBy('service')
+      .orderBy(sql`count(*)`, 'desc')
+      .limit(TOP)
+      .execute(),
+    all()
+      .where('entities', 'is not', null)
+      .innerJoin(
+        sql<{ type: DetectionEntityType; value: string }>`LATERAL jsonb_to_recordset(entities) AS e(type text, value text)`.as('e'),
+        (join) => join.on(sql`true`)
+      )
+      .select(['e.type', 'e.value', sql<number>`count(*)::int`.as('count')])
+      .groupBy(['e.type', 'e.value'])
+      .orderBy(sql`count(*)`, 'desc')
+      .limit(TOP)
+      .execute(),
+    all().select(sql<number>`count(*)::int`.as('n')).executeTakeFirstOrThrow(),
+  ]);
+
+  const ids = rules.map((r) => r.sigma_rule_id);
+  const existing = new Set(
+    ids.length === 0
+      ? []
+      : (
+          await db.selectFrom('sigma_rules').select('id').where('organization_id', '=', organizationId).where('id', 'in', ids).execute()
+        ).map((r) => r.id)
+  );
+  return {
+    total: total.n,
+    rules: rules.map((r) => ({
+      ruleId: r.sigma_rule_id,
+      title: r.title,
+      severity: r.severity,
+      count: r.count,
+      lastTime: new Date(r.last).toISOString(),
+      deleted: !existing.has(r.sigma_rule_id),
+    })),
+    services: services.map((s) => ({ name: s.service, count: s.count })),
+    entities: entities.map((e) => ({ type: e.type, value: e.value, count: e.count })),
+  };
+}
