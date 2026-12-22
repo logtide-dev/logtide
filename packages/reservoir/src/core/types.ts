@@ -1400,6 +1400,36 @@ export interface LogFacetsResult {
   sampleSize: number;
 }
 
+/** A random sample of the logs matching the filters, spread over the whole range (log-sample.ts). */
+export interface LogSampleParams extends LogFilterParams {
+  /** Logs to return, default and maximum LOG_SAMPLE_SIZE. */
+  size: number;
+  /** A non-negative integer: the same seed over the same logs gives the same sample. */
+  seed: number;
+  /** Logs to read from, about; default and maximum LOG_SAMPLE_SCAN_LIMIT. */
+  scanLimit?: number;
+}
+
+export interface SampledLog {
+  id: string;
+  time: Date;
+  service: string;
+  level: LogLevel;
+  /** The first LOG_SAMPLE_MESSAGE_CHARS characters. */
+  message: string;
+}
+
+export interface LogSampleResult {
+  /** In no particular order. */
+  logs: SampledLog[];
+  /** Logs matching the filters. */
+  total: number;
+  /** True when `logs` are all of them. */
+  exact: boolean;
+  /** True when `total` was worked out from a part of the range instead of counted. */
+  totalEstimated: boolean;
+}
+
 /** Metadata keys seen in the most recent `sampleSize` logs of the range (at most DISCOVER_MAX_KEYS keys). */
 export interface DiscoverMetadataKeysParams {
   projectId: string | string[];

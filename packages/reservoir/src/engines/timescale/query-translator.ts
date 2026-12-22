@@ -1,3 +1,5 @@
+import type { SampleWindow } from '../../core/log-sample.js';
+import { LOG_SAMPLE_MESSAGE_CHARS } from '../../core/constants.js';
 import { QueryTranslator, type NativeQuery } from '../../core/query-translator.js';
 import { GLOBAL_SCOPE } from '../../core/types.js';
 import type {
@@ -217,6 +219,50 @@ export class TimescaleQueryTranslator extends QueryTranslator {
     const { conditions, values } = this.buildLogConditions(params, 1);
     const query = `SELECT COUNT(*) AS count FROM ${this.table} WHERE ${conditions.join(' AND ')}`;
     return { query, parameters: values };
+  }
+
+  /**
+   * The count or the rows of a log sample. With windows, each is read on its
+   * own through the (project_id, time) index: `scope` (projects, service,
+   * level) inside the subquery, every other filter outside it, kept apart by
+   * OFFSET 0 so a text index is never searched once per window.
+   */
+  translateLogSample(
+    params: LogFilterParams,
+    scope: LogFilterParams,
+    windows: SampleWindow[] | undefined,
+    sample?: { size: number; seed: number },
+  ): NativeQuery {
+    const values: unknown[] = [];
+    let idx = 1;
+    let from: string;
+    let where: string;
+    if (windows) {
+      values.push(windows.map((w) => new Date(w.from)), windows.map((w) => new Date(w.to)));
+      const inner = this.buildLogConditions(scope, 3);
+      values.push(...inner.values);
+      const outer = this.buildLogConditions({ ...params, projectId: GLOBAL_SCOPE }, inner.nextIdx);
+      values.push(...outer.values);
+      idx = outer.nextIdx;
+      from =
+        'unnest($1::timestamptz[], $2::timestamptz[]) AS w(a, b) CROSS JOIN LATERAL (' +
+        `SELECT * FROM ${this.table} WHERE ${inner.conditions.join(' AND ')} AND time >= w.a AND time < w.b OFFSET 0) l`;
+      where = outer.conditions.join(' AND ');
+    } else {
+      const all = this.buildLogConditions(params, 1);
+      values.push(...all.values);
+      idx = all.nextIdx;
+      from = this.table;
+      where = all.conditions.join(' AND ');
+    }
+    if (!sample) return { query: `SELECT COUNT(*) AS count FROM ${from} WHERE ${where}`, parameters: values };
+    values.push(sample.seed, LOG_SAMPLE_MESSAGE_CHARS, sample.size);
+    return {
+      query:
+        `SELECT id, time, service, level, left(message, $${idx + 1}) AS message FROM ${from} WHERE ${where} ` +
+        `ORDER BY hashtextextended(id::text, $${idx}), id LIMIT $${idx + 2}`,
+      parameters: values,
+    };
   }
 
   translateCountEstimate(params: CountParams): NativeQuery {

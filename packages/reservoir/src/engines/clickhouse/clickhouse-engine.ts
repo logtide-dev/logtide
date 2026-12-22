@@ -112,6 +112,8 @@ import type {
   LogHistogramResult,
   LogFacetsParams,
   LogFacetsResult,
+  LogSampleParams,
+  LogSampleResult,
   DiscoverMetadataKeysParams,
   MetadataKeyOccurrence,
   OperationStatsParams,
@@ -126,6 +128,7 @@ import type {
 import { ANALYTICS_TIMEOUT_MS, FACETS_DEFAULT_LIMIT, LATENCY_HISTOGRAM_BOUNDS_MS, TRACE_FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
 import { asQueryTimeout } from '../../core/errors.js';
 import { guardRegexRead } from '../../core/log-expression.js';
+import { runLogSample, sampleScope, type SampleWindow } from '../../core/log-sample.js';
 import {
   assertTimeRange,
   normalizeDiscoverParams,
@@ -1083,6 +1086,27 @@ export class ClickHouseEngine extends StorageEngine {
       const rows = (await resultSet.json()) as Record<string, unknown>[];
       return assembleFacets(normalized.fields, rows, limit);
     });
+  }
+
+  async sampleLogs(params: LogSampleParams): Promise<LogSampleResult> {
+    const scope = sampleScope(params);
+    const read = (windows: SampleWindow[] | undefined, sample?: { size: number; seed: number }) =>
+      this.runNativeTimed(this.translator.translateLogSample(params, windows, sample), 'log-sample');
+    return this.regexRead(params, () =>
+      runLogSample(params, {
+        // Exact and cheap: the minute projection answers it.
+        volume: async () => ({ rows: (await this.count(scope)).count, exact: true }),
+        count: async (windows) => Number((await read(windows))[0]?.count ?? 0),
+        rows: async (windows, size, seed) =>
+          (await read(windows, { size, seed })).map((row) => ({
+            id: String(row.id),
+            time: new Date(Number(row.time_ms)),
+            service: String(row.service),
+            level: String(row.level) as LogLevel,
+            message: String(row.excerpt),
+          })),
+      }),
+    );
   }
 
   async discoverMetadataKeys(params: DiscoverMetadataKeysParams): Promise<MetadataKeyOccurrence[]> {

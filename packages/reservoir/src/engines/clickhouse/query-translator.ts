@@ -1,4 +1,6 @@
 import { QueryTranslator, type NativeQuery } from '../../core/query-translator.js';
+import type { SampleWindow } from '../../core/log-sample.js';
+import { LOG_SAMPLE_MESSAGE_CHARS } from '../../core/constants.js';
 import { GLOBAL_SCOPE } from '../../core/types.js';
 import { FACETS_SAMPLE_SIZE, FACETS_SCAN_LIMIT } from '../../core/constants.js';
 import type {
@@ -111,6 +113,38 @@ export class ClickHouseQueryTranslator extends QueryTranslator {
     if (params.expression) where.push(compileExpression(params.expression, queryParams));
 
     return { prewhere, where, queryParams };
+  }
+
+  /**
+   * The count or the rows of a log sample. The windows are literal numbers in
+   * PREWHERE (hundreds of bound parameters would not fit in the request), so
+   * the (project_id, time) key skips what is between them.
+   */
+  translateLogSample(
+    params: LogFilterParams,
+    windows: SampleWindow[] | undefined,
+    sample?: { size: number; seed: number },
+  ): NativeQuery {
+    const { prewhere, where, queryParams } = this.buildLogPredicates(params);
+    if (windows) {
+      const at = (ms: number): string => `fromUnixTimestamp64Milli(toInt64(${Math.trunc(ms)}))`;
+      prewhere.push(`(${windows.map((w) => `(time >= ${at(w.from)} AND time < ${at(w.to)})`).join(' OR ')})`);
+    }
+    const filtered =
+      `FROM ${this.tableName}${prewhere.length > 0 ? ` PREWHERE ${prewhere.join(' AND ')}` : ''}` +
+      `${where.length > 0 ? ` WHERE ${where.join(' AND ')}` : ''}`;
+    if (!sample) return { query: `SELECT count() AS count ${filtered}`, parameters: [queryParams] };
+    queryParams.p_seed = sample.seed;
+    queryParams.p_size = sample.size;
+    queryParams.p_chars = LOG_SAMPLE_MESSAGE_CHARS;
+    return {
+      query:
+        'SELECT id, toUnixTimestamp64Milli(time) AS time_ms, service, level, ' +
+        // Not `AS message`: the alias would replace the column in WHERE.
+        `substringUTF8(message, 1, {p_chars:UInt32}) AS excerpt ${filtered} ` +
+        'ORDER BY cityHash64(id, {p_seed:UInt64}), id LIMIT {p_size:UInt32}',
+      parameters: [queryParams],
+    };
   }
 
   translateQuery(params: QueryParams): NativeQuery {

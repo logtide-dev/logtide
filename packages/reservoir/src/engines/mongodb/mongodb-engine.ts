@@ -92,6 +92,8 @@ import type {
   LogHistogramResult,
   LogFacetsParams,
   LogFacetsResult,
+  LogSampleParams,
+  LogSampleResult,
   DiscoverMetadataKeysParams,
   MetadataKeyOccurrence,
   OperationStatsParams,
@@ -156,6 +158,7 @@ import {
 } from '../../core/constants.js';
 import { asQueryTimeout, QueryTimeoutError } from '../../core/errors.js';
 import { guardRegexRead } from '../../core/log-expression.js';
+import { runLogSample, sampleScope } from '../../core/log-sample.js';
 import { MongoDBQueryTranslator, INTERVAL_MS } from './query-translator.js';
 import {
   assembleFacets,
@@ -169,6 +172,8 @@ import {
   sessionMatch,
   type FacetRow,
   type HistogramRow,
+  sampleMatch,
+  samplePipeline,
 } from './log-analytics.js';
 import { ATTRIBUTE_TOKENS_FIELD, ATTRIBUTE_TOKENS_INDEX, ATTRIBUTE_TOKENS_INDEX_NAME, ATTRIBUTE_TOKENS_RARE, attributeTokens } from './attribute-tokens.js';
 import {
@@ -965,6 +970,45 @@ export class MongoDBEngine extends StorageEngine {
         .aggregate(pipeline, { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true })
         .toArray();
       return assembleFacets(normalized.fields, rows as FacetRow[], limit);
+    });
+  }
+
+  async sampleLogs(params: LogSampleParams): Promise<LogSampleResult> {
+    const scope = sampleScope(params);
+    const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
+    const timed = async <T>(run: () => Promise<T>): Promise<T> => {
+      try {
+        return await run();
+      } catch (err) {
+        throw asQueryTimeout(err, ms, 'mongodb') ?? err;
+      }
+    };
+    return this.regexRead(params, () => {
+      const col = this.logsCol();
+      const filter = this.translator.buildLogFilter(params);
+      return runLogSample(params, {
+        volume: async () => ({ rows: (await timed(() => this.count(scope))).count, exact: true }),
+        count: (windows) =>
+          timed(() => col.countDocuments(sampleMatch(filter, windows), { ...ctxOpts(), ...this.analyticsOpts() })),
+        rows: async (windows, size, seed) => {
+          const docs = await timed(() =>
+            col
+              .aggregate(samplePipeline(sampleMatch(filter, windows), size, seed), {
+                ...ctxOpts(),
+                ...this.analyticsOpts(),
+                allowDiskUse: true,
+              })
+              .toArray(),
+          );
+          return docs.map((doc) => ({
+            id: doc.id as string,
+            time: doc.time as Date,
+            service: doc.service as string,
+            level: doc.level as LogLevel,
+            message: doc.message as string,
+          }));
+        },
+      });
     });
   }
 

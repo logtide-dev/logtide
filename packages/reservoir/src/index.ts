@@ -125,6 +125,9 @@ export type {
   LogFacetsParams,
   LogFacet,
   LogFacetsResult,
+  LogSampleParams,
+  LogSampleResult,
+  SampledLog,
   DiscoverMetadataKeysParams,
   MetadataKeyOccurrence,
   OperationStatsParams,
@@ -183,6 +186,9 @@ export {
   SPAN_GROUP_ATTRIBUTE_MAX_LENGTH,
   SPAN_ATTRIBUTE_KEYS_SAMPLE,
   SPAN_ATTRIBUTE_KEYS_MAX,
+  LOG_SAMPLE_SIZE,
+  LOG_SAMPLE_SCAN_LIMIT,
+  LOG_SAMPLE_MESSAGE_CHARS,
 } from './core/constants.js';
 export { conversationIdOf, isModelCall } from './core/conversation.js';
 export {

@@ -21,6 +21,7 @@ import { describeFilterConformance } from './suites/filters.js';
 import { describeFieldClauseConformance } from './suites/field-clauses.js';
 import { describeHistogramConformance } from './suites/histogram.js';
 import { describeFacetsConformance } from './suites/facets.js';
+import { describeLogSampleConformance } from './suites/log-sample.js';
 import { describeMetadataKeysConformance } from './suites/metadata-keys.js';
 import { describeOperationStatsConformance } from './suites/operation-stats.js';
 import { describeLatencyHistogramConformance } from './suites/latency-histogram.js';
@@ -59,6 +60,7 @@ export type ConformanceSubject = Pick<
   | 'count'
   | 'histogram'
   | 'facets'
+  | 'sampleLogs'
   | 'discoverMetadataKeys'
   | 'topValues'
   | 'distinct'
@@ -297,6 +299,7 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
     describeFieldClauseConformance(ctx);
     describeHistogramConformance(ctx);
     describeFacetsConformance(ctx);
+    describeLogSampleConformance(ctx);
     describeMetadataKeysConformance(ctx);
     describeOperationStatsConformance(ctx);
     describeLatencyHistogramConformance(ctx);

@@ -88,6 +88,9 @@ import type {
   LogHistogramResult,
   LogFacetsParams,
   LogFacetsResult,
+  LogSampleParams,
+  LogSampleResult,
+  SampledLog,
   DiscoverMetadataKeysParams,
   MetadataKeyOccurrence,
   OperationStatsParams,
@@ -107,6 +110,7 @@ import type {
 import { metricAttrLabel } from '../../core/types.js';
 import { ANALYTICS_TIMEOUT_MS, FACETS_DEFAULT_LIMIT, LATENCY_HISTOGRAM_BOUNDS_MS, OPERATION_STATS_DEFAULT_LIMIT, TRACE_FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
 import { asQueryTimeout, QueryTimeoutError } from '../../core/errors.js';
+import { runLogSample, sampleScope, type SampleWindow } from '../../core/log-sample.js';
 import { guardRegexRead } from '../../core/log-expression.js';
 import {
   assertTimeRange,
@@ -341,6 +345,16 @@ const SPAN_LIST_COLUMNS =
   'time, span_id, trace_id, parent_span_id, organization_id, project_id, service_name, operation_name, ' +
   'start_time, end_time, duration_ms, kind, status_code, status_message, attributes, resource_attributes, ' +
   'scope_name, scope_version, sample_weight';
+
+function mapRowToSampledLog(row: Record<string, unknown>): SampledLog {
+  return {
+    id: row.id as string,
+    time: row.time as Date,
+    service: row.service as string,
+    level: row.level as SampledLog['level'],
+    message: row.message as string,
+  };
+}
 
 /** A statement on the client of withTimedClient. */
 type TimedRun = (sql: string, params?: unknown[]) => Promise<pg.QueryResult>;
@@ -806,6 +820,23 @@ export class TimescaleEngine extends StorageEngine {
     const native = this.translator.translateFacets(normalized, limit);
     const result = await this.logRead(params, native.query as string, native.parameters);
     return assembleFacets(normalized.fields, result.rows as FacetRow[], limit);
+  }
+
+  async sampleLogs(params: LogSampleParams): Promise<LogSampleResult> {
+    const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
+    const scope = sampleScope(params);
+    const read = (windows: SampleWindow[] | undefined, sample?: { size: number; seed: number }) => {
+      const native = this.translator.translateLogSample(params, scope, windows, sample);
+      return this.withTimedClient((run) => run(native.query as string, native.parameters));
+    };
+    return guardRegexRead('timescale', params.expression, ms, () =>
+      runLogSample(params, {
+        // The planner estimate: an exact count of a large range costs more than the sample.
+        volume: async () => ({ rows: (await this.countEstimate(scope)).count, exact: false }),
+        count: async (windows) => Number((await read(windows)).rows[0]?.count ?? 0),
+        rows: async (windows, size, seed) => (await read(windows, { size, seed })).rows.map(mapRowToSampledLog),
+      }),
+    );
   }
 
   async discoverMetadataKeys(params: DiscoverMetadataKeysParams): Promise<MetadataKeyOccurrence[]> {

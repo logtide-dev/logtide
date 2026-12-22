@@ -140,6 +140,7 @@ export class ReservoirBuffered implements IReservoir {
   deleteSpansByTimeRange(...args: Parameters<Reservoir['deleteSpansByTimeRange']>): ReturnType<Reservoir['deleteSpansByTimeRange']> { return this.inner.deleteSpansByTimeRange(...args); }
   histogram(...args: Parameters<Reservoir['histogram']>): ReturnType<Reservoir['histogram']> { return this.inner.histogram(...args); }
   facets(...args: Parameters<Reservoir['facets']>): ReturnType<Reservoir['facets']> { return this.inner.facets(...args); }
+  sampleLogs(...args: Parameters<Reservoir['sampleLogs']>): ReturnType<Reservoir['sampleLogs']> { return this.inner.sampleLogs(...args); }
   discoverMetadataKeys(...args: Parameters<Reservoir['discoverMetadataKeys']>): ReturnType<Reservoir['discoverMetadataKeys']> { return this.inner.discoverMetadataKeys(...args); }
   getOperationStats(...args: Parameters<Reservoir['getOperationStats']>): ReturnType<Reservoir['getOperationStats']> { return this.inner.getOperationStats(...args); }
   getLatencyHistogram(...args: Parameters<Reservoir['getLatencyHistogram']>): ReturnType<Reservoir['getLatencyHistogram']> { return this.inner.getLatencyHistogram(...args); }

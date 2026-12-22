@@ -9,6 +9,8 @@ import { isValidFieldKey, SPAN_KINDS } from '@logtide/shared';
 import {
   MAX_HISTOGRAM_BUCKETS,
   FACETS_DEFAULT_LIMIT,
+  LOG_SAMPLE_SIZE,
+  LOG_SAMPLE_SCAN_LIMIT,
   FACETS_MAX_LIMIT,
   FACETS_SAMPLE_SIZE,
   FACETS_SCAN_LIMIT,
@@ -46,6 +48,7 @@ import type {
   LogExclude,
   LogHistogramParams,
   LogFacetsParams,
+  LogSampleParams,
   DiscoverMetadataKeysParams,
   OperationStatsParams,
   SpanAggregateOrderBy,
@@ -155,6 +158,19 @@ export function normalizeLogFilter<T extends LogFilterParams>(params: T): T {
     else delete out.exclude;
   }
   return out as T;
+}
+
+/** Log sample: a positive size and scan limit (clamped), a non-negative integer seed, `from <= to`. */
+export function normalizeLogSampleParams<T extends LogSampleParams>(params: T): T {
+  assertTimeRange(params.from, params.to);
+  if (!Number.isSafeInteger(params.seed) || params.seed < 0) {
+    throw new RangeError('seed must be a non-negative integer');
+  }
+  return {
+    ...normalizeLogFilter(params),
+    size: clampLimit(params.size, LOG_SAMPLE_SIZE, LOG_SAMPLE_SIZE, 'size'),
+    scanLimit: clampLimit(params.scanLimit, LOG_SAMPLE_SCAN_LIMIT, LOG_SAMPLE_SCAN_LIMIT, 'scanLimit'),
+  };
 }
 
 /** Histogram: positive integer `bucketSeconds`, at most MAX_HISTOGRAM_BUCKETS buckets, `from <= to`. */
