@@ -793,6 +793,36 @@ export function createDashboard(input: DashboardCreateInput, userId: string) {
   return customDashboardsService.create(input, userId);
 }
 
+/**
+ * The dashboard already made from this source that the user can open, their own
+ * first. Copies made before `source_ref` existed are known by the name and the
+ * variable default the template gave them.
+ */
+export async function findSourceDashboard(
+  input: ReturnType<typeof buildCustomizeInput>,
+  userId: string,
+): Promise<string | null> {
+  const rows = await db
+    .selectFrom('custom_dashboards')
+    .select(['id', 'created_by', 'name', 'source_ref', 'variables'])
+    .where('organization_id', '=', input.organizationId)
+    .where('project_id', 'is', null)
+    .where((eb) => eb.or([eb('is_personal', '=', false), eb('created_by', '=', userId)]))
+    .where((eb) => eb.or([eb('source_ref', '=', input.sourceRef!), eb('name', '=', input.name)]))
+    .orderBy('updated_at', 'desc')
+    .execute();
+
+  const [wanted] = input.variables;
+  const legacy = (r: (typeof rows)[number]) =>
+    r.source_ref === null &&
+    (r.variables as unknown as DashboardVariable[] | null)?.some(
+      (v) => v.name === wanted.name && v.default === wanted.default,
+    );
+  const marked = rows.filter((r) => r.source_ref === input.sourceRef);
+  const found = marked.length > 0 ? marked : rows.filter(legacy);
+  return (found.find((r) => r.created_by === userId) ?? found[0])?.id ?? null;
+}
+
 /** Dashboard names are capped at 200 characters by the dashboards API. */
 const DASHBOARD_NAME_MAX = 200;
 
@@ -812,6 +842,7 @@ export function buildCustomizeInput(
     organizationId,
     projectId: null,
     name: dashboardName,
+    sourceRef: `${kind}:${name}`,
     panels: buildDashboardPanels(template, metricNames, projectIds, () => `panel-${randomUUID()}`),
     variables: [{ ...template.variable, default: name }],
   };

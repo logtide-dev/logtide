@@ -53,6 +53,7 @@ vi.mock('../../../../database/index.js', () => {
   const chain: any = {
     select: () => chain,
     where: () => chain,
+    orderBy: () => chain,
     execute: async () => mocks.hardwareRows,
   };
   return { db: { selectFrom: () => chain } };
