@@ -196,10 +196,11 @@ describe('trace sampling at ingest', () => {
       await postProtobuf([otlpSpan(dropped), otlpSpan(kept)]),
       await postJson([otlpSpan(kept.toUpperCase()), otlpSpan(dropped.toUpperCase())]),
     ];
-    for (const res of responses) {
-      expect(res.statusCode).toBe(200);
-      expect(res.json()).toEqual({ partialSuccess: { rejectedSpans: 0 } });
-    }
+    for (const res of responses) expect(res.statusCode).toBe(200);
+    expect([responses[0].json(), responses[2].json()]).toEqual(Array(2).fill({ partialSuccess: { rejectedSpans: 0 } }));
+    // The protobuf export is answered in protobuf: nothing to say is an empty message.
+    expect(responses[1].headers['content-type']).toBe('application/x-protobuf');
+    expect(responses[1].rawPayload).toHaveLength(0);
     const stored = await storedSpans();
     expect(stored).toHaveLength(3);
     expect(stored.every((s) => s.traceId.toLowerCase() === kept && s.sampleWeight === 2)).toBe(true);

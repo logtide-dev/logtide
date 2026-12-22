@@ -146,6 +146,13 @@ export interface HealthStats {
         waitingRequests: number;
     };
     overall: 'healthy' | 'degraded' | 'down';
+    /** OTLP over gRPC on the instance that answered. */
+    otlpGrpc?: {
+        status: 'listening' | 'failed' | 'disabled' | 'stopped';
+        port: number | null;
+        tls: boolean;
+        error: string | null;
+    };
 }
 
 // User Management Interfaces
