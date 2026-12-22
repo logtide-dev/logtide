@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "dev:worker": "tsx watch src/worker.ts",
-    "build": "tsc && node -e \"for (const f of ['ai-prices/bundled-prices.json', 'sigma/sources/sigmahq-index.json']) require('fs').copyFileSync('src/modules/' + f, 'dist/modules/' + f)\"",
+    "build": "tsc && node -e \"for (const f of ['ai-prices/bundled-prices.json', 'ai-prices/retired-prices.json', 'sigma/sources/sigmahq-index.json']) require('fs').copyFileSync('src/modules/' + f, 'dist/modules/' + f)\"",
     "start": "node dist/server.js",
     "start:worker": "node dist/worker.js",
     "migrate": "tsx src/scripts/migrate.ts",
