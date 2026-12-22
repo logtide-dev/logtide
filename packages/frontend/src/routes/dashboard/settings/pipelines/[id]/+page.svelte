@@ -198,7 +198,7 @@
 <div class="space-y-6">
   <PageHeader
     title="Edit pipeline"
-    appliesTo={pipelineProjectId ? 'project' : 'organization'}
+    appliesTo={saved === null ? undefined : pipelineProjectId ? 'project' : 'organization'}
     description="Update pipeline configuration."
     breadcrumbs={[
       { label: 'Pipelines', href: '/dashboard/settings/pipelines' },
