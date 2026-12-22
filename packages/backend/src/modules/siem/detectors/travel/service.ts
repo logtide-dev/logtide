@@ -4,11 +4,13 @@
  */
 import { sql } from 'kysely';
 import { isIP } from 'node:net';
-import type { Severity } from '@logtide/shared';
+import { withoutNames, type Severity } from '@logtide/shared';
 import { db } from '../../../../database/connection.js';
 import { geoLite2Service } from '../../geolite2-service.js';
+import { hiddenNames } from '../../../incidents/hidden-names.js';
 import { restrictedContext, restrictedIncident } from '../../../incidents/outgoing.js';
 import { notificationChannelsService } from '../../../notification-channels/service.js';
+import { notificationsService } from '../../../notifications/service.js';
 import { afterGrouping } from '../../grouping/after.js';
 import { groupDetections } from '../../grouping/group.js';
 import { recordDetections, type RecordedMatch } from '../../grouping/record.js';
@@ -26,6 +28,25 @@ export const NOTICE_EVERY_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 const EXIT_SPAN_DAYS = 7;
 export const RULE_TITLE = 'Impossible travel';
+const HALF_EARTH_KM = 20_040;
+/** Most sign-ins of one user read for one judgment, after they are thinned. */
+const MAX_ROWS = 20_000;
+/** Sign-ins of one spot and address this close together are read as their first and last. */
+const JUDGE_BUCKET_S = 300;
+const PROPOSAL_BUCKET_S = 3_600;
+/** An account with more sign-ins than this in 30 days is a machine: admins are told to exclude it. */
+export const BUSY_SIGN_INS = 20_000;
+const INSERT_ROWS = 1_000;
+
+/** Some users could not be judged or told: the logs to run again. */
+export class SignInsNotDone extends Error {
+  constructor(
+    readonly logIds: Set<string>,
+    override readonly cause: unknown,
+  ) {
+    super('Sign-ins not judged');
+  }
+}
 
 export interface SignInBatch {
   organizationId: string;
@@ -89,19 +110,21 @@ async function extract(detector: ActiveDetector, logs: SignInLog[], lookup: Plac
 
 export async function processSignIns(batch: SignInBatch, lookup: PlaceLookup = geoLookup): Promise<void> {
   const detectors = await activeDetectors(batch.organizationId, batch.projectId);
-  const failures: unknown[] = [];
+  const failed = new Set<string>();
+  let cause: unknown;
   for (const detector of detectors) {
     for (const [user, signIns] of await extract(detector, batch.logs, lookup)) {
       try {
         await processUser(detector, batch, user, signIns);
       } catch (error) {
         console.error(`[Travel] Sign-ins of one user not judged (detector ${detector.id}):`, error);
-        failures.push(error);
+        for (const signIn of signIns) failed.add(signIn.logId);
+        cause = error;
       }
     }
   }
-  // The job runs again: what is stored already is not stored or raised twice.
-  if (failures.length > 0) throw failures[0];
+  // The other users are done. Running these again stores and raises nothing twice.
+  if (failed.size > 0) throw new SignInsNotDone(failed, cause);
 }
 
 interface Raised {
@@ -113,9 +136,57 @@ interface Raised {
   silent: boolean;
   /** The proposal of the address did not exist: it was never made, expired or dismissed. */
   newProposal: boolean;
+  /** Still to tell: the channels left, or `true` while the incident work is not done. */
+  toTell: string[] | boolean;
 }
 
 const travelKey = (alert: TravelAlert) => alert.key;
+
+/**
+ * Sign-ins of one user between two moments, thinned: of those from one spot and
+ * address within a bucket of time only the first and the last are read, the new
+ * ones first among them.
+ */
+async function storedSignIns(
+  trx: Trx,
+  detector: ActiveDetector,
+  user: string,
+  range: { from: Date; to: Date; bucketSeconds: number; fresh: string[] },
+): Promise<SignIn[]> {
+  const spot = sql`ip, place, country, latitude, longitude, accuracy_km, floor(extract(epoch from log_time) / ${sql.lit(range.bucketSeconds)})`;
+  const isFresh = sql`(log_id = ANY(${range.fresh}::uuid[]))`;
+  const { rows } = await sql<{
+    log_id: string;
+    ip: string | null;
+    place: string;
+    country: string | null;
+    latitude: number;
+    longitude: number;
+    accuracy_km: number;
+    log_time: Date;
+    created_at: Date;
+  }>`
+    SELECT log_id, ip, place, country, latitude, longitude, accuracy_km, log_time, created_at
+    FROM (
+      SELECT *, ${isFresh} AS fresh,
+        row_number() OVER (PARTITION BY ${spot} ORDER BY ${isFresh} DESC, log_time, log_id) AS first_rank,
+        row_number() OVER (PARTITION BY ${spot} ORDER BY ${isFresh} DESC, log_time DESC, log_id DESC) AS last_rank
+      FROM detector_logins
+      WHERE organization_id = ${detector.organizationId} AND detector_id = ${detector.id} AND user_key = ${user}
+        AND log_time > ${range.from} AND log_time < ${range.to}
+    ) AS thinned
+    WHERE first_rank = 1 OR last_rank = 1
+    ORDER BY fresh DESC, log_time DESC
+    LIMIT ${MAX_ROWS}
+  `.execute(trx);
+  return rows.map((r) => ({
+    id: r.log_id,
+    ip: r.ip,
+    at: new Date(r.log_time),
+    recordedAt: new Date(r.created_at),
+    place: { lat: r.latitude, lon: r.longitude, accuracyKm: r.accuracy_km, city: r.place, countryCode: r.country ?? '' },
+  }));
+}
 
 async function processUser(
   detector: ActiveDetector,
@@ -125,58 +196,67 @@ async function processUser(
 ): Promise<void> {
   const { organizationId, projectId } = batch;
   const detectorId = detector.id;
+  let busy = 0;
 
   const raised = await db.transaction().execute(async (trx) => {
     await sql`SELECT set_config('lock_timeout', '30s', true)`.execute(trx);
     // Two workers storing one half each would otherwise both see nothing.
     await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`travel:${detectorId}:${user}`}, 0))`.execute(trx);
 
-    await trx
-      .insertInto('detector_logins')
-      .values(
-        fresh.map((s) => ({
-          organization_id: organizationId,
-          project_id: projectId,
-          detector_id: detectorId,
-          user_key: user,
-          ip: s.ip,
-          place: s.place.city!,
-          country: s.place.countryCode,
-          latitude: s.place.lat,
-          longitude: s.place.lon,
-          accuracy_km: s.place.accuracyKm ?? 0,
-          log_id: s.logId,
-          log_time: s.at,
-        })),
-      )
-      .onConflict((oc) => oc.columns(['detector_id', 'log_id']).doNothing())
-      .execute();
+    for (let i = 0; i < fresh.length; i += INSERT_ROWS) {
+      await trx
+        .insertInto('detector_logins')
+        .values(
+          fresh.slice(i, i + INSERT_ROWS).map((s) => ({
+            organization_id: organizationId,
+            project_id: projectId,
+            detector_id: detectorId,
+            user_key: user,
+            ip: s.ip,
+            place: s.place.city!,
+            country: s.place.countryCode,
+            latitude: s.place.lat,
+            longitude: s.place.lon,
+            accuracy_km: s.place.accuracyKm ?? 0,
+            log_id: s.logId,
+            log_time: s.at,
+          })),
+        )
+        .onConflict((oc) => oc.columns(['detector_id', 'log_id']).doNothing())
+        .execute();
+    }
 
-    const history = await trx
+    // First use of each address and how busy the account is, without reading its sign-ins.
+    const since = new Date(Date.now() - HISTORY_DAYS * DAY_MS);
+    const byAddress = await trx
       .selectFrom('detector_logins')
-      .select(['log_id', 'ip', 'place', 'country', 'latitude', 'longitude', 'accuracy_km', 'log_time', 'created_at'])
+      .select(['ip', sql<Date>`min(log_time)`.as('first'), sql<number>`count(*)::int`.as('n')])
       .where('organization_id', '=', organizationId)
       .where('detector_id', '=', detectorId)
       .where('user_key', '=', user)
-      .where('log_time', '>', new Date(Date.now() - HISTORY_DAYS * DAY_MS))
+      .where('log_time', '>', since)
+      .groupBy('ip')
       .execute();
-    if (history.length === 0) return [];
-    const signIns: SignIn[] = history.map((r) => ({
-      id: r.log_id,
-      ip: r.ip,
-      at: new Date(r.log_time),
-      recordedAt: new Date(r.created_at),
-      place: {
-        lat: r.latitude,
-        lon: r.longitude,
-        accuracyKm: r.accuracy_km,
-        city: r.place,
-        countryCode: r.country ?? '',
-      },
-    }));
+    const total = byAddress.reduce((sum, row) => sum + row.n, 0);
+    if (total === 0) return [];
+    if (total > BUSY_SIGN_INS) busy = total;
+
+    // Only sign-ins this close in time to a new one can make an impossible pair with it.
+    const reachMs = Math.max(DAY_MS, (HALF_EARTH_KM / detector.config.maxSpeedKmh) * 3_600_000);
+    const times = fresh.reduce(
+      (range, s) => ({ min: Math.min(range.min, s.at.getTime()), max: Math.max(range.max, s.at.getTime()) }),
+      { min: Infinity, max: -Infinity },
+    );
+    const freshIds = fresh.map((s) => s.logId);
+    const signIns = await storedSignIns(trx, detector, user, {
+      from: new Date(Math.max(since.getTime(), times.min - reachMs)),
+      to: new Date(times.max + reachMs),
+      bucketSeconds: JUDGE_BUCKET_S,
+      fresh: freshIds,
+    });
+    if (signIns.length === 0) return [];
 
     const ips = [...new Set(signIns.flatMap((s) => (s.ip ? [s.ip] : [])))];
-    const times = signIns.map((s) => s.at.getTime());
     // One row per address, user and day is enough to count who shares an address.
     const uses = ips.length
       ? await trx
@@ -185,9 +265,10 @@ async function processUser(
           .where('organization_id', '=', organizationId)
           .where('detector_id', '=', detectorId)
           .where('ip', '=', sql<string>`ANY(${ips}::text[])`)
-          .where('log_time', '>', new Date(Math.min(...times) - EXIT_SPAN_DAYS * DAY_MS))
-          .where('log_time', '<', new Date(Math.max(...times) + EXIT_SPAN_DAYS * DAY_MS))
+          .where('log_time', '>', new Date(Math.max(since.getTime(), times.min - EXIT_SPAN_DAYS * DAY_MS)))
+          .where('log_time', '<', new Date(times.max + EXIT_SPAN_DAYS * DAY_MS))
           .groupBy(['ip', 'user_key', sql`date_trunc('day', log_time)`])
+          .limit(MAX_ROWS)
           .execute()
       : [];
     const ipUses: IpUse[] = uses.map((u) => ({ ip: u.ip!, userKey: u.user_key, at: new Date(u.at) }));
@@ -222,11 +303,10 @@ async function processUser(
       .executeTakeFirst();
 
     const userAttacked = await confirmedAttacked(organizationId, detectorId, user);
-    const result = evaluateTravel({
+    const input = {
       userKey: user,
-      signIns,
-      fresh: fresh.map((s) => s.logId),
       ipUses,
+      firstUses: byAddress.flatMap((row) => (row.ip ? [{ ip: row.ip, at: new Date(row.first) }] : [])),
       confirmedPairs: places
         .filter((p) => p.status === 'confirmed' && p.expires_at)
         .map((p) => ({ pairKey: pairKey(p.place_a, p.place_b), expiresAt: new Date(p.expires_at!) })),
@@ -241,7 +321,21 @@ async function processUser(
         vpnRanges: [...detector.config.vpnRanges, ...(settings?.trusted_ips ?? []), ...marked('vpn')],
         officeRanges: [...detector.config.officeRanges, ...marked('office')],
       },
-    });
+    };
+    const result = evaluateTravel({ ...input, signIns, fresh: freshIds });
+    // Pairs to propose need the whole 30 days, read more coarsely. Not worth it for a machine.
+    result.proposals = busy
+      ? []
+      : evaluateTravel({
+          ...input,
+          signIns: await storedSignIns(trx, detector, user, {
+            from: since,
+            to: new Date(Date.now() + DAY_MS),
+            bucketSeconds: PROPOSAL_BUCKET_S,
+            fresh: [],
+          }),
+          fresh: [],
+        }).proposals;
 
     await storePlaces(trx, detector, user, result);
 
@@ -266,9 +360,15 @@ async function processUser(
       if (inserted) made.add(proposal.ip);
     }
 
-    return raise(detector, batch, result, { addresses: marked('attack'), user: userAttacked }, made);
+    return raise(trx, detector, batch, result, { addresses: marked('attack'), user: userAttacked }, made);
   });
 
+  // Not part of the judgment: a failure here must not run it again.
+  if (busy) {
+    await tellBusyAccount(detector, user, busy).catch((error) =>
+      console.error(`[Travel] Admins not told about a busy account (detector ${detectorId}):`, error),
+    );
+  }
   if (raised.length === 0) return;
   await db
     .updateTable('detectors')
@@ -277,6 +377,36 @@ async function processUser(
     .where('organization_id', '=', organizationId)
     .execute();
   await follow(detector, organizationId, raised);
+}
+
+/** Tells owners and admins, once a day, about an account that looks like a machine. */
+async function tellBusyAccount(detector: ActiveDetector, user: string, signIns: number): Promise<void> {
+  const about = `${detector.id}:${user}`;
+  const told = await db
+    .selectFrom('notifications')
+    .select('id')
+    .where('organization_id', '=', detector.organizationId)
+    .where(sql<string>`metadata->>'busyAccount'`, '=', about)
+    .where('created_at', '>', new Date(Date.now() - DAY_MS))
+    .limit(1)
+    .executeTakeFirst();
+  if (told) return;
+  const admins = await db
+    .selectFrom('organization_members')
+    .select('user_id')
+    .where('organization_id', '=', detector.organizationId)
+    .where('role', 'in', ['owner', 'admin'])
+    .execute();
+  for (const admin of admins) {
+    await notificationsService.createNotification({
+      userId: admin.user_id,
+      type: 'monitoring',
+      title: `Impossible travel: ${user} signs in too often`,
+      message: `${user} signed in ${signIns} times in ${HISTORY_DAYS} days, which looks like an automation account. Add it to the excluded users of the detector.`,
+      organizationId: detector.organizationId,
+      metadata: { detectorId: detector.id, busyAccount: about },
+    });
+  }
 }
 
 /**
@@ -329,8 +459,12 @@ async function storePlaces(trx: Trx, detector: ActiveDetector, user: string, res
   }
 }
 
-/** Stores the alerts that have no detection yet. */
+/**
+ * Stores the alerts that have no detection yet, and returns them with those
+ * stored before that are still to tell.
+ */
 async function raise(
+  trx: Trx,
   detector: ActiveDetector,
   batch: SignInBatch,
   result: TravelResult,
@@ -342,21 +476,73 @@ async function raise(
   const raisedIn = (table: 'detection_events' | 'test_detections') =>
     db
       .selectFrom(table)
-      .select(sql<string>`matched_fields->>'travel_key'`.as('key'))
+      .select(['id', sql<Record<string, unknown>>`matched_fields`.as('fields')])
       .where('organization_id', '=', detector.organizationId)
       .where('detector_id', '=', detector.id)
       .where('time', '>', new Date(Date.now() - (HISTORY_DAYS + 1) * DAY_MS))
       .where(sql<string>`matched_fields->>'travel_key'`, '=', sql<string>`ANY(${result.alerts.map(travelKey)}::text[])`)
       .execute();
-  const stored = (await Promise.all([raisedIn('detection_events'), raisedIn('test_detections')])).flat();
-  const known = new Set(stored.map((s) => s.key));
+  const [real, tried] = await Promise.all([raisedIn('detection_events'), raisedIn('test_detections')]);
+  const keyOf = (row: { fields: Record<string, unknown> }) => row.fields.travel_key as string;
+  const known = new Set([...real, ...tried].map(keyOf));
+  const untold: Raised[] = real.flatMap((row) => {
+    const toTell = row.fields.travel_to_tell as string[] | boolean | undefined;
+    const alert = result.alerts.find((a) => travelKey(a) === keyOf(row));
+    return toTell && alert
+      ? [
+          {
+            id: row.id,
+            alert,
+            address: (row.fields.travel_address as string | null) ?? null,
+            silent: false,
+            newProposal: row.fields.travel_new_proposal === true,
+            toTell,
+          },
+        ]
+      : [];
+  });
   const alerts = result.alerts.filter((a) => !known.has(travelKey(a)));
-  if (alerts.length === 0) return [];
+  if (alerts.length === 0) return untold;
+
+  // A detector without incidents says one address once an hour, however many it hits.
+  const tellsAddress = new Set<string>();
+  const channelsFor = async (address: string | null): Promise<string[] | boolean> => {
+    if (detector.state !== 'production') return false;
+    if (detector.opensIncident) return true;
+    if (detector.channelIds.length === 0) return false;
+    if (address === null) return detector.channelIds;
+    if (tellsAddress.has(address)) return false;
+    const due = await trx
+      .updateTable('detector_addresses')
+      .set({ last_notice_at: new Date() })
+      .where('organization_id', '=', detector.organizationId)
+      .where('detector_id', '=', detector.id)
+      .where('ip', '=', address)
+      .where((eb) =>
+        eb.or([eb('last_notice_at', 'is', null), eb('last_notice_at', '<=', new Date(Date.now() - NOTICE_EVERY_MS))]),
+      )
+      .returning('id')
+      .executeTakeFirst();
+    if (due) tellsAddress.add(address);
+    return due ? detector.channelIds : false;
+  };
 
   const attack = new Set(attacked.addresses.map((ip) => comparableIp(ip)));
   const logs: SignInLog[] = [];
   const entities: { primary: DetectionEntity; all: DetectionEntity[] }[] = [];
   const addresses: (string | null)[] = [];
+  const toTell: (string[] | boolean)[] = [];
+  const isOffice = ipMatcher(detector.config.officeRanges);
+  // One incident per address while it is unexplained, else one per user.
+  const addressFor = (alert: TravelAlert) => {
+    const about = alert.aboutIp;
+    const serious = attacked.user || [alert.from.ip, alert.to.ip].some((ip) => ip && attack.has(comparableIp(ip)!));
+    return about && !serious && !isOffice(about) ? about : null;
+  };
+  for (const alert of alerts) {
+    addresses.push(addressFor(alert));
+    toTell.push(await channelsFor(addresses[addresses.length - 1]));
+  }
   const matches: RecordedMatch[] = alerts.map((alert, i) => {
     const { from, to } = alert;
     // The sign-in that made the pair impossible can be an older, stored one.
@@ -376,11 +562,7 @@ async function raise(
     );
     entities.push({ primary: user, all: [user, ...ips] });
 
-    // One incident per address while it is unexplained, else one per user.
-    const about = alert.aboutIp;
-    const serious = attacked.user || [from.ip, to.ip].some((ip) => ip && attack.has(comparableIp(ip)!));
-    const address = about && !serious && !ipMatcher(detector.config.officeRanges)(about) ? about : null;
-    addresses.push(address);
+    const address = addresses[i];
 
     return {
       source: { kind: 'detector', detectorId: detector.id },
@@ -403,6 +585,9 @@ async function raise(
         speed_kmh: alert.speedKmh === null ? null : Math.round(alert.speedKmh),
         about_ip: alert.aboutIp,
         under_review: alert.underReview,
+        travel_address: address,
+        travel_new_proposal: address !== null && madeProposals.has(address),
+        travel_to_tell: toTell[i],
       },
       ...(address && {
         groupBy: {
@@ -420,38 +605,75 @@ async function raise(
     matches,
     entities: (match) => entities[match.logIndex],
   });
-  return alerts.flatMap((alert, i) => {
-    const id = ids[i] ?? testIds[i];
-    const address = addresses[i];
-    return id
-      ? [{ id, alert, address, silent: silent[i], newProposal: address !== null && madeProposals.has(address) }]
-      : [];
-  });
+  return [
+    ...untold,
+    ...alerts.flatMap((alert, i) => {
+      const id = ids[i] ?? testIds[i];
+      const address = addresses[i];
+      return id
+        ? [
+            {
+              id,
+              alert,
+              address,
+              silent: silent[i],
+              newProposal: address !== null && madeProposals.has(address),
+              toTell: toTell[i],
+            },
+          ]
+        : [];
+    }),
+  ];
 }
 
-/** Incidents and notices for the new detections. Whatever fails stays for the recovery job. */
+/** Records what is left to tell of a detection; `false` when nothing. */
+async function stillToTell(organizationId: string, id: string, toTell: string[] | false): Promise<void> {
+  await db
+    .updateTable('detection_events')
+    .set({
+      matched_fields: sql`jsonb_set(matched_fields, '{travel_to_tell}', ${JSON.stringify(toTell)}::jsonb)` as never,
+    })
+    .where('organization_id', '=', organizationId)
+    .where('id', '=', id)
+    .execute();
+}
+
+/**
+ * Incidents and notices for the new detections. Throws when something could not
+ * be told: it stays noted on the detection, and the job runs again.
+ */
 async function follow(detector: ActiveDetector, organizationId: string, raised: Raised[]): Promise<void> {
   const loud = raised.filter((r) => !r.silent);
   if (loud.length === 0) return;
-  try {
-    if (!detector.opensIncident) {
-      await tellChannels(detector, organizationId, loud);
-      return;
-    }
-    const outcome = await groupDetections(loud.map((r) => r.id), organizationId);
-    if (detector.channelIds.length > 0) {
-      const channels = await notificationChannelsService.getEnabledChannelsByIds(detector.channelIds, organizationId);
-      for (const incidentId of outcome.opened) {
-        if (channels.length > 0) {
-          await notificationChannelsService.setIncidentChannels(incidentId, channels.map((c) => c.id));
-        }
+  if (!detector.opensIncident) {
+    await tellChannels(detector, organizationId, loud);
+    return;
+  }
+  const ids = loud.map((r) => r.id);
+  const outcome = await groupDetections(ids, organizationId);
+  if (outcome.failed.length > 0) throw new Error('Travel detections not grouped yet');
+  const placed = await db
+    .selectFrom('detection_events')
+    .select('incident_id')
+    .distinct()
+    .where('organization_id', '=', organizationId)
+    .where('id', '=', sql<string>`ANY(${ids}::uuid[])`)
+    .where('incident_id', 'is not', null)
+    .execute();
+  const incidents = placed.map((r) => r.incident_id!);
+  if (detector.channelIds.length > 0) {
+    const channels = await notificationChannelsService.getEnabledChannelsByIds(detector.channelIds, organizationId);
+    for (const incidentId of incidents) {
+      const own = await notificationChannelsService.getIncidentChannels(incidentId);
+      if (channels.length > 0 && own.length === 0) {
+        await notificationChannelsService.setIncidentChannels(incidentId, channels.map((c) => c.id));
       }
     }
-    await followAddresses(detector, organizationId, loud, new Set(outcome.opened));
-    await afterGrouping(organizationId, outcome);
-  } catch (error) {
-    console.error('[Travel] Detections left for the recovery job:', error);
   }
+  await followAddresses(detector, organizationId, loud, new Set(outcome.opened));
+  // Also the incidents an earlier run opened and could not notify.
+  await afterGrouping(organizationId, { ...outcome, updated: [...new Set([...outcome.updated, ...incidents])] });
+  for (const { id, toTell } of loud) if (toTell) await stillToTell(organizationId, id, false);
 }
 
 /**
@@ -534,32 +756,33 @@ async function followAddresses(
   }
 }
 
-/** For a detector that opens no incident: one message per address, else per alert. */
+/** For a detector that opens no incident: the channels that have not heard yet. */
 async function tellChannels(detector: ActiveDetector, organizationId: string, raised: Raised[]): Promise<void> {
-  if (detector.channelIds.length === 0) return;
   const organization = await db
     .selectFrom('organizations')
     .select('name')
     .where('id', '=', organizationId)
     .executeTakeFirst();
-  for (const { id, alert, address, newProposal } of raised) {
-    if (address && !newProposal) continue;
+  const names = await hiddenNames(organizationId, raised.map((r) => r.alert.userKey));
+  let unheard = 0;
+  for (const { id, alert, toTell } of raised) {
+    if (!Array.isArray(toTell)) continue;
     const from = alert.from.place!;
     const to = alert.to.place!;
     // An analyst may have put it in a TLP:RED incident already.
     const held = await restrictedIncident(organizationId, { detectionIds: [id] });
-    if (held) {
-      const cut = restrictedContext({ id: organizationId, name: organization?.name ?? '' }, held.incidentId);
-      await notificationChannelsService.sendToChannels(detector.channelIds, organizationId, cut);
-      continue;
-    }
-    await notificationChannelsService.sendToChannels(detector.channelIds, organizationId, {
+    const context = held ? restrictedContext({ id: organizationId, name: organization?.name ?? '' }, held.incidentId) : {
       organizationId,
       organizationName: organization?.name ?? '',
-      eventType: 'sigma',
-      title: `${RULE_TITLE}: user ${alert.userKey}`,
+      eventType: 'sigma' as const,
+      title: withoutNames(`${RULE_TITLE}: user ${alert.userKey}`, names),
       message: `Sign-ins from ${from.city}, ${from.countryCode} and ${to.city}, ${to.countryCode}, ${Math.round(alert.distanceKm)} km apart.`,
       severity: detector.severity,
-    });
+    };
+    const results = await notificationChannelsService.sendToChannels(toTell, organizationId, context);
+    const left = toTell.filter((channel) => results?.get(channel)?.success === false);
+    unheard += left.length;
+    await stillToTell(organizationId, id, left.length > 0 ? left : false);
   }
+  if (unheard > 0) throw new Error(`${unheard} channel notices not delivered`);
 }

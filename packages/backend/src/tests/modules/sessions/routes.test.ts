@@ -284,5 +284,55 @@ describe('Sessions Routes', () => {
             expect(body.events.length).toBe(3);
             expect(body.truncated).toBe(true);
         });
+
+        it('answers the page with no totals when they cannot be read', async () => {
+            for (let i = 0; i < 5; i++) {
+                await insertSessionLog({ projectId: testProject.id, sessionId: 'sess-nototals', message: `event ${i}` });
+            }
+            const count = vi.spyOn(reservoir, 'count').mockRejectedValue(new Error('timeout'));
+
+            const res = await get(`/api/v1/sessions/sess-nototals/events?projectId=${testProject.id}&limit=2`);
+
+            expect(res.statusCode).toBe(200);
+            const body = JSON.parse(res.payload);
+            expect(body.summary).toBeNull();
+            expect(body.events.length).toBe(2);
+            expect(body.truncated).toBe(true);
+            expect(body.window).toEqual({ from: body.events[0].time, to: body.events[1].time });
+            count.mockRestore();
+        });
+
+        it('does not count a session it was asked not to, nor one that fits in the page', async () => {
+            for (let i = 0; i < 5; i++) {
+                await insertSessionLog({ projectId: testProject.id, sessionId: 'sess-cheap', message: `event ${i}` });
+            }
+            const count = vi.spyOn(reservoir, 'count');
+            const read = async (query: string) =>
+                JSON.parse((await get(`/api/v1/sessions/sess-cheap/events?projectId=${testProject.id}&${query}`)).payload);
+
+            expect((await read('limit=2&totals=false')).summary).toBeUndefined();
+            expect((await read('limit=1000')).summary.eventCount).toBe(5);
+            expect(count).not.toHaveBeenCalled();
+            count.mockRestore();
+        });
+
+        it('gives the totals of the whole session and the next page of events', async () => {
+            for (let i = 0; i < 10; i++) {
+                await insertSessionLog({ projectId: testProject.id, sessionId: 'sess-pages', message: `event ${i}` });
+            }
+            const read = async (query: string) =>
+                JSON.parse((await get(`/api/v1/sessions/sess-pages/events?projectId=${testProject.id}&${query}`)).payload);
+
+            const first = await read('limit=4');
+            const next = await read('limit=4&offset=4');
+            const last = await read('limit=4&offset=8');
+
+            expect(first.summary.eventCount).toBe(10);
+            expect(next.summary).toEqual(first.summary);
+            expect(first.window).toEqual({ from: first.summary.firstEvent, to: first.summary.lastEvent });
+            expect([first.truncated, next.truncated, last.truncated]).toEqual([true, true, false]);
+            const ids = [...first.events, ...next.events, ...last.events].map((e: { id: string }) => e.id);
+            expect(new Set(ids).size).toBe(10);
+        });
     });
 });

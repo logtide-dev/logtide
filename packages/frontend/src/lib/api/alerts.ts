@@ -65,7 +65,7 @@ export interface AlertRule {
   metricConfig?: MetricAlertConfig | null;
   /** Span rules (alertType 'span', 1.9): the rule definition. The project is `projectId`. */
   spanConfig?: SpanAlertConfig | null;
-  /** Span rules: the last failed evaluation (a timeout, say), null when the last one worked. */
+  /** The last failed evaluation (a timeout, say), null when the last one worked. `state` is then as of `lastEvaluatedAt`. */
   lastError?: string | null;
   lastErrorAt?: string | null;
   triggersLast24h?: number;

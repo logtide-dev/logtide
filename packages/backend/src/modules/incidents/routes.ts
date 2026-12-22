@@ -19,7 +19,9 @@ import {
   type IncidentDetailResponse,
   type IncidentSortKey,
   createExceptionSchema,
+  withoutNames,
 } from '@logtide/shared';
+import { hiddenNames } from './hidden-names.js';
 import { auditTargetOf, findSources } from '../siem/detection-source-lookup.js';
 import { db } from '../../database/index.js';
 import { authenticate } from '../auth/middleware.js';
@@ -31,6 +33,7 @@ import { projectsService } from '../projects/service.js';
 import { listDetections, summarizeIncident } from '../siem/detections-query.js';
 import { enrichmentService } from '../siem/enrichment-service.js';
 import { PROPOSED_RULES, proposeExceptions, withExceptions } from '../siem/exception-tools.js';
+import { muteEffectOf } from '../siem/mute-effect.js';
 import { flushNotices } from '../siem/grouping/notify.js';
 import { addDetections, createFromDetections, mergeIncidents } from '../siem/incident-actions.js';
 import { incidentsService } from './service.js';
@@ -172,7 +175,9 @@ const falsePositiveBodySchema = z.object({
   organizationId: z.string().guid(),
   /** Empty = just mark: the rules of the incident stay silent for its keys for 24 hours. */
   exceptions: z
-    .array(createExceptionSchema.extend({ ruleId: z.string().guid() }))
+    .array(
+      createExceptionSchema.extend({ ruleId: z.string().guid() })
+    )
     .max(PROPOSED_RULES)
     .default([]),
 });
@@ -533,10 +538,11 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
       const { organizationId } = orgQuerySchema.parse(request.query);
       if (!(await requireMember(request, reply, organizationId))) return reply;
 
-      const [incident, detections, detectionSummary, comments, history, sourceEvents] = await Promise.all([
+      const [incident, detections, detectionSummary, mute, comments, history, sourceEvents] = await Promise.all([
         incidentsService.getItem(id, organizationId),
         siemService.getIncidentDetections(id, organizationId, DETECTIONS_PER_PAGE),
         summarizeIncident(organizationId, id),
+        muteEffectOf(organizationId, id),
         incidentsService.listComments(id, organizationId),
         incidentsService.listHistory(id, organizationId),
         incidentsService.listSourceEvents(id, organizationId),
@@ -556,10 +562,15 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
         sourceEvents ?? []
       );
 
+      const text = `${incident.title}\n${incident.description ?? ''}`;
+      const withheldNames = (await hiddenNames(organizationId, [text])).filter((name) => withoutNames(text, [name]) !== text);
+
       const response: IncidentDetailResponse = {
         incident,
+        ...(withheldNames.length > 0 && { withheldNames }),
         detections,
         detectionSummary,
+        ...(incident.source === 'sigma' && { mute }),
         comments: comments ?? [],
         history: history ?? [],
         sourceEvents: sourceEvents ?? [],

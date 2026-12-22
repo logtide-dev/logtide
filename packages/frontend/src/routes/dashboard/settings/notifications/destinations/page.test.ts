@@ -12,6 +12,7 @@ const api = vi.hoisted(() => ({
 	create: vi.fn(),
 	test: vi.fn(),
 	testUnsaved: vi.fn(),
+	getUsage: vi.fn(),
 }));
 
 vi.mock('$lib/api/notification-channels', () => ({
@@ -79,6 +80,15 @@ describe('destinations page', () => {
 		for (const fn of Object.values(api)) fn.mockReset();
 		api.list.mockResolvedValue(channels);
 		api.delete.mockResolvedValue(undefined);
+		api.getUsage.mockResolvedValue({
+			c1: { rules: [], defaults: [], lastDeliveredAt: null, lastError: null },
+			c2: {
+				rules: [{ kind: 'monitor', id: 'm1', name: 'API up', otherDestinations: 0 }],
+				defaults: [{ eventType: 'alert', otherDestinations: 1 }],
+				lastDeliveredAt: '2026-08-10T00:00:00.000Z',
+				lastError: { message: 'HTTP 404: no_service', at: '2026-08-11T00:00:00.000Z' },
+			},
+		});
 		notificationChannelsStore.reset();
 		authStore.setAuth({ id: 'user-1', email: 'a@b.c', name: 'Test User' }, 'token-1');
 		organizationStore.clear();
@@ -147,6 +157,37 @@ describe('destinations page', () => {
 
 		await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete destination' }));
 		await waitFor(() => expect(api.delete).toHaveBeenCalledWith('c1', 'org-1'));
+	});
+
+	it('shows where a destination is used and why it failed, in plain words', async () => {
+		organizationStore.setCurrentOrganization({ ...baseOrg });
+		render(Page);
+
+		expect(await screen.findByText('1 rule, 1 default')).toBeInTheDocument();
+		expect(screen.getByText('Not used')).toBeInTheDocument();
+		expect(screen.getByText(/The address or chat was not found/)).toBeInTheDocument();
+		expect(screen.getByText('Not recorded for email')).toBeInTheDocument();
+		expect(screen.getByRole('link', { name: 'Deliveries of Team Slack' })).toHaveAttribute(
+			'href',
+			'/dashboard/settings/notifications/delivery-log?destination=c2'
+		);
+	});
+
+	it('names the rules left without a destination before deleting', async () => {
+		organizationStore.setCurrentOrganization({ ...baseOrg });
+		render(Page);
+		await screen.findByText('1 rule, 1 default');
+
+		await fireEvent.pointerDown(screen.getByRole('button', { name: 'Actions for Team Slack' }), {
+			button: 0,
+			ctrlKey: false,
+		});
+		await fireEvent.click(await screen.findByRole('menuitem', { name: /Delete/ }));
+
+		const dialog = await screen.findByRole('alertdialog');
+		expect(dialog.textContent).toContain('1 rule left without a destination');
+		expect(dialog.textContent).toContain('Monitor: API up');
+		expect(dialog.textContent).not.toContain('No default destination is left');
 	});
 
 	it('never uses the native confirm dialog', () => {

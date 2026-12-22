@@ -29,6 +29,8 @@ export const CLOSED_BY_HAND_HOLDS_MS = 24 * 60 * 60_000;
  * of the same episode that arrives within it was only late, and closes at once.
  */
 export const RESOLVED_REMEMBERED_MS = 10 * 60_000;
+/** An incident people were told about this recently is not told about again when it fires again. */
+export const NOTICE_AGAIN_AFTER_MS = 15 * 60_000;
 /** Forgotten rows of this age are removed. */
 const FORGOTTEN_AFTER_MS = 24 * 60 * 60_000;
 /** Row that points to the incident collecting a flood; keys of messages never look like it. */
@@ -199,6 +201,15 @@ async function apply(trx: Trx, source: Source, input: ExternalInput): Promise<Ex
         await update(incident.id);
         await touch(trx, source, incident.id, { status: 'open' });
         await note(trx, source, incident.id, input, 'Firing again');
+        const toldAt = incident.notified_at ? new Date(incident.notified_at).getTime() : 0;
+        if (source.notify && Date.now() - toldAt >= NOTICE_AGAIN_AFTER_MS) {
+          await trx
+            .updateTable('external_incidents')
+            .set({ notice_pending: true })
+            .where('id', '=', row.id)
+            .where('organization_id', '=', source.organizationId)
+            .execute();
+        }
         return { action: 'reopened', incidentId: incident.id, collected: false };
       }
     } else {
@@ -219,11 +230,16 @@ async function apply(trx: Trx, source: Source, input: ExternalInput): Promise<Ex
     }
   }
 
-  // Late: of the episode already reported as over, and close to that report.
+  // Late: of the episode already reported as over, and close to that report. A
+  // source that says when it started is compared with when it says it ended.
+  // Without that, only a message that arrived before the resolution is surely
+  // older than it: when in doubt the incident stays open.
   const late =
     !!early &&
     Math.abs(receivedAt.getTime() - new Date(early.last_received_at).getTime()) <= RESOLVED_REMEMBERED_MS &&
-    (!input.startedAt || input.startedAt.getTime() <= new Date(early.resolved_at!).getTime());
+    (input.startedAt
+      ? input.startedAt.getTime() <= new Date(early.resolved_at!).getTime()
+      : receivedAt <= new Date(early.last_received_at));
   if (early) {
     await trx
       .deleteFrom('external_incidents')
@@ -329,7 +345,10 @@ const latest = (a: Date | string | null | undefined, b: Date | undefined): Date 
   return times.length > 0 ? new Date(Math.max(...times)) : null;
 };
 
-/** Acknowledged, assigned or commented: the source does not close it under somebody's hands. */
+/**
+ * Acknowledged, assigned, commented or changed by a person in any way: the
+ * source does not close it under somebody's hands.
+ */
 async function someoneIsOnIt(trx: Trx, incident: IncidentDbRow): Promise<boolean> {
   if (incident.status === 'investigating' || incident.assignee_id) return true;
   const comment = await trx
@@ -338,7 +357,29 @@ async function someoneIsOnIt(trx: Trx, incident: IncidentDbRow): Promise<boolean
     .where('incident_id', '=', incident.id)
     .limit(1)
     .executeTakeFirst();
-  return comment !== undefined;
+  if (comment) return true;
+  const change = await trx
+    .selectFrom('incident_history')
+    .select('id')
+    .where('incident_id', '=', incident.id)
+    .where('user_id', 'is not', null)
+    .limit(1)
+    .executeTakeFirst();
+  return change !== undefined;
+}
+
+/** What a person rewrote, which the source leaves as it is. */
+async function editedByHand(trx: Trx, incidentId: string): Promise<{ title: boolean; description: boolean }> {
+  const changes = await trx
+    .selectFrom('incident_history')
+    .select('action')
+    .where('incident_id', '=', incidentId)
+    .where('action', 'in', ['title_change', 'description_change'])
+    .execute();
+  return {
+    title: changes.some((c) => c.action === 'title_change'),
+    description: changes.some((c) => c.action === 'description_change'),
+  };
 }
 
 /** A line of the timeline saying what the source sent. */
@@ -442,14 +483,9 @@ async function refresh(
   const raised = !incident.manual_severity && isMoreSevere(input.severity, incident.severity);
   const set: Record<string, unknown> = raised ? { severity: input.severity } : {};
   if (!state.collected) {
-    const edited = await trx
-      .selectFrom('incident_history')
-      .select('action')
-      .where('incident_id', '=', incident.id)
-      .where('action', 'in', ['title_change', 'description_change'])
-      .execute();
-    if (!edited.some((e) => e.action === 'title_change')) set.title = input.title;
-    if (!edited.some((e) => e.action === 'description_change')) set.description = descriptionOf(source, input);
+    const edited = await editedByHand(trx, incident.id);
+    if (!edited.title) set.title = input.title;
+    if (!edited.description) set.description = descriptionOf(source, input);
     set.external_url = input.link ?? incident.external_url;
   }
   await touch(trx, source, incident.id, set);
@@ -521,14 +557,16 @@ async function describeFlood(
   const listed = (incident.description ?? '').split('\n').filter((line) => line.startsWith('- '));
   if (listed.length < TITLES_LISTED && !listed.includes(`- ${input.title}`)) listed.push(`- ${input.title}`);
   const kind = KIND_NAMES[source.adapterType] ?? 'an external tool';
+  const edited = await editedByHand(trx, incidentId);
+  const description = [
+    `More than ${NEW_INCIDENTS_PER_HOUR} new incidents in an hour from ${source.name} (${kind}): the ones after that are collected here.`,
+    `Alerts collected: ${n}.${n > listed.length ? ' The first ones:' : ''}`,
+    ...listed,
+  ].join('\n');
   await touch(trx, source, incidentId, {
     ...(label && { tlp: stricterTlp(incident.tlp, label.tlp) }),
-    title: `${n} ${n === 1 ? 'alert' : 'alerts'} from ${source.name}, grouped together`,
-    description: [
-      `More than ${NEW_INCIDENTS_PER_HOUR} new incidents in an hour from ${source.name} (${kind}): the ones after that are collected here.`,
-      `Alerts collected: ${n}.${n > listed.length ? ' The first ones:' : ''}`,
-      ...listed,
-    ].join('\n'),
+    ...(!edited.title && { title: `${n} ${n === 1 ? 'alert' : 'alerts'} from ${source.name}, grouped together` }),
+    ...(!edited.description && { description }),
     ...(!incident.manual_severity && isMoreSevere(input.severity, incident.severity) && { severity: input.severity }),
   });
 }
@@ -538,7 +576,9 @@ async function queueNotices(source: Source): Promise<void> {
   const waiting = await db
     .selectFrom('external_incidents as x')
     .innerJoin('incidents as i', 'i.id', 'x.incident_id')
-    .select(['x.id as row_id', 'i.id', 'i.title', 'i.description', 'i.severity', 'i.affected_services', 'i.status'])
+    .select([
+      'x.id as row_id', 'i.id', 'i.title', 'i.description', 'i.severity', 'i.affected_services', 'i.status', 'i.notified_at',
+    ])
     .where('x.organization_id', '=', source.organizationId)
     .where('x.receiver_id', '=', source.id)
     .where('x.notice_pending', '=', true)
@@ -557,8 +597,19 @@ async function queueNotices(source: Source): Promise<void> {
           severity: incident.severity,
           affectedServices: incident.affected_services,
         },
-        { jobKey: `external-incident-${incident.id}` }
+        // A second try has the same key; the notice of a later firing has another.
+        {
+          jobKey: `external-incident-${incident.id}${
+            incident.notified_at ? `-${new Date(incident.notified_at).getTime()}` : ''
+          }`,
+        }
       );
+      await db
+        .updateTable('incidents')
+        .set({ notified_at: new Date() })
+        .where('organization_id', '=', source.organizationId)
+        .where('id', '=', incident.id)
+        .execute();
     }
     await db
       .updateTable('external_incidents')

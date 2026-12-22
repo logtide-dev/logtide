@@ -5,7 +5,18 @@
  * They align with @logtide/shared types but are designed to be storage-agnostic.
  */
 
-import type { LogLevel, SpanKind, SpanStatusCode, MetadataFilter, NumericComparison, LogSearchQuery } from '@logtide/shared';
+import type {
+  LogLevel,
+  SpanKind,
+  SpanStatusCode,
+  MetadataFilter,
+  NumericComparison,
+  LogSearchQuery,
+  BuiltinField,
+  FieldRef,
+  LogRegex,
+  TextTerm,
+} from '@logtide/shared';
 export type { LogLevel, SpanKind, SpanStatusCode, MetadataFilter, NumericComparison };
 
 /** Sentinel for log queries that intentionally span all projects (admin / platform). */
@@ -69,6 +80,19 @@ export interface Filter {
 export type TextQuery = LogSearchQuery['text'];
 
 /**
+ * The boolean part of a parsed log query (groups, OR across fields, regex).
+ * Every leaf is true or false, never unknown: a log without the value does not
+ * match a leaf, so `not` of it does.
+ */
+export type CompiledNode =
+  | { kind: 'and' | 'or'; nodes: CompiledNode[] }
+  | { kind: 'not'; node: CompiledNode }
+  | { kind: 'text'; term: TextTerm }
+  | { kind: 'builtin'; field: BuiltinField; values: string[] }
+  | { kind: 'metadata'; filter: MetadataFilter }
+  | { kind: 'regex'; field: FieldRef | 'message'; regex: LogRegex };
+
+/**
  * Exclusions on typed fields. A log is dropped when its value is in the list;
  * `hostname` exclusions keep logs that have no hostname.
  */
@@ -101,6 +125,8 @@ export interface LogFilterParams {
   textQuery?: TextQuery;
   exclude?: LogExclude;
   metadataFilters?: MetadataFilter[];
+  /** ANDed with every other filter. Engines refuse a regex they cannot bound (RegexNotSupportedError). */
+  expression?: CompiledNode;
   /**
    * Set by `mergeCompiledSearch` when the filters cannot match any log (empty
    * intersection). Answered by the client, never sent to engines.
@@ -252,9 +278,23 @@ export interface CountParams extends LogFilterParams {
   filters?: Filter[];
 }
 
+/**
+ * How far a total is from the truth, when it is not exact:
+ * - `estimate`: a guess that may be above or below (the planner's).
+ * - `lowerBound`: there are at least this many, the count stopped early. 0 is
+ *   a valid one: it says nothing was counted.
+ * An exact total carries no mark.
+ */
+export type TotalAccuracy = 'estimate' | 'lowerBound';
+
 /** Result of a count query */
 export interface CountResult {
   count: number;
+  /**
+   * Absent: `count` is exact. Only countEstimate may set it; count() is whole or
+   * it fails, so nothing that decides on a number ever gets a part of it.
+   */
+  accuracy?: TotalAccuracy;
   executionTimeMs?: number;
 }
 
@@ -564,7 +604,7 @@ export interface SpanAggregateResult {
 }
 
 /** Sort keys of getSpanConversations; `tokens` is input plus output. */
-export type SpanConversationSortBy = 'lastAt' | 'turns' | 'tokens' | 'errors';
+export type SpanConversationSortBy = 'lastAt' | 'turns' | 'calls' | 'tokens' | 'errors';
 
 /**
  * Parameters of getSpanConversations. A conversation is the spans of the
@@ -581,11 +621,17 @@ export interface SpanConversationsParams {
   service?: string | string[];
   /** Case-insensitive substring of the conversation id; `%`, `_` and the backslash are plain characters. */
   search?: string;
+  /** Only conversations with a span of one of these services. Unlike `service`, the numbers stay whole. */
+  hasService?: string | string[];
+  /** Only conversations with a billed call of this model (the name getSpanModels returns). */
+  model?: string;
+  /** Only conversations with a span of status ERROR. */
+  hasErrors?: boolean;
   /** Default `lastAt`. */
   sortBy?: SpanConversationSortBy;
   /** Default `desc`. Ties break by id ascending in byte order, whatever the direction. */
   sortOrder?: 'asc' | 'desc';
-  /** 1 to SPAN_CONVERSATIONS_MAX_LIMIT, default SPAN_CONVERSATIONS_DEFAULT_LIMIT. */
+  /** 1 to SPAN_CONVERSATIONS_MAX_CANDIDATES, default SPAN_CONVERSATIONS_DEFAULT_LIMIT. */
   limit?: number;
   /** 0 to SPAN_CONVERSATIONS_MAX_OFFSET. */
   offset?: number;
@@ -624,6 +670,29 @@ export interface SpanConversationsResult {
   conversations: SpanConversation[];
   /** Conversations before limit and offset, capped at SPAN_AGGREGATE_TOTAL_GROUPS_CAP. */
   total: number;
+}
+
+/**
+ * Parameters of getSpanConversationOpenings: the model calls of the named
+ * conversations inside the named traces, `from` and `to` bounding the span
+ * `time`. At most SPAN_CONVERSATIONS_MAX_LIMIT ids and as many traces; none
+ * of either reads nothing.
+ */
+export interface SpanConversationOpeningsParams {
+  projectId: string | string[];
+  from: Date;
+  to: Date;
+  conversationIds: string[];
+  traceIds: string[];
+}
+
+/** One of those calls, with what its messages are read from and nothing else. */
+export interface SpanConversationOpening {
+  conversationId: string;
+  projectId: string;
+  traceId: string;
+  attributes: Record<string, unknown> | undefined;
+  events: Array<Record<string, unknown>> | undefined;
 }
 
 /**
@@ -845,6 +914,12 @@ export interface TraceQueryParams {
    */
   operation?: string;
   attributeFilters?: MetadataFilter[];
+  /**
+   * Traces that touch any of these services: one span of theirs, starting
+   * inside [from, to]; the same span as `operation` and `attributeFilters`
+   * when those are set.
+   */
+  spanServiceName?: string | string[];
   /** Root service of the trace summary; the trace's own `serviceName` when the root span was not seen yet. Any of a list. */
   rootServiceName?: string | string[];
   /** Root operation of the trace summary equals this (1 to OPERATION_EXACT_MAX_LENGTH chars). Looks at the summary only, never at spans. */
@@ -1467,6 +1542,53 @@ export interface LogFacetsResult {
   sampleSize: number;
 }
 
+/** A random sample of the logs matching the filters, spread over the whole range (log-sample.ts). */
+export interface LogSampleParams extends LogFilterParams {
+  /** Logs to return, default and maximum LOG_SAMPLE_SIZE. */
+  size: number;
+  /** A non-negative integer: the same seed over the same logs gives the same sample. */
+  seed: number;
+  /** Logs to read from, about; default and maximum LOG_SAMPLE_SCAN_LIMIT. */
+  scanLimit?: number;
+  /** Time for all the reads of the sample together; never more than the limit of one log read. */
+  timeoutMs?: number;
+}
+
+export interface SampledLog {
+  id: string;
+  time: Date;
+  service: string;
+  level: LogLevel;
+  /** The first LOG_SAMPLE_MESSAGE_CHARS characters. */
+  message: string;
+}
+
+export interface LogSampleResult {
+  /** In no particular order. */
+  logs: SampledLog[];
+  /** Logs matching the filters. */
+  total: number;
+  /** True when `logs` are all of them. */
+  exact: boolean;
+  /** True when `total` was worked out from a part of the range instead of counted. */
+  totalEstimated: boolean;
+  /**
+   * Present when the logs come from random time windows and not from the whole
+   * range: they are not independent of each other (a burst is in a window or
+   * it is not), and something short may be missed altogether.
+   */
+  windows?: LogSampleWindows;
+}
+
+export interface LogSampleWindows {
+  /** Equal parts of the range, each with one window: `floor((time - from) * strata / span)`. */
+  strata: number;
+  /** Part of the range the windows cover. */
+  coverage: number;
+  /** Matching logs in the windows, of which `logs` are a sample. */
+  matched: number;
+}
+
 /** Metadata keys seen in the most recent `sampleSize` logs of the range (at most DISCOVER_MAX_KEYS keys). */
 export interface DiscoverMetadataKeysParams {
   projectId: string | string[];
@@ -1481,6 +1603,39 @@ export interface DiscoverMetadataKeysParams {
   service?: string | string[];
   /** Levels of nested objects spelled out in a key. Default 2, clamped to 1..DISCOVER_MAX_DEPTH. */
   depth?: number;
+  /**
+   * Only logs of these minutes (any instant of each), at most
+   * DISCOVER_MAX_MINUTES: what getServiceActivity says about a service. The
+   * read is then bound by those minutes, not by the range.
+   */
+  minutes?: Date[];
+}
+
+export interface ServiceActivityParams {
+  projectId: string | string[];
+  /** Whole minutes: the range grows to the minutes `from` and `to` are in. */
+  from: Date;
+  to: Date;
+  /** Newest minutes given per service, default SERVICE_ACTIVITY_DEFAULT_MINUTES, 1..DISCOVER_MAX_MINUTES. */
+  minutes?: number;
+  /** Most services, the most recently active first. Default SERVICE_ACTIVITY_DEFAULT_LIMIT. */
+  limit?: number;
+}
+
+export interface ServiceActivity {
+  service: string;
+  /** Starts of the newest minutes with a log of the service, newest first. */
+  minutes: Date[];
+}
+
+export interface ServiceActivityResult {
+  /** Most recently active first, then by name. */
+  services: ServiceActivity[];
+  /**
+   * False when part of the range could not be answered without reading its
+   * logs: a service that is not listed may still have some there.
+   */
+  complete: boolean;
 }
 
 export interface MetadataKeyOccurrence {

@@ -9,7 +9,7 @@
 
 import type { MetricRecord, HistogramData, MetricExemplar } from '@logtide/reservoir';
 import { attributesToRecord, sanitizeForPostgres, extractServiceName, nanosToIso, type OtlpKeyValue } from './transformer.js';
-import { isGzipCompressed, decompressGzip } from './parser.js';
+import { isGzipCompressed, decompressGzip, PayloadTooLargeError } from './parser.js';
 import { createRequire } from 'module';
 import {
   EXP_CANONICAL_BOUNDS,
@@ -986,6 +986,7 @@ export async function parseOtlpMetricsProtobuf(buffer: Buffer): Promise<OtlpExpo
     try {
       buffer = await decompressGzip(buffer);
     } catch (error) {
+      if (error instanceof PayloadTooLargeError) throw error;
       const errMsg = error instanceof Error ? error.message : 'Unknown error';
       console.error('[OTLP Metrics] Gzip decompression failed:', errMsg);
       throw new Error(`Failed to decompress gzip data: ${errMsg}`);
@@ -1002,6 +1003,14 @@ export async function parseOtlpMetricsProtobuf(buffer: Buffer): Promise<OtlpExpo
     // Not JSON, continue to protobuf parsing
   }
 
+  return decodeOtlpMetricsProtobuf(buffer);
+}
+
+/**
+ * The protobuf decoding alone: no gzip or JSON detection, for a transport that
+ * has already decompressed the message and takes protobuf only.
+ */
+export function decodeOtlpMetricsProtobuf(buffer: Buffer): OtlpExportMetricsRequest {
   // Verify ExportMetricsServiceRequest is available
   if (!ExportMetricsServiceRequest) {
     throw new Error(

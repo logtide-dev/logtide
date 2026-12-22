@@ -53,10 +53,14 @@ export interface GrokPoolOptions {
   valueBudgetMs: number;
   queueWaitMs: number;
   suspendMs: number;
+  /** Characters of the batches that may wait for a thread; past it a batch settles as `overload`. Default no limit. */
+  maxWaitingChars: number;
 }
 
 interface Job {
   req: GrokBatchRequest;
+  /** Characters of its values. */
+  size: number;
   groups: Groups[];
   ranges?: Array<GroupRanges | undefined>;
   queuedAt: number;
@@ -138,6 +142,7 @@ export class GrokPool {
   /** Suspended patterns and the time they can be tried again. */
   private suspended = new Map<string, number>();
   private closed = false;
+  private waitingChars = 0;
 
   constructor(opts: Partial<GrokPoolOptions> = {}) {
     this.options = {
@@ -145,6 +150,7 @@ export class GrokPool {
       valueBudgetMs: opts.valueBudgetMs ?? VALUE_BUDGET_MS,
       queueWaitMs: opts.queueWaitMs ?? QUEUE_WAIT_MS,
       suspendMs: opts.suspendMs ?? SUSPEND_MS,
+      maxWaitingChars: opts.maxWaitingChars ?? Infinity,
     };
   }
 
@@ -153,6 +159,7 @@ export class GrokPool {
     return new Promise((resolve) => {
       const job: Job = {
         req,
+        size: req.values.reduce((sum, value) => sum + value.length, 0),
         groups: new Array<Groups>(req.values.length).fill(undefined),
         ranges: req.positions ? new Array<undefined>(req.values.length).fill(undefined) : undefined,
         queuedAt: performance.now(),
@@ -161,12 +168,14 @@ export class GrokPool {
       };
       if (this.closed) return this.settle(job, 'overload', 0);
       if (this.isSuspended(req)) return this.settle(job, 'suspended', 0);
+      if (this.waitingChars + job.size > this.options.maxWaitingChars) return this.settle(job, 'overload', 0);
 
       // Back from idle: ahead of who was served last, behind who still waits.
       if (!this.lastTurn.has(req.organizationId)) this.lastTurn.set(req.organizationId, this.turn - 0.5);
       const queue = this.queues.get(req.organizationId);
       if (queue) queue.push(job);
       else this.queues.set(req.organizationId, [job]);
+      this.waitingChars += job.size;
 
       const waitMs = Math.max(0, Math.min(req.waitMs ?? Infinity, this.options.queueWaitMs));
       job.waitTimer = setTimeout(() => this.giveUp(job), waitMs);
@@ -258,6 +267,7 @@ export class GrokPool {
     const index = queue?.indexOf(job) ?? -1;
     if (!queue || index < 0) return;
     queue.splice(index, 1);
+    this.waitingChars -= job.size;
     if (queue.length === 0) this.queues.delete(organizationId);
   }
 
@@ -451,4 +461,5 @@ function suspensionKey(req: GrokBatchRequest): string {
   return JSON.stringify([req.organizationId, req.scope ?? 'live', req.source]);
 }
 
+/** The threads that parse pipelines during ingestion. Nothing else may use them: a reader would hold ingestion up. */
 export const grokPool = new GrokPool();

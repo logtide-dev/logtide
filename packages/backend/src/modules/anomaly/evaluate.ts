@@ -91,11 +91,12 @@ export function isNewEpisode(previous: Date | null | undefined, at: Date): boole
 export function arrivalDelay(atClose: Window[], now: Window[]): number {
   const later = new Map(now.map((w) => [w.start.getTime(), w.total]));
   const delays: number[] = [];
-  const newest = Math.max(...now.map((w) => w.start.getTime()));
+  let newest = -Infinity;
+  for (const w of now) newest = Math.max(newest, w.start.getTime());
   for (const seen of atClose) {
     const final = later.get(seen.start.getTime()) ?? 0;
     // More than a fifth of the logs came after the window had closed.
     if (final > 0 && seen.total < 0.8 * final) delays.push((newest - seen.start.getTime()) / WINDOW_MS);
   }
-  return delays.length >= 2 ? Math.round(Math.min(...delays)) : 0;
+  return delays.length >= 2 ? Math.round(delays.reduce((a, b) => Math.min(a, b))) : 0;
 }

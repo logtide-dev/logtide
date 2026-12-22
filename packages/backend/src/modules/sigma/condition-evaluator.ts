@@ -1,4 +1,4 @@
-import { SigmaFieldMatcher, type MatchIssues } from './field-matcher.js';
+import { SigmaFieldMatcher, newBudget, type Budget, type MatchIssues } from './field-matcher.js';
 import {
   parseCondition,
   resolveSelectionName,
@@ -21,6 +21,8 @@ interface EvaluationContext {
   detectionBlock: Record<string, any>;
   caseSensitive?: boolean;
   issues?: MatchIssues;
+  /** Comparisons left to this rule on this log. */
+  budget?: Budget;
   /** Each selection is evaluated once per log, however often the condition names it. */
   results?: Map<string, boolean>;
 }
@@ -97,8 +99,9 @@ export class SigmaConditionEvaluator {
 
   private static evaluateSelection(selection: unknown, context: EvaluationContext): boolean {
     const { logData, caseSensitive = false, issues } = context;
+    const budget = (context.budget ??= newBudget());
     const map = (value: unknown) =>
-      SigmaFieldMatcher.matchSelection(logData, value as Record<string, any>, caseSensitive, issues);
+      SigmaFieldMatcher.matchSelection(logData, value as Record<string, any>, caseSensitive, issues, budget);
 
     if (Array.isArray(selection)) {
       const isMap = (item: unknown) => typeof item === 'object' && item !== null;
@@ -106,7 +109,7 @@ export class SigmaConditionEvaluator {
       const keywords = selection.filter((item) => !isMap(item));
       return (
         keywords.length > 0 &&
-        SigmaFieldMatcher.matchKeywords(logData, keywords, parseFieldKey(''), caseSensitive, issues)
+        SigmaFieldMatcher.matchKeywords(logData, keywords, parseFieldKey(''), caseSensitive, issues, budget)
       );
     }
 
@@ -120,10 +123,18 @@ export class SigmaConditionEvaluator {
     detectionBlock: Record<string, any>,
     logData: Record<string, any>,
     caseSensitive: boolean = false,
-    issues?: MatchIssues
+    issues?: MatchIssues,
+    budget: Budget = newBudget()
   ): boolean {
     const conditions: unknown[] = [].concat(detectionBlock.condition ?? []);
-    const context: EvaluationContext = { logData, detectionBlock, caseSensitive, issues, results: new Map() };
+    const context: EvaluationContext = {
+      logData,
+      detectionBlock,
+      caseSensitive,
+      issues,
+      budget,
+      results: new Map(),
+    };
     return conditions.some(
       (condition) => typeof condition === 'string' && condition !== '' && this.evaluate(condition, context)
     );

@@ -418,6 +418,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       await run('search_logs', selector, null, { from: FROM });
       await run('list_services', selector, null, {});
       await run('top_errors', selector, null, {});
+      await run('log_patterns', selector, null, { from: FROM });
       await run('search_traces', selector, null, { from: FROM });
       await run('search_spans', selector, null, { from: FROM });
       await run('aggregate_spans', selector, null, { from: FROM, groupBy: ['service'] });
@@ -455,6 +456,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
         search_logs: `ZZLOG${key}`,
         list_services: `ZZSVC${key}`,
         top_errors: `ZZLOG${key}`,
+        log_patterns: `ZZLOG${key}`,
         search_traces: `ZZOP${key}`,
         search_spans: `ZZTRCSVC${key}`,
         aggregate_spans: `ZZTRCSVC${key}`,
@@ -502,6 +504,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       ['search_logs', () => ({})],
       ['list_services', () => ({})],
       ['top_errors', () => ({})],
+      ['log_patterns', () => ({ from: FROM })],
       ['search_traces', () => ({ from: FROM })],
       ['search_spans', () => ({ from: FROM })],
       ['aggregate_spans', () => ({ from: FROM, groupBy: ['service'] })],
@@ -874,6 +877,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
     get_log_context: { scope: 'logs', write: false, args: (t) => ({ ...proj(t), logId: t.p.logId }) },
     list_services: { scope: 'logs', write: false, args: proj },
     top_errors: { scope: 'logs', write: false, args: proj },
+    log_patterns: { scope: 'logs', write: false, args: proj },
     wait_for_logs: { scope: 'logs', write: false, args: (t) => ({ ...proj(t), timeoutSeconds: 1 }) },
     find_correlated_logs: { scope: 'logs', write: false, args: (t) => ({ ...proj(t), identifier: t.p.traceId }) },
     search_traces: { scope: 'traces', write: false, args: proj },

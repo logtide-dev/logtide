@@ -693,6 +693,32 @@ describe('TimescaleEngine - Metrics', () => {
   // =========================================================================
 
   describe('aggregateMetrics with rollups', () => {
+    // The rollups keep one row per project and service in every bucket.
+    it.each([
+      ['avg', 'SUM(avg_value * point_count) / NULLIF(SUM(point_count), 0)'],
+      ['sum', 'SUM(sum_value)'],
+      ['min', 'MIN(min_value)'],
+      ['max', 'MAX(max_value)'],
+      ['count', 'SUM(point_count)'],
+    ] as const)('adds up the rollup rows of a bucket for %s', async (aggregation, expression) => {
+      for (const interval of ['1h', '1d'] as const) {
+        mockQuery.mockReset().mockResolvedValue({ rows: [] });
+        await engine.connect();
+        await engine.aggregateMetrics({
+          projectId: ['proj-1', 'proj-2'],
+          metricName: 'm',
+          metricType: 'gauge',
+          from: new Date('2024-01-01T00:00:00Z'),
+          to: new Date('2024-01-02T00:00:00Z'),
+          interval,
+          aggregation,
+        });
+        const sql = mockQuery.mock.calls.map((c) => c[0] as string).find((q) => q.includes('_stats'))!;
+        expect(sql).toContain(`${expression} AS agg_value`);
+        expect(sql).toContain('GROUP BY bucket');
+      }
+    });
+
     it('should query from metrics_hourly_stats for 1h interval with avg', async () => {
       mockQuery.mockResolvedValueOnce({
         rows: [

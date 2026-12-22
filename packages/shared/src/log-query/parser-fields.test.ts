@@ -84,9 +84,9 @@ it.each([
   ['level:(warn OR fatal)', 'Unknown level "fatal" (use debug, info, warn, error or critical)', 0],
   ['service:a service:b', 'The service field is already filtered (use service:(a OR b))', 10],
   ['host:a hostname:b', 'The hostname field is already filtered (use hostname:(a OR b))', 7],
-  ['service:a OR env:b', 'OR can only join free-text terms, or values of the same field; use key:(a OR b)', 10],
-  ['env:*x* OR env:y', 'OR can only join free-text terms, or values of the same field; use key:(a OR b)', 8],
-  ['env:* OR env:y', 'OR can only join free-text terms, or values of the same field; use key:(a OR b)', 6],
+  ['service:a OR env:b', 'OR between different conditions needs parentheses: (service:a) OR (env:b)', 10],
+  ['env:*x* OR env:y', 'OR between different conditions needs parentheses: (env:*x*) OR (env:y)', 8],
+  ['env:* OR env:y', 'OR between different conditions needs parentheses: (env:*) OR (env:y)', 6],
   ['-env:a OR -env:b', 'OR cannot join excluded terms', 7],
   ['x level:error -level:warn level:(info OR debug)', 'The level field is already filtered (use level:(a OR b))', 26],
 ])('rejects %j', (q, message, position) => expectError(q, message, position));

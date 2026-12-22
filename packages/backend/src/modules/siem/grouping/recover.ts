@@ -4,17 +4,28 @@ import { groupDetections } from './group.js';
 import { afterGrouping } from './after.js';
 import { flushNotices } from './notify.js';
 import { sweepRisk } from '../risk/open.js';
+import { leftBacklogs, linkBacklog } from './backlog.js';
+import { DAY_MS } from './thresholds.js';
+import { adoptStateless } from './adopt.js';
 
 /** Younger ones still belong to the job that stored them. */
 const LEFT_BEHIND_AFTER_MS = 60_000;
 const PAGE = 500;
+/** Time one run spends linking old detections: the next one is five minutes away. */
+const BACKLOG_MS = 120_000;
 
 /**
  * Groups the detections a crash left `pending` and sends the notices left
- * waiting. Detections from before the upgrade have no state and are not read.
+ * waiting. Detections from before the upgrade have no state and are not read,
+ * except the ones of its last minutes (adopt.ts).
  */
 export async function recoverPending(now = new Date()): Promise<number> {
   const before = new Date(now.getTime() - LEFT_BEHIND_AFTER_MS);
+  try {
+    await adoptStateless(before);
+  } catch (error) {
+    console.error('[SiemGrouping] Detections without a state left for the next run:', error);
+  }
   // tenant-scope-ok: finds the organizations with work, each one is then handled on its own
   const orgs = await sql<{ organization_id: string }>`
     SELECT DISTINCT d.organization_id
@@ -28,6 +39,15 @@ export async function recoverPending(now = new Date()): Promise<number> {
       recovered += await recoverOrganization(organizationId, before);
     } catch (error) {
       console.error(`[SiemGrouping] Detections of organization ${organizationId} left for the next run:`, error);
+    }
+  }
+
+  const until = Date.now() + BACKLOG_MS;
+  for (const backlog of await leftBacklogs(new Date(now.getTime() - 7 * DAY_MS))) {
+    try {
+      await linkBacklog(backlog, until);
+    } catch (error) {
+      console.error('[SiemGrouping] Older detections left for the next run:', error);
     }
   }
 
@@ -48,6 +68,15 @@ export async function recoverPending(now = new Date()): Promise<number> {
 
 async function recoverOrganization(organizationId: string, before: Date): Promise<number> {
   let recovered = 0;
+  // Linked by a worker of an older version, which knows no states: nothing to decide.
+  await db
+    .updateTable('detection_events')
+    .set({ grouping_state: 'grouped' })
+    .where('organization_id', '=', organizationId)
+    .where('grouping_state', '=', 'pending')
+    .where('incident_id', 'is not', null)
+    .where('time', '<', before)
+    .execute();
   const failed: string[] = [];
   for (;;) {
     const page = await db
@@ -64,9 +93,17 @@ async function recoverOrganization(organizationId: string, before: Date): Promis
     const ids = page.map((r) => r.id);
     const outcome = await groupDetections(ids, organizationId);
     await afterGrouping(organizationId, outcome);
-    failed.push(...outcome.failed);
-    recovered += ids.length - outcome.failed.length;
+    // Whatever is still pending is not looked at twice in one run, for any reason.
+    const still = await db
+      .selectFrom('detection_events')
+      .select('id')
+      .where('organization_id', '=', organizationId)
+      .where('grouping_state', '=', 'pending')
+      .where('id', '=', sql<string>`ANY(${ids}::uuid[])`)
+      .execute();
+    failed.push(...still.map((r) => r.id));
+    recovered += ids.length - still.length;
     // Nothing moves (database trouble): the next run tries again.
-    if (outcome.failed.length === ids.length) return recovered;
+    if (still.length === ids.length) return recovered;
   }
 }

@@ -303,7 +303,7 @@ describe('SessionsService', () => {
                 projectId: testProject.id,
                 sessionId: 'nonexistent-session',
             });
-            expect(result).toEqual({ events: [], window: null, truncated: false });
+            expect(result).toEqual({ events: [], window: null, truncated: false, summary: null });
         });
 
         it('returns events for the given session in chronological order with a window', async () => {
@@ -335,9 +335,10 @@ describe('SessionsService', () => {
             });
             expect(result.events.length).toBe(3);
             expect(result.truncated).toBe(true);
+            // The window is the one of the whole session, not of the events returned.
             expect(result.window).toEqual({
                 from: new Date(Date.UTC(2025, 0, 1, 10, 0)).toISOString(),
-                to: new Date(Date.UTC(2025, 0, 1, 10, 2)).toISOString(),
+                to: new Date(Date.UTC(2025, 0, 1, 10, 3)).toISOString(),
             });
 
             const all = await sessionsService.getSessionEvents({

@@ -12,7 +12,7 @@ import { IncidentError } from '../incidents/types.js';
 import { inheritedLabel, noteInheritedLabel } from '../incidents/inherited-label.js';
 import { restrictDeliveriesOfDeleted } from '../incidents/outgoing.js';
 import { fromSources, sourceIdOf } from './detection-source.js';
-import { describeRules, summarize, titleFor, withDetections } from './grouping/aggregate.js';
+import { crowdOf, describeRules, summarize, titleFor, withDetections } from './grouping/aggregate.js';
 import { keyLocksOf } from './grouping/analyst-keys.js';
 import { groupingKey, isPublicAddressKey } from './grouping/key.js';
 import {
@@ -245,7 +245,7 @@ export async function createFromDetections(input: CreateFromDetectionsInput, act
         title:
           input.title ??
           titleFor(first, {
-            campaign: people.size > 1 && rules.size === 1,
+            campaign: people.size > 1 && rules.size === 1 ? crowdOf(locked.rows) : null,
             publicAddress: isPublicAddressKey(keyOf(first)),
           }),
         description: input.description ?? describeRules(locked.rows.map((r) => r.rule_title)),

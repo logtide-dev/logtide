@@ -327,7 +327,6 @@ export async function duplicateAsCustom(
         logsource: rule.logsource,
         detection,
         email_recipients: override?.email_recipients ?? rule.email_recipients,
-        webhook_url: rule.webhook_url,
         alert_rule_id: null,
         ...supportColumns(support),
         state: 'draft',

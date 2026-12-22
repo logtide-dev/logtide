@@ -101,6 +101,25 @@ const configSchema = z.object({
   // Frontend URL for OIDC redirects (defaults to localhost:5173 in development)
   FRONTEND_URL: z.string().url().optional(),
 
+  // OTLP over gRPC (see modules/otlp/grpc). The values are read when the server
+  // starts, where a wrong one turns gRPC off instead of stopping the process.
+  OTLP_GRPC_ENABLED: z.string().default('true').transform((val) => !['false', '0'].includes(val.trim().toLowerCase())),
+  OTLP_GRPC_PORT: z.string().default('4317'),
+  OTLP_GRPC_TLS_CERT: z.string().optional(),
+  OTLP_GRPC_TLS_KEY: z.string().optional(),
+  OTLP_GRPC_MAX_CONNECTIONS: z.string().optional(),
+  OTLP_GRPC_MAX_CONCURRENT_REQUESTS: z.string().optional(),
+  // Address clients use when it is not the API host with OTLP_GRPC_PORT.
+  OTLP_GRPC_PUBLIC_URL: z.string().optional(),
+
+  // Largest OTLP/HTTP export, on the wire and once decompressed. The default is
+  // the limit the routes always declared, 2.5 times the one the OpenTelemetry
+  // Collector's own HTTP receiver applies by default (20 MiB).
+  OTLP_MAX_BODY_BYTES: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z.coerce.number().int().positive().default(50 * 1024 * 1024)
+  ),
+
   // Database
   DATABASE_URL: z.string().url(),
 
@@ -268,6 +287,10 @@ const configSchema = z.object({
   // Span alert rules evaluated at the same time by the worker. Never more than a
   // quarter of the database pool (see span-pass.ts).
   SPAN_ALERT_CONCURRENCY: z.string().default('3').transform(Number).pipe(z.number().int().min(1).max(16)),
+
+  // Log and metric alert rules evaluated at the same time by the worker, one per
+  // organization. Never more than a quarter of the database pool (see log-pass.ts).
+  LOG_ALERT_CONCURRENCY: z.string().default('5').transform(Number).pipe(z.number().int().min(2).max(16)),
 
   // Outbound webhook dispatcher (#218).
   WEBHOOK_MAX_ATTEMPTS: z.string().default('5').transform(Number),

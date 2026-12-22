@@ -151,21 +151,6 @@ detection:
             ]);
         });
 
-        it('should import rule with webhook URL', async () => {
-            const { organization } = await createTestContext();
-
-            const result = await sigmaService.importSigmaRule({
-                yaml: validSigmaYaml,
-                organizationId: organization.id,
-                webhookUrl: 'https://hooks.slack.com/services/xxx',
-            });
-
-            expect(result.errors).toHaveLength(0);
-            expect(result.sigmaRule.webhookUrl).toBe(
-                'https://hooks.slack.com/services/xxx'
-            );
-        });
-
         it('should return errors for invalid YAML', async () => {
             const { organization } = await createTestContext();
 

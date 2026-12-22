@@ -14,6 +14,7 @@ import type {
   IncidentStatus,
   DetectionEvent,
   IncidentDetectionSummary,
+  IncidentMuteEffect,
   Severity,
 } from '@logtide/shared';
 
@@ -62,9 +63,12 @@ export interface InboxFilters {
 
 export interface IncidentDetail {
   incident: IncidentListItem;
+  /** Names that may not be published: a TLP:RED incident is about them. */
+  withheldNames?: string[];
   /** The newest ones only; `detectionSummary` counts them all. */
   detections: DetectionEvent[];
   detectionSummary?: IncidentDetectionSummary;
+  mute?: IncidentMuteEffect | null;
   comments: IncidentComment[];
   history: IncidentHistoryEntry[];
   sourceEvents: IncidentSourceEvent[];
@@ -163,6 +167,7 @@ export const incidentsAPI = {
       incident: data.incident,
       detections: data.detections ?? [],
       detectionSummary: data.detectionSummary,
+      mute: data.mute ?? null,
       comments: data.comments ?? [],
       history: data.history ?? [],
       sourceEvents: data.sourceEvents ?? [],

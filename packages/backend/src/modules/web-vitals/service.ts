@@ -14,10 +14,14 @@ import { mapWithConcurrency } from '../../utils/concurrency.js';
 export const MAX_VITAL_SAMPLES = 10000;
 /** Per project reads in flight at once. */
 export const PROJECT_READ_CONCURRENCY = 8;
-const MAX_ROUTES = 20;
+/** Rows returned, the busiest first: what the page sorts and shows part of. */
+export const MAX_ROUTES = 500;
 const MAX_ROUTE_LENGTH = 200;
 const UNKNOWN_ROUTE = '(unknown)';
-const ROUTE_KEYS = ['page.pathname', 'page.url', 'url.path', 'http.route', 'route'];
+/** A route template the app sends, taken as it is, before any concrete path. */
+const TEMPLATE_KEY = 'http.route';
+const PATH_KEYS = ['page.pathname', 'page.url', 'url.path', 'route'];
+const UUID_SEGMENT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface WebVitalSummary {
   name: WebVitalName;
@@ -45,6 +49,8 @@ export interface WebVitalsSummary {
   truncated: boolean;
   metrics: WebVitalSummary[];
   routes: WebVitalRouteRow[];
+  /** Routes seen in the samples; `routes` holds at most MAX_ROUTES of them. */
+  totalRoutes: number;
 }
 
 export interface WebVitalsSummaryInput {
@@ -68,10 +74,28 @@ export function normalizeRoute(raw: unknown): string {
   return value.slice(0, MAX_ROUTE_LENGTH);
 }
 
+/**
+ * The path with its ids as `:id`, so every order is one `/orders/:id`. Only
+ * numbers and UUIDs are ids, and never the first segment: `/404` and `/500`
+ * are two pages, and there is no resource name before them to group under.
+ */
+export function templateRoute(path: string): string {
+  return path
+    .split('/')
+    .map((segment, i) => (i > 1 && /^\d+$/.test(segment)) || UUID_SEGMENT.test(segment) ? ':id' : segment)
+    .join('/');
+}
+
 function routeOf(metadata: Record<string, unknown> | undefined): string {
-  for (const key of ROUTE_KEYS) {
+  const text = (key: string) => {
     const value = resolveMetadataPath(metadata, key);
-    if (typeof value === 'string' && value.trim() !== '') return normalizeRoute(value);
+    return typeof value === 'string' && value.trim() !== '' ? value : undefined;
+  };
+  const template = text(TEMPLATE_KEY);
+  if (template) return normalizeRoute(template);
+  for (const key of PATH_KEYS) {
+    const value = text(key);
+    if (value) return templateRoute(normalizeRoute(value));
   }
   return UNKNOWN_ROUTE;
 }
@@ -177,6 +201,7 @@ class WebVitalsService {
       truncated,
       metrics,
       routes,
+      totalRoutes: perRoute.size,
     };
   }
 }

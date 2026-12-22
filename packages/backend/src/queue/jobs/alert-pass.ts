@@ -30,7 +30,7 @@ export async function queueAlertResults(results: AlertEvaluationResult[], durati
     return;
   }
 
-  const byKind = { triggered: 0, renotify: 0, resolved: 0 };
+  const byKind = { triggered: 0, renotify: 0, resolved: 0, checks_failing: 0, checks_recovered: 0, checks_stopped: 0 };
   for (const result of results) byKind[result.kind]++;
   if (isInternalLoggingEnabled()) {
     hub.captureLog('warn', `${results.length} alert notification(s): ${byKind.triggered} triggered, ${byKind.renotify} renotify, ${byKind.resolved} resolved`, {
@@ -38,6 +38,7 @@ export async function queueAlertResults(results: AlertEvaluationResult[], durati
       triggeredCount: byKind.triggered,
       renotifyCount: byKind.renotify,
       resolvedCount: byKind.resolved,
+      checksFailingCount: byKind.checks_failing,
       alertRuleIds: results.map((a) => a.rule_id),
       checkDuration_ms: durationMs,
     });

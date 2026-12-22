@@ -4,7 +4,9 @@
  */
 import { sql } from 'kysely';
 import { IncidentError } from '../../incidents/types.js';
-import { sourceIdSql } from '../detection-source.js';
+import { SOURCE_COLUMNS, sourceIdOf, sourceIdSql } from '../detection-source.js';
+import { entitiesOf } from './entity.js';
+import { groupingKey } from './key.js';
 import { giveKey, isActive, liveKeys, lockName, type Scope, type Trx } from './store.js';
 import { MUTE_MS } from './thresholds.js';
 
@@ -58,10 +60,14 @@ export async function takeKeysBack(trx: Trx, organizationId: string, incidentId:
   }
 }
 
-/** False positive: for a day the rules of the incident open nothing for its keys. */
+/**
+ * False positive: for a day the rules of the incident open nothing for its
+ * keys. A campaign silences only the addresses, users and hosts it already
+ * holds (mutedWithCampaign in group.ts).
+ */
 export async function muteKeys(trx: Trx, organizationId: string, incidentId: string): Promise<void> {
   const until = new Date(Date.now() + MUTE_MS);
-  await trx
+  const muted = await trx
     .updateTable('incident_grouping_keys')
     .set({
       muted_until: until,
@@ -73,5 +79,56 @@ export async function muteKeys(trx: Trx, organizationId: string, incidentId: str
     .where('organization_id', '=', organizationId)
     .where('incident_id', '=', incidentId)
     .where('released_at', 'is', null)
+    .executeTakeFirst();
+  if (Number(muted.numUpdatedRows) > 0) return;
+  const held = await keysOf(trx, organizationId, [incidentId]);
+  if (held.length === 0) await muteOldIncident(trx, organizationId, incidentId, until);
+}
+
+const OLD_DETECTIONS = 1_000;
+const OLD_KEYS = 200;
+
+/** An incident from before 1.10 has no keys: they are read from its detections. */
+async function muteOldIncident(trx: Trx, organizationId: string, incidentId: string, until: Date): Promise<void> {
+  const rows = await trx
+    .selectFrom('detection_events')
+    .select(['project_id', 'service', 'log_message', 'matched_fields', ...SOURCE_COLUMNS])
+    .where('organization_id', '=', organizationId)
+    .where('incident_id', '=', incidentId)
+    .orderBy('time', 'desc')
+    .limit(OLD_DETECTIONS)
     .execute();
+  const org = await trx.selectFrom('organizations').select('siem_proxy_ips').where('id', '=', organizationId).executeTakeFirst();
+  const context = { proxies: org?.siem_proxy_ips ?? [] };
+  const ruleIds = [...new Set(rows.map(sourceIdOf))];
+  const byProject = new Map<string | null, Set<string>>();
+  let count = 0;
+  for (const row of rows) {
+    const { primary } = entitiesOf({ service: row.service, message: row.log_message, metadata: row.matched_fields ?? undefined }, context);
+    const keys = byProject.get(row.project_id) ?? new Set();
+    const key = groupingKey(primary, sourceIdOf(row));
+    if (keys.has(key) || count >= OLD_KEYS) continue;
+    byProject.set(row.project_id, keys.add(key));
+    count++;
+  }
+  for (const [projectId, keys] of byProject) {
+    const scope = { organizationId, projectId };
+    // A key another incident has is not this one's to silence.
+    const taken = await liveKeys(trx, scope, [...keys]);
+    const free = [...keys].filter((key) => !taken.has(key));
+    if (free.length === 0) continue;
+    await trx
+      .insertInto('incident_grouping_keys')
+      .values(
+        free.map((key) => ({
+          organization_id: organizationId,
+          project_id: projectId,
+          grouping_key: key,
+          incident_id: incidentId,
+          muted_until: until,
+          muted_rule_ids: ruleIds,
+        }))
+      )
+      .execute();
+  }
 }

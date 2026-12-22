@@ -1,9 +1,13 @@
+import { ABSURD_DATE_MESSAGE, hasAbsurdDate } from '../../utils/date-range.js';
+import { isValidTimeZone } from '@logtide/shared';
 import type { FastifyPluginAsync } from 'fastify';
 import { CONTEXT_DEFAULT_SIZE, CONTEXT_MAX_SIZE, LogNotFoundError, queryService } from './service.js';
 import type { LogLevel } from '@logtide/shared';
 import { db } from '../../database/index.js';
 import { buildLogFilter, LogQueryError, type SearchMode } from './build-log-filter.js';
+import { isEngineTimeout } from './explorer-routes.js';
 import { logExplorerRoutes } from './explorer-routes.js';
+import { logPatternsRoutes } from '../log-patterns/routes.js';
 import {
   LOG_FILTER_QUERYSTRING_PROPERTIES,
   readLogFilterRequest,
@@ -28,6 +32,7 @@ async function verifyProjectAccess(projectId: string, userId: string): Promise<b
 
 const queryRoutes: FastifyPluginAsync = async (fastify) => {
   await fastify.register(logExplorerRoutes);
+  await fastify.register(logPatternsRoutes);
 
   // GET /api/v1/logs - Search and filter logs
   fastify.get('/api/v1/logs', {
@@ -73,6 +78,12 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
       } catch (err) {
         if (err instanceof LogQueryError) {
           return reply.code(400).send({ error: err.message, position: err.position });
+        }
+        // A read that reaches the engine's own limit is the same answer to the user.
+        if (isEngineTimeout(err)) {
+          return reply.code(503).send({
+            error: 'The query took too long to run. Narrow the time range or pick a service and try again.',
+          });
         }
         throw err;
       }
@@ -312,6 +323,7 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
           from: { type: 'string', format: 'date-time' },
           to: { type: 'string', format: 'date-time' },
           interval: { type: 'string', enum: ['1m', '5m', '1h', '1d'], default: '1h' },
+          timezone: { type: 'string', maxLength: 64 },
         },
         required: ['from', 'to'],
       },
@@ -319,13 +331,21 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
     handler: async (request: any, reply) => {
       if (!await requireFullAccess(request, reply)) return;
 
-      const { service, from, to, interval, projectId: queryProjectId } = request.query as {
+      const { service, from, to, interval, timezone, projectId: queryProjectId } = request.query as {
         projectId?: string;
         service?: string;
         from: string;
         to: string;
         interval: '1m' | '5m' | '1h' | '1d';
+        timezone?: string;
       };
+      if (timezone !== undefined && !isValidTimeZone(timezone)) {
+        return reply.code(400).send({ error: 'Unknown time zone' });
+      }
+
+      if (hasAbsurdDate(new Date(from), new Date(to))) {
+        return reply.code(400).send({ error: ABSURD_DATE_MESSAGE });
+      }
 
       // Resolve projectId enforcing API-key tenant boundary
       const resolvedProjectId = await resolveQueryProjectId(request, reply, queryProjectId);
@@ -354,6 +374,7 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
         from: new Date(from),
         to: new Date(to),
         interval: interval || '1h',
+        timeZone: timezone,
       });
 
       void auditLogService.record({

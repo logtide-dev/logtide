@@ -11,6 +11,7 @@ import { isEmailVerificationRequired } from './email-verification-flag.js';
 import { emailVerificationService } from './email-verification.js';
 import { passwordResetService } from './password-reset.js';
 import { getActiveTerms, termsAcceptanceService } from './terms.js';
+import { getPreferences, preferencesPatchSchema, updatePreferences } from './preferences.js';
 import { settingsService } from '../settings/service.js';
 import { bootstrapService } from '../bootstrap/service.js';
 import { auditLogService } from '../audit-log/index.js';
@@ -441,6 +442,29 @@ export async function usersRoutes(fastify: FastifyInstance) {
         ...(termsPending ? { termsAcceptanceRequired: true } : {}),
       },
     });
+  });
+
+  // Display preferences of the signed-in account. Not audited: they change
+  // how a person reads times, never what anyone can do.
+  const sessionUser = async (authorization: string | undefined) => {
+    const token = authorization?.replace('Bearer ', '');
+    return token ? usersService.validateSession(token) : null;
+  };
+
+  fastify.get('/me/preferences', async (request, reply) => {
+    const user = await sessionUser(request.headers.authorization);
+    if (!user) return reply.status(401).send({ error: 'Invalid or expired session' });
+    return reply.send({ preferences: await getPreferences(user.id) });
+  });
+
+  fastify.patch('/me/preferences', async (request, reply) => {
+    const user = await sessionUser(request.headers.authorization);
+    if (!user) return reply.status(401).send({ error: 'Invalid or expired session' });
+    const body = preferencesPatchSchema.safeParse(request.body);
+    if (!body.success) {
+      return reply.status(400).send({ error: 'Validation error', details: body.error.issues });
+    }
+    return reply.send({ preferences: await updatePreferences(user.id, body.data) });
   });
 
   // Update current user (requires auth)

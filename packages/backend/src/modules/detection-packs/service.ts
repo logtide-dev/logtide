@@ -151,8 +151,6 @@ export class DetectionPacksService {
     customThresholds?: ThresholdMap,
     /** @deprecated Use channelIds instead */
     emailRecipients?: string[],
-    /** @deprecated Use channelIds instead */
-    webhookUrl?: string | null,
     channelIds?: string[],
     options: { startInTest?: boolean; userId?: string | null } = {}
   ): Promise<void> {
@@ -299,7 +297,6 @@ export class DetectionPacksService {
                 ...stateColumns,
                 ...(override?.level !== undefined ? { level: override.level } : {}),
                 ...(emailRecipients !== undefined ? { email_recipients: recipients } : {}),
-                ...(webhookUrl !== undefined ? { webhook_url: webhookUrl } : {}),
                 updated_at: new Date(),
               })
               .where('id', '=', found.id)
@@ -321,9 +318,8 @@ export class DetectionPacksService {
               .updateTable('sigma_rules')
               .set({
                 ...definitionFields,
-                // Recipients and webhook are only touched when the caller passed them.
+                // Recipients are only touched when the caller passed them.
                 ...(emailRecipients !== undefined ? { email_recipients: recipients } : {}),
-                ...(webhookUrl !== undefined ? { webhook_url: webhookUrl } : {}),
                 updated_at: new Date(),
               })
               .where('id', '=', found.id)
@@ -349,7 +345,6 @@ export class DetectionPacksService {
                 sigma_id: sigmaId,
                 date: new Date(),
                 email_recipients: recipients,
-                webhook_url: webhookUrl ?? null,
                 alert_rule_id: null,
               })
               .returning('id')

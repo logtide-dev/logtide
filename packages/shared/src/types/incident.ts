@@ -5,7 +5,7 @@
  */
 import type { Severity, IncidentStatus } from '../constants/siem-constants.js';
 import type { IncidentSource } from '../constants/monitoring-constants.js';
-import type { DetectionEvent, Incident, IncidentDetectionSummary, IncidentComment, IncidentHistoryEntry } from './siem.js';
+import type { DetectionEvent, Incident, IncidentDetectionSummary, IncidentMuteEffect, IncidentComment, IncidentHistoryEntry } from './siem.js';
 import type { MetricAlertCondition, MetricAlertConfig, MetricAlertWindow } from './metric-alert.js';
 
 /** Statuses that count as an active incident ("investigating" is shown as Acknowledged). */
@@ -129,10 +129,14 @@ export interface IncidentMetricAlertDetail {
 
 export interface IncidentDetailResponse {
   incident: IncidentListItem;
+  /** Names in its title or description that a TLP:RED incident is about: left out of what is published. */
+  withheldNames?: string[];
   /** The newest 50; the others come from `/incidents/:id/detections`. */
   detections: DetectionEvent[];
   /** Counted over all of them. */
   detectionSummary?: IncidentDetectionSummary;
+  /** Security incidents with detections only. */
+  mute?: IncidentMuteEffect | null;
   comments: IncidentComment[];
   history: IncidentHistoryEntry[];
   /** Always present, newest first; merged into the detail timeline by the UI. */

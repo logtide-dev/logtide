@@ -3,10 +3,9 @@ import { db } from '../../database/index.js';
 import { reservoir } from '../../database/reservoir.js';
 import type { LogLevel, MetadataFilter } from '@logtide/shared';
 import {
-  createLiveTailFilter,
+  createLiveTailBatchFilter,
   metadataFiltersToClauses,
   notificationManager,
-  type LiveTailLog,
   type LogNotificationEvent,
   type LogSubscriber,
 } from '../streaming/index.js';
@@ -152,7 +151,7 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
       legacyMetadata = read.value.metadata_filters;
     }
 
-    let matchesFilters: (log: LiveTailLog) => boolean;
+    let filterBatch: ReturnType<typeof createLiveTailBatchFilter>;
     try {
       const built = buildLogFilter({
         q,
@@ -162,14 +161,24 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
         hostname: hostnameFilter,
         metadata_filters: legacyMetadata,
       });
-      matchesFilters = createLiveTailFilter({
-        services: serviceFilter,
-        levels: levelFilter,
-        hostnames: hostnameFilter,
-        query: legacyMetadata
-          ? { ...built.query, fields: [...built.query.fields, ...metadataFiltersToClauses(legacyMetadata)] }
-          : built.query,
-      });
+      filterBatch = createLiveTailBatchFilter(
+        {
+          services: serviceFilter,
+          levels: levelFilter,
+          hostnames: hostnameFilter,
+          query: legacyMetadata
+            ? { ...built.query, fields: [...built.query.fields, ...metadataFiltersToClauses(legacyMetadata)] }
+            : built.query,
+        },
+        async () => {
+          const project = await db
+            .selectFrom('projects')
+            .select('organization_id')
+            .where('id', '=', projectId)
+            .executeTakeFirstOrThrow();
+          return project.organization_id;
+        },
+      );
     } catch (err) {
       if (err instanceof LogQueryError) {
         rejectQuery(err.message, err.position);
@@ -179,6 +188,13 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
       socket.close(1011, 'Internal Server Error');
       return;
     }
+
+    // Rows that are left out are always said, once per reason: the page keeps the text on screen.
+    const warned = new Set<string>();
+    const warn = (error: string) => {
+      if (warned.has(error)) return;
+      if (safeSend(JSON.stringify({ type: 'warning', error }))) warned.add(error);
+    };
 
     // Define subscriber for PostgreSQL LISTEN/NOTIFY
     const subscriber: LogSubscriber = {
@@ -207,7 +223,10 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
           }
 
           // Server-side filters: legacy service / level / hostname lists AND q
-          const filteredLogs = logs.filter((log) => matchesFilters(log));
+          const { matched: filteredLogs, incomplete } = await filterBatch(logs);
+          if (incomplete) {
+            warn('Some rows may be missing: the regex took too long on new logs. Simplify it, or search to see them all.');
+          }
 
           if (filteredLogs.length === 0) {
             return;
@@ -220,6 +239,7 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
           safeSend(JSON.stringify({ type: 'logs', logs: apiLogs }));
         } catch (error) {
           console.error(`[WebSocket:${subscriberId}] Error handling notification:`, error);
+          warn('Some rows may be missing: new logs could not be read for a moment. Search to see them all.');
         }
       },
     };

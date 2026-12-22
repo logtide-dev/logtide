@@ -38,6 +38,8 @@ export function viewSessionEvent(e: SessionEvent) {
   };
 }
 
+const MCP_ROUTES = 20;
+
 export function viewWebVitals(s: WebVitalsSummary) {
   return {
     from: s.from,
@@ -52,6 +54,7 @@ export function viewWebVitals(s: WebVitalsSummary) {
       samples: m.samples,
       distribution: m.distribution,
     })),
-    routes: s.routes.map((r) => ({ route: r.route, samples: r.samples, metrics: r.metrics })),
+    // The service returns every route the page sorts; an answer for a model holds the busiest.
+    routes: s.routes.slice(0, MCP_ROUTES).map((r) => ({ route: r.route, samples: r.samples, metrics: r.metrics })),
   };
 }

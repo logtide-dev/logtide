@@ -11,62 +11,31 @@
  */
 
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
-import { parseOtlpTracesJson, parseOtlpTracesProtobuf, transformOtlpToSpans } from './trace-transformer.js';
-import { detectContentType, isGzipCompressed, decompressGzip } from './parser.js';
-import { tracesService } from '../traces/service.js';
+import { parseOtlpTracesJson, parseOtlpTracesProtobuf } from './trace-transformer.js';
+import { detectContentType, isGzipCompressed, decompressGzip, PayloadTooLargeError } from './parser.js';
+import { answerProtobufClients } from './replies.js';
+import { ingestOtlpTraces } from './ingest-traces.js';
 import { config } from '../../config/index.js';
 import { getIngestProject } from '../projects/trace-sampling.js';
-import { context } from '@logtide/shared/context';
-import { assertOrganizationActive, assertWithinUsageQuota, CapabilityError } from '../../capabilities/index.js';
+import { CapabilityError } from '../../capabilities/index.js';
 import { asIngestError, StorageUnavailableError } from '../ingestion/storage-write.js';
 import { upgradeHintFor } from '../organizations/upgrade-handoff.js';
 
-/**
- * Helper to collect chunks from a stream into a buffer.
- * This handles both Content-Length and chunked transfer encoding.
- */
-const collectStreamToBuffer = (stream: NodeJS.ReadableStream): Promise<Buffer> => {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    stream.on('data', (chunk: Buffer) => chunks.push(chunk));
-    stream.on('end', () => resolve(Buffer.concat(chunks)));
-    stream.on('error', reject);
-  });
-};
-
-/**
- * Success body of an export: spans dropped for invalid ids plus spans dropped
- * because PII masking failed and spans the storage did not take. errorMessage is present only when something was
- * rejected, built from the non-zero parts.
- */
-export function buildPartialSuccess(
-  invalidIds: number,
-  maskingDropped: number,
-  storageRejected = 0,
-  /** How many of storageRejected are for an id that is taken. */
-  idTaken = 0
-): { partialSuccess: { rejectedSpans: number; errorMessage?: string } } {
-  const rejectedSpans = invalidIds + maskingDropped + storageRejected;
-  if (rejectedSpans === 0) return { partialSuccess: { rejectedSpans: 0 } };
-  const parts: string[] = [];
-  const spans = (n: number) => `${n} ${n === 1 ? 'span' : 'spans'}`;
-  if (invalidIds > 0) parts.push(`${spans(invalidIds)} with invalid ids`);
-  if (maskingDropped > 0) parts.push(`${spans(maskingDropped)} failed PII masking`);
-  if (idTaken > 0) parts.push(`${spans(idTaken)} with the id and start time of a span of another project`);
-  if (storageRejected > idTaken) parts.push(`${spans(storageRejected - idTaken)} not stored`);
-  return { partialSuccess: { rejectedSpans, errorMessage: parts.join(', ') } };
-}
+// Kept importable from here.
+export { buildPartialSuccess } from './ingest-traces.js';
 
 const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
+  answerProtobufClients(fastify, 'traces');
   // Remove default JSON parser to add our own with gzip support
   fastify.removeContentTypeParser('application/json');
 
   // Custom JSON parser with gzip decompression support
   fastify.addContentTypeParser(
     'application/json',
-    async (request: FastifyRequest) => {
+    { parseAs: 'buffer' },
+    async (request: FastifyRequest, body: Buffer) => {
       const contentEncoding = request.headers['content-encoding'] as string | undefined;
-      let buffer = await collectStreamToBuffer(request.raw);
+      let buffer = body;
 
       // Handle gzip decompression - check header OR magic bytes
       const needsDecompression = contentEncoding?.toLowerCase() === 'gzip' || isGzipCompressed(buffer);
@@ -74,6 +43,7 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
         try {
           buffer = await decompressGzip(buffer);
         } catch (error) {
+          if (error instanceof PayloadTooLargeError) throw error;
           const errMsg = error instanceof Error ? error.message : 'Unknown error';
           console.error('[OTLP Traces] Gzip JSON decompression failed:', errMsg);
           const decompressError = new Error(`Failed to decompress gzip JSON data: ${errMsg}`) as Error & { statusCode: number };
@@ -95,21 +65,12 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
     }
   );
 
-  // Register content type parser for protobuf
-  fastify.addContentTypeParser(
-    'application/x-protobuf',
-    async (request: FastifyRequest) => {
-      return collectStreamToBuffer(request.raw);
-    }
-  );
+  // Protobuf, as it came. parseAs has Fastify enforce bodyLimit: a parser
+  // that reads the stream itself has no limit at all.
+  for (const type of ['application/x-protobuf', 'application/protobuf']) {
+    fastify.addContentTypeParser(type, { parseAs: 'buffer' }, async (_request: FastifyRequest, body: Buffer) => body);
+  }
 
-  // Also handle application/protobuf (alternative)
-  fastify.addContentTypeParser(
-    'application/protobuf',
-    async (request: FastifyRequest) => {
-      return collectStreamToBuffer(request.raw);
-    }
-  );
   /**
    * POST /v1/otlp/traces
    *
@@ -117,7 +78,7 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
    * Accepts both JSON and Protobuf content types.
    */
   fastify.post('/v1/otlp/traces', {
-    bodyLimit: 50 * 1024 * 1024, // 50MB for OTLP batches
+    bodyLimit: config.OTLP_MAX_BODY_BYTES,
     config: {
       rateLimit: {
         max: config.RATE_LIMIT_MAX,
@@ -221,6 +182,7 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
               try {
                 body = await decompressGzip(body);
               } catch (decompressError) {
+                if (decompressError instanceof PayloadTooLargeError) throw decompressError;
                 const errMsg = decompressError instanceof Error ? decompressError.message : 'Unknown error';
                 console.error('[OTLP Traces] Gzip decompression failed:', errMsg);
                 throw new Error(`Failed to decompress gzip data: ${errMsg}`);
@@ -234,37 +196,12 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
           otlpRequest = parseOtlpTracesJson(request.body);
         }
 
-        // Transform to LogTide format
-        const { spans, traces, skipped } = transformOtlpToSpans(otlpRequest);
-
-        if (spans.length === 0) {
-          // Empty request is valid per OTLP spec; report spans dropped for bad ids.
-          return buildPartialSuccess(skipped, 0);
-        }
-
-        // Capability: hard-block span ingestion when over the tracing quota (#214)
-        // or the combined telemetry byte quota.
-        // Establish the org context so assertWithinUsageQuota can read it, then ingest.
-        // The quotas are checked after sampling: a request with nothing left to
-        // store uses none. Sampled out spans are accepted, so not reported below.
-        const outcome = await context.runAsSystem('otlp:trace-ingest', async () => {
-          return context.with({ organizationId: project.organizationId }, async () => {
-            await assertOrganizationActive(project.organizationId);
-            return tracesService.ingestSpans(spans, traces, projectId, project.organizationId, {
-              traceSampleRate: project.traceSampleRate,
-              beforeStore: async () => {
-                await assertWithinUsageQuota('tracing.max_spans_monthly');
-                await assertWithinUsageQuota('telemetry.max_bytes_monthly');
-              },
-            });
-          });
-        }).catch((err: unknown) => {
-          throw asIngestError(err);
-        });
-
-        return buildPartialSuccess(skipped, outcome.maskingDropped, outcome.storageRejected, outcome.idTaken);
+        return await ingestOtlpTraces(otlpRequest, projectId, project);
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+        if (error instanceof PayloadTooLargeError) {
+          return (reply as any).code(413).send({ partialSuccess: { rejectedSpans: -1, errorMessage } });
+        }
 
         // Over-quota span batches return 429 (retry later / upgrade), not 400.
         if (error && (error as any).statusCode === 429) {

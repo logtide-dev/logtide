@@ -76,6 +76,8 @@ export interface DetectorKind {
   preview(context: ConfigContext, config: Record<string, unknown>): Promise<unknown>;
   /** It starts looking: the state became test or production from draft or off. */
   onActivate?(detector: DetectorView, organizationId: string): Promise<void>;
+  /** It went from test to production. */
+  onPromote?(detector: DetectorView, organizationId: string): Promise<void>;
   /** Before the row goes; rows that reference it cascade by themselves. */
   onDelete?(detector: DetectorView, organizationId: string): Promise<void>;
   /** After any create, change or delete, for caches. */

@@ -13,6 +13,7 @@
   import { buildDsn, resolveEndpoints } from '$lib/components/connect/endpoints';
   import { buildSnippets } from '$lib/components/connect/snippets';
   import type { ApiKeyType } from '$lib/api/api-keys';
+  import { parseOrigins } from '$lib/utils/origins';
 
   interface Props {
     onSubmit: (data: { name: string; type: ApiKeyType; allowedOrigins: string[] | null }) => Promise<{ apiKey: string; keyPrefix: string; type: ApiKeyType; message: string }>;
@@ -39,14 +40,6 @@
       ? (buildSnippets('curl', { endpoints, apiKey: generatedApiKey, service: 'my-app' })[0]?.code ?? '')
       : '',
   );
-
-  function parseOrigins(raw: string): string[] | null {
-    const list = raw
-      .split(/[\n,]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    return list.length > 0 ? list : null;
-  }
 
   async function handleSubmit(e: Event) {
     e.preventDefault();

@@ -38,6 +38,18 @@ describe('matchesException', () => {
     expect(matchesException({ remote_addr: '81.2.69.160' }, byIp, { entities: [] })).toBe(false);
   });
 
+  it('compares the address the detection is about, either one only for a detector', () => {
+    const entities = [
+      { type: 'ip' as const, value: '10.0.0.1', isPublicIp: false },
+      { type: 'ip' as const, value: '81.2.69.160', isPublicIp: true },
+      { type: 'ip' as const, value: '9.9.9.9', isPublicIp: true },
+    ];
+    const about = (value: string, either = false) =>
+      matchesException({}, { conditions: [{ field: 'entity.ip', operator: 'in', values: [value] }] }, { entities, either });
+    expect(entities.map((e) => about(e.value))).toEqual([false, true, false]);
+    expect(entities.map((e) => about(e.value, true))).toEqual([true, true, true]);
+  });
+
   it('equals is case-insensitive', () => {
     expect(matchesException(flat({ service: 'API' }), { conditions: [cond('service', 'equals', 'api')] })).toBe(true);
     expect(matchesException(flat({ service: 'api2' }), { conditions: [cond('service', 'equals', 'api')] })).toBe(false);

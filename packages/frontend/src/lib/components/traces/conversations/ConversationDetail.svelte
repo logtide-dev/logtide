@@ -3,6 +3,10 @@
   import { tracesAPI, type ConversationTurn, type ConversationTurnsResponse } from '$lib/api/traces';
   import { createLatest } from '$lib/utils/latest';
   import { keyboardList } from '$lib/utils/page-shortcuts';
+  import Share from '@lucide/svelte/icons/share';
+  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
+  import { copyToClipboard } from '$lib/utils/clipboard';
+  import { conversationJson, conversationText } from './conversation-export';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
@@ -28,6 +32,8 @@
   let { projectIds, projects = [], conversationId, range, onRefresh, loading = $bindable(true) }: Props = $props();
 
   const PAGE_SIZE = 20;
+  /** The most turns one read returns, for loading the whole conversation. */
+  const ALL_PAGE_SIZE = 50;
 
   let data = $state.raw<ConversationTurnsResponse | null>(null);
   let turns = $state.raw<ConversationTurn[]>([]);
@@ -39,9 +45,19 @@
   const fmt = (n: number) => n.toLocaleString('en-US');
   const message = (e: unknown) => (e instanceof Error ? e.message : 'Could not load the conversation');
 
+  // The load under way, so that the refresh control can wait for it.
+  let current: Promise<void> = Promise.resolve();
+  export function pending(): Promise<void> {
+    return current;
+  }
+  /** A tick would throw away turns loaded beyond the first page, or the load and copy under way. */
+  export function keepsTurns(): boolean {
+    return loadingMore || turns.length > PAGE_SIZE;
+  }
+
   $effect(() => {
     const r = range;
-    untrack(() => void load(r));
+    untrack(() => (current = load(r)));
   });
 
   async function load(r: { from: string; to: string }) {
@@ -50,6 +66,7 @@
     loadingMore = false;
     error = null;
     moreError = null;
+    notice = '';
     try {
       const result = await tracesAPI.getConversationTurns({ projectId: projectIds, id: conversationId, ...fromStart(projectIds, conversationId, r), limit: PAGE_SIZE, offset: 0 });
       if (!isCurrent()) return;
@@ -65,21 +82,51 @@
     }
   }
 
-  async function loadMore() {
+  /** Reads the next turns: one page of them, or with `all` every one left. False when it did not get to the end of it. */
+  async function loadMore(all = false): Promise<boolean> {
     const isCurrent = guard.begin();
     loadingMore = true;
     moreError = null;
+    notice = '';
     try {
-      const result = await tracesAPI.getConversationTurns({ projectId: projectIds, id: conversationId, ...range, from: data?.summary.firstAt ?? range.from, limit: PAGE_SIZE, offset: turns.length });
-      if (!isCurrent()) return;
-      // A turn is a trace of one project: the same trace id can be in two.
-      const known = new Set(turns.map(turnKey));
-      turns = [...turns, ...result.turns.filter((t) => !known.has(turnKey(t)))];
+      let offset = turns.length;
+      do {
+        const result = await tracesAPI.getConversationTurns({ projectId: projectIds, id: conversationId, ...range, from: data?.summary.firstAt ?? range.from, limit: all ? ALL_PAGE_SIZE : PAGE_SIZE, offset });
+        if (!isCurrent()) return false;
+        // A turn is a trace of one project: the same trace id can be in two.
+        const known = new Set(turns.map(turnKey));
+        turns = [...turns, ...result.turns.filter((t) => !known.has(turnKey(t)))];
+        if (result.turns.length === 0) break;
+        offset += result.turns.length;
+      } while (all && data && offset < data.traceIds.length);
+      return true;
     } catch (e) {
       if (isCurrent()) moreError = message(e);
+      return false;
     } finally {
       if (isCurrent()) loadingMore = false;
     }
+  }
+
+  let notice = $state('');
+
+  /** Copy and export carry the whole conversation: the turns not on the page are loaded onto it first. */
+  async function share(format: 'text' | 'json', to: 'clipboard' | 'file') {
+    if (!data) return;
+    if (turns.length < data.traceIds.length && !(await loadMore(true))) return;
+    const input = { data, turns, medianMs: median, projectName: (t: ConversationTurn) => (showProject ? (names.get(t.projectId) ?? t.projectId) : null) };
+    const content = format === 'json' ? conversationJson(input) : conversationText(input);
+    if (to === 'clipboard') {
+      notice = (await copyToClipboard(content)) ? 'Conversation copied' : 'Could not copy. Every turn is loaded now, try again.';
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([content], { type: format === 'json' ? 'application/json' : 'text/plain;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `conversation-${conversationId.replace(/[^\w.-]+/g, '_').slice(0, 80)}.${format === 'json' ? 'json' : 'txt'}`;
+    link.click();
+    URL.revokeObjectURL(url);
+    notice = 'Conversation downloaded';
   }
 
   const turnKey = (t: { projectId: string; traceId: string }) => `${t.projectId}:${t.traceId}`;
@@ -131,7 +178,26 @@
       <span class="min-w-0 break-all font-mono text-sm font-medium">{conversationId}</span>
       <CopyButton value={conversationId} ariaLabel="Copy conversation id" tooltip="Copy conversation id" />
       <span class="ml-auto text-xs text-muted-foreground"><Timestamp value={s.firstAt} precision="second" /> to <Timestamp value={s.lastAt} precision="second" /></span>
+      <DropdownMenu.Root>
+        <DropdownMenu.Trigger disabled={loading || loadingMore}>
+          {#snippet child({ props })}
+            <Button {...props} variant="outline" size="sm" class="gap-1.5 max-md:h-11">
+              <Share class="size-3.5" aria-hidden="true" />
+              Copy or export
+            </Button>
+          {/snippet}
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Content align="end">
+          <DropdownMenu.Item onclick={() => share('text', 'clipboard')}>Copy as text</DropdownMenu.Item>
+          <DropdownMenu.Item onclick={() => share('json', 'clipboard')}>Copy as JSON</DropdownMenu.Item>
+          <DropdownMenu.Item onclick={() => share('text', 'file')}>Download as text</DropdownMenu.Item>
+          <DropdownMenu.Item onclick={() => share('json', 'file')}>Download as JSON</DropdownMenu.Item>
+        </DropdownMenu.Content>
+      </DropdownMenu.Root>
     </div>
+    <p role="status" class="text-xs text-muted-foreground {notice || loadingMore ? 'mb-2' : 'sr-only'}">
+      {loadingMore && data.traceIds.length > PAGE_SIZE ? `Loading turns, ${fmt(turns.length)} of ${fmt(data.traceIds.length)}` : notice}
+    </p>
     <dl class="flex flex-wrap gap-x-10 gap-y-3">
       {@render fact('Turns', fmt(s.turns))}
       {@render fact('Model calls', fmt(s.calls))}
@@ -151,6 +217,9 @@
     {/if}
     {#if s.sampled}
       <p class="mt-3 text-xs text-muted-foreground">This project samples its traces, so some turns were not stored.</p>
+    {/if}
+    {#if data.total > data.traceIds.length}
+      <p class="mt-3 text-xs text-muted-foreground">Only the last {fmt(data.traceIds.length)} of {fmt(data.total)} turns can be shown and exported. The totals count all of them.</p>
     {/if}
     {#if turns.length > 1}
       <div class="mt-4">
@@ -184,9 +253,12 @@
   {#if turns.length < data.traceIds.length}
     <div class="mt-4 flex flex-col items-center gap-2">
       {#if moreError}<p role="alert" class="text-sm text-destructive-text">{moreError}</p>{/if}
-      <Button variant="outline" disabled={loadingMore || loading} onclick={loadMore}>
-        {loadingMore ? 'Loading' : `Show more turns (${fmt(data.traceIds.length - turns.length)} left)`}
-      </Button>
+      <div class="flex flex-wrap justify-center gap-2">
+        <Button variant="outline" disabled={loadingMore || loading} onclick={() => loadMore()}>
+          {loadingMore ? 'Loading' : `Show more turns (${fmt(data.traceIds.length - turns.length)} left)`}
+        </Button>
+        <Button variant="ghost" disabled={loadingMore || loading} onclick={() => loadMore(true)}>Show all turns</Button>
+      </div>
     </div>
   {/if}
 {/if}

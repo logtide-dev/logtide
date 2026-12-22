@@ -345,3 +345,25 @@ describe('SavedSearchesMenu', () => {
     expect(api.list).toHaveBeenLastCalledWith('org-2');
   });
 });
+
+describe('a query too long to store', () => {
+  const long = { ...CURRENT, q: 'a'.repeat(2001) };
+  const message = 'This query is 2,001 characters long, saved searches hold at most 2,000. Shorten it to save it.';
+
+  it('says so before saving or updating', async () => {
+    api.create.mockClear();
+    api.update.mockClear();
+    const { rerender } = setup({ openSavedId: 's1' });
+    await rerender({ currentState: long });
+    await openMenu();
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Update "Errors"' })).toBeDisabled();
+    await fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Save search' });
+    expect(within(dialog).getByRole('alert').textContent).toContain(message);
+    await fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value: 'Long' } });
+    expect(within(dialog).getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(api.create).not.toHaveBeenCalled();
+    expect(api.update).not.toHaveBeenCalled();
+  });
+});

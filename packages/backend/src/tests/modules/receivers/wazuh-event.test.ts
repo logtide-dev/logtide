@@ -2,10 +2,12 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../../../database/index.js';
+import { reservoir } from '../../../database/reservoir.js';
 import { receiversService } from '../../../modules/receivers/service.js';
+import { CAMPAIGN_ENTITIES } from '../../../modules/siem/grouping/thresholds.js';
 import { sigmaExceptionsService } from '../../../modules/sigma/exceptions-service.js';
 import { incidentNotificationQueue } from '../../../queue/jobs/incident-notification.js';
-import { processReceiverEvent } from '../../../queue/jobs/receiver-event.js';
+import { processReceiverEvent, sweepReceiverEvents } from '../../../queue/jobs/receiver-event.js';
 import { createTestContext } from '../../helpers/factories.js';
 
 const alerts = JSON.parse(
@@ -21,8 +23,10 @@ async function setup(minLevel: number | null = null) {
     adapterType: 'wazuh',
     minLevel,
   });
+  const record = (payload: Record<string, unknown>) => receiversService.recordEvent(id, payload);
+  const incidents = () => db.selectFrom('incidents').selectAll().where('organization_id', '=', ctx.organization.id).execute();
   const send = async (payload: Record<string, unknown>) => {
-    const eventId = await receiversService.recordEvent(id, payload);
+    const eventId = await record(payload);
     const run = () => processReceiverEvent({ id: 'j', name: 'process', data: { eventId } } as never);
     await run();
     return { eventId, run };
@@ -30,7 +34,7 @@ async function setup(minLevel: number | null = null) {
   const detections = () =>
     db.selectFrom('detection_events').selectAll().where('organization_id', '=', ctx.organization.id).execute();
   const rules = () => db.selectFrom('external_rules').selectAll().where('organization_id', '=', ctx.organization.id).execute();
-  return { ...ctx, receiverId: id, send, detections, rules };
+  return { ...ctx, receiverId: id, record, send, detections, rules, incidents };
 }
 
 describe('wazuh alerts through a receiver', () => {
@@ -56,6 +60,44 @@ describe('wazuh alerts through a receiver', () => {
       primary_entity_type: 'ip',
       primary_entity_value: '203.0.113.11',
     });
+  });
+
+  it('store an alert the integration posts twice once, its log too', async () => {
+    const s = await setup();
+    await s.send(alerts['5763']);
+    await s.send(alerts['5763']);
+    expect(await s.detections()).toHaveLength(1);
+    const logs = await reservoir.query({ projectId: s.project.id, from: new Date(0), to: new Date(Date.now() + 60_000) });
+    expect(logs.logs).toHaveLength(1);
+    // Another alert of the same rule is another alert.
+    await s.send({ ...alerts['5763'], id: 'other.1' });
+    expect(await s.detections()).toHaveLength(2);
+  });
+
+  it('store two copies that drain together once', async () => {
+    const s = await setup();
+    const ids = [await s.record(alerts['5763']), await s.record(alerts['5763'])];
+    await sweepReceiverEvents(Date.now() + 5 * 60_000);
+    expect(await s.detections()).toHaveLength(1);
+    for (const id of ids) expect(await receiversService.getEventWithReceiver(id)).toMatchObject({ status: 'processed' });
+  });
+
+  it('open no incident for a package update, however many files and machines', async () => {
+    const s = await setup();
+    const changed = alerts['550'] as { syscheck: object };
+    // More machines than it takes for a campaign, more files than for one machine.
+    for (let host = 0; host < CAMPAIGN_ENTITIES + 3; host++) {
+      for (let file = 0; file < 6; file++) {
+        await s.send({
+          ...changed,
+          id: `${host}.${file}`,
+          agent: { id: `0${host + 10}`, name: `web-${host}` },
+          syscheck: { ...changed.syscheck, path: `/usr/bin/f${file}` },
+        });
+      }
+    }
+    expect(await s.detections()).toHaveLength((CAMPAIGN_ENTITIES + 3) * 6);
+    expect(await s.incidents()).toEqual([]);
   });
 
   it('keep an alert under the level of the receiver, or an assessment result, as a log only', async () => {

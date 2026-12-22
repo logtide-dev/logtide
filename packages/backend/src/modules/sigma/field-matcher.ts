@@ -17,7 +17,7 @@ import isSafeRegex from 'safe-regex2';
 import { boundedRegexTest, isRegexPoisoned } from './regex-guard.js';
 import { MAX_REGEX_PATTERN_LENGTH, splitInlineFlags } from './regex-source.js';
 import { parseFieldKey, type Comparator, type ParsedKey } from './modifiers.js';
-import { literalText, textMatcher, tooLongToMatch, WINDASH_CHARS } from './value-pattern.js';
+import { literalText, textMatcher, tooLongToMatch, WINDASH_CHARS, type TextMatcher } from './value-pattern.js';
 
 const regexCache = new Map<string, boolean>();
 const cidrCache = new Map<string, BlockList | null>();
@@ -29,6 +29,124 @@ const plainKeywords = new Map<string, string | null>();
 const MAX_TEXT_DEPTH = 64;
 /** Elements of a list compared one by one. */
 const MAX_LIST_VALUES = 10_000;
+/**
+ * What one rule may compare on one log. A comparison of a short text counts
+ * one, more for long texts and regular expressions. The largest SigmaHQ rules
+ * hold some 4,500 values, so this is reached only with long lists.
+ */
+export const MAX_COMPARISONS = 2_000_000;
+const REGEX_COST = 100;
+const WILDCARD_COST = 4;
+
+/** Thrown, never answered as "no match": the rule could not be evaluated. */
+export class ComparisonBudgetError extends Error {
+  constructor() {
+    super('The rule needs too many comparisons on this log and was not evaluated on it: use fewer values');
+    this.name = 'ComparisonBudgetError';
+  }
+}
+
+/** What is left of one rule's comparisons on one log. */
+export interface Budget {
+  left: number;
+}
+
+export const newBudget = (): Budget => ({ left: MAX_COMPARISONS });
+
+function spend(budget: Budget, cost: number): void {
+  budget.left -= cost;
+  if (budget.left < 0) throw new ComparisonBudgetError();
+}
+
+const textCost = (text: string) => 1 + (text.length >> 8);
+
+/** The values of one field of one log, prepared once however many rules read it. */
+interface Compared {
+  values: unknown[];
+  /** As text, "" for an absent value. */
+  texts: string[];
+  folded?: string[];
+  set?: Set<string>;
+  foldedSet?: Set<string>;
+}
+
+const comparedCache = new WeakMap<object, Map<string, Compared>>();
+
+function compared(logData: Record<string, any>, field: string): Compared {
+  let fields = comparedCache.get(logData);
+  if (!fields) comparedCache.set(logData, (fields = new Map()));
+  let known = fields.get(field);
+  if (!known) {
+    const values = candidates(SigmaFieldMatcher.getNestedField(logData, field));
+    const texts = values.map((v) => (v === null || v === undefined ? '' : String(v)));
+    fields.set(field, (known = { values, texts }));
+  }
+  return known;
+}
+
+const foldedTexts = (c: Compared) => (c.folded ??= c.texts.map((t) => t.toLowerCase()));
+
+/** The present values, to look plain rule values up in. */
+function textSet(c: Compared, cased: boolean): Set<string> {
+  const present = (texts: string[]) => new Set(texts.filter((_, i) => c.values[i] !== null && c.values[i] !== undefined));
+  return cased ? (c.set ??= present(c.texts)) : (c.foldedSet ??= present(foldedTexts(c)));
+}
+
+/** The rule values under one key, ready to be compared. */
+interface Wanted {
+  /** Plain equality: looked up in the set of the log's values. */
+  plain: string[];
+  /** Everything else, each distinct value once. */
+  others: unknown[];
+  matchers: Array<TextMatcher | undefined>;
+  costs: number[];
+}
+
+const wantedCache = new WeakMap<object, Map<string, Wanted>>();
+
+function prepare(pattern: unknown[], key: ParsedKey, cased: boolean): Wanted {
+  const plain: string[] = [];
+  const others: unknown[] = [];
+  const matchers: Wanted['matchers'] = [];
+  const costs: number[] = [];
+  const equality = !key.comparator && !key.windash && key.encodings.length === 0;
+
+  for (const value of new Set(pattern)) {
+    const literal = equality && value !== null ? literalText(String(value)) : null;
+    if (literal !== null) {
+      plain.push(cased ? literal : literal.toLowerCase());
+      continue;
+    }
+    others.push(value);
+    const comparator = key.comparator;
+    const searched =
+      value !== null &&
+      key.encodings.length === 0 &&
+      (!comparator || comparator === 'contains' || comparator === 'startswith' || comparator === 'endswith');
+    const wanted = String(value);
+    matchers.push(
+      searched && !tooLongToMatch(wanted)
+        ? textMatcher(cased ? wanted : wanted.toLowerCase(), comparator ?? 'exact', true, key.windash)
+        : undefined
+    );
+    costs.push(comparator === 're' ? REGEX_COST : /[*?]/.test(wanted) ? WILDCARD_COST : 1);
+  }
+  return { plain, others, matchers, costs };
+}
+
+function wantedFor(pattern: unknown, name: string, key: ParsedKey, cased: boolean): Wanted {
+  if (!Array.isArray(pattern)) return prepare([pattern], key, cased);
+  let keys = wantedCache.get(pattern);
+  if (!keys) wantedCache.set(pattern, (keys = new Map()));
+  const id = `${cased ? 1 : 0}|${name}`;
+  let wanted = keys.get(id);
+  if (!wanted) keys.set(id, (wanted = prepare(pattern, key, cased)));
+  return wanted;
+}
+
+/** Encoded forms by key and value: windash with base64 writes many. */
+const encodedCache = new Map<string, string[]>();
+
 /** |windash before base64 writes out every combination, for this many dashes. */
 export const MAX_ENCODED_DASHES = 3;
 
@@ -102,7 +220,8 @@ export class SigmaFieldMatcher {
     logData: Record<string, any>,
     selection: Record<string, any>,
     caseSensitive: boolean = false,
-    issues?: MatchIssues
+    issues?: MatchIssues,
+    budget: Budget = newBudget()
   ): boolean {
     if (!selection || Object.keys(selection).length === 0) {
       return false;
@@ -118,14 +237,12 @@ export class SigmaFieldMatcher {
       }
 
       if (key.field === '') {
-        return this.matchKeywords(logData, [].concat(pattern), key, caseSensitive, issues);
+        return this.matchKeywords(logData, Array.isArray(pattern) ? pattern : [pattern], key, caseSensitive, issues, budget);
       }
-
-      const fieldValue = this.getNestedField(logData, key.field);
 
       // |exists is a presence check, not a value match.
       if (key.exists) {
-        const exists = fieldValue !== undefined;
+        const exists = this.getNestedField(logData, key.field) !== undefined;
         return pattern === true ? exists : !exists;
       }
 
@@ -135,14 +252,31 @@ export class SigmaFieldMatcher {
         reCased: true,
         issues,
       };
-      const values = candidates(fieldValue);
-      const holds = (p: unknown) => values.some((v) => this.matchScalar(v, p, context));
-      if (Array.isArray(pattern)) {
-        // |all flips the default OR over a value list into AND.
-        return key.all ? pattern.every(holds) : pattern.some(holds);
-      }
-      return holds(pattern);
+      const found = compared(logData, key.field);
+      const wanted = wantedFor(pattern, name, key, context.cased);
+      return this.holds(found, wanted, context, budget);
     });
+  }
+
+  /** Whether the values of a field hold one (with |all: each) of the rule values. */
+  private static holds(found: Compared, wanted: Wanted, context: ScalarContext, budget: Budget): boolean {
+    const { all } = context.key;
+    if (wanted.plain.length > 0) {
+      spend(budget, wanted.plain.length + found.texts.length);
+      const set = textSet(found, context.cased);
+      // |all flips the default OR over a value list into AND.
+      if (all ? !wanted.plain.every((p) => set.has(p)) : wanted.plain.some((p) => set.has(p))) return !all;
+    }
+    const test = (pattern: unknown, i: number) => {
+      const matcher = wanted.matchers[i];
+      const texts = matcher && !context.cased ? foldedTexts(found) : found.texts;
+      return found.values.some((value, j) => {
+        spend(budget, wanted.costs[i] * textCost(texts[j]));
+        if (!matcher) return this.matchScalar(value, pattern, context);
+        return value !== null && value !== undefined && matcher(texts[j]);
+      });
+    };
+    return all ? wanted.others.every(test) : wanted.others.some(test);
   }
 
   /**
@@ -154,7 +288,8 @@ export class SigmaFieldMatcher {
     keywords: unknown[],
     key: ParsedKey = parseFieldKey(''),
     caseSensitive: boolean = false,
-    issues?: MatchIssues
+    issues?: MatchIssues,
+    budget: Budget = newBudget()
   ): boolean {
     let texts = textCache.get(logData);
     if (!texts) {
@@ -169,13 +304,21 @@ export class SigmaFieldMatcher {
       issues,
     };
     const simple = !context.cased && !key.comparator && !key.windash && key.encodings.length === 0;
+    const cost = key.comparator === 're' ? REGEX_COST : 1;
     const found = (keyword: unknown) => {
       const literal = simple && keyword !== null ? this.plainKeyword(String(keyword)) : null;
       return literal !== null
-        ? texts!.lower.some((text) => text.includes(literal))
-        : texts!.raw.some((text) => this.matchScalar(text, keyword, context));
+        ? texts!.lower.some((text) => {
+            spend(budget, textCost(text));
+            return text.includes(literal);
+          })
+        : texts!.raw.some((text) => {
+            spend(budget, cost * textCost(text));
+            return this.matchScalar(text, keyword, context);
+          });
     };
-    return key.all ? keywords.every(found) : keywords.some(found);
+    const distinct = [...new Set(keywords)];
+    return key.all ? distinct.every(found) : distinct.some(found);
   }
 
   private static plainKeyword(value: string): string | null {
@@ -224,7 +367,13 @@ export class SigmaFieldMatcher {
     if (key.encodings.length > 0) {
       // base64 is a substring transform in practice: imply contains.
       const position = comparator ?? 'contains';
-      return this.encode(String(pattern), key).some((candidate) => {
+      const id = `${key.encodings.join()}|${key.windash ? 1 : 0}|${String(pattern)}`;
+      let forms = encodedCache.get(id);
+      if (!forms) {
+        if (encodedCache.size >= 5000) encodedCache.clear();
+        encodedCache.set(id, (forms = this.encode(String(pattern), key)));
+      }
+      return forms.some((candidate) => {
         const v = context.cased ? value : value.toLowerCase();
         const p = context.cased ? candidate : candidate.toLowerCase();
         if (position === 'startswith') return v.startsWith(p);

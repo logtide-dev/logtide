@@ -9,10 +9,12 @@
 		conditions: ExceptionCondition[];
 		/** Said after each label, to tell the rules of one dialog apart. */
 		rule: string;
+		/** Warns when only a service or a host is left, which other people use too. */
+		warnShared?: boolean;
 		onChange: (next: ExceptionCondition[]) => void;
 	}
 
-	let { conditions, rule, onChange }: Props = $props();
+	let { conditions, rule, warnShared = false, onChange }: Props = $props();
 
 	const MAX_CONDITIONS = 5;
 	const MAX_VALUES = 50;
@@ -112,6 +114,11 @@
 			{/if}
 		</fieldset>
 	{/each}
+	{#if warnShared && conditions.length > 0 && conditions.every((c) => ['service', 'entity.host', 'level'].includes(c.field.trim()))}
+		<p role="status" class="text-sm text-destructive-text">
+			This silences the rule for everybody on that service or host. Add an address or a user to narrow it.
+		</p>
+	{/if}
 	<datalist id="{uid}-fields">
 		{#each ['service', 'entity.ip', 'entity.user', 'entity.host', 'message', 'level'] as f (f)}<option value={f}></option>{/each}
 	</datalist>

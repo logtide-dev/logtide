@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
+import { cleanup, render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => ({
   goto: vi.fn(),
@@ -367,9 +367,10 @@ const proposal = {
   services: [{ name: 'auth', count: 12 }],
   entities: [{ type: 'ip', value: '81.2.69.160', count: 12 }],
   conditions: [
-    { field: 'service', operator: 'in', values: ['auth'] },
     { field: 'entity.ip', operator: 'in', values: ['81.2.69.160'] },
+    { field: 'service', operator: 'in', values: ['auth'] },
   ],
+  noProposal: null,
   estimate: { scanned: 40, excluded: 12, unknown: 0, truncated: false, days: 30 },
 };
 
@@ -394,15 +395,24 @@ describe('false positive dialog', () => {
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Mark and add 1 exception' }));
     await waitFor(() =>
       expect(h.markFalsePositive).toHaveBeenCalledWith('i1', 'org-1', [
-        { ruleId: 'rule-7', conditions: proposal.conditions },
+        { ruleId: 'rule-7', conditions: proposal.conditions, expiresAt: expect.any(String) },
       ])
     );
+    const [[, , [sent]]] = h.markFalsePositive.mock.calls as [[string, string, { expiresAt: string }[]]];
+    expect(Math.round((Date.parse(sent.expiresAt) - Date.now()) / 86_400_000)).toBe(30);
+  });
+
+  it('adds no exception by itself when only a host or a crowd is known', async () => {
+    h.proposals.mockResolvedValue({ proposals: [{ ...proposal, conditions: [], noProposal: 'many', estimate: null }] });
+    const dialog = await openDialog();
+    expect(await within(dialog).findByText(/Too many addresses or users/)).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Mark and add exceptions' })).toBeDisabled();
   });
 
   it('counts again when a condition is removed', async () => {
     const dialog = await openDialog();
     await fireEvent.click(await within(dialog).findByRole('button', { name: 'Remove condition 2, Failed logins' }));
-    expect(await within(dialog).findByText(/About 40 of 40/, undefined, { timeout: 3000 })).toBeTruthy();
+    expect(await within(dialog).findByText(/About 40 of 40.*the rule would be silent/, undefined, { timeout: 3000 })).toBeTruthy();
     expect(h.estimate).toHaveBeenCalledWith('org-1', 'rule-7', [proposal.conditions[0]]);
   });
 
@@ -410,6 +420,19 @@ describe('false positive dialog', () => {
     const dialog = await openDialog();
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Just mark' }));
     await waitFor(() => expect(h.markFalsePositive).toHaveBeenCalledWith('i1', 'org-1', []));
+  });
+
+  it('says whom just marking silences, and then how many detections it silenced', async () => {
+    h.get.mockResolvedValue({ ...detail(), mute: { entities: 6, rules: 1, until: null, silenced: 0 } });
+    const dialog = await openDialog();
+    expect(dialog.textContent).toMatch(/silences 1 rule for 24 hours, only for the 6\s+addresses, users and hosts already/);
+    cleanup();
+    h.get.mockResolvedValue({
+      ...detail({ status: 'false_positive' }),
+      mute: { entities: 6, rules: 1, until: new Date(Date.now() + 3_600_000).toISOString(), silenced: 1234 },
+    });
+    await renderPage();
+    expect(await screen.findByText(/1,234\s+detections were silenced/)).toBeTruthy();
   });
 
   it('a member can only just mark', async () => {

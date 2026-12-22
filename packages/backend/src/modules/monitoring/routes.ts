@@ -1,3 +1,4 @@
+import { getLocalUptimeHistory } from './uptime-stats.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
@@ -526,7 +527,7 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
   fastify.get('/:id/uptime', async (request: any, reply) => {
     const id = parseId(request.params);
     if (!id) return reply.status(400).send({ error: 'Invalid monitor ID' });
-    const { organizationId: rawOrgId, days } = request.query as any;
+    const { organizationId: rawOrgId, days, timezone } = request.query as any;
     const organizationId = parseOrgId(rawOrgId);
     if (!organizationId) return reply.status(400).send({ error: 'organizationId required' });
     if (!(await checkOrgMembership(request.user.id, organizationId))) return reply.status(403).send({ error: 'Forbidden' });
@@ -534,7 +535,9 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     const history = await monitorService.getUptimeHistory(
       id, organizationId, parsePositiveInt(days, 90, 365)
     );
-    return reply.send({ history });
+    // A zone this server does not know has no days of its own: the UTC ones stand.
+    const localHistory = typeof timezone === 'string' ? await getLocalUptimeHistory(id, organizationId, timezone) : null;
+    return reply.send({ history, ...(localHistory ? { localHistory } : {}) });
   });
 
   fastify.get('/:id/uptime-summary', async (request: any, reply) => {

@@ -2,6 +2,8 @@
   import { SelectField } from '$lib/components/ui/select';
   import type { ExceptionCondition, ExceptionOperator, SigmaException } from '@logtide/shared';
   import { sigmaAPI } from '$lib/api/sigma';
+  import ExceptionExpiry from './ExceptionExpiry.svelte';
+  import { DEFAULT_EXPIRY, expiresAtOf, expiryIsValid, type ExpiryChoice } from './exception-expiry';
   import { toastStore } from '$lib/stores/toast';
   import * as Dialog from '$lib/components/ui/dialog';
   import { Button } from '$lib/components/ui/button';
@@ -39,7 +41,8 @@
 
   let rows = $state<Row[]>([{ field: '', operator: 'equals', value: '' }]);
   let reason = $state('');
-  let expiresAt = $state('');
+  let expiry = $state<ExpiryChoice>(DEFAULT_EXPIRY);
+  let expiryDate = $state('');
   let submitting = $state(false);
   let errorText = $state('');
 
@@ -55,7 +58,8 @@
         ? prefill.conditions.slice(0, MAX_CONDITIONS).map(toRow)
         : [{ field: '', operator: 'equals', value: '' }];
     reason = prefill?.reason ?? '';
-    expiresAt = '';
+    expiry = DEFAULT_EXPIRY;
+    expiryDate = '';
     errorText = '';
   });
 
@@ -90,30 +94,16 @@
     rows = rows.filter((_, i) => i !== index);
   }
 
-  function pad(n: number): string {
-    return String(n).padStart(2, '0');
-  }
-
-  function preset(days: number | null) {
-    if (days === null) {
-      expiresAt = '';
-      return;
-    }
-    const d = new Date(Date.now() + days * 86_400_000);
-    // datetime-local wants local wall time without a zone.
-    expiresAt = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  }
-
   async function submit() {
     if (!valid || submitting) return;
     submitting = true;
     errorText = '';
     try {
-      const body: { conditions: ExceptionCondition[]; reason?: string; expiresAt?: string } = {
+      const body: { conditions: ExceptionCondition[]; reason?: string; expiresAt: string | null } = {
         conditions,
+        expiresAt: expiresAtOf(expiry, expiryDate),
       };
       if (reason.trim()) body.reason = reason.trim();
-      if (expiresAt) body.expiresAt = new Date(expiresAt).toISOString();
       const res = await sigmaAPI.createException(ruleId, organizationId, body);
       toastStore.success('Exception added');
       open = false;
@@ -207,15 +197,7 @@
         <Textarea id="{uid}-reason" rows={2} maxlength={500} bind:value={reason} placeholder="Why is this safe to ignore?" />
       </div>
 
-      <div class="space-y-2">
-        <Label for="{uid}-expires">Expires</Label>
-        <div class="flex flex-wrap items-center gap-2">
-          <Input id="{uid}-expires" type="datetime-local" class="w-auto" bind:value={expiresAt} />
-          <Button variant="outline" size="sm" onclick={() => preset(null)}>None</Button>
-          <Button variant="outline" size="sm" onclick={() => preset(7)}>7 days</Button>
-          <Button variant="outline" size="sm" onclick={() => preset(30)}>30 days</Button>
-        </div>
-      </div>
+      <ExceptionExpiry bind:choice={expiry} bind:date={expiryDate} />
 
       {#if errorText}
         <p role="alert" class="text-sm text-destructive-text">{errorText}</p>
@@ -224,7 +206,7 @@
 
     <Dialog.Footer>
       <Button variant="outline" onclick={() => (open = false)} disabled={submitting}>Cancel</Button>
-      <Button onclick={submit} disabled={!valid || submitting}>
+      <Button onclick={submit} disabled={!valid || !expiryIsValid(expiry, expiryDate) || submitting}>
         {#if submitting}<Spinner size="sm" class="mr-2" />{/if}
         Add exception
       </Button>

@@ -967,7 +967,7 @@ describe('TimescaleEngine', () => {
       // Time window widened and span_count accumulated atomically in SQL.
       expect(sql).toContain('LEAST(public.traces.start_time, EXCLUDED.start_time)');
       expect(sql).toContain('GREATEST(public.traces.end_time, EXCLUDED.end_time)');
-      expect(sql).toContain('public.traces.span_count + EXCLUDED.span_count');
+      expect(sql).toContain('public.traces.span_count::bigint + EXCLUDED.span_count');
 
       // Params carry the raw new values; the merge is done by the DB.
       const params = mockQuery.mock.calls[0][1] as unknown[];

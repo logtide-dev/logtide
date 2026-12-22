@@ -8,6 +8,7 @@ import { collapseTraceSummaries, mergeTraceSummaries } from '../../core/trace-me
 import { readSpanDurationMs, spanDurationUs } from '../../core/span-duration.js';
 
 import type {
+  LogFilterParams,
   LogRecord,
   LogLevel,
   StoredLogRecord,
@@ -52,6 +53,8 @@ SpanConversationTurnsResult,
   SpanModelsParams,
   SpanTokenUsage,
   SpanTokenUsageParams,
+  SpanConversationOpening,
+  SpanConversationOpeningsParams,
   SpanAggregateParams,
   SpanAggregateResult,
   SpanHeatmapParams,
@@ -95,7 +98,12 @@ SpanConversationTurnsResult,
   LogHistogramResult,
   LogFacetsParams,
   LogFacetsResult,
+  LogSampleParams,
+  LogSampleResult,
+  SampledLog,
   DiscoverMetadataKeysParams,
+  ServiceActivityParams,
+  ServiceActivityResult,
   MetadataKeyOccurrence,
   OperationStatsParams,
   OperationStat,
@@ -112,11 +120,15 @@ SpanConversationTurnsResult,
   MetricSource,
 } from '../../core/types.js';
 import { metricAttrLabel } from '../../core/types.js';
+import { assembleServiceActivity } from '../../core/log-volume.js';
 import { ANALYTICS_TIMEOUT_MS, FACETS_DEFAULT_LIMIT, LATENCY_HISTOGRAM_BOUNDS_MS, OPERATION_STATS_DEFAULT_LIMIT, TRACE_FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
-import { asQueryTimeout } from '../../core/errors.js';
+import { asQueryTimeout, QueryTimeoutError } from '../../core/errors.js';
+import { ESTIMATE_COUNT_TIMEOUT_MS, guardRegexRead, readLimitMs } from '../../core/log-expression.js';
+import { runLogSample, sampleScope, sampleTimeLimit, type SampleWindow } from '../../core/log-sample.js';
 import {
   assertTimeRange,
   normalizeDiscoverParams,
+  normalizeServiceActivity,
   normalizeFacetsParams,
   normalizeHistogramParams,
   normalizeListSessionsParams,
@@ -211,6 +223,8 @@ import {
 import {
   spanConversationsSql,
   spanTokenUsageSql,
+  spanConversationOpeningsSql,
+  toSpanConversationOpening,
   spanModelsSql,
   toSpanTokenUsage,
   toSpanModel,
@@ -376,6 +390,16 @@ const SPAN_LIST_COLUMNS =
   'time, span_id, trace_id, parent_span_id, organization_id, project_id, service_name, operation_name, ' +
   'start_time, end_time, duration_ms, kind, status_code, status_message, attributes, resource_attributes, ' +
   'scope_name, scope_version, sample_weight';
+
+function mapRowToSampledLog(row: Record<string, unknown>): SampledLog {
+  return {
+    id: row.id as string,
+    time: row.time as Date,
+    service: row.service as string,
+    level: row.level as SampledLog['level'],
+    message: row.message as string,
+  };
+}
 
 type Run = (sql: string, params?: unknown[]) => Promise<pg.QueryResult>;
 /** A statement on the client of withTimedClient. */
@@ -798,7 +822,7 @@ export class TimescaleEngine extends StorageEngine {
     const limit = (native.metadata?.limit as number) ?? 50;
     const offset = params.offset ?? 0;
 
-    const result = await this.runQuery(native.query as string, native.parameters);
+    const result = await this.logRead(params, native.query as string, native.parameters);
     const hasMore = result.rows.length > limit;
     const rows = hasMore ? result.rows.slice(0, limit) : result.rows;
 
@@ -874,36 +898,53 @@ export class TimescaleEngine extends StorageEngine {
   async count(params: CountParams): Promise<CountResult> {
     const start = Date.now();
     const native = this.translator.translateCount(params);
-    const result = await this.runQuery(native.query as string, native.parameters);
+    const result = await this.logRead(params, native.query as string, native.parameters);
     return {
       count: Number(result.rows[0]?.count ?? 0),
       executionTimeMs: Date.now() - start,
     };
   }
 
+  /**
+   * The total shown next to a page of results. The rows do not wait for it: an
+   * exact count gets a short time, past which the planner's estimate stands,
+   * marked as one.
+   */
   async countEstimate(params: CountParams): Promise<CountResult> {
     const start = Date.now();
     const native = this.translator.translateCountEstimate(params);
-    const result = await this.runQuery(
-      `EXPLAIN (FORMAT JSON) ${native.query}`,
-      native.parameters,
-    );
-    const plan = (result.rows[0] as Record<string, unknown>)['QUERY PLAN'] as Array<{ Plan: { 'Plan Rows': number } }>;
-    const estimate = Math.round(plan[0]?.Plan?.['Plan Rows'] ?? 0);
+    let estimate: number;
+    try {
+      // The planner compiles a regex to plan it: under the same guard as the read.
+      const result = await this.logRead(params, `EXPLAIN (FORMAT JSON) ${native.query}`, native.parameters);
+      const plan = (result.rows[0] as Record<string, unknown>)['QUERY PLAN'] as Array<{ Plan: { 'Plan Rows': number } }>;
+      estimate = Math.round(plan[0]?.Plan?.['Plan Rows'] ?? 0);
+    } catch (err) {
+      if (!asQueryTimeout(err, 0, 'timescale')) throw err;
+      return { count: 0, accuracy: 'lowerBound', executionTimeMs: Date.now() - start };
+    }
 
     // The planner estimate is unreliable at small scale (stale ANALYZE stats, few rows
     // per chunk): it can be wrong in both directions, which users notice as a displayed
     // total that disagrees with the visible logs. Below a threshold an exact COUNT is
-    // cheap, so return it; above it keep the fast estimate for large datasets.
+    // usually cheap, so try it; above it keep the fast estimate for large datasets.
     if (estimate < EXACT_COUNT_THRESHOLD) {
-      const exact = await this.count(params);
-      return { count: exact.count, executionTimeMs: Date.now() - start };
+      const exact = this.translator.translateCount(params);
+      const limit = readLimitMs(this.options.analyticsTimeoutMs, params.expression);
+      const ms = limit > 0 ? Math.min(limit, ESTIMATE_COUNT_TIMEOUT_MS) : ESTIMATE_COUNT_TIMEOUT_MS;
+      try {
+        const result = await this.withTimedClient(
+          (run) => run(exact.query as string, exact.parameters),
+          'BEGIN',
+          ms,
+        );
+        return { count: Number(result.rows[0]?.count ?? 0), executionTimeMs: Date.now() - start };
+      } catch (err) {
+        if (!(err instanceof QueryTimeoutError)) throw err;
+      }
     }
 
-    return {
-      count: estimate,
-      executionTimeMs: Date.now() - start,
-    };
+    return { count: estimate, accuracy: 'estimate', executionTimeMs: Date.now() - start };
   }
 
   async histogram(params: LogHistogramParams): Promise<LogHistogramResult> {
@@ -911,7 +952,7 @@ export class TimescaleEngine extends StorageEngine {
     // same RangeError before any query (bucket size, bucket count, range).
     const normalized = normalizeHistogramParams(params);
     const native = this.translator.translateHistogram(normalized);
-    const result = await this.runQuery(native.query as string, native.parameters);
+    const result = await this.logRead(params, native.query as string, native.parameters);
     return histogramRowsToResult(normalized, result.rows as HistogramRow[]);
   }
 
@@ -920,8 +961,29 @@ export class TimescaleEngine extends StorageEngine {
     const normalized = normalizeFacetsParams(params);
     const limit = normalized.limit ?? FACETS_DEFAULT_LIMIT;
     const native = this.translator.translateFacets(normalized, limit);
-    const result = await this.runQuery(native.query as string, native.parameters);
+    const result = await this.logRead(params, native.query as string, native.parameters);
     return assembleFacets(normalized.fields, result.rows as FacetRow[], limit);
+  }
+
+  async sampleLogs(params: LogSampleParams): Promise<LogSampleResult> {
+    const ms = readLimitMs(this.options.analyticsTimeoutMs, params.expression);
+    const scope = sampleScope(params);
+    const read = (windows: SampleWindow[] | undefined, limitMs: number | undefined, sample?: { size: number; seed: number }) => {
+      const native = this.translator.translateLogSample(params, scope, windows, sample);
+      return this.withTimedClient((run) => run(native.query as string, native.parameters), 'BEGIN', limitMs ?? 0);
+    };
+    return guardRegexRead('timescale', params.expression, ms, () =>
+      runLogSample(
+        { ...params, timeoutMs: sampleTimeLimit(params.timeoutMs, ms) },
+        {
+          // The planner estimate: an exact count of a large range costs more than the sample.
+          volume: async () => ({ rows: (await this.countEstimate(scope)).count, exact: false }),
+          count: async (windows, limitMs) => Number((await read(windows, limitMs)).rows[0]?.count ?? 0),
+          rows: async (windows, size, seed, limitMs) =>
+            (await read(windows, limitMs, { size, seed })).rows.map(mapRowToSampledLog),
+        },
+      ),
+    );
   }
 
   async discoverMetadataKeys(params: DiscoverMetadataKeysParams): Promise<MetadataKeyOccurrence[]> {
@@ -929,6 +991,16 @@ export class TimescaleEngine extends StorageEngine {
     const native = this.translator.translateDiscoverKeys(normalized);
     const result = await this.runQuery(native.query as string, native.parameters);
     return result.rows.map((row) => ({ key: row.key as string, occurrences: Number(row.occurrences) }));
+  }
+
+  async getServiceActivity(params: ServiceActivityParams): Promise<ServiceActivityResult> {
+    const normalized = normalizeServiceActivity(params);
+    const native = this.translator.translateServiceActivity(normalized);
+    const { rows } = await this.runQuery(native.query as string, native.parameters);
+    return {
+      services: assembleServiceActivity(rows.map((r) => ({ service: r.service as string, minute: new Date(r.minute as string).getTime() })), normalized),
+      complete: true,
+    };
   }
 
   async listSessions(params: ListSessionsParams): Promise<ListSessionsResult> {
@@ -1204,6 +1276,17 @@ export class TimescaleEngine extends StorageEngine {
     return this.pool;
   }
 
+  /**
+   * One statement of a log read. With a user regex it runs under the analytics
+   * time limit: statement_timeout stops PostgreSQL inside a value too.
+   */
+  private logRead(params: LogFilterParams, sql: string, values?: unknown[]): Promise<pg.QueryResult> {
+    const ms = readLimitMs(this.options.analyticsTimeoutMs, params.expression);
+    return guardRegexRead('timescale', params.expression, ms, (hasRegex) =>
+      hasRegex ? this.withTimedClient((run) => run(sql, values), 'BEGIN', ms) : this.runQuery(sql, values),
+    );
+  }
+
   private async runQuery(sql: string, params?: unknown[]): Promise<pg.QueryResult> {
     const pool = this.getPool();
     const final = ctxComment() + sql;
@@ -1320,8 +1403,11 @@ export class TimescaleEngine extends StorageEngine {
    * affected; 0 lifts the limit of the pool as well. A statement timeout
    * rejects with QueryTimeoutError.
    */
-  private async withTimedClient<T>(read: (run: TimedRun) => Promise<T>, begin = 'BEGIN'): Promise<T> {
-    const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
+  private async withTimedClient<T>(
+    read: (run: TimedRun) => Promise<T>,
+    begin = 'BEGIN',
+    ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS,
+  ): Promise<T> {
     const client = await this.getPool().connect();
     let broken: Error | undefined;
     try {
@@ -1619,22 +1705,37 @@ export class TimescaleEngine extends StorageEngine {
    * Traces with spans that were there before their batch: whether those were
    * already in the summary is not known, so their number is read from the
    * spans. When this fails the batch is sent again and ends here again.
+   *
+   * The summaries are locked first, and the spans counted by a later statement:
+   * a batch that added its own meanwhile is then in the count, and one that
+   * waits adds them after it. One whose spans are stored and whose summary is
+   * still to come is counted twice, as nothing tells it apart.
    */
   private async recountSpans(traces: TraceRecord[]): Promise<void> {
     if (traces.length === 0) return;
     const s = this.schema;
     const project = this.uuidProjects ? 'uuid' : 'text';
-    await this.runQuery(
-      `UPDATE ${s}.traces t SET span_count = LEAST(${INT4_MAX}, c.n)::integer
-       FROM (
-         SELECT i.trace_id, i.project_id, COUNT(*) AS n
-         FROM UNNEST($1::text[], $2::${project}[]) AS i(trace_id, project_id)
-         JOIN ${s}.spans x ON x.trace_id = i.trace_id AND x.project_id = i.project_id
-         GROUP BY 1, 2
-       ) c
-       WHERE t.trace_id = c.trace_id AND t.project_id = c.project_id AND t.span_count <> c.n`,
-      [traces.map((t) => storableText(t.traceId)), traces.map((t) => t.projectId)],
-    );
+    const params = [traces.map((t) => storableText(t.traceId)), traces.map((t) => t.projectId)];
+    const wanted = `UNNEST($1::text[], $2::${project}[]) AS i(trace_id, project_id)`;
+    await this.inTransaction(async (run) => {
+      // In the order of the upsert, so that the two cannot deadlock.
+      await run(
+        `SELECT 1 FROM ${s}.traces t JOIN ${wanted} ON t.trace_id = i.trace_id AND t.project_id = i.project_id
+         ORDER BY t.project_id, t.trace_id COLLATE "C" FOR UPDATE OF t`,
+        params,
+      );
+      await run(
+        `UPDATE ${s}.traces t SET span_count = LEAST(${INT4_MAX}, c.n)::integer
+         FROM (
+           SELECT i.trace_id, i.project_id, COUNT(*) AS n
+           FROM ${wanted}
+           JOIN ${s}.spans x ON x.trace_id = i.trace_id AND x.project_id = i.project_id
+           GROUP BY 1, 2
+         ) c
+         WHERE t.trace_id = c.trace_id AND t.project_id = c.project_id AND t.span_count <> c.n`,
+        params,
+      );
+    });
   }
 
   /** Count then page on one client under the analytics time limit (withTimedClient). */
@@ -1811,6 +1912,11 @@ export class TimescaleEngine extends StorageEngine {
       const [count] = (await query(total.query as string, total.parameters ?? [])).rows;
       return { conversations: rows.map((row) => toSpanConversation(row, scope.projectId)), total: Number(count?.n ?? 0) };
     });
+  }
+
+  async getSpanConversationOpenings(params: SpanConversationOpeningsParams): Promise<SpanConversationOpening[]> {
+    const { query: sql, parameters } = spanConversationOpeningsSql(this.schema, params);
+    return this.withTimedClient(async (query) => (await query(sql as string, parameters ?? [])).rows.map(toSpanConversationOpening));
   }
 
   async getSpanTokenUsage(params: SpanTokenUsageParams): Promise<SpanTokenUsage[]> {
@@ -2828,14 +2934,16 @@ export class TimescaleEngine extends StorageEngine {
       ? 'metrics_daily_stats'
       : 'metrics_hourly_stats';
 
-    const aggColumn: Record<string, string> = {
-      avg: 'avg_value',
-      sum: 'sum_value',
-      min: 'min_value',
-      max: 'max_value',
-      count: 'point_count',
+    // One row per project and service in every bucket: add them up. An average
+    // of averages weighs each row with its points.
+    const aggExpr: Record<string, string> = {
+      avg: 'SUM(avg_value * point_count) / NULLIF(SUM(point_count), 0)',
+      sum: 'SUM(sum_value)',
+      min: 'MIN(min_value)',
+      max: 'MAX(max_value)',
+      count: 'SUM(point_count)',
     };
-    const col = aggColumn[params.aggregation] || 'avg_value';
+    const expr = aggExpr[params.aggregation] || aggExpr.avg;
 
     const projectIds = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
     const placeholders: unknown[] = [params.from, params.to, projectIds, params.metricName];
@@ -2848,12 +2956,13 @@ export class TimescaleEngine extends StorageEngine {
     }
 
     const sql = `
-      SELECT bucket, ${col} AS agg_value
+      SELECT bucket, ${expr} AS agg_value
       FROM ${s}.${rollupTable}
       WHERE bucket >= $1 AND bucket <= $2
         AND project_id = ANY($3)
         AND metric_name = $4
         ${serviceFilter}
+      GROUP BY bucket
       ORDER BY bucket ASC
     `;
 

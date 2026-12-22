@@ -41,7 +41,7 @@ function normalizeEntries(value: unknown): RecentSearch[] {
     if (typeof raw.range === 'string' && isTimeRangePreset(raw.range)) entry.range = raw.range;
     if (typeof raw.from === 'string') entry.from = raw.from;
     if (typeof raw.to === 'string') entry.to = raw.to;
-    if (raw.view === 'table' || raw.view === 'terminal') entry.view = raw.view;
+    if (raw.view === 'table' || raw.view === 'terminal' || raw.view === 'patterns') entry.view = raw.view;
     if (isStringArray(raw.columns)) entry.columns = [...raw.columns];
     out.push(entry);
   }

@@ -227,30 +227,6 @@ describe('DetectionPacksService', () => {
             }
         });
 
-        it('should set webhook URL on sigma rules', async () => {
-            const { organization } = await createTestContext();
-            const webhookUrl = 'https://hooks.slack.com/test';
-
-            await service.enablePack(
-                organization.id,
-                'startup-reliability',
-                undefined,
-                undefined,
-                webhookUrl
-            );
-
-            const sigmaRules = await db
-                .selectFrom('sigma_rules')
-                .select(['webhook_url'])
-                .where('organization_id', '=', organization.id)
-                .where('sigma_id', 'like', 'pack-startup-reliability-%')
-                .execute();
-
-            for (const rule of sigmaRules) {
-                expect(rule.webhook_url).toBe(webhookUrl);
-            }
-        });
-
         it('should apply custom thresholds', async () => {
             const { organization } = await createTestContext();
             const customThresholds = {
@@ -652,7 +628,7 @@ describe('DetectionPacksService', () => {
         it('keeps detection events, exceptions and channel links across disable and enable', async () => {
             const { organization, project } = await createTestContext();
             const channel = await mkChannel(organization.id);
-            await service.enablePack(organization.id, PACK, undefined, undefined, undefined, [channel.id]);
+            await service.enablePack(organization.id, PACK, undefined, undefined, [channel.id]);
 
             const [rule] = await packRules(organization.id);
             const log = await createTestLog({ projectId: project.id, level: 'error' });
@@ -745,7 +721,7 @@ describe('DetectionPacksService', () => {
             const a = await mkChannel(organization.id, 'A');
             const b = await mkChannel(organization.id, 'B');
             const total = getPackById(PACK)!.rules.length;
-            await service.enablePack(organization.id, PACK, undefined, undefined, undefined, [a.id]);
+            await service.enablePack(organization.id, PACK, undefined, undefined, [a.id]);
             await service.disablePack(organization.id, PACK);
             await service.enablePack(organization.id, PACK);
             let links = await db.selectFrom('sigma_rule_channels').select('channel_id').execute();
@@ -753,7 +729,7 @@ describe('DetectionPacksService', () => {
             expect(links.length).toBe(total);
 
             await service.disablePack(organization.id, PACK);
-            await service.enablePack(organization.id, PACK, undefined, undefined, undefined, [b.id]);
+            await service.enablePack(organization.id, PACK, undefined, undefined, [b.id]);
             links = await db.selectFrom('sigma_rule_channels').select('channel_id').execute();
             expect(links.every((l) => l.channel_id === b.id)).toBe(true);
             expect(links.length).toBe(total);
@@ -765,7 +741,7 @@ describe('DetectionPacksService', () => {
             const foreign = await mkChannel(other.organization.id, 'Foreign');
 
             await expect(
-                service.enablePack(organization.id, PACK, undefined, undefined, undefined, [foreign.id])
+                service.enablePack(organization.id, PACK, undefined, undefined, [foreign.id])
             ).rejects.toThrow('do not belong to this organization');
 
             expect(await packRules(organization.id)).toHaveLength(0);
@@ -926,7 +902,7 @@ describe('DetectionPacksService', () => {
 
         it('starts in test when asked, and then in production like before', async () => {
             const { organization, user } = await createTestContext();
-            await service.enablePack(organization.id, PACK, undefined, undefined, undefined, undefined, { startInTest: true, userId: user.id });
+            await service.enablePack(organization.id, PACK, undefined, undefined, undefined, { startInTest: true, userId: user.id });
             expect((await packRules(organization.id)).every((r) => r.state === 'test' && !r.enabled && r.state_changed_by === user.id)).toBe(true);
 
             const { organization: other } = await createTestContext();
@@ -955,7 +931,7 @@ describe('DetectionPacksService', () => {
             for (const rule of rest) expect(after.get(rule.id)).toBe('production');
 
             await service.disablePack(organization.id, PACK);
-            await service.enablePack(organization.id, PACK, undefined, undefined, undefined, undefined, { startInTest: true });
+            await service.enablePack(organization.id, PACK, undefined, undefined, undefined, { startInTest: true });
             const inTest = new Map((await packRules(organization.id)).map((r) => [r.id, r.state]));
             expect(inTest.get(second.id)).toBe('off');
             for (const rule of rest) expect(inTest.get(rule.id)).toBe('test');

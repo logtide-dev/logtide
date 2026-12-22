@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
-import { wazuhAdapter, wazuhSeverity } from '../../../modules/receivers/adapters/wazuh.js';
+import { wazuhAdapter, wazuhIdentity, wazuhSeverity } from '../../../modules/receivers/adapters/wazuh.js';
 import type { AdapterReceiverInfo } from '../../../modules/receivers/adapters/types.js';
 
 /** Alerts of a real Wazuh 4.14.12 manager and agent, keyed by rule id. */
@@ -58,7 +58,17 @@ describe('wazuhAdapter', () => {
       host: 'web-01',
       occurredAt: '2026-12-22T01:30:01.192Z',
       logIndex: 0,
+      fileIntegrity: false,
     });
+  });
+
+  it('marks file integrity alerts, and knows an alert posted again', () => {
+    expect(run(alerts['550']).detection.fileIntegrity).toBe(true);
+    expect(run(alerts['553']).detection.fileIntegrity).toBe(true);
+    const alert = alerts['5763'];
+    expect(wazuhIdentity(alert)).toBe(wazuhIdentity(structuredClone(alert)));
+    expect(wazuhIdentity({ ...alert, id: 'other' })).not.toBe(wazuhIdentity(alert));
+    expect(wazuhIdentity({ rule: {} })).toBeNull();
   });
 
   it('takes several tactics and sub techniques', () => {

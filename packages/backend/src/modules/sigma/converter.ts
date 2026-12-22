@@ -18,7 +18,6 @@ export class SigmaConverter {
       organizationId: string;
       projectId?: string;
       emailRecipients?: string[];
-      webhookUrl?: string;
     }
   ): SigmaConversionResult {
     const warnings: string[] = [];
@@ -55,7 +54,6 @@ export class SigmaConverter {
         threshold,
         timeWindow,
         emailRecipients: options.emailRecipients || [],
-        webhookUrl: options.webhookUrl,
         metadata: {
           sigma_id: sigmaRule.id,
           sigma_title: sigmaRule.title,

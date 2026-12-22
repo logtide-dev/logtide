@@ -4,6 +4,7 @@
  */
 
 import nodemailer, { type Transporter, type TransportOptions } from 'nodemailer';
+import { instrumentTransport } from '../../../lib/email-status.js';
 import { config } from '../../../config/index.js';
 import type { NotificationProvider, NotificationContext, DeliveryResult } from './interface.js';
 import type { EmailChannelConfig, ChannelConfig } from '@logtide/shared';
@@ -30,7 +31,7 @@ export class EmailProvider implements NotificationProvider {
           pass: config.SMTP_PASS,
         };
       }
-      this.transporter = nodemailer.createTransport(transportOpts);
+      this.transporter = instrumentTransport(nodemailer.createTransport(transportOpts));
       console.log(`[EmailProvider] Configured: ${config.SMTP_HOST}:${config.SMTP_PORT}`);
     } else {
       console.warn('[EmailProvider] SMTP not configured - email notifications disabled');

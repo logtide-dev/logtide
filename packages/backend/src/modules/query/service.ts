@@ -1,6 +1,7 @@
+import { markPartialDay } from '../../utils/date-range.js';
 import { db } from '../../database/index.js';
 import { reservoir } from '../../database/reservoir.js';
-import type { TimeBucket, StoredLogRecord, IReservoir } from '@logtide/reservoir';
+import type { TimeBucket, StoredLogRecord, IReservoir, CountResult, TotalAccuracy } from '@logtide/reservoir';
 import { CacheManager, CACHE_TTL } from '../../utils/cache.js';
 import { resolveFieldKey } from '@logtide/shared';
 import type { LogLevel, LogSearchQuery, MetadataFilter } from '@logtide/shared';
@@ -11,6 +12,9 @@ import { MAX_HISTOGRAM_BUCKETS } from '@logtide/reservoir';
 import { STORAGE_ENGINE } from '../../database/storage-config.js';
 import { aggregateCanAnswer, countFromAggregate, histogramFromAggregate } from './log-volume.js';
 import { startOfUtcDay } from '../../utils/time-buckets.js';
+import { dayIndex, type ZonedDays } from '@logtide/shared';
+import { planDays } from '../../utils/day-plan.js';
+import { readLogBuckets } from './log-buckets.js';
 import {
   ExplorerParamError,
   histogramBucketCount,
@@ -103,6 +107,25 @@ export class LogNotFoundError extends Error {
 }
 
 const DEFAULT_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The total of a search, from the engine's count and the page. A count that is
+ * not exact goes out marked (`totalAccuracy`), raised to the rows the page
+ * proves; a page that reaches the end from a known offset gives the exact total.
+ * `offset` is null for a cursor page: how many came before it is unknown.
+ */
+function searchTotal(
+  counted: CountResult,
+  page: { logs: unknown[]; hasMore: boolean },
+  offset: number | null,
+): { total: number; totalAccuracy?: TotalAccuracy } {
+  if (!counted.accuracy) return { total: counted.count };
+  const rows = page.logs.length;
+  // An empty page past the end says nothing about what is before it.
+  const seen = offset === null || rows === 0 ? rows : offset + rows;
+  if (offset !== null && !page.hasMore && (rows > 0 || offset === 0)) return { total: seen };
+  return { total: Math.max(counted.count, seen + (page.hasMore ? 1 : 0)), totalAccuracy: counted.accuracy };
+}
 
 const orUndefined = (value: string | null | undefined): string | undefined =>
   value === null || value === undefined || value === '' ? undefined : value;
@@ -214,7 +237,7 @@ export class QueryService {
 
     const result = {
       logs: queryResult.logs.map(mapApiLog),
-      total: countResult.count,
+      ...searchTotal(countResult, queryResult, cursor ? null : offset),
       hasMore: queryResult.hasMore,
       limit: queryResult.limit,
       offset: queryResult.offset,
@@ -511,8 +534,19 @@ export class QueryService {
     from: Date;
     to: Date;
     interval: '1m' | '5m' | '1h' | '1d';
+    /** Daily buckets by the days of this zone; UTC days without it. */
+    timeZone?: string;
   }) {
     const { projectId, service, from, to, interval } = params;
+
+    const days = interval === '1d' ? planDays(from, to, params.timeZone, 'logs') : null;
+    if (days) {
+      const perDay = await this.statsPerDay(days, projectId, service, from, to);
+      return {
+        timeseries: markPartialDay(perDay, from, days.starts[0], (d) => d.bucket.getTime()),
+        dayZone: days.zone,
+      };
+    }
 
     const aggResult = await reservoir.aggregate({
       projectId,
@@ -529,7 +563,35 @@ export class QueryService {
       by_level: bucket.byLevel ?? {},
     }));
 
-    return { timeseries };
+    if (interval !== '1d') return { timeseries };
+    return {
+      timeseries: markPartialDay(timeseries, from, startOfUtcDay(from).getTime(), (d) => d.bucket.getTime()),
+      dayZone: 'UTC',
+    };
+  }
+
+  /** Non-empty days of the zone, counting only the logs of [from, to]. */
+  private async statsPerDay(days: ZonedDays, projectId: string, service: string | undefined, from: Date, to: Date) {
+    const buckets = await readLogBuckets({
+      projectIds: [projectId],
+      service,
+      from,
+      to,
+      bucketSeconds: days.stepSeconds,
+    });
+    const perDay = days.starts.map(() => ({ total: 0, by_level: {} as Record<string, number> }));
+    for (const bucket of buckets) {
+      // A first bucket can start before `from`: what it counts is from `from` on.
+      const day = dayIndex(days.starts, Math.max(bucket.time.getTime(), from.getTime()));
+      if (day < 0) continue;
+      perDay[day].total += bucket.total;
+      for (const [level, count] of Object.entries(bucket.byLevel)) {
+        perDay[day].by_level[level] = (perDay[day].by_level[level] ?? 0) + Number(count);
+      }
+    }
+    return days.starts
+      .map((start, i) => ({ bucket: new Date(start), ...perDay[i] }))
+      .filter((d) => d.total > 0);
   }
 
   /**

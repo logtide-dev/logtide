@@ -18,7 +18,6 @@ export interface ImportSigmaRuleInput {
   organizationId: string;
   projectId?: string;
   emailRecipients?: string[];
-  webhookUrl?: string;
   createAlertRule?: boolean; // If false, only save Sigma rule without creating Alert Rule
   /** State it starts in, production by default. A rule that is not supported starts off, or as a draft. */
   state?: SigmaRuleState;
@@ -84,7 +83,6 @@ export class SigmaService {
       organizationId: input.organizationId,
       projectId: input.projectId,
       emailRecipients: input.emailRecipients,
-      webhookUrl: input.webhookUrl,
     });
 
     // A rule the engine cannot evaluate is saved, with the reason, but off.
@@ -97,7 +95,6 @@ export class SigmaService {
       input.organizationId,
       input.projectId,
       input.emailRecipients || [],
-      input.webhookUrl || null,
       null, // No alert_rule_id
       support,
       support.supported ? conversionResult.conversionNotes : unsupportedNotes(support),
@@ -155,7 +152,6 @@ export class SigmaService {
     organizationId: string,
     projectId: string | undefined,
     emailRecipients: string[],
-    webhookUrl: string | null,
     alertRuleId: string | null,
     support: SupportResult,
     conversionNotes: string,
@@ -183,7 +179,6 @@ export class SigmaService {
           logsource: rule.logsource as any,
           detection: rule.detection as any,
           email_recipients: emailRecipients,
-          webhook_url: webhookUrl,
           alert_rule_id: alertRuleId,
           ...supportColumns(support),
           state,

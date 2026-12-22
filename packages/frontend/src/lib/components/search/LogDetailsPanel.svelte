@@ -318,7 +318,7 @@
               />
             {/each}
             <a
-              href="/dashboard/settings/patterns"
+              href="/dashboard/settings/identifiers"
               class="inline-flex items-center gap-1 rounded border border-dashed border-muted-foreground/50 px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:border-foreground/50 hover:text-foreground"
             >
               <Settings2 class="size-3" aria-hidden="true" />

@@ -1,4 +1,5 @@
-﻿import { createClient, type ClickHouseClient, type ClickHouseSettings, type DataFormat, type InsertParams } from '@clickhouse/client';
+﻿import type { LogRegex } from '@logtide/shared';
+import { createClient, type ClickHouseClient, type ClickHouseSettings, type DataFormat, type InsertParams } from '@clickhouse/client';
 import { randomUUID } from 'crypto';
 import { currentOrNull } from '@logtide/shared/context';
 import { StorageEngine } from '../../core/storage-engine.js';
@@ -11,6 +12,9 @@ function chSafe(v: string | null | undefined): string {
   const c = v.replace(CH_SAFE_RE, '');
   return c.length > 0 ? c : '-';
 }
+/** How long asking about a regex before a save may take. */
+const PROBE_SECONDS = 5;
+
 function chCtxComment(): string {
   if (process.env.LOGTIDE_CONTEXT_SQL_COMMENT === 'false') return '';
   const ctx = currentOrNull();
@@ -33,6 +37,7 @@ function chQueryId(operation: string): string | undefined {
   return `${prefix}-${randomUUID().slice(0, 8)}`;
 }
 import type {
+  LogFilterParams,
   LogRecord,
   LogLevel,
   StoredLogRecord,
@@ -76,6 +81,8 @@ SpanConversationTurnsResult,
   SpanModelsParams,
   SpanTokenUsage,
   SpanTokenUsageParams,
+  SpanConversationOpening,
+  SpanConversationOpeningsParams,
   SpanAggregateParams,
   SpanAggregateResult,
   SpanHeatmapParams,
@@ -119,7 +126,11 @@ SpanConversationTurnsResult,
   LogHistogramResult,
   LogFacetsParams,
   LogFacetsResult,
+  LogSampleParams,
+  LogSampleResult,
   DiscoverMetadataKeysParams,
+  ServiceActivityParams,
+  ServiceActivityResult,
   MetadataKeyOccurrence,
   OperationStatsParams,
   OperationStat,
@@ -133,8 +144,18 @@ SpanConversationTurnsResult,
 import { ANALYTICS_TIMEOUT_MS, FACETS_DEFAULT_LIMIT, LATENCY_HISTOGRAM_BOUNDS_MS, TRACE_FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
 import { asQueryTimeout } from '../../core/errors.js';
 import {
+  expressionRegexes,
+  guardRegexRead,
+  isHyperscanUnavailable,
+  isRegexCompileError,
+  readLimitMs,
+} from '../../core/log-expression.js';
+import { CLICKHOUSE_REFUSED, toRe2, usesHyperscan } from '../../core/regex-dialect.js';
+import { runLogSample, sampleScope, sampleTimeLimit, type SampleWindow } from '../../core/log-sample.js';
+import {
   assertTimeRange,
   normalizeDiscoverParams,
+  normalizeServiceActivity,
   normalizeFacetsParams,
   normalizeHistogramParams,
   normalizeListSessionsParams,
@@ -161,6 +182,7 @@ import {
   assembleMetadataKeys,
   assembleSessions,
   translateDiscoverKeys,
+  translateServiceActivity,
   translateHasSessions,
   translateListSessions,
 } from './log-analytics.js';
@@ -200,6 +222,8 @@ import {
 import {
   spanConversationsSql,
   spanTokenUsageSql,
+  spanConversationOpeningsSql,
+  toSpanConversationOpening,
   spanModelsSql,
   toSpanTokenUsage,
   toSpanModel,
@@ -209,7 +233,7 @@ import {
   toSpanConversationTurn,
 } from './conversation-queries.js';
 
-import { ensureAggregatingTracesTable } from './traces-table.js';
+import { ensureAggregatingTracesTable, ensureWideTraceDuration } from './traces-table.js';
 import { TracesByHour, type TracesByHourOptions } from './traces-by-hour.js';
 import { tracesOfWindowSql } from './traces-by-hour-sql.js';
 import { bucketsOfHours, facetsByTotals, needsDetails, pageByTotals, statsByTotals, totalsCanAnswer, volumeByTotals, type TotalsPlan } from './trace-totals.js';
@@ -232,7 +256,7 @@ import {
 import { metricAttrLabel } from '../../core/types.js';
 import type { MetricSource, MetricSourceSeriesParams, MetricSourceSeriesResult, MetricSourcesParams, MetricSourcesResult } from '../../core/types.js';
 import { compileMetricAttrFilters, metricAttrColumn, metricAttrLabelExpr } from './metric-attrs.js';
-import { isVolumeOnlyFilter, splitWholeMinutes } from '../../core/log-volume.js';
+import { assembleServiceActivity, isVolumeOnlyFilter, splitWholeMinutes } from '../../core/log-volume.js';
 import type { NativeQuery } from '../../core/query-translator.js';
 
 export interface ClickHouseEngineOptions {
@@ -738,6 +762,7 @@ export class ClickHouseEngine extends StorageEngine {
       const migrationClient = this.longRunningClient();
       try {
         await ensureAggregatingTracesTable(this.repartitionRunner(migrationClient));
+        await ensureWideTraceDuration(this.repartitionRunner(migrationClient));
       } finally {
         await migrationClient.close();
       }
@@ -943,39 +968,44 @@ export class ClickHouseEngine extends StorageEngine {
   }
 
   async query(params: QueryParams): Promise<QueryResult<StoredLogRecord>> {
-    const start = Date.now();
-    const native = this.translator.translateQuery(params);
-    const limit = (native.metadata?.limit as number) ?? 50;
-    const offset = params.offset ?? 0;
+    return this.regexRead(params, async (hasRegex) => {
+      const start = Date.now();
+      const native = this.translator.translateQuery(params);
+      const limit = (native.metadata?.limit as number) ?? 50;
+      const offset = params.offset ?? 0;
 
-    const resultSet = await this.runQuery({
-      query: native.query as string,
-      query_params: (native.parameters as Record<string, unknown>[])[0],
-      format: 'JSONEachRow',
+      const args = {
+        query: native.query as string,
+        query_params: (native.parameters as Record<string, unknown>[])[0],
+        format: 'JSONEachRow' as const,
+      };
+      const resultSet = hasRegex
+        ? await this.runAnalyticsQuery({ ...args, ...this.analyticsSettings(params) }, 'query')
+        : await this.runQuery(args);
+      const rows = await resultSet.json() as Record<string, unknown>[];
+      const hasMore = rows.length > limit;
+      const trimmedRows = hasMore ? rows.slice(0, limit) : rows;
+
+      let nextCursor: string | undefined;
+      if (hasMore) {
+        const last = trimmedRows[trimmedRows.length - 1];
+        const lastTime = parseClickHouseTime(last.time);
+        const cursorStr = `${lastTime.toISOString()},${last.id}`;
+        nextCursor = Buffer.from(cursorStr).toString('base64');
+      }
+
+      const logs = trimmedRows.map(mapClickHouseRowToStoredLogRecord);
+
+      return {
+        logs,
+        total: trimmedRows.length,
+        hasMore,
+        limit,
+        offset,
+        nextCursor,
+        executionTimeMs: Date.now() - start,
+      };
     });
-    const rows = await resultSet.json() as Record<string, unknown>[];
-    const hasMore = rows.length > limit;
-    const trimmedRows = hasMore ? rows.slice(0, limit) : rows;
-
-    let nextCursor: string | undefined;
-    if (hasMore) {
-      const last = trimmedRows[trimmedRows.length - 1];
-      const lastTime = parseClickHouseTime(last.time);
-      const cursorStr = `${lastTime.toISOString()},${last.id}`;
-      nextCursor = Buffer.from(cursorStr).toString('base64');
-    }
-
-    const logs = trimmedRows.map(mapClickHouseRowToStoredLogRecord);
-
-    return {
-      logs,
-      total: trimmedRows.length,
-      hasMore,
-      limit,
-      offset,
-      nextCursor,
-      executionTimeMs: Date.now() - start,
-    };
   }
 
   async aggregate(params: AggregateParams): Promise<AggregateResult> {
@@ -1038,29 +1068,31 @@ export class ClickHouseEngine extends StorageEngine {
   }
 
   async count(params: CountParams): Promise<CountResult> {
-    const start = Date.now();
-    if (isVolumeOnlyFilter(params)) {
-      const split = splitWholeMinutes(params);
-      if (split.minutes) {
-        const counts = await Promise.all([
-          this.runCountQuery(this.translator.translateMinuteVolume(params, split.minutes)),
-          ...split.edges.map((edge) => this.runCountQuery(this.translator.translateCount({ ...params, ...edge }))),
-        ]);
-        return { count: counts.reduce((sum, n) => sum + n, 0), executionTimeMs: Date.now() - start };
+    return this.regexRead(params, async () => {
+      const start = Date.now();
+      if (isVolumeOnlyFilter(params)) {
+        const split = splitWholeMinutes(params);
+        if (split.minutes) {
+          const counts = await Promise.all([
+            this.runCountQuery(this.translator.translateMinuteVolume(params, split.minutes)),
+            ...split.edges.map((edge) => this.runCountQuery(this.translator.translateCount({ ...params, ...edge }))),
+          ]);
+          return { count: counts.reduce((sum, n) => sum + n, 0), executionTimeMs: Date.now() - start };
+        }
       }
-    }
-    const native = this.translator.translateCount(params);
-    const resultSet = await this.runAnalyticsQuery({
-      query: native.query as string,
-      query_params: (native.parameters as Record<string, unknown>[])[0],
-      format: 'JSONEachRow',
-      ...this.analyticsSettings(),
-    }, 'count');
-    const rows = await resultSet.json() as Record<string, unknown>[];
-    return {
-      count: Number(rows[0]?.count ?? 0),
-      executionTimeMs: Date.now() - start,
-    };
+      const native = this.translator.translateCount(params);
+      const resultSet = await this.runAnalyticsQuery({
+        query: native.query as string,
+        query_params: (native.parameters as Record<string, unknown>[])[0],
+        format: 'JSONEachRow',
+        ...this.analyticsSettings(params),
+      }, 'count');
+      const rows = await resultSet.json() as Record<string, unknown>[];
+      return {
+        count: Number(rows[0]?.count ?? 0),
+        executionTimeMs: Date.now() - start,
+      };
+    });
   }
 
   /** JSONEachRow rows of a translated analytics read, under the analytics time limit. */
@@ -1086,63 +1118,97 @@ export class ClickHouseEngine extends StorageEngine {
   }
 
   async countEstimate(params: CountParams): Promise<CountResult> {
-    // ClickHouse COUNT is already fast, but for massive datasets (>100M rows)
-    // using a SAMPLE clause provides instant statistical estimates.
-    // NOTE: SAMPLE requires the table to be created with SAMPLE BY.
-    // Since we didn't define SAMPLE BY in the schema, we'll rely on 
-    // ClickHouse's native speed, but we can avoid final deduplication
-    // or complex filtering if possible.
-    // For now, exact count is fast enough for ClickHouse on index keys.
-    return this.count(params);
+    // ClickHouse counts fast enough to be exact, without SAMPLE BY there is no cheap
+    // estimate. A count that runs out of time must not fail a page whose rows are
+    // ready: nothing was counted, and the caller knows the rows it has.
+    const start = Date.now();
+    try {
+      return await this.count(params);
+    } catch (err) {
+      if (!asQueryTimeout(err, 0, 'clickhouse')) throw err;
+      return { count: 0, accuracy: 'lowerBound', executionTimeMs: Date.now() - start };
+    }
   }
 
   async histogram(params: LogHistogramParams): Promise<LogHistogramResult> {
-    // Validate (bucket size, bucket count, time range) before any query; the
-    // client already did, but the engine may be called directly.
-    const normalized = normalizeHistogramParams(params);
-    // Volume-only filters with minute-multiple buckets: whole minutes from
-    // the proj_minute_volume projection, the partial edge minutes as logs.
-    if (normalized.bucketSeconds % 60 === 0 && isVolumeOnlyFilter(normalized)) {
-      const split = splitWholeMinutes(normalized);
-      if (split.minutes) {
-        const parts = await Promise.all([
-          this.runAnalyticsRows(this.translator.translateMinuteVolume(normalized, split.minutes, normalized.bucketSeconds * 1000), 'histogram'),
-          ...split.edges.map((edge) => this.runAnalyticsRows(this.translator.translateHistogram({ ...normalized, ...edge }), 'histogram')),
-        ]);
-        return assembleHistogram(normalized, parts.flat());
+    return this.regexRead(params, async () => {
+      // Validate (bucket size, bucket count, time range) before any query; the
+      // client already did, but the engine may be called directly.
+      const normalized = normalizeHistogramParams(params);
+      // Volume-only filters with minute-multiple buckets: whole minutes from
+      // the proj_minute_volume projection, the partial edge minutes as logs.
+      if (normalized.bucketSeconds % 60 === 0 && isVolumeOnlyFilter(normalized)) {
+        const split = splitWholeMinutes(normalized);
+        if (split.minutes) {
+          const parts = await Promise.all([
+            this.runAnalyticsRows(this.translator.translateMinuteVolume(normalized, split.minutes, normalized.bucketSeconds * 1000), 'histogram'),
+            ...split.edges.map((edge) => this.runAnalyticsRows(this.translator.translateHistogram({ ...normalized, ...edge }), 'histogram')),
+          ]);
+          return assembleHistogram(normalized, parts.flat());
+        }
       }
-    }
-    const native = this.translator.translateHistogram(normalized);
-    const resultSet = await this.runAnalyticsQuery(
-      {
-        query: native.query as string,
-        query_params: (native.parameters as Record<string, unknown>[])[0],
-        format: 'JSONEachRow',
-        ...this.analyticsSettings(),
-      },
-      'histogram',
-    );
-    const rows = (await resultSet.json()) as Record<string, unknown>[];
-    return assembleHistogram(normalized, rows);
+      const native = this.translator.translateHistogram(normalized);
+      const resultSet = await this.runAnalyticsQuery(
+        {
+          query: native.query as string,
+          query_params: (native.parameters as Record<string, unknown>[])[0],
+          format: 'JSONEachRow',
+          ...this.analyticsSettings(normalized),
+        },
+        'histogram',
+      );
+      const rows = (await resultSet.json()) as Record<string, unknown>[];
+      return assembleHistogram(normalized, rows);
+    });
   }
 
   async facets(params: LogFacetsParams): Promise<LogFacetsResult> {
-    // Validates fields and clamps the limit before any query (the client
-    // already did, but the engine may be called directly).
-    const normalized = normalizeFacetsParams(params);
-    const limit = normalized.limit ?? FACETS_DEFAULT_LIMIT;
-    const native = this.translator.translateFacets(normalized, limit);
-    const resultSet = await this.runAnalyticsQuery(
-      {
-        query: native.query as string,
-        query_params: (native.parameters as Record<string, unknown>[])[0],
-        format: 'JSONEachRow',
-        ...this.analyticsSettings(),
-      },
-      'facets',
+    return this.regexRead(params, async () => {
+      // Validates fields and clamps the limit before any query (the client
+      // already did, but the engine may be called directly).
+      const normalized = normalizeFacetsParams(params);
+      const limit = normalized.limit ?? FACETS_DEFAULT_LIMIT;
+      const native = this.translator.translateFacets(normalized, limit);
+      const resultSet = await this.runAnalyticsQuery(
+        {
+          query: native.query as string,
+          query_params: (native.parameters as Record<string, unknown>[])[0],
+          format: 'JSONEachRow',
+          ...this.analyticsSettings(normalized),
+        },
+        'facets',
+      );
+      const rows = (await resultSet.json()) as Record<string, unknown>[];
+      return assembleFacets(normalized.fields, rows, limit);
+    });
+  }
+
+  async sampleLogs(params: LogSampleParams): Promise<LogSampleResult> {
+    const scope = sampleScope(params);
+    const ms = readLimitMs(this.options.analyticsTimeoutMs, params.expression);
+    const read = (windows: SampleWindow[] | undefined, limitMs: number | undefined, sample?: { size: number; seed: number }) =>
+      this.runNativeTimed(this.translator.translateLogSample(params, windows, sample), 'log-sample', {
+        ...this.analyticsSettings(params).clickhouse_settings,
+        ...(limitMs ? { max_execution_time: Math.ceil(limitMs / 1000) } : {}),
+      });
+    return this.regexRead(params, () =>
+      runLogSample(
+        { ...params, timeoutMs: sampleTimeLimit(params.timeoutMs, ms) },
+        {
+          // Exact and cheap: the minute projection answers it.
+          volume: async () => ({ rows: (await this.count(scope)).count, exact: true }),
+          count: async (windows, limitMs) => Number((await read(windows, limitMs))[0]?.count ?? 0),
+          rows: async (windows, size, seed, limitMs) =>
+            (await read(windows, limitMs, { size, seed })).map((row) => ({
+              id: String(row.id),
+              time: new Date(Number(row.time_ms)),
+              service: String(row.service),
+              level: String(row.level) as LogLevel,
+              message: String(row.excerpt),
+            })),
+        },
+      ),
     );
-    const rows = (await resultSet.json()) as Record<string, unknown>[];
-    return assembleFacets(normalized.fields, rows, limit);
   }
 
   async discoverMetadataKeys(params: DiscoverMetadataKeysParams): Promise<MetadataKeyOccurrence[]> {
@@ -1157,6 +1223,15 @@ export class ClickHouseEngine extends StorageEngine {
       'discover-keys',
     );
     return assembleMetadataKeys((await resultSet.json()) as Record<string, unknown>[]);
+  }
+
+  async getServiceActivity(params: ServiceActivityParams): Promise<ServiceActivityResult> {
+    const normalized = normalizeServiceActivity(params);
+    const rows = await this.runAnalyticsRows(translateServiceActivity(normalized, this.tableName), 'service-activity');
+    return {
+      services: assembleServiceActivity(rows.map((r) => ({ service: String(r.service), minute: Number(r.minute) * 1000 })), normalized),
+      complete: true,
+    };
   }
 
   async listSessions(params: ListSessionsParams): Promise<ListSessionsResult> {
@@ -1222,6 +1297,32 @@ export class ClickHouseEngine extends StorageEngine {
       deleted: 0,
       executionTimeMs: Date.now() - start,
     };
+  }
+
+  /**
+   * Hyperscan says what it will not run only when asked to compile it: an empty
+   * value is enough, and costs nothing but the compilation.
+   */
+  override async regexProblem(regexes: readonly LogRegex[]): Promise<string | null> {
+    for (const regex of regexes.filter(usesHyperscan)) {
+      try {
+        const answer = await this.runQuery(
+          {
+            query: "SELECT multiMatchAny(materialize(''), [{p_probe:String}])",
+            query_params: { p_probe: toRe2(regex) },
+            format: 'JSONEachRow',
+            clickhouse_settings: { reject_expensive_hyperscan_regexps: 0, max_execution_time: PROBE_SECONDS },
+            abort_signal: AbortSignal.timeout(PROBE_SECONDS * 1000),
+          },
+          'regex-probe',
+        );
+        await answer.json();
+      } catch (err) {
+        if (isHyperscanUnavailable(err) || isRegexCompileError(err)) return CLICKHOUSE_REFUSED;
+        throw err;
+      }
+    }
+    return null;
   }
 
   getCapabilities(): EngineCapabilities {
@@ -1508,14 +1609,27 @@ export class ClickHouseEngine extends StorageEngine {
   }
 
   /**
+   * A log read that may carry user regexes: under max_execution_time, which the
+   * server checks between blocks (the forms that could stay long inside one
+   * value are refused, see engineRegexProblem).
+   */
+  private regexRead<T>(params: LogFilterParams, run: (hasRegex: boolean) => Promise<T>): Promise<T> {
+    return guardRegexRead('clickhouse', params.expression, readLimitMs(this.options.analyticsTimeoutMs, params.expression), run);
+  }
+
+  /**
    * Query settings of the log analytics reads: the server stops them at
    * `max_execution_time` (TIMEOUT_EXCEEDED) instead of finishing a scan the
    * client has already timed out on.
    */
-  private analyticsSettings(): { clickhouse_settings?: { max_execution_time: number } } {
-    const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
-    if (!(ms > 0)) return {};
-    return { clickhouse_settings: { max_execution_time: Math.ceil(ms / 1000) } };
+  private analyticsSettings(params?: LogFilterParams): { clickhouse_settings?: ClickHouseSettings } {
+    const ms = readLimitMs(this.options.analyticsTimeoutMs, params?.expression);
+    const settings: ClickHouseSettings = {
+      ...(ms > 0 ? { max_execution_time: Math.ceil(ms / 1000) } : {}),
+      // Hyperscan refuses counted repeats of any size unless told otherwise; its state stays bounded.
+      ...(expressionRegexes(params?.expression).some(usesHyperscan) ? { reject_expensive_hyperscan_regexps: 0 } : {}),
+    };
+    return Object.keys(settings).length > 0 ? { clickhouse_settings: settings } : {};
   }
 
   /**
@@ -2111,6 +2225,10 @@ export class ClickHouseEngine extends StorageEngine {
       this.runNativeTimed(total, 'span-conversations-total', spill),
     ]);
     return { conversations: rows.map((row) => toSpanConversation(row, scope.projectId)), total: Number(count?.n ?? 0) };
+  }
+
+  async getSpanConversationOpenings(params: SpanConversationOpeningsParams): Promise<SpanConversationOpening[]> {
+    return (await this.runNativeTimed(spanConversationOpeningsSql(params), 'span-conversation-openings')).map(toSpanConversationOpening);
   }
 
   async getSpanTokenUsage(params: SpanTokenUsageParams): Promise<SpanTokenUsage[]> {
@@ -3347,6 +3465,21 @@ function parseJsonArrayField(value: unknown): Array<Record<string, unknown>> | u
   return undefined;
 }
 
+/**
+ * duration_ms of spans is a stored UInt32: a longer span than 49.7 days is
+ * stored as the most it holds, and up to 1.9 was cut to its low 32 bits. Its
+ * start and end still tell.
+ */
+function spanRowDurationMs(row: Record<string, unknown>): number {
+  const stored = Number(row.duration_ms);
+  const elapsed = parseClickHouseTime(row.end_time).getTime() - parseClickHouseTime(row.start_time).getTime();
+  if (stored === UINT32_MAX && elapsed > stored) return elapsed;
+  const wraps = Math.round((elapsed - stored) / 2 ** 32);
+  // The sender's duration may differ from end minus start by its rounding.
+  if (wraps > 0 && Math.abs(elapsed - stored - wraps * 2 ** 32) <= 1) return wraps * 2 ** 32 + stored;
+  return readSpanDurationMs(row.duration_ms, row.duration_us);
+}
+
 function mapClickHouseRowToSpanRecord(row: Record<string, unknown>): SpanRecord {
   return {
     time: parseClickHouseTime(row.time),
@@ -3359,7 +3492,7 @@ function mapClickHouseRowToSpanRecord(row: Record<string, unknown>): SpanRecord 
     operationName: String(row.operation_name),
     startTime: parseClickHouseTime(row.start_time),
     endTime: parseClickHouseTime(row.end_time),
-    durationMs: readSpanDurationMs(row.duration_ms, row.duration_us),
+    durationMs: spanRowDurationMs(row),
     kind: row.kind ? String(row.kind) as SpanKind : undefined,
     statusCode: row.status_code ? String(row.status_code) as SpanStatusCode : undefined,
     statusMessage: row.status_message ? String(row.status_message) : undefined,

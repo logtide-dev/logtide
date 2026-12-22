@@ -42,11 +42,11 @@ describe('sigma rule exceptions routes', () => {
       ruleId: s.rule.id,
       conditions: CONDITIONS,
       reason: 'noisy deploy',
-      expiresAt: null,
       hitCount: 0,
       lastHitAt: null,
       createdBy: s.user.id,
     });
+    expect(Math.round((Date.parse(exception.expiresAt) - Date.now()) / 86_400_000)).toBe(30);
 
     const listed = await app.inject({
       method: 'GET',

@@ -43,8 +43,10 @@ import { incidentsCsv } from '../../../modules/incidents/csv.js';
 import { viewIncidentDetail } from '../../../modules/mcp/views/security.js';
 import { restrictedContext } from '../../../modules/incidents/outgoing.js';
 import { EmailProvider } from '../../../modules/notification-channels/providers/email-provider.js';
-import { notifyVolume } from '../../../modules/siem/detectors/volume/notify.js';
+import { deliverVolumeNotice } from '../../../modules/siem/detectors/volume/notify.js';
 import { createFromDetections, deleteIncident, mergeIncidents } from '../../../modules/siem/incident-actions.js';
+import { hiddenNames } from '../../../modules/incidents/hidden-names.js';
+import { saveRiskSettings } from '../../../modules/siem/risk/settings.js';
 import { inheritedLabel } from '../../../modules/incidents/inherited-label.js';
 import { entitiesOf } from '../../../modules/siem/grouping/entity.js';
 import { groupDetections } from '../../../modules/siem/grouping/group.js';
@@ -65,7 +67,8 @@ import { createTestMonitor, insertIncident } from './fixtures.js';
 
 const CANARY = 'CANARY';
 const ADDRESS = '203.0.113.77';
-const LEAKS = /CANARY|203\.0\.113\.77/;
+// Hosts and users are stored in lower case.
+const LEAKS = /canary|203\.0\.113\.77/i;
 
 const CHANNEL_CONFIGS: Record<string, Record<string, unknown>> = {
   email: { recipients: ['soc@example.com'] },
@@ -537,7 +540,7 @@ describe('notices of the rules behind a RED incident', () => {
     const id = await incident('RED');
     const { data } = await sigmaDetection(id);
     const [detectionId] = (data as { detection_ids: string[] }).detection_ids;
-    await notifyVolume({
+    await deliverVolumeNotice({
       organizationId: orgId,
       detectorId: crypto.randomUUID(),
       projectId: ctx.project.id,
@@ -558,7 +561,7 @@ describe('notices of the rules behind a RED incident', () => {
     expect(context).toMatchObject({ eventType: 'incident', restricted: true });
     expect(context.severity).toBeUndefined();
     expect(await new EmailProvider().send(context, { recipients: ['soc@example.com'] })).toMatchObject({ success: true });
-    await notifyVolume({
+    await deliverVolumeNotice({
       organizationId: orgId, detectorId: crypto.randomUUID(), projectId: null, severity: 'low', channelIds: [], action: 'trigger',
       key: 'k', title: CANARY, message: CANARY, detectionId: (await sigmaDetection(id)).data.detection_ids[0],
     });
@@ -651,10 +654,10 @@ describe('first notice of an incident that goes on from a labelled one', () => {
   const entitiesIn = (log: LogEntry) => entitiesOf(log, { proxies: [] });
 
   /** Stores and groups one detection of the attacker, as the Sigma job does. */
-  async function detect(level: string, metadata: Record<string, unknown>) {
+  async function detect(level: string, metadata: Record<string, unknown>, message = `probe from ${ADDRESS}`) {
     const rule = await createTestSigmaRule({ organizationId: orgId, title: `${CANARY} sigma`, level });
     const log = {
-      id: crypto.randomUUID(), service: `${CANARY}-service`, level: 'error', message: `probe from ${ADDRESS}`,
+      id: crypto.randomUUID(), service: `${CANARY}-service`, level: 'error', message,
       metadata, time: new Date(),
     } as unknown as LogEntry;
     const { ids } = await recordDetections({
@@ -736,23 +739,161 @@ describe('first notice of an incident that goes on from a labelled one', () => {
     await expectRestricted(id, { hosts: ALL_HOSTS });
   });
 
-  it('the risk score of a host the labelled one was about', async () => {
-    await db
+  const scoreOn = () =>
+    db
       .insertInto('organization_detection_settings')
       .values({ organization_id: orgId, entity_risk_enabled_at: new Date(Date.now() - 86_400_000) })
       .execute();
-    const host = `${CANARY}-host`;
+
+  it('the risk score of a host the labelled one was about', async () => {
+    await scoreOn();
+    const host = `${CANARY}-host`.toLowerCase();
     const { opened } = await detect('critical', { client_ip: ADDRESS, host });
     await close(opened[0]);
-    // From elsewhere, and too weak to open anything but the score.
+    // Too weak to open anything but the score of the host, and no address: one in the message would count too.
     const found: string[] = [];
-    for (let i = 0; i < 20; i++) found.push(...(await detect('low', { client_ip: '203.0.113.78', host })).opened);
+    for (let i = 0; i < 20; i++) found.push(...(await detect('low', { host }, 'probe')).opened);
     const mine = await Promise.all(found.map(row));
-    const risk = mine.find((i) => i.title === `High risk host: ${host}`)!;
+    expect(mine.map((i) => i.title)).toEqual([`High risk host: ${host}`]);
+    const [risk] = mine;
     expect(risk).toMatchObject({ tlp: 'RED' });
     expect(await labelNotes(risk.id)).toMatchObject([{ new_value: 'RED', metadata: { reason: 'inherited' } }]);
     await firstNotice(risk.id);
     await expectRestricted(risk.id, { hosts: ALL_HOSTS });
+  });
+
+  it('when another address reaches the threshold with the host, the incident is about that address', async () => {
+    await scoreOn();
+    const host = `${CANARY}-host`;
+    const { opened } = await detect('critical', { client_ip: ADDRESS, host });
+    await close(opened[0]);
+    const found: string[] = [];
+    for (let i = 0; i < 20; i++) found.push(...(await detect('low', { client_ip: '203.0.113.78', host })).opened);
+    const mine = await Promise.all(found.map(row));
+    expect(mine.map((i) => i.title)).toEqual(['High risk address: 203.0.113.78']);
+  });
+
+  it('a labelled risk incident without detections still hides its host', async () => {
+    await scoreOn();
+    const host = `${CANARY}-host`.toLowerCase();
+    // Twenty attackers, each far from its own threshold.
+    const found: string[] = [];
+    for (let i = 1; i <= 20; i++) found.push(...(await detect('low', { client_ip: `198.51.100.${i}`, host }, 'probe')).opened);
+    const [risk] = await Promise.all(found.map(row));
+    expect(risk).toMatchObject({ title: `High risk host: ${host}`, detection_count: 0, tlp: null });
+    const said = [`Login on ${host}`];
+    expect(await hiddenNames(orgId, said)).toEqual([]);
+    await incidentsService.update(risk.id, orgId, { tlp: 'RED' }, ctx.user.id);
+    expect(await hiddenNames(orgId, said)).toEqual([host]);
+  });
+
+  it('the risk score of a user names nobody outside, whatever the notice and the channel', async () => {
+    await saveRiskSettings(orgId, { users: true }, ctx.user.id);
+    const found: string[] = [];
+    for (let i = 0; i < 20; i++) found.push(...(await detect('low', { user: 'mario.rossi' }, 'probe')).opened);
+    const [risk] = await Promise.all(found.map(row));
+    expect(risk).toMatchObject({ title: 'High risk user: mario.rossi', tlp: null });
+
+    const expectNobody = async () => {
+      await deliver();
+      const hosts = net.requests.map((r) => new URL(r.url).host);
+      for (const host of ALL_HOSTS) expect(hosts).toContain(host);
+      expect(net.mails.length).toBeGreaterThan(0);
+      expect(sent()).toContain('High risk user');
+      expect(sent()).not.toMatch(/mario/i);
+      net.requests.length = 0;
+      net.mails.length = 0;
+    };
+    await firstNotice(risk.id);
+    await expectNobody();
+    const base = { organizationId: orgId, title: risk.title, description: 'Now critical', severity: 'critical', affectedServices: null };
+    await processIncidentNotification(job({ ...base, kind: 'updated', noticeId: 'n1', incidentId: risk.id }));
+    await expectNobody();
+    await processIncidentNotification(
+      job({ ...base, title: '1 more incident', kind: 'summary', noticeId: 'n2', incidentId: null, incidents: [{ id: risk.id, title: risk.title }] })
+    );
+    await expectNobody();
+  });
+
+  it('a host of the labelled one joins another incident: nobody outside reads its name', async () => {
+    const host = `${CANARY}-host`;
+    const other = '203.0.113.78';
+    const { opened } = await detect('critical', { client_ip: ADDRESS, host });
+    await close(opened[0]);
+
+    /** A detection of an external tool, whose title is written by the tool. */
+    const external = async (title: string, metadata: Record<string, unknown>) => {
+      const rule = await db
+        .insertInto('external_rules')
+        .values({ organization_id: orgId, project_id: ctx.project.id, receiver_id: null, external_id: title, title, severity: 'critical' })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      const log = { id: crypto.randomUUID(), service: 'wazuh', level: 'error', message: 'x', metadata, time: new Date() } as unknown as LogEntry;
+      const { ids } = await recordDetections({
+        organizationId: orgId, projectId: ctx.project.id, logs: [log],
+        matches: [{ logIndex: 0, source: { kind: 'external', externalRuleId: rule.id }, ruleTitle: title, ruleLevel: 'critical' }],
+        entities: () => entitiesIn(log),
+      });
+      return groupDetections(ids as string[], orgId);
+    };
+    const [id] = (await external('Port scan', { client_ip: other })).opened;
+    expect(await row(id)).toMatchObject({ title: `Suspicious activity from ${other}`, tlp: null });
+    await firstNotice(id);
+
+    const joined = await external(`Login on ${host} after ${ADDRESS}`, { client_ip: other, host });
+    expect(joined.updated).toEqual([id]);
+    // An analyst sees it, and the incident keeps the label it had: none.
+    expect(await row(id)).toMatchObject({ tlp: null, description: expect.stringContaining(host) });
+    net.requests.length = 0;
+    net.mails.length = 0;
+    const add = vi.mocked(incidentNotificationQueue.add);
+    add.mockClear();
+    await flushNotices(orgId, new Date(Date.now() + 10 * 60_000));
+    const notice = add.mock.calls.map((c) => c[1]).find((d) => d.incidentId === id)!;
+    expect(notice.description).toContain(host);
+    await processIncidentNotification(job(notice));
+    await deliver();
+    expect(new Set(net.requests.map((r) => new URL(r.url).host))).toEqual(new Set(ALL_HOSTS));
+    expect(net.mails.length).toBeGreaterThan(0);
+    expect(sent()).not.toMatch(LEAKS);
+    expect(sent()).not.toContain(opened[0]);
+    // It is an ordinary notice all the same.
+    expect(sent()).toContain('[name withheld]');
+    // What other systems route on is as it was.
+    const webhook = net.requests.find((r) => r.url === 'https://hooks.example.test/generic')!;
+    expect(JSON.parse(webhook.body).data).toMatchObject({ severity: 'critical', affected_services: ['wazuh'] });
+    expect(sent()).toContain(other);
+    const told = await db.selectFrom('notifications').select('message').where('organization_id', '=', orgId).execute();
+    expect(JSON.stringify(told)).toContain(host);
+
+    const period = { from: new Date(Date.now() - 3_600_000), to: new Date(Date.now() + 60_000) };
+    const digest = async () => JSON.stringify(await (digestGenerator as any).calculateSecuritySummary(orgId, period));
+    expect(await digest()).toContain('Port scan');
+    expect(await digest()).not.toMatch(LEAKS);
+
+    // A rule that cannot be checked is not about the incident, but its name can spell the host.
+    net.requests.length = 0;
+    net.mails.length = 0;
+    const alert = await createTestAlertRule({ organizationId: orgId, projectId: ctx.project.id, name: `Errors of ${host}` });
+    await processAlertNotification(
+      job({
+        kind: 'checks_failing', rule_id: alert.id, rule_name: alert.name, organization_id: orgId, at: new Date().toISOString(), still_failing: 1,
+        rules: [{ id: alert.id, name: alert.name, project_id: null, alert_type: 'threshold', firing: false, since: null, error: `no field ${host}` }],
+      })
+    );
+    await deliver();
+    expect(net.requests.length).toBeGreaterThan(0);
+    expect(net.mails.length).toBeGreaterThan(0);
+    expect(sent()).toContain('Errors of [name withheld]');
+    expect(sent()).not.toMatch(LEAKS);
+
+    // Another organization is not concerned, and lowering the label ends it.
+    const said = [`${host.toUpperCase()} and ${ADDRESS} and ${other}`];
+    expect((await hiddenNames(orgId, said)).sort()).toEqual([ADDRESS, host.toLowerCase()].sort());
+    expect(await hiddenNames(orgId, ['Port scan', null])).toEqual([]);
+    expect(await hiddenNames((await createTestContext()).organization.id, said)).toEqual([]);
+    await incidentsService.update(opened[0], orgId, { tlp: 'AMBER' }, ctx.user.id);
+    expect(await hiddenNames(orgId, said)).toEqual([]);
   });
 
   it('a monitor that goes down again', async () => {

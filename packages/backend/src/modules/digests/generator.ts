@@ -6,7 +6,12 @@
  * security detections and monitor uptime.
  */
 
+import { markPartialDay } from '../../utils/date-range.js';
+import { UTC_ZONE, dayIndex, zonedDayKey, zonedDayStarts, zonedTimeToInstant, type ZonedDays } from '@logtide/shared';
+import { planDays } from '../../utils/day-plan.js';
+import { readLogBuckets } from '../query/log-buckets.js';
 import nodemailer, { type Transporter, type TransportOptions } from 'nodemailer';
+import { instrumentTransport } from '../../lib/email-status.js';
 import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
 import { reservoir } from '../../database/reservoir.js';
@@ -17,11 +22,12 @@ import { QueryTimeoutError } from '@logtide/reservoir';
 // and costs nothing while the usage section is disabled (the default).
 import { getUsageBreakdown } from '../metering/breakdown.js';
 import { hub } from '@logtide/core';
-import { DIGEST_SECTION_DEFAULTS, LOG_LEVELS } from '@logtide/shared';
+import { DIGEST_SECTION_DEFAULTS, LOG_LEVELS, withoutNames } from '@logtide/shared';
 import type { DigestSections } from '@logtide/shared';
 import { config } from '../../config/index.js';
 import { capabilities } from '../../capabilities/index.js';
 import { generateDigestEmail } from '../../lib/email-templates.js';
+import { hiddenNames } from '../incidents/hidden-names.js';
 import { restrictedNotice } from '../incidents/outgoing.js';
 import { estimatedFlag, isEstimated } from '../traces/estimated.js';
 import type { DigestJobPayload } from './scheduler.js';
@@ -67,7 +73,9 @@ export interface DigestReportData {
     errorRatePct: number;
     previousErrorRatePct: number;
     /** Weekly digests only */
-    daily?: Array<{ date: string; count: number }>;
+    daily?: Array<{ date: string; count: number; partial?: true }>;
+    /** Zone whose days `daily` uses. */
+    timeZone?: string;
   };
   topErrorMessages?: Array<{ message: string; count: number }>;
   alerts?: {
@@ -196,7 +204,7 @@ function getEmailTransporter(): Transporter | null {
       };
     }
 
-    emailTransporter = nodemailer.createTransport(transportOpts as TransportOptions);
+    emailTransporter = instrumentTransport(nodemailer.createTransport(transportOpts as TransportOptions));
     hub.captureLog('info', `[DigestGenerator] Email transporter configured: ${config.SMTP_HOST}:${config.SMTP_PORT}`);
   }
 
@@ -234,7 +242,8 @@ export class DigestGeneratorService {
         organizationId,
         organization.name,
         frequency,
-        payload.sections ?? DIGEST_SECTION_DEFAULTS
+        payload.sections ?? DIGEST_SECTION_DEFAULTS,
+        payload.timeZone
       );
 
       await this.sendDigestEmails(recipients, report);
@@ -261,7 +270,8 @@ export class DigestGeneratorService {
     organizationId: string,
     organizationName: string,
     frequency: 'daily' | 'weekly',
-    sections: DigestSections = DIGEST_SECTION_DEFAULTS
+    sections: DigestSections = DIGEST_SECTION_DEFAULTS,
+    timeZone: string = UTC_ZONE
   ): Promise<DigestReportData> {
     const period = this.buildPeriod(frequency);
 
@@ -290,7 +300,7 @@ export class DigestGeneratorService {
       : undefined;
 
     const logBreakdown = sections.logBreakdown
-      ? await this.calculateLogBreakdown(projectIds, period, frequency)
+      ? await this.calculateLogBreakdown(projectIds, period, frequency, timeZone)
       : undefined;
     const topErrorMessages = sections.topErrorMessages
       ? await this.calculateTopErrorMessages(projectIds, period)
@@ -340,6 +350,24 @@ export class DigestGeneratorService {
       webhooks,
       teamActivity,
     };
+  }
+
+  /** The weekly volume by the days of the digest's zone. */
+  private async dailyByZone(days: ZonedDays, projectIds: string[], period: Period) {
+    const buckets = await readLogBuckets({
+      projectIds,
+      from: period.from,
+      to: period.to,
+      bucketSeconds: days.stepSeconds,
+    });
+    const counts = days.starts.map(() => 0);
+    for (const bucket of buckets) {
+      const day = dayIndex(days.starts, Math.max(bucket.time.getTime(), period.from.getTime()));
+      if (day >= 0) counts[day] += bucket.total;
+    }
+    return days.starts
+      .map((start, i) => ({ date: zonedDayKey(start, days.zone), count: counts[i] }))
+      .filter((d) => d.count > 0);
   }
 
   private buildPeriod(frequency: 'daily' | 'weekly'): Period {
@@ -498,10 +526,12 @@ export class DigestGeneratorService {
       .where('source', 'in', SECURITY_INCIDENT_SOURCES)
       .executeTakeFirst();
 
+    // The title of a rule of an external tool can spell whom a RED incident is about.
+    const names = await hiddenNames(organizationId, topRules.map((r) => r.rule_title));
     return {
       totalDetections: Number(totalRow?.count ?? 0),
       topRules: topRules.map((r) => ({
-        ruleTitle: r.rule_title,
+        ruleTitle: withoutNames(r.rule_title, names),
         severity: r.severity,
         count: Number(r.count),
       })),
@@ -602,7 +632,8 @@ export class DigestGeneratorService {
   private async calculateLogBreakdown(
     projectIds: string[],
     period: Period,
-    frequency: 'daily' | 'weekly'
+    frequency: 'daily' | 'weekly',
+    timeZone: string
   ): Promise<DigestReportData['logBreakdown']> {
     if (projectIds.length === 0) {
       return undefined;
@@ -656,23 +687,32 @@ export class DigestGeneratorService {
       return { levels, errorRatePct, previousErrorRatePct };
     }
 
-    const aggregated = await reservoir.aggregate({
-      projectId: projectIds,
-      from: period.from,
-      to: period.to,
-      interval: '1d',
-    });
-
-    const daily = aggregated.timeseries.map((bucket) => ({
-      date: new Date(bucket.bucket).toISOString().slice(0, 10),
-      count: bucket.total,
-    }));
+    const days = planDays(period.from, period.to, timeZone, 'logs');
+    const perDay = days
+      ? await this.dailyByZone(days, projectIds, period)
+      : (await reservoir.aggregate({
+          projectId: projectIds,
+          from: period.from,
+          to: period.to,
+          interval: '1d',
+        })).timeseries.map((bucket) => ({
+          date: new Date(bucket.bucket).toISOString().slice(0, 10),
+          count: bucket.total,
+        }));
+    // The period starts inside its first day.
+    const zone = days?.zone ?? UTC_ZONE;
+    const daily = markPartialDay(
+      perDay,
+      period.from,
+      zonedDayStarts(period.from.getTime(), period.from.getTime(), zone)[0],
+      (d) => zonedTimeToInstant(d.date, 0, zone)
+    );
 
     return {
       levels,
       errorRatePct,
       previousErrorRatePct,
-      ...(daily.length > 0 ? { daily } : {}),
+      ...(daily.length > 0 ? { daily, timeZone: zone } : {}),
     };
   }
 

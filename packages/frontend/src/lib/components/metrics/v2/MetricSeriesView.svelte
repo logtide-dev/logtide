@@ -21,7 +21,9 @@
   import { formatMetricValue, type MetricDisplay, type MetricQueryResponse, type MetricSeries, type SignalThreshold } from '@logtide/shared';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Sparkline from '$lib/components/app/Sparkline.svelte';
+  import { keyed } from '$lib/utils/keyed';
   import SeriesChart from './SeriesChart.svelte';
+  import DayZoneNote from '$lib/components/app/DayZoneNote.svelte';
   import {
     METER_TONE_CLASS,
     buildColorMap,
@@ -60,7 +62,12 @@
     threshold = null,
   }: Props = $props();
 
-  const allSeries = $derived(response?.series ?? []);
+  // Ids are joined from label values hosts decide: a repeat would break the keyed lists.
+  const allSeries = $derived(
+    keyed(response?.series ?? [], (s) => s.id).map(({ key, item }) =>
+      key === JSON.stringify(item.id) ? item : { ...item, id: key },
+    ),
+  );
   const current = $derived(allSeries.filter((s) => !s.comparison));
   const colors = $derived(buildColorMap(allSeries));
   // With several queries or formulas the legend says which one each series comes from.
@@ -118,6 +125,7 @@
     />
   {:else}
     <div class="relative">
+      <DayZoneNote zone={response.dayZone} partial={response.partialDay !== undefined} class="mb-1" />
       {#if loading}
         <div class="absolute right-2 top-0 z-10 text-xs text-muted-foreground" role="status">Updating</div>
       {/if}
@@ -131,6 +139,8 @@
           {height}
           {onSeriesClick}
           {threshold}
+          dayZone={response.dayZone}
+          partialDay={response.partialDay}
         />
         <div class="mt-2 overflow-x-auto">
           <table class="w-full text-sm" aria-label="Series legend">
@@ -204,6 +214,8 @@
                 height={110}
                 compact
                 yRange={sharedRange}
+                dayZone={response.dayZone}
+                partialDay={response.partialDay}
               />
             </div>
           {/each}

@@ -84,7 +84,7 @@ describe('preferences page', () => {
 
   it('uses the app-wide copy', () => {
     const { container } = render(Page);
-    expect(container.textContent).toContain('Applies to every page in this browser.');
+    expect(container.textContent).toContain('Applies to every page.');
     expect(container.textContent).not.toContain('dashboard panels');
   });
 });

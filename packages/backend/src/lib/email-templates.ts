@@ -230,6 +230,51 @@ Manage notifications: ${frontendUrl}/dashboard/settings/notifications/destinatio
 }
 
 // ============================================================================
+// ALERT RULES THAT CANNOT BE CHECKED
+// ============================================================================
+
+export interface AlertChecksEmailData {
+  /** The rules started to fail, or work again. */
+  failing: boolean;
+  title: string;
+  message: string;
+  /** One line per rule, empty when the message says it all. */
+  lines: string[];
+  organizationName?: string;
+  link: string;
+}
+
+export function generateAlertChecksEmail(data: AlertChecksEmailData): { html: string; text: string } {
+  const html = renderEmail({
+    title: data.title,
+    preheader: data.message,
+    context: emailContext(data.organizationName),
+    body:
+      ui.pill(data.failing ? 'Not checked' : 'Checked again', data.failing ? 'warning' : 'success') +
+      ui.title(data.title) +
+      ui.paragraph(data.message) +
+      (data.lines.length > 0 ? ui.paragraph(data.lines.join('\n'), { muted: false, preWrap: true }) : '') +
+      ui.button('View alert rules', data.link),
+    footer: { kind: 'notifications' },
+  });
+
+  const text = `
+${data.title}
+${'='.repeat(50)}
+
+${data.message}
+${data.lines.length > 0 ? `\n${data.lines.map((line) => `- ${line}`).join('\n')}\n` : ''}
+View alert rules: ${data.link}
+
+--
+Sent by LogTide
+Manage notifications: ${getFrontendUrl()}/dashboard/settings/notifications/destinations
+`.trim();
+
+  return { html, text };
+}
+
+// ============================================================================
 // ERROR NOTIFICATION EMAIL
 // ============================================================================
 
@@ -1156,8 +1201,8 @@ export function generateDigestEmail(data: DigestEmailData): { html: string; text
       ]) +
       (data.logBreakdown.daily?.length
         ? digestTable(
-            ['Day', 'Logs'],
-            data.logBreakdown.daily.map((d) => [d.date, d.count.toLocaleString('en-US')])
+            [`Day (${data.logBreakdown.timeZone ?? 'UTC'})`, 'Logs'],
+            data.logBreakdown.daily.map((d) => [d.partial ? `${d.date} (partial)` : d.date, d.count.toLocaleString('en-US')])
           )
         : '')
     : '';
@@ -1400,9 +1445,9 @@ export function generateDigestEmail(data: DigestEmailData): { html: string; text
       `Error rate: ${formatPct(data.logBreakdown.errorRatePct)} (previous: ${formatPct(data.logBreakdown.previousErrorRatePct)})`
     );
     if (data.logBreakdown.daily?.length) {
-      lines.push('Per day:');
+      lines.push(`Per day (${data.logBreakdown.timeZone ?? 'UTC'}):`);
       for (const d of data.logBreakdown.daily) {
-        lines.push(`${d.date}: ${d.count.toLocaleString('en-US')}`);
+        lines.push(`${d.date}${d.partial ? ' (partial)' : ''}: ${d.count.toLocaleString('en-US')}`);
       }
     }
   }

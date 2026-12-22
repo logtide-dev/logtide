@@ -719,7 +719,7 @@ describe('normalizeSpanConversationsParams', () => {
     expect(run({ search: '' })).not.toHaveProperty('search');
     expect(run({ search: 'a%' }).search).toBe('a%');
     expect(run({ limit: 0 }).limit).toBe(1);
-    expect(run({ limit: 5000 }).limit).toBe(100);
+    expect(run({ limit: 5000 }).limit).toBe(500);
   });
 
   it('takes several projects: deduplicated, a list of one is the plain id', () => {

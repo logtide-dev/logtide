@@ -32,6 +32,9 @@ export interface MappingImpact {
   sampleLogs: number;
   detections: number;
   byRule: Array<{ ruleId: string; title: string; level: string; count: number }>;
+  /** Logs on which some rule could not be run in full, and the first reason. */
+  notEvaluated: number;
+  evaluationError: string | null;
   /** Services with logs that the pattern matches. */
   services: string[];
   /** True when not every service or log could be looked at. */
@@ -67,6 +70,7 @@ export async function previewMappingImpact(input: ImpactInput): Promise<MappingI
   const from = new Date(started - IMPACT_WINDOW_MS);
   const impact: MappingImpact = {
     rulesWoken: 0, sampleLogs: 0, detections: 0, byRule: [], services: [], truncated: false,
+    notEvaluated: 0, evaluationError: null,
     from: from.toISOString(), to: to.toISOString(),
   };
   const projectIds = await impactProjectIds(input.organizationId, input.projectId);
@@ -143,6 +147,7 @@ export async function previewMappingImpact(input: ImpactInput): Promise<MappingI
   const quota = Math.max(IMPACT_MIN_PER_SERVICE, Math.floor(IMPACT_MAX_LOGS / Math.max(impact.services.length, 1)));
   const deadline = started + IMPACT_TIMEOUT_MS;
 
+  let yielded = performance.now();
   scan: for (const service of impact.services) {
     let cursor: string | undefined;
     let taken = 0;
@@ -171,9 +176,25 @@ export async function previewMappingImpact(input: ImpactInput): Promise<MappingI
         const flat = SigmaDetectionEngine.flatten(entry);
         const after = mappedLog(pair.proposed, entry);
         const before = mappedLog(pair.current, entry);
+        let incomplete = false;
+        const failed = (title: string) => (_id: string, message: string) => {
+          if (!incomplete) impact.notEvaluated++;
+          incomplete = true;
+          impact.evaluationError ??= `${title}: ${message}`;
+        };
         for (const rule of list) {
-          const match = SigmaDetectionEngine.matchRule(rule, entry, flat, undefined, after);
-          if (!match || SigmaDetectionEngine.matchRule(rule, entry, flat, undefined, before)) continue;
+          // Many rules or a costly one: by elapsed time, not only every 100 logs.
+          if (performance.now() - yielded > 50) {
+            if (Date.now() >= deadline) {
+              impact.truncated = true;
+              break scan;
+            }
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            yielded = performance.now();
+          }
+          const onError = failed(rule.title);
+          const match = SigmaDetectionEngine.matchRule(rule, entry, flat, onError, after);
+          if (!match || SigmaDetectionEngine.matchRule(rule, entry, flat, onError, before)) continue;
           const excepted = exceptions.get(rule.id);
           if (excepted?.length) {
             let read = readers.get(record.projectId);

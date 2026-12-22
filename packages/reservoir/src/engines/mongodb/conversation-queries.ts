@@ -22,8 +22,9 @@ import {
   SPAN_PROVIDER_KEYS,
   SPAN_TOKEN_USAGE_OPERATIONS,
   SPAN_UNPRICED_TOKEN_KEYS,
+  SPAN_CONVERSATION_OPENING_CALLS,
 } from '../../core/constants.js';
-import type { SpanConversation, SpanConversationSummary, SpanConversationTurn, SpanModel, SpanModelsParams, SpanTokenUsage } from '../../core/types.js';
+import type { SpanConversation, SpanConversationSummary, SpanConversationTurn, SpanModel, SpanModelsParams, SpanTokenUsage, SpanConversationOpening, SpanConversationOpeningsParams } from '../../core/types.js';
 import { buildSpanFilter, sampleWeightExpr } from './apm-queries.js';
 import { toNumber } from './bson-number.js';
 import { escapeRegex } from './text-query.js';
@@ -93,6 +94,35 @@ function spanStages(params: { projectId: string | string[]; from: Date; to: Date
   ];
 }
 
+type ConversationMatches = Pick<SpanConversationsScope, 'hasService' | 'model' | 'hasErrors'>;
+
+/** What a filter asks a span of the conversation to be: one 0/1 field per filter. */
+function matchFields(matches: ConversationMatches): Record<string, Document> {
+  const fields: Record<string, Document> = {};
+  if (matches.hasService) fields.hs = { $cond: [{ $in: ['$service_name', { $literal: matches.hasService }] }, 1, 0] };
+  if (matches.model !== undefined) {
+    const billed = { $in: [attr('gen_ai.operation.name'), [...SPAN_TOKEN_USAGE_OPERATIONS]] };
+    fields.hm = { $cond: [{ $and: [billed, { $eq: [firstName(SPAN_MODEL_KEYS), { $literal: matches.model }] }] }, 1, 0] };
+  }
+  return fields;
+}
+
+/** `group` carrying the flags of matchFields up one level. */
+const withFlags = (group: Document, fields: Record<string, Document>): Document => ({
+  ...group,
+  ...Object.fromEntries(Object.keys(fields).map((k) => [k, { $max: `$${k}` }])),
+});
+
+/** The stage keeping the conversations the filters ask for, after CONVERSATION_GROUP; none without filters. */
+function having(matches: ConversationMatches): Document[] {
+  const match = {
+    ...(matches.hasService ? { hs: 1 } : {}),
+    ...(matches.model !== undefined ? { hm: 1 } : {}),
+    ...(matches.hasErrors ? { errors: { $gt: 0 } } : {}),
+  };
+  return Object.keys(match).length > 0 ? [{ $match: match }] : [];
+}
+
 /** The sums of one group of spans. */
 const SUMS = {
   calls: { $sum: { $cond: ['$call', 1, 0] } },
@@ -138,6 +168,7 @@ const TURN_GROUP_OF_TRACE_MULTI: Document = { ...TURN_GROUP_OF_TRACE, _id: { t: 
 const CONVERSATION_ORDER: Record<SpanConversationsScope['sortBy'], unknown> = {
   lastAt: '$last',
   turns: '$turns',
+  calls: '$calls',
   tokens: { $add: ['$tin', '$tout'] },
   errors: '$errors',
 };
@@ -149,18 +180,31 @@ const CONVERSATION_ORDER: Record<SpanConversationsScope['sortBy'], unknown> = {
  */
 export function spanConversationsPipeline(params: SpanConversationsScope): { list: Document[]; total: Document[] } {
   const multi = Array.isArray(params.projectId);
-  const stages = spanStages(params, params.search ? { $regex: escapeRegex(params.search), $options: 'i' } : {});
+  const fields = matchFields(params);
+  const stages = [
+    ...spanStages(params, params.search ? { $regex: escapeRegex(params.search), $options: 'i' } : {}),
+    ...(Object.keys(fields).length > 0 ? [{ $addFields: fields }] : []),
+  ];
+  const conversations: Document[] = [
+    { $group: withFlags(multi ? TURN_GROUP_MULTI : TURN_GROUP, fields) },
+    { $group: withFlags(multi ? CONVERSATION_GROUP_MULTI : CONVERSATION_GROUP, fields) },
+    ...having(params),
+  ];
   return {
     list: [
       ...stages,
-      { $group: multi ? TURN_GROUP_MULTI : TURN_GROUP },
-      { $group: multi ? CONVERSATION_GROUP_MULTI : CONVERSATION_GROUP },
+      ...conversations,
       { $addFields: { k: CONVERSATION_ORDER[params.sortBy] } },
       { $sort: { k: params.sortOrder === 'asc' ? 1 : -1, _id: 1 } },
       { $skip: params.offset },
       { $limit: params.limit },
     ],
-    total: [...stages, { $group: { _id: '$cid' } }, { $limit: SPAN_AGGREGATE_TOTAL_GROUPS_CAP }, { $count: 'n' }],
+    total: [
+      ...stages,
+      ...(having(params).length > 0 ? conversations : [{ $group: { _id: '$cid' } }]),
+      { $limit: SPAN_AGGREGATE_TOTAL_GROUPS_CAP },
+      { $count: 'n' },
+    ],
   };
 }
 
@@ -368,4 +412,49 @@ export function toSpanTokenUsage(doc: Document): SpanTokenUsage {
 export function toSpanModel(doc: Document): SpanModel {
   const id = doc._id as { model: unknown; provider: unknown };
   return { provider: id.provider == null ? null : String(id.provider), model: String(id.model), calls: toNumber(doc.calls) };
+}
+
+/**
+ * getSpanConversationOpenings: the first SPAN_CONVERSATION_OPENING_CALLS model
+ * calls of each (project, conversation) in the named traces.
+ */
+export function spanConversationOpeningsPipeline(params: SpanConversationOpeningsParams): Document[] {
+  return [
+    { $match: buildSpanFilter({ projectId: params.projectId, traceId: params.traceIds, from: params.from, to: params.to }) },
+    {
+      $addFields: {
+        cid: {
+          $let: { vars: { v: attr(SPAN_CONVERSATION_ATTRIBUTE) }, in: { $cond: [{ $eq: [{ $type: '$$v' }, 'string'] }, '$$v', null] } },
+        },
+        op: attr('gen_ai.operation.name'),
+      },
+    },
+    { $match: { cid: { $in: params.conversationIds }, op: { $in: [...SPAN_CONVERSATION_CALL_OPERATIONS] } } },
+    { $sort: { time: 1, span_id: 1 } },
+    {
+      $group: {
+        _id: { p: '$project_id', c: '$cid' },
+        calls: {
+          $firstN: {
+            n: SPAN_CONVERSATION_OPENING_CALLS,
+            input: { at: '$time', span: '$span_id', trace: '$trace_id', attributes: '$attributes', events: '$events' },
+          },
+        },
+      },
+    },
+    { $unwind: '$calls' },
+    { $sort: { 'calls.at': 1, 'calls.span': 1 } },
+  ];
+}
+
+export function toSpanConversationOpening(doc: Document): SpanConversationOpening {
+  const id = doc._id as { p: unknown; c: unknown };
+  const call = doc.calls as { trace: string; attributes?: unknown; events?: unknown };
+  return {
+    conversationId: String(id.c),
+    projectId: String(id.p),
+    traceId: call.trace,
+    attributes: (call.attributes ?? undefined) as SpanConversationOpening['attributes'],
+    events: (call.events ?? undefined) as SpanConversationOpening['events'],
+  };
 }

@@ -44,6 +44,10 @@ export interface UpdatePiiRuleInput {
   action?: PiiAction;
   enabled?: boolean;
   priority?: number;
+  /** The rule as it was opened: the write is refused if it is not like that any more. */
+  expected?: Partial<
+    Pick<PiiMaskingRule, 'displayName' | 'description' | 'regexPattern' | 'fieldNames' | 'action' | 'enabled' | 'priority'>
+  >;
 }
 
 export interface TestMaskingResult {

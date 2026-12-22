@@ -13,7 +13,7 @@
     } from "$lib/api/usage";
     import { authStore } from "$lib/stores/auth";
     import { toastStore } from "$lib/stores/toast";
-    import { formatDateShort } from "$lib/utils/datetime";
+    import { formatDay } from "$lib/utils/day-buckets";
     import { formatBytes, formatCount } from "$lib/utils/format-number";
     import PageHeader from "$lib/components/app/PageHeader.svelte";
     import EmptyState from "$lib/components/app/EmptyState.svelte";
@@ -191,7 +191,7 @@
     const dailyTableRows = $derived<UsageTableRow[]>(
         dailyRows.map((r) => ({
             key: r.date,
-            cells: [formatDateShort(r.date), formatCount(r.events), formatBytes(r.bytes)],
+            cells: [formatDay(r.date, 'UTC'), formatCount(r.events), formatBytes(r.bytes)],
         })),
     );
     const projectRows = $derived<UsageTableRow[]>(
@@ -209,7 +209,7 @@
     const snapshotRows = $derived<UsageTableRow[]>(
         [...(storage?.series ?? [])]
             .sort((a, b) => b.bucket.localeCompare(a.bucket))
-            .map((r) => ({ key: r.bucket, cells: [formatDateShort(r.bucket), formatBytes(r.quantity)] })),
+            .map((r) => ({ key: r.bucket, cells: [formatDay(r.bucket, 'UTC'), formatBytes(r.quantity)] })),
     );
 </script>
 
@@ -321,7 +321,7 @@
                     empty="No usage data for this period."
                 />
             {/snippet}
-            {@render section("Daily breakdown", `Ingestion per day for ${selectedOrg.name}`, asSnippet(dailyBody))}
+            {@render section("Daily breakdown", `Ingestion per UTC day for ${selectedOrg.name}`, asSnippet(dailyBody))}
 
             {#snippet projectBody()}
                 <UsageTable
