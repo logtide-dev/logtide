@@ -271,6 +271,10 @@ export interface SpanHeatmapResponse {
   cells: Array<{ time: string; bucket: number; count: number; errorCount: number }>;
   bucketSeconds: number;
   estimated?: boolean;
+  /** Daily columns only: the zone whose days they are. */
+  dayZone?: string;
+  /** Starts of those days when they are not UTC days. */
+  starts?: string[];
 }
 
 export interface SpanAttributeKey {
@@ -877,6 +881,7 @@ export class TracesAPI {
   getSpanHeatmap(f: SpanFilters): Promise<SpanHeatmapResponse> {
     const params = new URLSearchParams();
     this.appendSpanFilters(params, f);
+    params.append('timezone', viewerTimeZone());
     return this.getSpanJson<SpanHeatmapResponse>('/heatmap', params);
   }
 

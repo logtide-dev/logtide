@@ -143,17 +143,22 @@ export const logExplorerRoutes: FastifyPluginAsync = async (fastify) => {
         properties: {
           ...LOG_FILTER_QUERYSTRING_PROPERTIES,
           bucketSeconds: { type: 'integer', minimum: 1, maximum: HISTOGRAM_MAX_BUCKET_SECONDS },
+          // With bucketSeconds 86400: the days of this IANA time zone instead of UTC days.
+          timezone: { type: 'string', maxLength: 64 },
         },
       },
     },
     handler: async (request, reply) => {
       const read = await readLogRead(request, reply);
       if (!read) return;
-      const { bucketSeconds } = request.query as { bucketSeconds?: number };
+      const { bucketSeconds, timezone } = request.query as { bucketSeconds?: number; timezone?: string };
+      if (timezone !== undefined && !isValidTimeZone(timezone)) {
+        return reply.code(400).send({ error: 'Unknown time zone' });
+      }
 
       let result;
       try {
-        result = await queryService.getHistogram({ ...read.params, bucketSeconds });
+        result = await queryService.getHistogram({ ...read.params, bucketSeconds, timeZone: timezone });
       } catch (err) {
         return handleQueryError(reply, err);
       }

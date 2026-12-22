@@ -115,6 +115,15 @@ describe('MCP metric tools', () => {
     expect(Math.max(...q.data.series[0].points.map((p: { value: number }) => p.value))).toBe(30);
     expect(q.data.truncated).toBe(false);
 
+    const zoned = await call(h, 'query_metric', {
+      metricName: 'cpu.load',
+      aggregation: 'max',
+      timezone: 'Europe/Rome',
+      from: new Date(Date.now() - 20 * 86_400_000).toISOString(),
+    });
+    expect(zoned.data).toMatchObject({ interval: '1d', dayZone: 'Europe/Rome' });
+    expect((await call(h, 'query_metric', { metricName: 'cpu.load', aggregation: 'max', timezone: 'Mars/Olympus' })).isError).toBe(true);
+
     const o = await call(h, 'metrics_overview', {});
     expect(o.isError).toBe(false);
     expect(o.data.services[0].serviceName).toBe('svc-a');
