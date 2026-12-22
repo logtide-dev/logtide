@@ -29,7 +29,7 @@ beforeEach(() => {
   (page as { params: Record<string, string> }).params = { id: 'r1' };
   h.getRuleDetail.mockResolvedValue({
     rule: {
-      id: 'r1', organizationId: 'org-1', title: 'Scanner', level: 'high', enabled: false, editable: false,
+      id: 'r1', organizationId: 'org-1', title: 'Scanner', level: 'high', enabled: false, state: 'off', editable: false,
       yaml: 'title: Scanner', hits7d: 0, lastFiredAt: null, mitreTactics: [], mitreTechniques: [],
       author: 'Florian Roth', date: null, description: null, logsource: { category: 'webserver' },
       source: 'custom', supported: false,
@@ -57,6 +57,6 @@ describe('rule detail', () => {
   it('says why a rule is not supported and keeps it off', async () => {
     render(DetailPage);
     expect(await screen.findByText('count() is not supported')).toBeInTheDocument();
-    expect(screen.getByRole('switch', { name: 'Enable Scanner (not supported, stays off)' })).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: 'State of Scanner (not supported, cannot run)' })).toHaveTextContent('Off');
   });
 });

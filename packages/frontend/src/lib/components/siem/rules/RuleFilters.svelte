@@ -6,6 +6,7 @@
   import { Button } from '$lib/components/ui/button';
   import { EMPTY_RULE_FILTERS, type RuleFilterValue } from './rule-filters';
   import { READINESS_STATES } from './readiness';
+  import { RULE_STATE_OPTIONS } from './rule-states';
   import { isMobile } from '$lib/stores/media-query';
   import X from '@lucide/svelte/icons/x';
   import ListFilter from '@lucide/svelte/icons/list-filter';
@@ -34,11 +35,6 @@
     { value: 'pack', label: 'Packs' },
     { value: 'repository', label: 'Repositories' },
   ];
-  const ENABLED = [
-    { value: 'all', label: 'All' },
-    { value: 'true', label: 'Enabled' },
-    { value: 'false', label: 'Disabled' },
-  ] as const;
   const TACTICS = Object.entries(MITRE_TACTICS).map(([key, t]) => ({ key, name: t.name }));
 
   // The text box keeps its own copy so typing is not fought by URL round trips.
@@ -84,7 +80,7 @@
       value.project !== '' ||
       value.quiet ||
       value.neverFired ||
-      value.enabled !== 'all',
+      value.state.length > 0,
   );
 
   // Phones keep the search visible and fold the rest behind a Filters button.
@@ -97,7 +93,7 @@
       (value.project ? 1 : 0) +
       (value.quiet ? 1 : 0) +
       (value.neverFired ? 1 : 0) +
-      (value.enabled !== 'all' ? 1 : 0)
+      value.state.length
   );
 
   const chip =
@@ -200,16 +196,17 @@
         </button>
       {/each}
     </div>
-    <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Status">
-      {#if $isMobile}<span class="w-full text-xs font-medium text-muted-foreground">Status</span>{/if}
-      {#each ENABLED as e (e.value)}
+    <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="State">
+      {#if $isMobile}<span class="w-full text-xs font-medium text-muted-foreground">State</span>{/if}
+      {#each RULE_STATE_OPTIONS as s (s.value)}
         <button
           type="button"
-          class="{chip} {value.enabled === e.value ? chipOn : chipOff}"
-          aria-pressed={value.enabled === e.value}
-          onclick={() => emit({ enabled: e.value })}
+          class="{chip} {value.state.includes(s.value) ? chipOn : chipOff}"
+          aria-pressed={value.state.includes(s.value)}
+          title={s.hint}
+          onclick={() => emit({ state: toggle(value.state, s.value) })}
         >
-          {e.label}
+          {s.label}
         </button>
       {/each}
     </div>

@@ -2,7 +2,7 @@
   import { browser } from '$app/environment';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
-  import type { DetectionEvent, SigmaRuleDetail } from '@logtide/shared';
+  import type { DetectionEvent, SigmaRuleDetail, SigmaRuleState } from '@logtide/shared';
   import { currentOrganization } from '$lib/stores/organization';
   import { sigmaAPI, SigmaApiError, type SigmaRule } from '$lib/api/sigma';
   import { toastStore } from '$lib/stores/toast';
@@ -15,7 +15,7 @@
   import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import { Button } from '$lib/components/ui/button';
-  import { Switch } from '$lib/components/ui/switch';
+  import RuleStateField from '$lib/components/siem/rules/RuleStateField.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
   import MitreTacticBadge from '$lib/components/siem/shared/MitreTacticBadge.svelte';
   import MitreTechniqueBadge from '$lib/components/siem/shared/MitreTechniqueBadge.svelte';
@@ -23,7 +23,7 @@
   import RulePreviewPanel from '$lib/components/siem/rules/RulePreviewPanel.svelte';
   import RuleTuningPanel from '$lib/components/siem/rules/RuleTuningPanel.svelte';
   import ReadinessDetails from '$lib/components/siem/rules/ReadinessDetails.svelte';
-  import { cannotRun, ignoresCount, IGNORES_COUNT_TEXT } from '$lib/components/siem/rules/readiness';
+  import { ignoresCount, IGNORES_COUNT_TEXT } from '$lib/components/siem/rules/readiness';
   import { formatDateTime } from '$lib/utils/datetime';
   import RuleExceptionsPanel from '$lib/components/siem/rules/RuleExceptionsPanel.svelte';
   import WillNotify from '$lib/components/notification-channels/WillNotify.svelte';
@@ -168,16 +168,16 @@
     disabled: () => !rule || yamlEditing,
   });
 
-  async function toggleEnabled(enabled: boolean) {
+  async function moveTo(state: SigmaRuleState) {
     const org = $currentOrganization;
     if (!org || !rule) return;
-    const previous = rule.enabled;
-    rule = { ...rule, enabled };
+    const { state: previous, enabled } = rule;
+    rule = { ...rule, state, enabled: state === 'production' };
     toggling = true;
     try {
-      await sigmaAPI.updateRule(rule.id, { organizationId: org.id, enabled });
+      await sigmaAPI.updateRule(rule.id, { organizationId: org.id, state });
     } catch (e) {
-      if (rule) rule = { ...rule, enabled: previous };
+      if (rule) rule = { ...rule, state: previous, enabled };
       toastStore.error(e instanceof Error ? e.message : 'Failed to update rule');
     } finally {
       toggling = false;
@@ -254,14 +254,7 @@
         {#if rule!.status}
           <span class="text-sm text-muted-foreground">{rule!.status}</span>
         {/if}
-        <Switch
-          checked={rule!.enabled}
-          disabled={toggling || !canManage || (cannotRun(rule!) && !rule!.enabled)}
-          aria-label={cannotRun(rule!)
-            ? `Enable ${rule!.title} (not supported, stays off)`
-            : `Enable ${rule!.title}`}
-          onCheckedChange={toggleEnabled}
-        />
+        <RuleStateField rule={rule!} disabled={toggling || !canManage} onChange={moveTo} />
       {/snippet}
       {#snippet actions()}
         <RefreshControl refresh={autoRefresh} busy={loading || matchesLoading} />

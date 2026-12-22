@@ -9,6 +9,7 @@ import type {
     SigmaRuleListItem,
     SigmaRuleListQuery,
     SigmaRulePreviewResult,
+  SigmaRuleState,
 } from '@logtide/shared';
 
 /** Error carrying the HTTP status so callers can tell a 429 from a 400. */
@@ -216,6 +217,7 @@ export class SigmaAPI {
         data: {
             organizationId: string;
             enabled?: boolean;
+            state?: SigmaRuleState;
             channelIds?: string[];
         }
     ): Promise<{ rule: SigmaRule }> {
@@ -254,11 +256,12 @@ export class SigmaAPI {
     async bulk(
         organizationId: string,
         ids: string[],
-        action: 'enable' | 'disable' | 'delete'
-    ): Promise<{ affected: number; unsupported?: string[] }> {
+        action: 'delete' | 'set_state',
+        state?: SigmaRuleState
+    ): Promise<{ affected: number; unsupported?: string[]; fromRepository?: string[] }> {
         return this.request('/api/v1/sigma/rules/bulk', {
             method: 'POST',
-            body: JSON.stringify({ organizationId, ids, action }),
+            body: JSON.stringify({ organizationId, ids, action, ...(state ? { state } : {}) }),
         });
     }
 

@@ -10,13 +10,18 @@ export const READY_VIEWS: Array<RuleView & { hint: string }> = [
   { name: 'All rules', hint: 'Every rule', filters: EMPTY_RULE_FILTERS },
   {
     name: 'Needs attention',
-    hint: 'Switched on, but your logs cannot make them match',
-    filters: { ...EMPTY_RULE_FILTERS, enabled: 'true', readiness: ['missing_fields', 'no_logs'] },
+    hint: 'In production or test, but your logs cannot make them match',
+    filters: { ...EMPTY_RULE_FILTERS, state: ['production', 'test'], readiness: ['missing_fields', 'no_logs'] },
   },
   {
     name: 'Never fired',
-    hint: 'Switched on and never found anything',
-    filters: { ...EMPTY_RULE_FILTERS, enabled: 'true', neverFired: true },
+    hint: 'In production or test, and never found anything',
+    filters: { ...EMPTY_RULE_FILTERS, state: ['production', 'test'], neverFired: true },
+  },
+  {
+    name: 'In test',
+    hint: 'They record what they find and alert nobody',
+    filters: { ...EMPTY_RULE_FILTERS, state: ['test'] },
   },
 ];
 

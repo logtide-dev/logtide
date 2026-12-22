@@ -1,18 +1,18 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import type { SigmaRuleListItem } from '@logtide/shared';
+  import type { SigmaRuleListItem, SigmaRuleState } from '@logtide/shared';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn, DataTableSort } from '$lib/components/app/data-table';
   import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import MitreTacticBadge from '$lib/components/siem/shared/MitreTacticBadge.svelte';
-  import { Switch } from '$lib/components/ui/switch';
   import { Button } from '$lib/components/ui/button';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import { sourceLabel } from './rule-source';
   import ReadinessBadge from './ReadinessBadge.svelte';
-  import { cannotRun, ignoresCount, IGNORES_COUNT_TEXT } from './readiness';
+  import RuleStateField from './RuleStateField.svelte';
+  import { ignoresCount, IGNORES_COUNT_TEXT } from './readiness';
   import * as Popover from '$lib/components/ui/popover';
   import { formatDateTime } from '$lib/utils/datetime';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
@@ -22,8 +22,9 @@
     loading: boolean;
     selected?: string[];
     sort?: DataTableSort;
-    togglingId: string | null;
-    onToggle: (rule: SigmaRuleListItem, enabled: boolean) => void;
+    /** The rule whose state is being saved. */
+    movingId: string | null;
+    onState: (rule: SigmaRuleListItem, state: SigmaRuleState) => void;
     /** Pack id to display name, used for the Source column. */
     packNames?: Record<string, string>;
     onEditDestinations?: (rule: SigmaRuleListItem) => void;
@@ -39,8 +40,8 @@
     loading,
     selected = $bindable([]),
     sort = $bindable(undefined),
-    togglingId,
-    onToggle,
+    movingId,
+    onState,
     packNames = {},
     onEditDestinations,
     onDelete,
@@ -68,7 +69,7 @@
     { key: 'mitre', header: 'MITRE', cell: snip(mitreCell) },
     { key: 'source', header: 'Source', cell: snip(sourceCell) },
     { key: 'tags', header: 'Labels', cell: snip(tagsCell) },
-    { key: 'enabled', header: 'Enabled', cell: snip(stateCell) },
+    { key: 'state', header: 'State', cell: snip(stateCell) },
     { key: 'hits7d', header: 'Hits (7d)', sortable: true, class: 'text-right', cell: snip(hitsCell) },
     { key: 'lastFiredAt', header: 'Last fired', sortable: true, cell: snip(lastFiredCell) },
     { key: 'actions', header: '', class: 'w-10', cell: snip(actionsCell) },
@@ -105,14 +106,7 @@
 {/snippet}
 
 {#snippet stateCell(rule: SigmaRuleListItem)}
-  <Switch
-    checked={rule.enabled}
-    disabled={togglingId === rule.id || !canManage || (cannotRun(rule) && !rule.enabled)}
-    aria-label={cannotRun(rule)
-      ? `Enable ${rule.title} (not supported, stays off)`
-      : `Enable ${rule.title}`}
-    onCheckedChange={(v) => onToggle(rule, v)}
-  />
+  <RuleStateField {rule} disabled={movingId === rule.id || !canManage} onChange={(state) => onState(rule, state)} />
 {/snippet}
 
 {#snippet mobileRow(rule: SigmaRuleListItem)}
@@ -215,6 +209,9 @@
 
 {#snippet hitsCell(rule: SigmaRuleListItem)}
   <span class="tabular-nums">{rule.hits7d.toLocaleString('en-US')}</span>
+  {#if rule.testHits7d > 0}
+    <span class="block text-xs tabular-nums text-muted-foreground">{rule.testHits7d.toLocaleString('en-US')} in test</span>
+  {/if}
 {/snippet}
 
 {#snippet lastFiredCell(rule: SigmaRuleListItem)}

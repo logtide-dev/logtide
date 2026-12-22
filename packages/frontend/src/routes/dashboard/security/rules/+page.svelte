@@ -3,7 +3,7 @@
   import { browser } from '$app/environment';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
-  import type { SigmaLevel, SigmaReadinessState, SigmaRuleSortKey, SigmaRuleSource, SigmaRuleListItem, SigmaRuleListQuery, SigmaRuleMatching } from '@logtide/shared';
+  import type { SigmaLevel, SigmaReadinessState, SigmaRuleSortKey, SigmaRuleSource, SigmaRuleListItem, SigmaRuleListQuery, SigmaRuleMatching, SigmaRuleState } from '@logtide/shared';
   import { currentOrganization } from '$lib/stores/organization';
   import { sigmaAPI, type SigmaRule } from '$lib/api/sigma';
   import { detectionPacksAPI } from '$lib/api/detection-packs';
@@ -31,7 +31,8 @@
   import Package from '@lucide/svelte/icons/package';
   import Download from '@lucide/svelte/icons/download';
   import FileUp from '@lucide/svelte/icons/file-up';
-  import { cannotRun, READINESS_STATES } from '$lib/components/siem/rules/readiness';
+  import { READINESS_STATES } from '$lib/components/siem/rules/readiness';
+  import { RULE_STATE_OPTIONS, stateLabel, undoGroups } from '$lib/components/siem/rules/rule-states';
   import { sourcesAPI } from '$lib/api/sigma-sources';
 
   const PAGE_SIZE = 25;
@@ -42,7 +43,7 @@
   let loading = $state(false);
   let error = $state('');
   let selected = $state<string[]>([]);
-  let togglingId = $state<string | null>(null);
+  let movingId = $state<string | null>(null);
   let packNames = $state<Record<string, string>>({});
   let projects = $state<Array<{ id: string; name: string }>>([]);
   let rechecking = $state(false);
@@ -84,7 +85,7 @@
     project: page.url.searchParams.get('project') ?? '',
     quiet: page.url.searchParams.get('quiet') === 'true',
     neverFired: page.url.searchParams.get('fired') === 'false',
-    enabled: (['true', 'false'] as const).find((v) => v === page.url.searchParams.get('enabled')) ?? 'all',
+    state: list('state').filter((v) => RULE_STATE_OPTIONS.some((s) => s.value === v)),
   });
 
   const pageNumber = $derived(Math.max(1, Number(page.url.searchParams.get('page')) || 1));
@@ -104,7 +105,7 @@
       filters.project !== '' ||
       filters.quiet ||
       filters.neverFired ||
-      filters.enabled !== 'all',
+      filters.state.length > 0,
   );
 
   // The DataTable binds this; changes are pushed back into the URL below.
@@ -144,7 +145,7 @@
       project: next.project,
       quiet: next.quiet ? 'true' : null,
       fired: next.neverFired ? 'false' : null,
-      enabled: next.enabled === 'all' ? null : next.enabled,
+      state: next.state,
       page: null,
     });
   }
@@ -157,7 +158,7 @@
       severity: filters.severity.length ? (filters.severity as SigmaLevel[]) : undefined,
       tactic: filters.tactic.length ? filters.tactic : undefined,
       source: filters.source.length ? (filters.source as SigmaRuleSource[]) : undefined,
-      enabled: filters.enabled === 'all' ? undefined : filters.enabled === 'true',
+      state: filters.state.length ? (filters.state as SigmaRuleState[]) : undefined,
       readiness: filters.readiness.length ? (filters.readiness as SigmaReadinessState[]) : undefined,
       projectId: filters.project || undefined,
       quiet: filters.quiet || undefined,
@@ -330,19 +331,20 @@
     }
   }
 
-  async function toggle(rule: SigmaRuleListItem, enabled: boolean) {
+  async function moveOne(rule: SigmaRuleListItem, state: SigmaRuleState) {
     const org = $currentOrganization;
     if (!org) return;
-    const previous = rule.enabled;
-    rules = rules.map((r) => (r.id === rule.id ? { ...r, enabled } : r));
-    togglingId = rule.id;
+    const show = (to: SigmaRuleState) =>
+      (rules = rules.map((r) => (r.id === rule.id ? { ...r, state: to, enabled: to === 'production' } : r)));
+    show(state);
+    movingId = rule.id;
     try {
-      await sigmaAPI.updateRule(rule.id, { organizationId: org.id, enabled });
+      await sigmaAPI.updateRule(rule.id, { organizationId: org.id, state });
     } catch (e) {
-      rules = rules.map((r) => (r.id === rule.id ? { ...r, enabled: previous } : r));
+      show(rule.state);
       toastStore.error(e instanceof Error ? e.message : 'Failed to update rule');
     } finally {
-      togglingId = null;
+      movingId = null;
     }
   }
 
@@ -361,32 +363,26 @@
 
   const count = (n: number) => `${n.toLocaleString('en-US')} ${n === 1 ? 'rule' : 'rules'}`;
 
-  async function bulk(action: 'enable' | 'disable' | 'delete') {
+  async function bulk(to: SigmaRuleState | 'delete') {
     const org = $currentOrganization;
     if (!org || selected.length === 0) return;
     const chosen = allMatching ? allMatching.rules.map((r) => r.id) : selected;
-    // Only the rules that will change can be put back.
+    // Only the rules that will change can be put back, each in the state it had.
     const known = allMatching ? allMatching.rules : rules.filter((r) => selected.includes(r.id));
-    const changing =
-      action === 'delete'
-        ? []
-        : known
-            .filter((r) => r.enabled !== (action === 'enable'))
-            .filter((r) => action === 'disable' || !cannotRun(r))
-            .map((r) => r.id);
+    const before = to === 'delete' ? [] : undoGroups(known, to);
     try {
-      const res = await sigmaAPI.bulk(org.id, chosen, action);
-      const verb = action === 'enable' ? 'enabled' : action === 'disable' ? 'disabled' : 'deleted';
+      const res =
+        to === 'delete'
+          ? await sigmaAPI.bulk(org.id, chosen, 'delete')
+          : await sigmaAPI.bulk(org.id, chosen, 'set_state', to);
       const refused = res.unsupported?.length ?? 0;
+      const kept = res.fromRepository?.length ?? 0;
       const message =
-        `${count(res.affected)} ${verb}` +
-        (refused > 0 ? `. ${count(refused)} not supported and left off.` : '');
-      if (changing.length > 0 && res.affected > 0) {
-        toastStore.successWithAction(
-          message,
-          { label: 'Undo', onClick: () => undo(org.id, changing, action === 'enable' ? 'disable' : 'enable') },
-          10_000,
-        );
+        (to === 'delete' ? `${count(res.affected)} deleted` : `${count(res.affected)} moved to ${stateLabel(to)}`) +
+        (refused > 0 ? `. ${count(refused)} not supported and left as they were.` : '') +
+        (kept > 0 ? `. ${count(kept)} still in a repository and not deleted: turn them off instead.` : '');
+      if (before.length > 0 && res.affected > 0) {
+        toastStore.successWithAction(message, { label: 'Undo', onClick: () => undo(org.id, before) }, 10_000);
       } else {
         toastStore.success(message);
       }
@@ -398,14 +394,15 @@
     }
   }
 
-  async function undo(organizationId: string, ids: string[], action: 'enable' | 'disable') {
+  async function undo(organizationId: string, groups: ReturnType<typeof undoGroups>) {
+    let affected = 0;
     try {
-      const res = await sigmaAPI.bulk(organizationId, ids, action);
-      toastStore.success(`${count(res.affected)} put back`);
-      await load();
+      for (const { state, ids } of groups) affected += (await sigmaAPI.bulk(organizationId, ids, 'set_state', state)).affected;
+      toastStore.success(`${count(affected)} put back`);
     } catch (e) {
       toastStore.error(e instanceof Error ? e.message : 'Could not undo');
     }
+    await load();
   }
 
   function clearFilters() {
@@ -530,8 +527,9 @@
               Select all {total.toLocaleString('en-US')} matching rules
             </Button>
           {/if}
-          <Button size="sm" variant="outline" class="max-md:h-11 max-md:flex-1" onclick={() => bulk('enable').catch(() => {})}>Enable</Button>
-          <Button size="sm" variant="outline" class="max-md:h-11 max-md:flex-1" onclick={() => bulk('disable').catch(() => {})}>Disable</Button>
+          <Button size="sm" variant="outline" class="max-md:h-11 max-md:flex-1" onclick={() => bulk('production').catch(() => {})}>To production</Button>
+          <Button size="sm" variant="outline" class="max-md:h-11 max-md:flex-1" onclick={() => bulk('test').catch(() => {})}>To test</Button>
+          <Button size="sm" variant="outline" class="max-md:h-11 max-md:flex-1" onclick={() => bulk('off').catch(() => {})}>Turn off</Button>
           <Button size="sm" variant="destructive" class="max-md:h-11 max-md:flex-1" onclick={() => (showBulkDelete = true)}>Delete</Button>
           <Button size="sm" variant="ghost" class="max-md:h-11 max-md:basis-full" onclick={clearSelection}>Clear selection</Button>
         </div>
@@ -554,10 +552,10 @@
           {loading}
           bind:selected
           bind:sort={tableSort}
-          {togglingId}
+          {movingId}
           {packNames}
           {canManage}
-          onToggle={toggle}
+          onState={moveOne}
           onEditDestinations={canManage
             ? (rule) => {
                 channelsRule = rule;

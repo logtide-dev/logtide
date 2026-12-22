@@ -31,6 +31,8 @@ const item = (id: string, over: Record<string, unknown> = {}) => ({
   title: `Rule ${id}`,
   level: 'high',
   enabled: false,
+  state: 'off',
+  testHits7d: 0,
   supported: true,
   logsource: {},
   hits7d: 0,
@@ -45,10 +47,13 @@ beforeEach(() => {
   localStorage.clear();
   Object.values(h).forEach((m) => m.mockReset());
   h.listRules.mockResolvedValue({
-    rules: [item('a'), item('b', { enabled: true }), item('c', { supported: false })],
-    total: 3,
+    rules: [
+      item('a'), item('t', { state: 'test' }), item('b', { enabled: true, state: 'production' }),
+      item('c', { supported: false }),
+    ],
+    total: 4,
   });
-  h.bulk.mockResolvedValue({ affected: 1, unsupported: ['c'] });
+  h.bulk.mockResolvedValue({ affected: 2, unsupported: ['c'] });
   organizationStore.setCurrentOrganization({
     id: 'org-1', name: 'Acme', slug: 'acme', ownerId: 'u', role: 'owner',
     retentionDays: 90, createdAt: new Date(), updatedAt: new Date(),
@@ -64,26 +69,30 @@ describe('rules page', () => {
     expect(h.listRules.mock.calls[0][0]).toMatchObject({ readiness: ['no_logs'], projectId: 'p1' });
   });
 
-  it('says what a bulk change did and can put back only what changed', async () => {
+  it('says what a bulk change did and puts each rule back in the state it had', async () => {
     render(ListPage);
     await fireEvent.click((await screen.findAllByRole('checkbox', { name: 'Select all rows' }))[0]);
-    await fireEvent.click(screen.getByRole('button', { name: 'Enable' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'To production' }));
 
     await waitFor(() => expect(h.successWithAction).toHaveBeenCalled());
-    expect(h.bulk).toHaveBeenCalledWith('org-1', ['a', 'b', 'c'], 'enable');
+    expect(h.bulk).toHaveBeenCalledWith('org-1', ['a', 't', 'b', 'c'], 'set_state', 'production');
     const [message, action] = h.successWithAction.mock.calls[0];
-    expect(message).toBe('1 rule enabled. 1 rule not supported and left off.');
+    expect(message).toBe('2 rules moved to Production. 1 rule not supported and left as they were.');
 
     action.onClick();
-    await waitFor(() => expect(h.bulk).toHaveBeenLastCalledWith('org-1', ['a'], 'disable'));
+    await waitFor(() => expect(h.bulk).toHaveBeenCalledTimes(3));
+    expect(h.bulk.mock.calls.slice(1)).toEqual([
+      ['org-1', ['a'], 'set_state', 'off'],
+      ['org-1', ['t'], 'set_state', 'test'],
+    ]);
   });
 });
 
 describe('rules page, everything that matches', () => {
   it('selects every matching rule, says how many and changes them all', async () => {
-    h.listRules.mockResolvedValue({ rules: [item('a'), item('b', { enabled: true })], total: 3000 });
+    h.listRules.mockResolvedValue({ rules: [item('a'), item('b', { enabled: true, state: 'production' })], total: 3000 });
     h.matchingRules.mockResolvedValue({
-      rules: Array.from({ length: 3000 }, (_, i) => ({ id: `r${i}`, enabled: i % 2 === 0, supported: true })),
+      rules: Array.from({ length: 3000 }, (_, i) => ({ id: `r${i}`, enabled: i % 2 === 0, state: i % 2 === 0 ? 'production' : 'off', supported: true })),
       truncated: false,
     });
     h.bulk.mockResolvedValue({ affected: 1500 });
@@ -92,10 +101,10 @@ describe('rules page, everything that matches', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Select all 3,000 matching rules' }));
     expect(await screen.findByText('3,000 selected')).toBeInTheDocument();
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Disable' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Turn off' }));
     await waitFor(() => expect(h.successWithAction).toHaveBeenCalled());
     expect(h.bulk.mock.calls[0][1]).toHaveLength(3000);
-    expect(h.successWithAction.mock.calls[0][0]).toBe('1,500 rules disabled');
+    expect(h.successWithAction.mock.calls[0][0]).toBe('1,500 rules moved to Off');
     h.successWithAction.mock.calls[0][1].onClick();
     await waitFor(() => expect(h.bulk).toHaveBeenCalledTimes(2));
     expect(h.bulk.mock.calls[1][1]).toHaveLength(1500);
