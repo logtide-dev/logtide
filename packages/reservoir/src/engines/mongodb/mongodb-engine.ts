@@ -168,7 +168,7 @@ import {
 } from '../../core/constants.js';
 import { asQueryTimeout, QueryTimeoutError } from '../../core/errors.js';
 import { guardRegexRead, readLimitMs } from '../../core/log-expression.js';
-import { runLogSample, sampleScope } from '../../core/log-sample.js';
+import { runLogSample, sampleScope, sampleTimeLimit } from '../../core/log-sample.js';
 import { MongoDBQueryTranslator, INTERVAL_MS } from './query-translator.js';
 import {
   assembleFacets,
@@ -1009,40 +1009,43 @@ export class MongoDBEngine extends StorageEngine {
 
   async sampleLogs(params: LogSampleParams): Promise<LogSampleResult> {
     const scope = sampleScope(params);
-    const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
-    const timed = async <T>(run: () => Promise<T>): Promise<T> => {
+    const ms = readLimitMs(this.options.analyticsTimeoutMs, params.expression);
+    const timed = async <T>(limitMs: number | undefined, run: (opts: { maxTimeMS?: number }) => Promise<T>): Promise<T> => {
       try {
-        return await run();
+        return await run(limitMs ? { maxTimeMS: Math.ceil(limitMs) } : {});
       } catch (err) {
-        throw asQueryTimeout(err, ms, 'mongodb') ?? err;
+        throw asQueryTimeout(err, limitMs ?? ms, 'mongodb') ?? err;
       }
     };
     return this.regexRead(params, () => {
       const col = this.logsCol();
       const filter = this.translator.buildLogFilter(params);
-      return runLogSample(params, {
-        volume: async () => ({ rows: (await timed(() => this.count(scope))).count, exact: true }),
-        count: (windows) =>
-          timed(() => col.countDocuments(sampleMatch(filter, windows), { ...ctxOpts(), ...this.analyticsOpts() })),
-        rows: async (windows, size, seed) => {
-          const docs = await timed(() =>
-            col
-              .aggregate(samplePipeline(sampleMatch(filter, windows), size, seed), {
-                ...ctxOpts(),
-                ...this.analyticsOpts(),
-                allowDiskUse: true,
-              })
-              .toArray(),
-          );
-          return docs.map((doc) => ({
-            id: doc.id as string,
-            time: doc.time as Date,
-            service: doc.service as string,
-            level: doc.level as LogLevel,
-            message: doc.message as string,
-          }));
+      return runLogSample(
+        { ...params, timeoutMs: sampleTimeLimit(params.timeoutMs, ms) },
+        {
+          volume: () => timed(undefined, async () => ({ rows: (await this.count(scope)).count, exact: true })),
+          count: (windows, limitMs) =>
+            timed(limitMs, (opts) => col.countDocuments(sampleMatch(filter, windows), { ...ctxOpts(), ...opts })),
+          rows: async (windows, size, seed, limitMs) => {
+            const docs = await timed(limitMs, (opts) =>
+              col
+                .aggregate(samplePipeline(sampleMatch(filter, windows), size, seed), {
+                  ...ctxOpts(),
+                  ...opts,
+                  allowDiskUse: true,
+                })
+                .toArray(),
+            );
+            return docs.map((doc) => ({
+              id: doc.id as string,
+              time: doc.time as Date,
+              service: doc.service as string,
+              level: doc.level as LogLevel,
+              message: doc.message as string,
+            }));
+          },
         },
-      });
+      );
     });
   }
 

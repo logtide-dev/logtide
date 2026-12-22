@@ -56,6 +56,7 @@ function source(n: number, rate = 1, opts: { exactVolume?: boolean; timeoutAbove
       return Math.round(n * rate * share(windows));
     },
     rows: async (windows, size) => {
+      if (opts.timeoutAbove !== undefined && n * share(windows) > opts.timeoutAbove) throw new QueryTimeoutError(1);
       const matched = Math.round(n * rate * share(windows));
       return Array.from({ length: Math.min(size, matched) }, (_, i) => ({ id: String(i) }) as SampledLog);
     },
@@ -85,7 +86,8 @@ describe('runLogSample', () => {
     const { src, calls } = source(1_000_000_000);
     const result = await runLogSample(params(), src);
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toBeCloseTo(0.0005, 5);
+    // The share of the range is a power of two, so engines that estimate the volume differently still agree.
+    expect(calls[0]).toBeCloseTo(1 / 2048, 6);
     expect(result).toMatchObject({ total: 1_000_000_000, exact: false, totalEstimated: false });
     expect(result.logs).toHaveLength(20_000);
   });
@@ -130,5 +132,52 @@ describe('runLogSample', () => {
     };
     await runLogSample(params(), src);
     expect(calls[0]).toBeLessThan(0.0001);
+  });
+});
+
+describe('runLogSample: what the caller must know', () => {
+  it('says it read time windows, how much of the range and how many logs were in them', async () => {
+    const { src } = source(100_000_000);
+    const result = await runLogSample(params(), src);
+    expect(result.windows!.strata).toBe(200);
+    expect(result.windows!.coverage).toBeCloseTo(1 / 256, 4);
+    expect(result.windows!.matched).toBe(Math.round(100_000_000 * result.windows!.coverage));
+    expect((await runLogSample(params(), source(50).src)).windows).toBeUndefined();
+  });
+
+  it('reports the time limit instead of no logs when the part read found none', async () => {
+    const { src } = source(100_000_000, 0, { timeoutAbove: 2_000_000 });
+    await expect(runLogSample(params({ hostname: 'web-1' }), src)).rejects.toBeInstanceOf(QueryTimeoutError);
+  });
+
+  it('has one time limit for all its statements', async () => {
+    const limits: number[] = [];
+    const src: LogSampleSource = {
+      volume: async () => ({ rows: 100_000_000, exact: true }),
+      count: async (windows, limitMs) => {
+        limits.push(limitMs!);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return windows ? 10 : 50;
+      },
+      rows: async (_windows, _size, _seed, limitMs) => {
+        limits.push(limitMs!);
+        return [{ id: 'a' } as SampledLog];
+      },
+    };
+    await runLogSample(params({ hostname: 'web-1', timeoutMs: 1_000 }), src);
+    expect(limits[0]).toBeLessThanOrEqual(1_000);
+    expect(limits.at(-1)!).toBeLessThan(limits[0]);
+  });
+
+  it('gives up when the time is over', async () => {
+    const src: LogSampleSource = {
+      volume: async () => ({ rows: 100_000_000, exact: true }),
+      count: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return 0;
+      },
+      rows: async () => [],
+    };
+    await expect(runLogSample(params({ hostname: 'web-1', timeoutMs: 20 }), src)).rejects.toBeInstanceOf(QueryTimeoutError);
   });
 });

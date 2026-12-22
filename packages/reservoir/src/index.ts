@@ -134,6 +134,7 @@ export type {
   LogFacetsResult,
   LogSampleParams,
   LogSampleResult,
+  LogSampleWindows,
   SampledLog,
   DiscoverMetadataKeysParams,
   MetadataKeyOccurrence,

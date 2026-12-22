@@ -1,5 +1,5 @@
 import { QueryTranslator, type NativeQuery } from '../../core/query-translator.js';
-import type { SampleWindow } from '../../core/log-sample.js';
+import { sampleOrderAt, type SampleWindow } from '../../core/log-sample.js';
 import { LOG_SAMPLE_MESSAGE_CHARS } from '../../core/constants.js';
 import { GLOBAL_SCOPE } from '../../core/types.js';
 import { FACETS_SAMPLE_SIZE, FACETS_SCAN_LIMIT } from '../../core/constants.js';
@@ -146,7 +146,7 @@ export class ClickHouseQueryTranslator extends QueryTranslator {
       `FROM ${this.tableName}${prewhere.length > 0 ? ` PREWHERE ${prewhere.join(' AND ')}` : ''}` +
       `${where.length > 0 ? ` WHERE ${where.join(' AND ')}` : ''}`;
     if (!sample) return { query: `SELECT count() AS count ${filtered}`, parameters: [queryParams] };
-    queryParams.p_seed = sample.seed;
+    queryParams.p_at = sampleOrderAt(sample.seed);
     queryParams.p_size = sample.size;
     queryParams.p_chars = LOG_SAMPLE_MESSAGE_CHARS;
     return {
@@ -154,7 +154,9 @@ export class ClickHouseQueryTranslator extends QueryTranslator {
         'SELECT id, toUnixTimestamp64Milli(time) AS time_ms, service, level, ' +
         // Not `AS message`: the alias would replace the column in WHERE.
         `substringUTF8(message, 1, {p_chars:UInt32}) AS excerpt ${filtered} ` +
-        'ORDER BY cityHash64(id, {p_seed:UInt64}), id LIMIT {p_size:UInt32}',
+        // The id rotated: the same order as the other engines.
+        'ORDER BY concat(substring(toString(id), {p_at:UInt8} + 1), substring(toString(id), 1, {p_at:UInt8})) ' +
+        'LIMIT {p_size:UInt32}',
       parameters: [queryParams],
     };
   }

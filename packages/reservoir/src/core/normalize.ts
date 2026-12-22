@@ -166,6 +166,9 @@ export function normalizeLogFilter<T extends LogFilterParams>(params: T): T {
 /** Log sample: a positive size and scan limit (clamped), a non-negative integer seed, `from <= to`. */
 export function normalizeLogSampleParams<T extends LogSampleParams>(params: T): T {
   assertTimeRange(params.from, params.to);
+  if (params.timeoutMs !== undefined && !(params.timeoutMs > 0)) {
+    throw new RangeError('timeoutMs must be a positive number');
+  }
   if (!Number.isSafeInteger(params.seed) || params.seed < 0) {
     throw new RangeError('seed must be a non-negative integer');
   }

@@ -1515,6 +1515,8 @@ export interface LogSampleParams extends LogFilterParams {
   seed: number;
   /** Logs to read from, about; default and maximum LOG_SAMPLE_SCAN_LIMIT. */
   scanLimit?: number;
+  /** Time for all the reads of the sample together; never more than the limit of one log read. */
+  timeoutMs?: number;
 }
 
 export interface SampledLog {
@@ -1535,6 +1537,21 @@ export interface LogSampleResult {
   exact: boolean;
   /** True when `total` was worked out from a part of the range instead of counted. */
   totalEstimated: boolean;
+  /**
+   * Present when the logs come from random time windows and not from the whole
+   * range: they are not independent of each other (a burst is in a window or
+   * it is not), and something short may be missed altogether.
+   */
+  windows?: LogSampleWindows;
+}
+
+export interface LogSampleWindows {
+  /** Equal parts of the range, each with one window: `floor((time - from) * strata / span)`. */
+  strata: number;
+  /** Part of the range the windows cover. */
+  coverage: number;
+  /** Matching logs in the windows, of which `logs` are a sample. */
+  matched: number;
 }
 
 /** Metadata keys seen in the most recent `sampleSize` logs of the range (at most DISCOVER_MAX_KEYS keys). */

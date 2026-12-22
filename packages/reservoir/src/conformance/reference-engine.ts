@@ -32,7 +32,7 @@ import {
 } from '../core/constants.js';
 import { billedTokens, callTokens, conversationIdOf, isBilledCall, isModelCall, modelOf, providerOf } from '../core/conversation.js';
 import { traceFacetScopes } from '../core/normalize.js';
-import { runLogSample, sampleScope, type SampleWindow } from '../core/log-sample.js';
+import { runLogSample, sampleOrderAt, sampleScope, type SampleWindow } from '../core/log-sample.js';
 import {
   buildFacet,
   attachSpanSeries,
@@ -746,20 +746,14 @@ export class ReferenceEngine {
         const at = log.time.getTime();
         return (!windows || windows.some((w) => at >= w.from && at < w.to)) && logMatches(log, params);
       });
-    // FNV-1a over the seed and the id.
-    const hash = (id: string, seed: number): number => {
-      let h = 0x811c9dc5;
-      for (const ch of `${seed}:${id}`) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193) >>> 0;
-      h = Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> 0;
-      return (h ^ (h >>> 13)) >>> 0;
-    };
+    const key = (id: string, seed: number): string => id.slice(sampleOrderAt(seed)) + id.slice(0, sampleOrderAt(seed));
     return runLogSample(params, {
       volume: async () => ({ rows: this.logs.filter((log) => logMatches(log, sampleScope(params))).length, exact: true }),
       count: async (windows) => matching(windows).length,
       rows: async (windows, size, seed) =>
         matching(windows)
-          .map((log) => ({ log, h: hash(log.id, seed) }))
-          .sort((a, b) => a.h - b.h)
+          .map((log) => ({ log, k: key(log.id, seed) }))
+          .sort((a, b) => (a.k < b.k ? -1 : a.k > b.k ? 1 : 0))
           .slice(0, size)
           .map(({ log }) => ({
             id: log.id,

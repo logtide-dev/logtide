@@ -119,7 +119,7 @@ import { metricAttrLabel } from '../../core/types.js';
 import { ANALYTICS_TIMEOUT_MS, FACETS_DEFAULT_LIMIT, LATENCY_HISTOGRAM_BOUNDS_MS, OPERATION_STATS_DEFAULT_LIMIT, TRACE_FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
 import { asQueryTimeout, QueryTimeoutError } from '../../core/errors.js';
 import { ESTIMATE_COUNT_TIMEOUT_MS, guardRegexRead, readLimitMs } from '../../core/log-expression.js';
-import { runLogSample, sampleScope, type SampleWindow } from '../../core/log-sample.js';
+import { runLogSample, sampleScope, sampleTimeLimit, type SampleWindow } from '../../core/log-sample.js';
 import {
   assertTimeRange,
   normalizeDiscoverParams,
@@ -958,19 +958,23 @@ export class TimescaleEngine extends StorageEngine {
   }
 
   async sampleLogs(params: LogSampleParams): Promise<LogSampleResult> {
-    const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
+    const ms = readLimitMs(this.options.analyticsTimeoutMs, params.expression);
     const scope = sampleScope(params);
-    const read = (windows: SampleWindow[] | undefined, sample?: { size: number; seed: number }) => {
+    const read = (windows: SampleWindow[] | undefined, limitMs: number | undefined, sample?: { size: number; seed: number }) => {
       const native = this.translator.translateLogSample(params, scope, windows, sample);
-      return this.withTimedClient((run) => run(native.query as string, native.parameters));
+      return this.withTimedClient((run) => run(native.query as string, native.parameters), 'BEGIN', limitMs ?? 0);
     };
     return guardRegexRead('timescale', params.expression, ms, () =>
-      runLogSample(params, {
-        // The planner estimate: an exact count of a large range costs more than the sample.
-        volume: async () => ({ rows: (await this.countEstimate(scope)).count, exact: false }),
-        count: async (windows) => Number((await read(windows)).rows[0]?.count ?? 0),
-        rows: async (windows, size, seed) => (await read(windows, { size, seed })).rows.map(mapRowToSampledLog),
-      }),
+      runLogSample(
+        { ...params, timeoutMs: sampleTimeLimit(params.timeoutMs, ms) },
+        {
+          // The planner estimate: an exact count of a large range costs more than the sample.
+          volume: async () => ({ rows: (await this.countEstimate(scope)).count, exact: false }),
+          count: async (windows, limitMs) => Number((await read(windows, limitMs)).rows[0]?.count ?? 0),
+          rows: async (windows, size, seed, limitMs) =>
+            (await read(windows, limitMs, { size, seed })).rows.map(mapRowToSampledLog),
+        },
+      ),
     );
   }
 
