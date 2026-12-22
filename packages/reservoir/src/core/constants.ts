@@ -79,7 +79,7 @@ export const SPAN_CONVERSATION_TOKEN_KEYS = Object.freeze({
 });
 /** `gen_ai.operation.name` values of the spans whose tokens are billed: the model calls and the embeddings. */
 export const SPAN_TOKEN_USAGE_OPERATIONS: readonly string[] = Object.freeze([...SPAN_CONVERSATION_CALL_OPERATIONS, 'embeddings']);
-/** Cached input tokens: already part of the input tokens (OpenTelemetry GenAI). The older spelling of the write is read when the current one is not usable. */
+/** Cached input tokens: part of the input tokens (OpenTelemetry GenAI), unless they exceed them. The older spelling of the write is read when the current one is not usable. */
 export const SPAN_CACHE_TOKEN_KEYS = Object.freeze({
   read: Object.freeze(['gen_ai.usage.cache_read.input_tokens']),
   write: Object.freeze(['gen_ai.usage.cache_write.input_tokens', 'gen_ai.usage.cache_creation.input_tokens']),

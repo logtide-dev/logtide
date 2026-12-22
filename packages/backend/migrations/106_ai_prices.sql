@@ -1,11 +1,12 @@
 -- ============================================================================
 -- Migration 106: Prices of AI models (1.10)
 --
--- USD per million tokens, by context tier. ai_prices holds what was downloaded
--- from the public price list (instance-wide, a row only when a price changes);
--- ai_price_overrides holds what an organization set for itself. The prices
--- shipped with the release are a file, not rows. `provider` is '' for calls
--- that name none.
+-- USD per million tokens, by context tier. ai_prices is the history of the
+-- public prices (instance-wide, a row only when a price changes): those of each
+-- release ('bundled') and those downloaded from the public list. Empty tiers
+-- mean the list has no price from that day. `missed` counts the daily downloads
+-- in a row that lacked the model. ai_price_overrides holds what an organization
+-- set for itself. `provider` is '' for calls that name none.
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS ai_prices (
@@ -13,6 +14,9 @@ CREATE TABLE IF NOT EXISTS ai_prices (
   model       TEXT NOT NULL,
   valid_from  DATE NOT NULL,
   tiers       JSONB NOT NULL,
+  source      TEXT NOT NULL DEFAULT 'downloaded' CHECK (source IN ('bundled', 'downloaded')),
+  missed      INTEGER NOT NULL DEFAULT 0,
+  missed_on   DATE,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (provider, model, valid_from)
 );

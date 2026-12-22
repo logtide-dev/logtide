@@ -58,6 +58,7 @@ import { webVitalsRoutes } from './modules/web-vitals/routes.js';
 import { sourcemapsRoutes } from './modules/sourcemaps/index.js';
 import { auditLogRoutes, auditLogService } from './modules/audit-log/index.js';
 import { bootstrapService } from './modules/bootstrap/index.js';
+import { recordShippedPrices } from './modules/ai-prices/history.js';
 import { providerService } from './modules/auth/provider-service.js';
 import { assertTermsCompatibleWithAuthMode } from './modules/users/terms.js';
 import { runDataAvailabilityBackfill } from './modules/projects/data-availability-backfill.js';
@@ -331,6 +332,8 @@ async function start() {
   await loadExternalHooks();
   const extensions = await initExtensions(await loadExtensionModules(), 'server');
   await bootstrapService.runInitialBootstrap();
+  // The prices of this release join the history; a failure only leaves them to the next start.
+  await recordShippedPrices().catch((error) => console.warn('[Server] AI prices not recorded:', (error as Error).message));
   if (config.AUTH_FORCE_LOCAL_LOGIN && (await providerService.forceEnableLocalProvider())) {
     console.warn('[Auth] AUTH_FORCE_LOCAL_LOGIN is set: email and password sign-in was disabled and is now enabled again. Unset the variable once access is restored.');
   }

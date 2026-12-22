@@ -302,6 +302,7 @@ export function spanTokenUsagePipeline(params: SpanTokenUsageScope): Document[] 
         day: { $dateToString: { date: '$time', format: '%Y-%m-%d', timezone: 'UTC' } },
       },
     },
+    { $addFields: { outside: { $and: [{ $ne: ['$tin', null] }, { $gt: [{ $add: ['$cr', '$cw'] }, '$tin'] }] } } },
     {
       $group: {
         _id: {
@@ -311,14 +312,17 @@ export function spanTokenUsagePipeline(params: SpanTokenUsageScope): Document[] 
           model: '$model',
           provider: '$provider',
           day: '$day',
-          band: { $size: { $filter: { input: { $literal: params.contextThresholds }, cond: { $gt: [orZero('$tin'), '$$this'] } } } },
+          band: { $size: { $filter: { input: { $literal: params.contextThresholds }, cond: { $gt: [{ $add: [orZero('$tin'), { $cond: ['$outside', { $add: ['$cr', '$cw'] }, 0] }] }, '$$this'] } } } },
         },
         calls: { $sum: 1 },
-        input_tokens: { $sum: { $max: [{ $subtract: [orZero('$tin'), { $add: ['$cr', '$cw'] }] }, 0] } },
+        input_tokens: {
+          $sum: { $cond: ['$outside', '$tin', { $max: [{ $subtract: [orZero('$tin'), { $add: ['$cr', '$cw'] }] }, 0] }] },
+        },
         output_tokens: { $sum: orZero('$tout') },
         cache_read: { $sum: '$cr' },
         cache_write: { $sum: '$cw' },
         unpriced: { $sum: { $cond: ['$unpriced', 1, 0] } },
+        outside: { $sum: { $cond: ['$outside', 1, 0] } },
         no_usage: {
           $sum: {
             $cond: [{ $or: [{ $eq: ['$tin', null] }, { $and: [{ $eq: ['$tout', null] }, { $ne: ['$op', 'embeddings'] }] }] }, 1, 0],
@@ -357,6 +361,7 @@ export function toSpanTokenUsage(doc: Document): SpanTokenUsage {
     cacheWriteTokens: toNumber(doc.cache_write),
     hasUnpricedTokens: toNumber(doc.unpriced) > 0,
     callsWithoutUsage: toNumber(doc.no_usage),
+    cacheOutsideInput: toNumber(doc.outside) > 0,
   };
 }
 

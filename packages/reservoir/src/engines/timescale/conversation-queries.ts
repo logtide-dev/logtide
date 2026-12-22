@@ -271,11 +271,12 @@ export function spanTokenUsageSql(schema: string, params: SpanTokenUsageScope): 
     ` WHERE ${conditions.join(' AND ')}`;
   const query =
     'SELECT cid, pid, tid, model, provider, day, band, COUNT(*)::bigint AS calls,' +
-    ' SUM(GREATEST(COALESCE(tin, 0) - cr - cw, 0))::float8 AS input_tokens, SUM(COALESCE(tout, 0))::float8 AS output_tokens,' +
+    ' SUM(CASE WHEN cr + cw > tin THEN tin ELSE GREATEST(COALESCE(tin, 0) - cr - cw, 0) END)::float8 AS input_tokens, SUM(COALESCE(tout, 0))::float8 AS output_tokens,' +
     ' SUM(cr)::float8 AS cache_read, SUM(cw)::float8 AS cache_write,' +
     ' COUNT(*) FILTER (WHERE unpriced)::bigint AS unpriced,' +
+    ' COUNT(*) FILTER (WHERE cr + cw > tin)::bigint AS outside,' +
     ' COUNT(*) FILTER (WHERE tin IS NULL OR (tout IS NULL AND NOT embedding))::bigint AS no_usage' +
-    ` FROM (SELECT q.*, (SELECT COUNT(*) FROM unnest(${thresholds}) AS t(v) WHERE COALESCE(q.tin, 0) > t.v)::int AS band FROM (${source}) q) s` +
+    ` FROM (SELECT q.*, (SELECT COUNT(*) FROM unnest(${thresholds}) AS t(v) WHERE COALESCE(q.tin, 0) + CASE WHEN q.cr + q.cw > q.tin THEN q.cr + q.cw ELSE 0 END > t.v)::int AS band FROM (${source}) q) s` +
     ' GROUP BY cid, pid, tid, model, provider, day, band';
   return { query, parameters: b.values };
 }
@@ -318,6 +319,7 @@ export function toSpanTokenUsage(row: Record<string, unknown>): SpanTokenUsage {
     cacheWriteTokens: Number(row.cache_write),
     hasUnpricedTokens: Number(row.unpriced) > 0,
     callsWithoutUsage: Number(row.no_usage),
+    cacheOutsideInput: Number(row.outside) > 0,
   };
 }
 

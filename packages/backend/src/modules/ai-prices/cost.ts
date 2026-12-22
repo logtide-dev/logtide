@@ -13,6 +13,15 @@ export interface Cost {
   unpricedTokens: boolean;
   /** Calls carried no token counts. */
   missingUsage: boolean;
+  /** The traces are sampled: turns that were not stored are not counted. */
+  sampled: boolean;
+  /** Calls reported more cached tokens than input, so their input was taken as not including them. */
+  cacheOutsideInput: boolean;
+}
+
+/** The cost of a conversation or a turn whose project samples its traces lacks what was not stored. */
+export function sampledCost(cost: Cost | null, sampled: boolean): Cost | null {
+  return cost && sampled ? { ...cost, partial: true, sampled: true } : cost;
 }
 
 export const UNKNOWN_MODEL = 'unknown model';
@@ -46,10 +55,12 @@ export function costOf(usage: SpanTokenUsage[], prices: PriceLookup): Cost {
   let priced = false;
   let unpricedTokens = false;
   let missingUsage = false;
+  let cacheOutsideInput = false;
   const missing = new Set<string>();
   for (const u of usage) {
     if (u.hasUnpricedTokens) unpricedTokens = true;
     if (u.callsWithoutUsage > 0) missingUsage = true;
+    if (u.cacheOutsideInput) cacheOutsideInput = true;
     const price = prices.priceFor(u);
     if (!price) {
       missing.add(u.model ?? UNKNOWN_MODEL);
@@ -74,9 +85,11 @@ export function costOf(usage: SpanTokenUsage[], prices: PriceLookup): Cost {
   }
   return {
     usd: priced ? usd : null,
-    partial: missing.size > 0 || unpricedTokens || missingUsage,
+    partial: missing.size > 0 || unpricedTokens || missingUsage || cacheOutsideInput,
     missingModels: [...missing],
     unpricedTokens,
     missingUsage,
+    sampled: false,
+    cacheOutsideInput,
   };
 }

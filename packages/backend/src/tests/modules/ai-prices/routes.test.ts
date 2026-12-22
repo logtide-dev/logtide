@@ -1,7 +1,8 @@
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { build } from '../../../server.js';
 import { db } from '../../../database/index.js';
+import { reservoir } from '../../../database/reservoir.js';
 import { resetPriceCache, utcDay } from '../../../modules/ai-prices/service.js';
 import { createOrgMemberWithSession, createTestContext, createTestSession, createTestSpan } from '../../helpers/index.js';
 import { tier } from './fixtures.js';
@@ -106,6 +107,33 @@ describe('AI price routes', () => {
     }
     await put({ ...mine, model: 'over', tiers: tooManySizes.map((t) => ({ ...t, minInput: t.minInput && t.minInput + 1000 })) }).expect(400);
     expect(await db.selectFrom('ai_price_overrides').select('model').where('model', '=', 'over').execute()).toEqual([]);
+  });
+
+  it('still shows and edits the prices of the organization when the spans cannot be read', async () => {
+    await put({ ...mine, model: 'kept' }).expect(200);
+    const read$ = vi.spyOn(reservoir, 'getSpanModels').mockRejectedValue(new Error('timeout'));
+    const body = (await read().expect(200)).body;
+    expect(body.seenUnavailable).toBe(true);
+    expect(body.models.map((m: any) => [m.model, m.custom])).toEqual([['kept', true]]);
+    await put(mine).expect(200);
+    read$.mockRestore();
+    expect((await read().expect(200)).body.seenUnavailable).toBe(false);
+  });
+
+  it('reads the spans once for a few minutes, not again after each change', async () => {
+    const spy = vi.spyOn(reservoir, 'getSpanModels');
+    await read().expect(200);
+    await put(mine).expect(200);
+    const [model] = (await read().expect(200)).body.models;
+    expect(model).toMatchObject({ calls: 1, custom: true });
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+  });
+
+  it('takes a date of a sensible year only', async () => {
+    await put({ ...mine, validFrom: '1999-12-31' }).expect(400);
+    await put({ ...mine, validFrom: '9999-01-01' }).expect(400);
+    await put({ ...mine, validFrom: '2000-01-01' }).expect(200);
   });
 
   it('writes the changes to the audit log', async () => {

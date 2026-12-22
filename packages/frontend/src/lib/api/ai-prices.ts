@@ -48,7 +48,7 @@ async function send<T>(url: string, init: RequestInit = {}): Promise<T> {
 const base = () => `${getApiBaseUrl()}/ai-prices`;
 
 export const aiPricesAPI = {
-  list(organizationId: string): Promise<{ models: ModelPrice[]; downloadEnabled: boolean }> {
+  list(organizationId: string): Promise<{ models: ModelPrice[]; downloadEnabled: boolean; seenUnavailable: boolean }> {
     return send(`${base()}?${new URLSearchParams({ organizationId })}`);
   },
   set(input: SetPriceInput): Promise<void> {

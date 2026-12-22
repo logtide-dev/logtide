@@ -15,6 +15,6 @@ export const price = (
 export const usage = (over: Partial<SpanTokenUsage> = {}): SpanTokenUsage => ({
   conversationId: 'c', projectId: 'p1', traceId: null, model: 'gpt-4o', provider: 'openai', day: '2026-06-15', contextBand: 0,
   calls: 1, inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
-  hasUnpricedTokens: false, callsWithoutUsage: 0,
+  hasUnpricedTokens: false, callsWithoutUsage: 0, cacheOutsideInput: false,
   ...over,
 });

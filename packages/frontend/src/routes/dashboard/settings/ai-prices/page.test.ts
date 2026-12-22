@@ -35,7 +35,7 @@ const models = [
 describe('AI prices page', () => {
   beforeEach(() => {
     localStorage.clear();
-    h.list.mockReset().mockResolvedValue({ models, downloadEnabled: true });
+    h.list.mockReset().mockResolvedValue({ models, downloadEnabled: true, seenUnavailable: false });
     h.set.mockReset().mockResolvedValue(undefined);
     h.remove.mockReset().mockResolvedValue(undefined);
     organizationStore.setCurrentOrganization(org('owner') as never);
@@ -53,6 +53,15 @@ describe('AI prices page', () => {
     expect(row('mine').textContent).toContain('Not set');
     expect(row('mine').textContent).not.toContain('$0');
     expect(row('own').textContent).toContain('Yours');
+  });
+
+  it('still shows the prices of the organization when the models seen cannot be read', async () => {
+    h.list.mockResolvedValue({ models: [models[2]], downloadEnabled: true, seenUnavailable: true });
+    render(Page);
+    await waitFor(() => expect(row('own')).toBeInTheDocument());
+    expect(screen.getByRole('status').textContent).toContain('could not be read');
+    expect(screen.getByRole('button', { name: 'Edit price of own' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /add model/i })).toBeInTheDocument();
   });
 
   it('lets a member read only', async () => {

@@ -83,14 +83,18 @@ export function billedTokens(attributes: Attributes): {
   cacheWriteTokens: number;
   hasUnpricedTokens: boolean;
   missingUsage: boolean;
+  cacheOutsideInput: boolean;
 } {
   const input = firstToken(attributes, SPAN_CONVERSATION_TOKEN_KEYS.input);
   const output = firstToken(attributes, SPAN_CONVERSATION_TOKEN_KEYS.output);
   const cacheReadTokens = firstToken(attributes, SPAN_CACHE_TOKEN_KEYS.read) ?? 0;
   const cacheWriteTokens = firstToken(attributes, SPAN_CACHE_TOKEN_KEYS.write) ?? 0;
+  // More cached than sent: the input cannot include them.
+  const cacheOutsideInput = input !== null && cacheReadTokens + cacheWriteTokens > input;
   return {
-    contextInput: input ?? 0,
-    inputTokens: Math.max(0, (input ?? 0) - cacheReadTokens - cacheWriteTokens),
+    contextInput: cacheOutsideInput ? input + cacheReadTokens + cacheWriteTokens : (input ?? 0),
+    inputTokens: cacheOutsideInput ? input : Math.max(0, (input ?? 0) - cacheReadTokens - cacheWriteTokens),
+    cacheOutsideInput,
     outputTokens: output ?? 0,
     cacheReadTokens,
     cacheWriteTokens,

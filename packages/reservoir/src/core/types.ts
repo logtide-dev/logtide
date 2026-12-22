@@ -657,7 +657,11 @@ export interface SpanTokenUsage {
   /** How many of the thresholds the input tokens of each call exceed; 0 is below the first. */
   contextBand: number;
   calls: number;
-  /** Input tokens at full price: the reported input less the cached read and write, call by call, never below 0. */
+  /**
+   * Input tokens at full price, call by call: the reported input less the cached
+   * read and write it includes, or all of it when they exceed it (the emitter
+   * did not include them).
+   */
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -666,6 +670,8 @@ export interface SpanTokenUsage {
   hasUnpricedTokens: boolean;
   /** Calls with no usable input tokens, or (embeddings aside) no usable output tokens. */
   callsWithoutUsage: number;
+  /** A call reported more cached tokens than input tokens. */
+  cacheOutsideInput: boolean;
 }
 
 /** Parameters of getSpanModels: the range is at most SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS. */

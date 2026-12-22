@@ -33,7 +33,7 @@ SOFTWARE.`;
 
 const file = process.argv[2];
 const data: unknown = file ? JSON.parse(readFileSync(file, 'utf8')) : await (await fetch(PRICE_LIST_URL)).json();
-const listed = reduceModelsDev(data);
+const { prices: listed } = reduceModelsDev(data);
 const out = new URL('../src/modules/ai-prices/bundled-prices.json', import.meta.url);
 const packed = packPrices(listed, { source: PRICE_LIST_URL, notice: NOTICE, generatedAt: new Date().toISOString().slice(0, 10) });
 writeFileSync(out, `${JSON.stringify(packed)}\n`);
