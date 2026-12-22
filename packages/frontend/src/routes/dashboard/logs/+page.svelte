@@ -1462,6 +1462,9 @@
     {#if live && liveSnap?.error && liveSnap.state === "disconnected"}
       <p role="alert" class="text-xs text-destructive-text">Live tail stopped: {liveSnap.error}</p>
     {/if}
+    {#if live && liveSnap?.warning}
+      <p role="status" aria-label="Live tail warning" class="text-xs text-warning-text">{liveSnap.warning}</p>
+    {/if}
 
     {#if recent.length > 0 && draftQ.trim() === ""}
       <div class="flex flex-wrap items-center gap-1.5 max-md:hidden">
