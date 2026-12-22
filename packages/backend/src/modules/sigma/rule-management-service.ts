@@ -250,7 +250,7 @@ export class RuleManagementService {
       .where('time', '>=', sql<Date>`now() - interval '7 days'`)
       .groupBy('sigma_rule_id')
       .execute();
-    for (const r of rows) result.set(r.sigma_rule_id, Number(r.count));
+    for (const r of rows) result.set(r.sigma_rule_id!, Number(r.count));
     return result;
   }
 
@@ -271,7 +271,7 @@ export class RuleManagementService {
       )
       .groupBy('sigma_rule_id')
       .execute();
-    for (const r of rows) result.set(r.sigma_rule_id, Number(r.count));
+    for (const r of rows) result.set(r.sigma_rule_id!, Number(r.count));
     return result;
   }
 
@@ -333,6 +333,8 @@ export class RuleManagementService {
         organizationId: row.organization_id,
         projectId: row.project_id,
         sigmaRuleId: row.sigma_rule_id,
+        sourceKind: 'sigma' as const,
+        ruleId: row.sigma_rule_id!,
         logId: row.log_id,
         severity: row.severity,
         ruleTitle: row.rule_title,

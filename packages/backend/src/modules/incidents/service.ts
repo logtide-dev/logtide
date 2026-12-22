@@ -229,7 +229,7 @@ export class IncidentsService {
             .select(sql.lit(1).as('one'))
             .whereRef('de.incident_id', '=', 'incidents.id')
             .whereRef('de.organization_id', '=', 'incidents.organization_id')
-            .where(fromSources<'detection_events'>([filters.ruleId], 'de'))
+            .where(fromSources([filters.ruleId], 'de'))
         )
       );
     }
