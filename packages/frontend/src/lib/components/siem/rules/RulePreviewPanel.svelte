@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { SigmaRulePreviewResult } from '@logtide/shared';
-  import { sigmaAPI, SigmaApiError } from '$lib/api/sigma';
+  import { sigmaAPI } from '$lib/api/sigma';
   import { Button } from '$lib/components/ui/button';
   import Spinner from '$lib/components/Spinner.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
@@ -61,11 +61,7 @@
       });
     } catch (e) {
       result = null;
-      if (e instanceof SigmaApiError && e.status === 429) {
-        error = 'A preview is already running, try again in a moment';
-      } else {
-        error = e instanceof Error ? e.message : 'Preview failed';
-      }
+      error = e instanceof Error ? e.message : 'Preview failed';
     } finally {
       running = false;
     }

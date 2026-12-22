@@ -45,6 +45,8 @@ console.log('[Database Connection] Using DATABASE_URL:', parsedDatabaseUrl.toStr
 
 const isProduction = process.env.NODE_ENV === 'production';
 const isTest = process.env.NODE_ENV === 'test';
+// The thread that tries rules (modules/sigma/rule-thread.ts) does one thing at a time.
+const isRuleThread = process.env.LOGTIDE_RULE_THREAD === '1';
 
 // Tenant scope guard: opt-in tripwire that throws on unscoped tenant-table queries.
 // Off by default (keeps the normal suite clean); enable with TENANT_GUARD=1 for the
@@ -61,11 +63,12 @@ const poolConfig = {
   // Production: 20 connections (can handle ~200 concurrent queries with queueing)
   // Development: 10 connections
   // Test: 5 connections
-  max: isProduction ? 20 : isTest ? 5 : 10,
+  // Rule thread: 2 connections
+  max: isRuleThread ? 2 : isProduction ? 20 : isTest ? 5 : 10,
 
   // Minimum number of clients to keep idle in the pool
   // Keeps connections warm for faster response times
-  min: isProduction ? 5 : isTest ? 1 : 2,
+  min: isRuleThread ? 0 : isProduction ? 5 : isTest ? 1 : 2,
 
   // How long a client can be idle before being closed (ms)
   // 30 seconds is a good balance between resource usage and connection reuse

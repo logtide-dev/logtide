@@ -23,6 +23,7 @@ import { sigmaExceptionsService } from './exceptions-service.js';
 import { loadLogsourceResolver } from './logsource/mapping-service.js';
 import { mappedLog } from './logsource/resolver.js';
 import { loadPreviewTarget } from './preview-service.js';
+import { tryRule } from './rule-trials.js';
 import type { ParsedSigmaRule } from './types.js';
 
 /** Trying the samples of a rule stops after this long. */
@@ -98,7 +99,7 @@ export interface SampleOutcome {
   excepted: boolean;
 }
 
-/** Runs one rule on some logs, with the mappings and proxies of the project of each. */
+/** Runs one rule on some logs, with the mappings and proxies of the project of each. Only in the thread that tries rules. */
 export async function evaluateSamples(
   organizationId: string,
   rule: ParsedSigmaRule,
@@ -209,8 +210,36 @@ export async function sampleCounts(ruleId: string, organizationId: string): Prom
   return { total: row?.total ?? 0, failing: row?.failing ?? 0 };
 }
 
-/** Tries every sample on the rule as it is now and keeps the outcomes. */
-export async function trySamples(ruleId: string, organizationId: string): Promise<SigmaRuleSampleCounts> {
+/**
+ * Tries every sample on the rule as it is now and keeps the outcomes. After a
+ * change of the rule it never fails: samples that could not be tried say so.
+ * `asked`: trying them is the request itself, which can be refused.
+ */
+export async function trySamples(
+  ruleId: string,
+  organizationId: string,
+  { asked = false }: { asked?: boolean } = {}
+): Promise<SigmaRuleSampleCounts> {
+  const { total } = await sampleCounts(ruleId, organizationId);
+  if (total === 0) return { total: 0, failing: 0 };
+  try {
+    return await tryRule(organizationId, 'storedSamples', { organizationId, ruleId }, { must: !asked });
+  } catch (error) {
+    if (asked) throw error;
+    console.error(`[Sigma] The samples of rule ${ruleId} were not tried:`, error);
+    // What they said was about the rule as it was before.
+    await db
+      .updateTable('sigma_rule_samples')
+      .set({ last_matched: null, last_error: null, last_checked_at: null })
+      .where('organization_id', '=', organizationId)
+      .where('sigma_rule_id', '=', ruleId)
+      .execute();
+    return { total, failing: 0 };
+  }
+}
+
+/** The same, here: only in the thread that tries rules. */
+export async function tryStoredSamples(ruleId: string, organizationId: string): Promise<SigmaRuleSampleCounts> {
   const samples = await listSamples(ruleId, organizationId);
   if (samples.length === 0) return { total: 0, failing: 0 };
   const target = await loadPreviewTarget(ruleId, organizationId);
