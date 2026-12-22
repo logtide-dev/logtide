@@ -118,6 +118,7 @@ export class SettingsService {
       // Marks of notices on their way are not settings.
       .where('key', 'not like', 'volume_notice:%')
       .where('key', 'not like', 'volume_outbox:%')
+      .where('key', '!=', 'risk_sweep_turn')
       .execute();
 
     const settings: Record<string, SettingRecord> = {};
@@ -143,6 +144,7 @@ export class SettingsService {
       .select(['key', 'value'])
       .where('key', 'not like', 'volume_notice:%')
       .where('key', 'not like', 'volume_outbox:%')
+      .where('key', '!=', 'risk_sweep_turn')
       .execute();
 
     const settings: Record<string, unknown> = {};
