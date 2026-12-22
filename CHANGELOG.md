@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **LogTide's own frontend monitoring sends origin and path only**: logs, spans, breadcrumbs, error reports and the referrer carry no query string or fragment, and invitation tokens in paths are masked.
+
 
 ## [1.9.3] - 2026-12-21
 
