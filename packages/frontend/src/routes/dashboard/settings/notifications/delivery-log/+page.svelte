@@ -245,7 +245,7 @@
 	<div class="flex justify-end gap-2">
 		<Button variant="ghost" size="sm" onclick={() => (detailId = d.id)}>Details</Button>
 		{#if d.status === 'dead' && canManage}
-			<Button variant="outline" size="sm" disabled={replayingId === d.id} onclick={() => handleReplay(d)}>
+			<Button variant="outline" size="sm" disabled={replayingId === d.id} onclick={() => askResend(d)}>
 				<RotateCcw class="mr-1 h-3.5 w-3.5" aria-hidden="true" />
 				Retry
 			</Button>

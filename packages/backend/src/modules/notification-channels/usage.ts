@@ -8,7 +8,7 @@ import { db } from '../../database/connection.js';
 import { capabilities } from '../../capabilities/index.js';
 import { deliverySecrets, redactText } from '../webhooks/redact.js';
 
-export type UsageRuleKind = 'alert_rule' | 'sigma_rule' | 'monitor' | 'error_group';
+export type UsageRuleKind = 'alert_rule' | 'sigma_rule' | 'monitor' | 'error_group' | 'project_health';
 
 export interface ChannelUsage {
   /** `otherDestinations`: enabled destinations the rule keeps without this one. */
@@ -51,19 +51,16 @@ function withOthers(links: Link[]): (Link & { otherDestinations: number })[] {
   }));
 }
 
-export async function getChannelUsage(organizationId: string): Promise<Record<string, ChannelUsage>> {
-  const errorsEnabled = await capabilities.has(organizationId, 'errors.enabled');
-  const sources = RULE_SOURCES.filter((s) => s.kind !== 'error_group' || errorsEnabled);
-
-  const [history, defaults, ...rules] = await Promise.all([
-    sql<{
-      id: string;
-      delivered_at: Date | null;
-      error_at: Date | null;
-      last_error: string | null;
-      url: string | null;
-      metadata: unknown;
-    }>`
+/** Each side of it has its own partial index (migration 110): keep the conditions in step. */
+export function historyQuery(organizationId: string) {
+  return sql<{
+    id: string;
+    delivered_at: Date | null;
+    error_at: Date | null;
+    last_error: string | null;
+    url: string | null;
+    metadata: unknown;
+  }>`
       SELECT c.id, ok.updated_at AS delivered_at, bad.updated_at AS error_at,
              bad.last_error, bad.url, bad.metadata
       FROM notification_channels c
@@ -82,7 +79,28 @@ export async function getChannelUsage(organizationId: string): Promise<Record<st
         ORDER BY d.updated_at DESC LIMIT 1
       ) bad ON true
       WHERE c.organization_id = ${organizationId}
-    `.execute(db),
+  `;
+}
+
+/** Projects that send their health notifications to chosen destinations. */
+function healthLinks(organizationId: string) {
+  return sql<Link>`
+    SELECT p.id AS "groupId", p.name, c.id AS "channelId", c.enabled
+    FROM project_notification_settings s
+    JOIN projects p ON p.id = s.project_id
+    JOIN notification_channels c ON c.id = ANY(s.health_channel_ids)
+    WHERE s.organization_id = ${organizationId} AND p.organization_id = ${organizationId}
+      AND c.organization_id = ${organizationId}
+    ORDER BY p.name, p.id
+  `;
+}
+
+export async function getChannelUsage(organizationId: string): Promise<Record<string, ChannelUsage>> {
+  const errorsEnabled = await capabilities.has(organizationId, 'errors.enabled');
+  const sources = RULE_SOURCES.filter((s) => s.kind !== 'error_group' || errorsEnabled);
+
+  const [history, defaults, health, ...rules] = await Promise.all([
+    historyQuery(organizationId).execute(db),
     sql<Link>`
       SELECT d.event_type AS "groupId", d.event_type AS name, c.id AS "channelId", c.enabled
       FROM organization_default_channels d
@@ -90,6 +108,7 @@ export async function getChannelUsage(organizationId: string): Promise<Record<st
       WHERE d.organization_id = ${organizationId} AND c.organization_id = ${organizationId}
       ORDER BY d.event_type
     `.execute(db),
+    healthLinks(organizationId).execute(db),
     ...sources.map((s) =>
       sql<Link>`
         SELECT r.id AS "groupId", ${s.name} AS name, c.id AS "channelId", c.enabled
@@ -118,16 +137,18 @@ export async function getChannelUsage(organizationId: string): Promise<Record<st
     };
   }
 
-  rules.forEach((result, i) => {
-    for (const link of withOthers(result.rows)) {
+  const addRules = (kind: UsageRuleKind, links: Link[]) => {
+    for (const link of withOthers(links)) {
       usage[link.channelId]?.rules.push({
-        kind: sources[i].kind,
+        kind,
         id: link.groupId,
         name: link.name,
         otherDestinations: link.otherDestinations,
       });
     }
-  });
+  };
+  rules.forEach((result, i) => addRules(sources[i].kind, result.rows));
+  addRules('project_health', health.rows);
   for (const link of withOthers(defaults.rows)) {
     usage[link.channelId]?.defaults.push({
       eventType: link.groupId as NotificationEventType,

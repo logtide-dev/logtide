@@ -38,7 +38,10 @@
 
   // What the list on screen was loaded for.
   let latestUnreadId: string | null = null;
+  let newest: string | null = null;
   let request = 0;
+  let checking = false;
+  let stopPolling = () => {};
 
   const badge = $derived(unreadCount > 99 ? "99+" : String(unreadCount));
 
@@ -50,6 +53,7 @@
       currentTime = new Date();
       void check();
     }, POLL_MS + Math.random() * JITTER_MS);
+    stopPolling = poll;
     untrack(() => void load());
     return () => {
       poll();
@@ -58,30 +62,44 @@
       notifications = [];
       unreadCount = 0;
       latestUnreadId = null;
+      newest = null;
+      checking = false;
       announcement = "";
     };
   });
 
   const api = () => new NotificationsAPI(() => token);
 
-  async function load() {
-    if (!token) return;
+  /** The session is gone: asking again cannot work until another one starts. */
+  function stopIfSignedOut(error: unknown) {
+    if ((error as { status?: number }).status === 401) stopPolling();
+  }
+
+  async function load(): Promise<boolean> {
+    if (!token) return false;
     const mine = ++request;
     loading = true;
     try {
       const response = await api().getNotifications({ limit: 10 });
-      if (mine !== request) return;
+      if (mine !== request) return false;
       notifications = response.notifications;
       unreadCount = response.unreadCount;
+      newest = response.newest;
       latestUnreadId = response.notifications.find((n) => !n.read)?.id ?? latestUnreadId;
     } catch (e) {
       console.error("Failed to load notifications:", e);
+      stopIfSignedOut(e);
+      return false;
     } finally {
       if (mine === request) loading = false;
     }
+    return true;
   }
 
   async function check() {
+    // A slow answer is waited for, not asked again.
+    if (checking) return;
+    checking = true;
     const mine = request;
     try {
       const summary = await api().getSummary();
@@ -90,13 +108,17 @@
         summary.unreadCount !== Math.min(unreadCount, 100) ||
         (summary.latestUnreadId !== null && summary.latestUnreadId !== latestUnreadId);
       if (!changed) return;
-      if (summary.unreadCount > unreadCount) {
+      const grew = summary.unreadCount > unreadCount;
+      // Only what was really loaded counts as seen: otherwise the next tick tries again.
+      if (!(await load())) return;
+      latestUnreadId = summary.latestUnreadId;
+      if (grew) {
         announcement = `${summary.unreadCount} unread notification${summary.unreadCount === 1 ? "" : "s"}`;
       }
-      latestUnreadId = summary.latestUnreadId;
-      await load();
-    } catch {
-      // The next tick asks again.
+    } catch (e) {
+      stopIfSignedOut(e);
+    } finally {
+      checking = false;
     }
   }
 
@@ -120,7 +142,7 @@
 
   async function deleteAll() {
     try {
-      await api().deleteAllNotifications();
+      await api().deleteAllNotifications({ before: newest ?? undefined });
     } catch (e) {
       toastStore.error("Failed to delete all notifications");
       throw e;
@@ -242,7 +264,11 @@
       </DropdownMenuItem>
     {/if}
     {#if notifications.length > 0}
-      <DropdownMenuItem class="cursor-pointer text-destructive" onclick={() => (confirmOpen = true)}>
+      <DropdownMenuItem
+        class="cursor-pointer text-destructive"
+        disabled={loading}
+        onclick={() => (confirmOpen = true)}
+      >
         Delete all
       </DropdownMenuItem>
     {/if}
@@ -252,7 +278,7 @@
 <ConfirmDialog
   bind:open={confirmOpen}
   title="Delete all notifications?"
-  description="Every notification of yours is deleted, in all organizations. This cannot be undone."
+  description="Your notifications are deleted, in all organizations. Any that arrive after this list was loaded are kept. This cannot be undone."
   confirmLabel="Delete all"
   onConfirm={deleteAll}
 />

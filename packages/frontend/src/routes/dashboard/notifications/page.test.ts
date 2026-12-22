@@ -42,7 +42,12 @@ describe('all notifications page', () => {
 	beforeEach(() => {
 		for (const fn of Object.values(api)) fn.mockReset();
 		vi.mocked(goto).mockClear();
-		api.getNotifications.mockResolvedValue({ notifications: [item], total: 30, unreadCount: 1 });
+		api.getNotifications.mockResolvedValue({
+			notifications: [item],
+			total: 30,
+			unreadCount: 1,
+			newest: '2026-12-01T10:00:00.000Z',
+		});
 		authStore.setAuth({ id: 'u1', email: 'a@b.c', name: 'Ann' }, 'tok');
 		(page as { url: URL }).url = new URL('http://localhost/dashboard/notifications');
 	});
@@ -75,7 +80,21 @@ describe('all notifications page', () => {
 		await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete all' }));
 
 		await waitFor(() =>
-			expect(api.deleteAllNotifications).toHaveBeenCalledWith({ organizationId: undefined, type: 'alert' })
+			expect(api.deleteAllNotifications).toHaveBeenCalledWith({
+				organizationId: undefined,
+				type: 'alert',
+				before: '2026-12-01T10:00:00.000Z',
+			})
 		);
+	});
+
+	it('cannot delete while the list is loading', async () => {
+		render(Page);
+		await screen.findByText('CPU high');
+		api.getNotifications.mockReturnValue(new Promise(() => {}));
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Delete all' })).toBeDisabled());
 	});
 });

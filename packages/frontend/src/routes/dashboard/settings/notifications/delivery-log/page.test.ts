@@ -185,6 +185,20 @@ describe('delivery log page', () => {
 		await waitFor(() => expect(deliveriesApi.replayWebhookDelivery).toHaveBeenCalledWith('d1'));
 	});
 
+	it('asks before retrying a dead letter too', async () => {
+		deliveriesApi.listWebhookDeliveries.mockResolvedValue([delivery('d1', 'dead')]);
+		deliveriesApi.replayWebhookDelivery.mockResolvedValue({});
+		organizationStore.setCurrentOrganization({ ...baseOrg });
+		render(Page);
+
+		await fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+		const dialog = await screen.findByRole('alertdialog');
+		expect(deliveriesApi.replayWebhookDelivery).not.toHaveBeenCalled();
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Send again' }));
+
+		await waitFor(() => expect(deliveriesApi.replayWebhookDelivery).toHaveBeenCalledWith('d1'));
+	});
+
 	it('shows the attempts of a delivery, and says what the log leaves out', async () => {
 		deliveriesApi.listWebhookDeliveries.mockResolvedValue([delivery('d1', 'dead')]);
 		deliveriesApi.getWebhookDelivery.mockResolvedValue({

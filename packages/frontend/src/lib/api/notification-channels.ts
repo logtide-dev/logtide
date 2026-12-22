@@ -78,7 +78,7 @@ export interface UpdateNotificationChannelInput {
 
 export interface ChannelUsage {
   rules: {
-    kind: RoutingOverride['kind'];
+    kind: RoutingOverride['kind'] | 'project_health';
     id: string;
     name: string;
     /** Enabled destinations the rule keeps without this one. */

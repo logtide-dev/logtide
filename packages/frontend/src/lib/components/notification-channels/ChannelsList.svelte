@@ -85,6 +85,7 @@
 		sigma_rule: 'Detection rule',
 		monitor: 'Monitor',
 		error_group: 'Error group',
+		project_health: 'Project health',
 	};
 
 	function plural(count: number, one: string): string {

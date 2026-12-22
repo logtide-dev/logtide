@@ -19,6 +19,11 @@ const filterSchema = z.object({
   type: z.enum(NOTIFICATION_TYPES).optional(),
 });
 
+// Strict: a misspelled filter must not turn into "delete everything".
+const deleteQuerySchema = filterSchema
+  .extend({ before: z.string().datetime({ offset: true }).optional() })
+  .strict();
+
 const getNotificationsQuerySchema = filterSchema.extend({
   unreadOnly: z
     .string()
@@ -97,11 +102,15 @@ export async function notificationsRoutes(fastify: FastifyInstance) {
 
   // Delete all notifications, or those matching the filters
   fastify.delete('/all', async (request: any, reply) => {
-    const filters = filterSchema.safeParse(request.query);
+    const filters = deleteQuerySchema.safeParse(request.query);
     if (!filters.success) {
       return reply.status(400).send({ error: 'Validation error', details: filters.error.issues });
     }
-    await notificationsService.deleteAllNotifications(request.user.id, filters.data);
+    const { before, ...rest } = filters.data;
+    await notificationsService.deleteAllNotifications(request.user.id, {
+      ...rest,
+      before: before ? new Date(before) : undefined,
+    });
 
     return reply.status(204).send();
   });

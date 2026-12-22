@@ -72,6 +72,8 @@ export const webhookDeliveryService = {
       .where('event_type', '=', input.eventType)
       .where('event_id', '=', input.eventId)
       .where('status', 'in', ['pending', 'failed'])
+      // A resend of an old message must not swallow the same event happening again.
+      .where(sql<boolean>`metadata->>'resentFrom' IS NULL`)
       .where('created_at', '>=', input.since)
       .orderBy('created_at', 'desc')
       .limit(1)
@@ -182,11 +184,53 @@ export const webhookDeliveryService = {
     return rows.length;
   },
 
+  /**
+   * Whether this destination was since told something else about the same
+   * on-call alert. Resends do not count: only the latest message is ever copied.
+   */
+  async hasNewerForAlert(source: DeliveryRow, dedupKey: string): Promise<boolean> {
+    const meta = source.metadata as { channelId: string };
+    const newer = await db
+      .selectFrom('webhook_deliveries')
+      .select('id')
+      .where('organization_id', '=', source.organization_id)
+      .where(sql<boolean>`metadata->>'channelId' = ${meta.channelId}`)
+      // Compared in the database: a Date would lose the microseconds.
+      .where('created_at', '>', (eb) =>
+        eb.selectFrom('webhook_deliveries').select('created_at').where('id', '=', source.id)
+      )
+      .where(sql<boolean>`metadata->>'resentFrom' IS NULL`)
+      .where(
+        sql<boolean>`coalesce(metadata->'payload'->>'dedup_key', metadata->'render'->'message'->>'dedupKey') = ${dedupKey}`
+      )
+      .limit(1)
+      .executeTakeFirst();
+    return !!newer;
+  },
+
+  /** Scrub what the earlier attempts kept, while the secrets they may quote are still known. */
+  async scrubAttempts(delivery: DeliveryRow): Promise<void> {
+    for (const attempt of redactAttemptsForApi(delivery, await this.listAttempts(delivery.id))) {
+      await db
+        .updateTable('webhook_delivery_attempts')
+        .set({ error: attempt.error, response_excerpt: attempt.response_excerpt })
+        .where('id', '=', attempt.id)
+        .execute();
+    }
+  },
+
   /** Put a dead letter back in line. Undefined when it is not dead (any more). */
-  async resetForReplay(id: string): Promise<DeliveryRow | undefined> {
+  async resetForReplay(id: string, metadata?: Record<string, unknown>): Promise<DeliveryRow | undefined> {
     return db
       .updateTable('webhook_deliveries')
-      .set({ status: 'pending', attempt_count: 0, next_attempt_at: null, last_error: null, updated_at: new Date() })
+      .set({
+        status: 'pending',
+        attempt_count: 0,
+        next_attempt_at: null,
+        last_error: null,
+        updated_at: new Date(),
+        ...(metadata ? { metadata } : {}),
+      })
       .where('id', '=', id)
       .where('status', '=', 'dead')
       .returningAll()
@@ -197,7 +241,7 @@ export const webhookDeliveryService = {
    * A new delivery with the content of a delivered one, which stays as it is.
    * Undefined while an earlier resend of it is still on its way.
    */
-  async createResend(id: string): Promise<DeliveryRow | undefined> {
+  async createResend(id: string, fresh?: Record<string, unknown>): Promise<DeliveryRow | undefined> {
     return db.transaction().execute(async (trx) => {
       // The lock makes two requests for the same delivery take turns.
       const source = await trx
@@ -227,7 +271,7 @@ export const webhookDeliveryService = {
           status: 'pending',
           attempt_count: 0,
           max_attempts: source.max_attempts,
-          metadata: { ...(source.metadata as Record<string, unknown> | null), resentFrom: id },
+          metadata: { ...(source.metadata as Record<string, unknown> | null), ...fresh, resentFrom: id },
         })
         .returningAll()
         .executeTakeFirstOrThrow();

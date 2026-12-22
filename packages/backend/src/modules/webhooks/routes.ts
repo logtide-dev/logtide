@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
 import { webhookDeliveryService, redactDeliveryForApi, redactAttemptsForApi } from './service.js';
-import { resendBlocker } from './resend.js';
+import { checkResend } from './resend.js';
 import { webhookDispatcher } from './dispatcher.js';
 import { auditLogService } from '../audit-log/service.js';
 
@@ -122,17 +122,28 @@ export async function webhookDeliveriesRoutes(fastify: FastifyInstance) {
         return reply.status(409).send({ error: 'This delivery is still being sent' });
       }
 
-      const blocked = await resendBlocker(delivery);
-      if (blocked) return reply.status(409).send({ error: blocked });
+      const check = await checkResend(delivery);
+      if (check.blocked !== undefined) return reply.status(409).send({ error: check.blocked });
 
-      const queued =
-        delivery.status === 'dead'
-          ? await webhookDeliveryService.resetForReplay(delivery.id)
-          : await webhookDeliveryService.createResend(delivery.id);
+      let queued;
+      if (delivery.status === 'dead') {
+        await webhookDeliveryService.scrubAttempts(delivery);
+        const metadata = check.fresh && { ...(delivery.metadata as Record<string, unknown>), ...check.fresh };
+        queued = await webhookDeliveryService.resetForReplay(delivery.id, metadata);
+      } else {
+        queued = await webhookDeliveryService.createResend(delivery.id, check.fresh);
+      }
       if (!queued) {
         return reply.status(409).send({ error: 'This delivery is already being sent again' });
       }
-      await webhookDispatcher.enqueueExisting(queued.id);
+      try {
+        await webhookDispatcher.enqueueExisting(queued.id);
+      } catch (error) {
+        // Left pending it would never be sent and would block the next try.
+        request.log.error(error, 'Failed to queue a delivery');
+        await webhookDeliveryService.markDead(queued.id, 0, 'Could not be queued');
+        return reply.status(503).send({ error: 'Could not queue the delivery. Try again.' });
+      }
 
       // host only: webhook URLs can embed credentials (e.g. Slack tokens)
       let urlHost: string | null = null;

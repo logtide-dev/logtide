@@ -20,12 +20,22 @@ export interface GetNotificationsResponse {
   notifications: Notification[];
   total: number;
   unreadCount: number;
+  /** When the newest notification matching the request arrived. */
+  newest: string | null;
 }
 
 export interface NotificationFilters {
   organizationId?: string;
   type?: Notification['type'];
 }
+
+export interface NotificationDeletion extends NotificationFilters {
+  /** The `newest` of the list on screen: nothing that arrived later is deleted. */
+  before?: string;
+}
+
+/** A request that never answers must not hold back the next one. */
+const TIMEOUT_MS = 15_000;
 
 export interface NotificationSummary {
   /** Capped at 100 by the server. */
@@ -44,6 +54,7 @@ export class NotificationsAPI {
 
     const response = await fetch(`${getApiBaseUrl()}${path}`, {
       ...options,
+      signal: AbortSignal.timeout(TIMEOUT_MS),
       headers: {
         ...(options.body ? { 'Content-Type': 'application/json' } : {}),
         Authorization: `Bearer ${token}`,
@@ -53,7 +64,7 @@ export class NotificationsAPI {
 
     if (!response.ok) {
       const error = await response.json().catch(() => ({ error: 'Request failed' }));
-      throw new Error(error.error || `HTTP ${response.status}`);
+      throw Object.assign(new Error(error.error || `HTTP ${response.status}`), { status: response.status });
     }
 
     if (response.status === 204) {
@@ -103,10 +114,11 @@ export class NotificationsAPI {
     });
   }
 
-  async deleteAllNotifications(filters: NotificationFilters = {}): Promise<void> {
+  async deleteAllNotifications(filters: NotificationDeletion = {}): Promise<void> {
     const params = new URLSearchParams();
     if (filters.organizationId) params.set('organizationId', filters.organizationId);
     if (filters.type) params.set('type', filters.type);
+    if (filters.before) params.set('before', filters.before);
     const queryString = params.toString();
     await this.request(`/notifications/all${queryString ? `?${queryString}` : ''}`, {
       method: 'DELETE',

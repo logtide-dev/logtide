@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
 
 export interface Notification {
@@ -38,6 +39,28 @@ export interface NotificationFilters {
   type?: Notification['type'];
 }
 
+/** Delete only what existed when the list was read. */
+export interface NotificationDeletion extends NotificationFilters {
+  before?: Date;
+}
+
+/**
+ * What a user may still see: nothing from an organization they are no longer in,
+ * except being told so, and invitations, which precede membership.
+ */
+function visibleTo(userId: string) {
+  return sql<boolean>`(
+    notifications.organization_id IS NULL
+    OR notifications.organization_id IN (
+      SELECT m.organization_id FROM organization_members m WHERE m.user_id = ${userId}
+    )
+    OR notifications.type = 'organization_invite'
+    OR notifications.metadata->>'kind' = 'membership_removed'
+    -- Removal notices written before they were marked.
+    OR (notifications.type = 'system' AND notifications.title LIKE 'Removed from %')
+  )`;
+}
+
 /** The bell stops counting here: it only shows "99+" beyond. */
 const UNREAD_COUNT_CAP = 100;
 
@@ -51,6 +74,7 @@ export class NotificationsService {
       .selectFrom('notifications')
       .where('user_id', '=', userId)
       .where('read', '=', false)
+      .where(visibleTo(userId))
       .orderBy('created_at', 'desc');
 
     const [count, latest] = await Promise.all([
@@ -106,7 +130,7 @@ export class NotificationsService {
       limit?: number;
       offset?: number;
     }
-  ): Promise<{ notifications: Notification[]; total: number; unreadCount: number }> {
+  ): Promise<{ notifications: Notification[]; total: number; unreadCount: number; newest: string | null }> {
     let query = db
       .selectFrom('notifications')
       .leftJoin('organizations', 'notifications.organization_id', 'organizations.id')
@@ -127,6 +151,7 @@ export class NotificationsService {
         'projects.name as project_name',
       ])
       .where('notifications.user_id', '=', userId)
+      .where(visibleTo(userId))
       .orderBy('notifications.created_at', 'desc');
 
     if (options?.unreadOnly) {
@@ -136,8 +161,9 @@ export class NotificationsService {
     // Total of what the filters match; the unread count stays the bell's.
     let countQuery = db
       .selectFrom('notifications')
-      .select(({ fn }) => fn.count<number>('id').as('count'))
-      .where('user_id', '=', userId);
+      .select(({ fn }) => [fn.count<number>('id').as('count'), fn.max('created_at').as('newest')])
+      .where('user_id', '=', userId)
+      .where(visibleTo(userId));
 
     if (options?.organizationId) {
       query = query.where('notifications.organization_id', '=', options.organizationId);
@@ -152,7 +178,8 @@ export class NotificationsService {
       .selectFrom('notifications')
       .select(({ fn }) => fn.count<number>('id').as('count'))
       .where('user_id', '=', userId)
-      .where('read', '=', false);
+      .where('read', '=', false)
+      .where(visibleTo(userId));
 
     const [countResult, unreadCountResult, notifications] = await Promise.all([
       countQuery.executeTakeFirst(),
@@ -167,6 +194,8 @@ export class NotificationsService {
       notifications: notifications.map((n) => this.mapNotificationWithDetails(n)),
       total: Number(countResult?.count ?? 0),
       unreadCount: Number(unreadCountResult?.count ?? 0),
+      // To be sent back with "delete all".
+      newest: countResult?.newest ? new Date(countResult.newest).toISOString() : null,
     };
   }
 
@@ -208,10 +237,12 @@ export class NotificationsService {
   /**
    * Delete a user's notifications: all of them, or those the filters match
    */
-  async deleteAllNotifications(userId: string, filters: NotificationFilters = {}): Promise<number> {
+  async deleteAllNotifications(userId: string, filters: NotificationDeletion = {}): Promise<number> {
     let query = db.deleteFrom('notifications').where('user_id', '=', userId);
     if (filters.organizationId) query = query.where('organization_id', '=', filters.organizationId);
     if (filters.type) query = query.where('type', '=', filters.type);
+    // Stored with microseconds, sent back with milliseconds.
+    if (filters.before) query = query.where('created_at', '<', new Date(filters.before.getTime() + 1));
     const result = await query.executeTakeFirst();
 
     return Number(result.numDeletedRows || 0);

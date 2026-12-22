@@ -86,6 +86,38 @@ describe('notification bell', () => {
 		await waitFor(() => expect(api.getSummary).toHaveBeenCalledTimes(1));
 	});
 
+	it('asks one thing at a time', async () => {
+		api.getSummary.mockReturnValue(new Promise(() => {}));
+		render(Bell);
+		await screen.findByRole('button', { name: 'Notifications, 1 unread' });
+
+		await vi.advanceTimersByTimeAsync(300_000);
+
+		expect(api.getSummary).toHaveBeenCalledTimes(1);
+	});
+
+	it('stops asking once the session is refused', async () => {
+		api.getSummary.mockRejectedValue(Object.assign(new Error('Unauthorized'), { status: 401 }));
+		render(Bell);
+		await screen.findByRole('button', { name: 'Notifications, 1 unread' });
+
+		await vi.advanceTimersByTimeAsync(300_000);
+
+		expect(api.getSummary).toHaveBeenCalledTimes(1);
+	});
+
+	it('loads the list again when the first try after a change failed', async () => {
+		render(Bell);
+		await screen.findByRole('button', { name: 'Notifications, 1 unread' });
+		api.getSummary.mockResolvedValue({ unreadCount: 1, latestUnreadId: 'n2' });
+		api.getNotifications.mockRejectedValueOnce(new Error('boom'));
+
+		await vi.advanceTimersByTimeAsync(75_000);
+		await vi.advanceTimersByTimeAsync(75_000);
+
+		expect(api.getNotifications).toHaveBeenCalledTimes(3);
+	});
+
 	it('forgets the previous user at once on logout', async () => {
 		render(Bell);
 		await screen.findByRole('button', { name: 'Notifications, 1 unread' });

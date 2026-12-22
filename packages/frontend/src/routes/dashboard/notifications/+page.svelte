@@ -6,7 +6,7 @@
 	import { organizationStore } from '$lib/stores/organization';
 	import { toastStore } from '$lib/stores/toast';
 	import { layoutStore } from '$lib/stores/layout';
-	import { NotificationsAPI, type Notification } from '$lib/api/notifications';
+	import { NotificationsAPI, type Notification, type NotificationDeletion } from '$lib/api/notifications';
 	import { NOTIFICATION_TYPE_LABELS, notificationIcon, openNotification } from '$lib/utils/notifications';
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
@@ -41,6 +41,8 @@
 	let items = $state<Notification[]>([]);
 	let total = $state(0);
 	let unreadCount = $state(0);
+	// What "Delete all" acts on: the view as it was loaded, not as the filters are now.
+	let loaded = $state<NotificationDeletion | null>(null);
 	let loading = $state(true);
 	let error = $state<string | null>(null);
 	let confirmOpen = $state(false);
@@ -75,9 +77,10 @@
 		const mine = ++request;
 		loading = true;
 		error = null;
+		const asked = filters();
 		try {
 			const res = await api().getNotifications({
-				...filters(),
+				...asked,
 				limit: PAGE_SIZE,
 				offset: (pageNumber - 1) * PAGE_SIZE,
 			});
@@ -85,12 +88,14 @@
 			items = res.notifications;
 			total = res.total;
 			unreadCount = res.unreadCount;
+			loaded = { ...asked, before: res.newest ?? undefined };
 			// The last row of a page was deleted: show the one before.
 			if (items.length === 0 && total > 0 && pageNumber > 1) navigate({ page: Math.ceil(total / PAGE_SIZE) });
 		} catch (e) {
 			if (mine !== request) return;
 			items = [];
 			total = 0;
+			loaded = null;
 			error = e instanceof Error ? e.message : 'Request failed';
 		} finally {
 			if (mine === request) loading = false;
@@ -127,7 +132,8 @@
 
 	async function deleteAll() {
 		try {
-			await api().deleteAllNotifications(filters());
+			if (!loaded) return;
+			await api().deleteAllNotifications(loaded);
 		} catch (e) {
 			toastStore.error('Failed to delete notifications');
 			throw e;
@@ -171,7 +177,7 @@
 						Mark all as read
 					</Button>
 				{/if}
-				<Button variant="outline" size="sm" disabled={total === 0} onclick={() => (confirmOpen = true)}>
+				<Button variant="outline" size="sm" disabled={loading || !loaded || total === 0} onclick={() => (confirmOpen = true)}>
 					Delete all
 				</Button>
 			</div>
@@ -231,8 +237,8 @@
 	bind:open={confirmOpen}
 	title="Delete notifications?"
 	description={filtered
-		? `The ${count} that match the filters are deleted. This cannot be undone.`
-		: `All your ${count} are deleted, in all organizations. This cannot be undone.`}
+		? `The ${count} that match the filters are deleted. Any that arrived since are kept. This cannot be undone.`
+		: `All your ${count} are deleted, in all organizations. Any that arrived since are kept. This cannot be undone.`}
 	confirmLabel="Delete all"
 	onConfirm={deleteAll}
 />
