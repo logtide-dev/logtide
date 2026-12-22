@@ -124,6 +124,8 @@ const WALK_COST = 50;
 /** The values of one field of one log, prepared once however many rules read it. */
 interface Compared {
   values: unknown[];
+  /** Whether the log has the field at all, null and empty lists included. */
+  present: boolean;
   /** As text, "" for an absent value. */
   texts: string[];
   folded?: string[];
@@ -139,9 +141,10 @@ function compared(logData: Record<string, any>, field: string, budget: Budget): 
   let known = fields.get(field);
   if (!known) {
     const walked = { elements: 0 };
-    const values = candidates(SigmaFieldMatcher.getNestedField(logData, field, walked));
+    const raw = SigmaFieldMatcher.getNestedField(logData, field, walked);
+    const values = candidates(raw);
     const texts = values.map((v) => (v === null || v === undefined ? '' : String(v)));
-    fields.set(field, (known = { values, texts }));
+    fields.set(field, (known = { values, texts, present: raw !== undefined }));
     spend(budget, (walked.elements + values.length) * WALK_COST);
   }
   return known;
@@ -318,7 +321,7 @@ export class SigmaFieldMatcher {
 
       // |exists is a presence check, not a value match.
       if (key.exists) {
-        const exists = compared(logData, key.field, budget).values[0] !== undefined;
+        const exists = compared(logData, key.field, budget).present;
         return pattern === true ? exists : !exists;
       }
 
@@ -382,7 +385,7 @@ export class SigmaFieldMatcher {
       this.collectText(logData, raw, 0);
       // Metadata is in a flattened log twice over, by path and by name: once is enough.
       const distinct = [...new Set(raw)];
-      textCache.set(logData, (texts = { values: distinct, texts: distinct }));
+      textCache.set(logData, (texts = { values: distinct, texts: distinct, present: true }));
     }
     const context: ScalarContext = {
       key: { ...key, comparator: key.comparator ?? 'contains' },
