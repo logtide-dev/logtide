@@ -35,7 +35,8 @@ export const organizationLimit = { costlyMs: 10_000, windowMs: 60_000, jobMs: 8_
  * The ceiling of one job: what its logs take over LOG_FREE_MS each. Ordinary
  * rules stay under that whatever their number. Past jobMs of it, rules not known
  * to be cheap share a small sample (part of jobMs, and per window), in turn; and
- * if rules thought cheap then prove slow by as much again, the job runs no more.
+ * rules thought cheap that then prove slow get as much again: past that a log is
+ * left at the first of them, and past twice that the job runs no more.
  */
 const LOG_FREE_MS = 50;
 const SAMPLE_PART = 0.375;
@@ -81,8 +82,6 @@ interface Usage {
   /** When a job last reached its ceiling, and what the samples since took. */
   overAt: number;
   sampled: number;
-  /** Where the next job takes up the rules that are waiting. */
-  turn: number;
 }
 
 type LogSize = keyof Usage['ms'];
@@ -108,7 +107,7 @@ function usageOf(organizationId: string): Usage {
   let known = usageByOrganization.get(organizationId);
   if (!known) {
     if (usageByOrganization.size >= 10_000) usageByOrganization.clear();
-    usageByOrganization.set(organizationId, (known = { since: now, ms: { short: 0, long: 0 }, rules: new Map(), cheap: new Set(), overAt: 0, sampled: 0, turn: 0 }));
+    usageByOrganization.set(organizationId, (known = { since: now, ms: { short: 0, long: 0 }, rules: new Map(), cheap: new Set(), overAt: 0, sampled: 0 }));
   } else if (now - known.since >= organizationLimit.windowMs) {
     // A new share of time; which rules are expensive is still known.
     known.since = now;
@@ -130,7 +129,11 @@ class BatchCost {
   private readonly slowest: Float64Array;
   private readonly before: Array<Cost | undefined>;
   private readonly skipped: Uint32Array;
-  /** The order to run the rules in: critical first, then taking up where the last job left. */
+  /**
+   * The order to run the rules in: critical first, then the smallest, which are
+   * the likeliest to be cheap. What waits past the ceiling is the largest, and a
+   * rule once judged leaves its turn to the next.
+   */
   readonly order: number[];
   private over: boolean;
   private logMs = 0;
@@ -140,17 +143,15 @@ class BatchCost {
   /** Rules that had their run of the sample, and whether the current run is one. */
   private readonly sampledRules: Uint8Array;
   private sampling = false;
-  private waiting = false;
+  private leaveLog = false;
 
   constructor(
     private readonly organizationId: string,
-    private readonly rules: Array<{ id: string; level?: string }>
+    private readonly rules: Array<{ id: string; level?: string; detection?: unknown }>
   ) {
     const usage = usageOf(organizationId);
-    const all = rules.map((_, i) => i);
-    const rest = all.filter((i) => rules[i].level !== 'critical');
-    const from = rest.length > 0 ? usage.turn % rest.length : 0;
-    this.order = [...all.filter((i) => rules[i].level === 'critical'), ...rest.slice(from), ...rest.slice(0, from)];
+    const size = rules.map((r) => (r.level === 'critical' ? -1 : JSON.stringify(r.detection ?? '').length));
+    this.order = rules.map((_, i) => i).sort((a, b) => size[a] - size[b]);
     this.over = Date.now() - usage.overAt < COSTLY_MARK_MS;
     this.sampledRules = new Uint8Array(rules.length);
     this.ms = new Float64Array(rules.length * 2);
@@ -201,7 +202,7 @@ class BatchCost {
   }
 
   private heldPastCeiling(rule: number, at: number, usage: Usage): string | null {
-    if (this.surprise > organizationLimit.jobMs * SAMPLE_PART) return ORG_HELD_BACK;
+    if (this.leaveLog || this.surprise > 2 * organizationLimit.jobMs * SAMPLE_PART) return ORG_HELD_BACK;
     const { id } = this.rules[rule];
     const ran = this.runs[at];
     const cheapHere = ran > 0 && this.ms[at] / ran <= CHEAP_MS && this.slowest[at] < SPIKE_MS;
@@ -212,10 +213,6 @@ class BatchCost {
       this.sample >= organizationLimit.jobMs * SAMPLE_PART ||
       usage.sampled >= organizationLimit.jobMs * WINDOW_SAMPLE_PART;
     if (spent || this.sampledRules[rule] || (expensive && ++this.skipped[at] % PROBE_EVERY !== 0)) {
-      if (spent && !expensive && !this.waiting && !this.sampledRules[rule]) {
-        this.waiting = true;
-        usage.turn = this.order.indexOf(rule) - this.order.filter((i) => this.rules[i].level === 'critical').length;
-      }
       return ORG_HELD_BACK;
     }
     this.sampledRules[rule] = 1;
@@ -227,6 +224,7 @@ class BatchCost {
   nextLog(): void {
     this.excess += Math.max(0, this.logMs - LOG_FREE_MS);
     this.logMs = 0;
+    this.leaveLog = false;
   }
 
   add(rule: number, size: number, took: number, usage: Usage): void {
@@ -239,6 +237,7 @@ class BatchCost {
       } else if (took >= SURPRISE_RUN_MS) {
         this.surprise += took;
         usage.cheap.delete(this.rules[rule].id);
+        this.leaveLog = this.surprise > organizationLimit.jobMs * SAMPLE_PART;
       }
     }
     if (took > this.slowest[rule * 2 + size]) this.slowest[rule * 2 + size] = took;
@@ -680,6 +679,7 @@ export class SigmaDetectionEngine {
         const mapped = resolver ? mappedLog(resolver, logEntry) : undefined;
         const size = SIZES.indexOf(sizeOf(flattenedLog));
         cost.nextLog();
+        const place = new Map<MatchedRule, number>();
         for (const r of cost.order) {
           const rule = rules[r];
           const usage = usageOf(organizationId);
@@ -690,7 +690,10 @@ export class SigmaDetectionEngine {
           }
           const started = performance.now();
           const matched = this.matchRule(rule, logEntry, flattenedLog, onError, mapped);
-          if (matched) matchedRules.push(matched);
+          if (matched) {
+            matchedRules.push(matched);
+            place.set(matched, r);
+          }
           const now = performance.now();
           cost.add(r, size, now - started, usage);
           if (now - yielded > YIELD_AFTER_MS) {
@@ -698,6 +701,8 @@ export class SigmaDetectionEngine {
             yielded = performance.now();
           }
         }
+        // As the rules are listed, whatever order they ran in.
+        matchedRules.sort((x, y) => place.get(x)! - place.get(y)!);
       } catch (error) {
         console.error('[SigmaDetectionEngine] Error reading log %d of the batch:', i, error);
       }

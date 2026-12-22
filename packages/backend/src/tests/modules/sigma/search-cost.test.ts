@@ -315,7 +315,7 @@ describe('one job of an organization has a ceiling, however many rules it has', 
     });
   }
 
-  const slow = Array.from({ length: 100 }, (_, i) => stored(`slow${i}`, 'x'));
+  const slow = Array.from({ length: 100 }, (_, i) => stored(`slow${i}`, 'x'.repeat(40)));
   const logs = Array.from({ length: 50 }, () => ({ message: 'm' }));
 
   it('stops the unjudged rules past it, runs the critical and the cheap ones, and judges each in turn', async () => {
@@ -336,6 +336,8 @@ describe('one job of an organization has a ceiling, however many rules it has', 
       found.push([...results.values()].filter((r) => r.matchedRules.length > 0).length);
       if (batch === 0) expect(ran.has('slow-critical')).toBe(true);
     }
+    // the cheap rule is the last of the list and runs from the first batch
+    expect(found[0]).toBe(50);
     // 101 rules of 20 ms on 50 logs would be 100 s a batch
     expect(Math.max(...took)).toBeLessThan(2000);
     expect(ran.size).toBe(101);
@@ -343,7 +345,26 @@ describe('one job of an organization has a ceiling, however many rules it has', 
     expect(errors.get('slow0')!.message).toContain('used their share');
   }, 60_000);
 
-  it('holds rules that were cheap and turn slow together on one log', async () => {
+  it('leaves only the log on which rules that were cheap turn slow', async () => {
+    organizationLimit.costlyMs = 200;
+    organizationLimit.jobMs = 300;
+    rows.rules = [...slow, stored('cheap', 'm')];
+    let turned = false;
+    const real = SigmaDetectionEngine.matchRule.bind(SigmaDetectionEngine);
+    spy = vi.spyOn(SigmaDetectionEngine, 'matchRule').mockImplementation((rule, log, ...rest) => {
+      if (turned && rule.id !== 'cheap' && log.message === 'm odd') {
+        for (const until = performance.now() + 60; performance.now() < until; );
+      }
+      return real(rule, log, ...rest);
+    });
+    const odd = logs.map((log, i) => (i === 10 ? { message: 'm odd' } : log));
+    await SigmaDetectionEngine.evaluateBatch(odd, 'one-log');
+    turned = true;
+    const results = await SigmaDetectionEngine.evaluateBatch(odd, 'one-log');
+    expect([...results.values()].filter((r) => r.matchedRules.length > 0).length).toBeGreaterThanOrEqual(49);
+  }, 60_000);
+
+  it('holds rules that were cheap and turn slow together on every log', async () => {
     organizationLimit.costlyMs = 200;
     organizationLimit.jobMs = 300;
     rows.rules = slow;
