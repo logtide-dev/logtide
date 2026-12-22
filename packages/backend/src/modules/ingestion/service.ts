@@ -71,7 +71,7 @@ export interface IngestOptions {
  * on in one stretch, so a longer batch is taken in parts: at this size no
  * stretch keeps the other requests waiting for long.
  */
-export const PART_SIZE = 5_000;
+export const PART_SIZE = 2_000;
 
 /** Extracted fields win over the ones of the log. The log itself is not modified. */
 function withFields(log: LogInput, fields: ExtractedFields | null): LogInput {
