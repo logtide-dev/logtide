@@ -34,6 +34,7 @@
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import ScopeBar from '$lib/components/app/ScopeBar.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
+  import LoadError from '$lib/components/pipelines/LoadError.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
   import { Badge } from '$lib/components/ui/badge';
   import SourceStatusDot from '$lib/components/metrics/v2/SourceStatusDot.svelte';
@@ -78,25 +79,33 @@
   let projects = $state<{ id: string; name: string }[]>([]);
   let projectsLoaded = $state(false);
 
+  let projectsError = $state<string | null>(null);
+  let projectsSeq = 0;
+
+  async function loadProjects(orgId: string) {
+    const mine = ++projectsSeq;
+    projectsError = null;
+    try {
+      const res = await projectsAPI.getProjects(orgId);
+      if (mine !== projectsSeq) return;
+      projects = res.projects.map((p) => ({ id: p.id, name: p.name }));
+    } catch (err) {
+      if (mine !== projectsSeq) return;
+      projects = [];
+      projectsError = err instanceof Error ? err.message : 'Could not load projects';
+    }
+    projectsLoaded = true;
+  }
+
   $effect(() => {
     const orgId = org?.id;
     if (!orgId) return;
-    let cancelled = false;
-    projectsLoaded = false;
-    projectsAPI
-      .getProjects(orgId)
-      .then((res) => {
-        if (cancelled) return;
-        projects = res.projects.map((p) => ({ id: p.id, name: p.name }));
-        projectsLoaded = true;
-      })
-      .catch(() => {
-        if (cancelled) return;
-        projects = [];
-        projectsLoaded = true;
-      });
+    untrack(() => {
+      projectsLoaded = false;
+      void loadProjects(orgId);
+    });
     return () => {
-      cancelled = true;
+      projectsSeq++;
     };
   });
 
@@ -486,6 +495,8 @@
           from={win.from}
           to={win.to}
         />
+      {:else if (activeTab === 'logs' || activeTab === 'traces') && projectsError}
+        <LoadError message="Could not load projects" onRetry={() => org && void loadProjects(org.id)} />
       {:else if activeTab === 'logs'}
         <SourceLogsTab {kind} {name} projectIds={tabProjectIds} from={win.from} to={win.to} />
       {:else if activeTab === 'traces'}

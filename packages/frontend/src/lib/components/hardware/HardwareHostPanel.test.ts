@@ -243,7 +243,7 @@ describe('HardwareHostPanel', () => {
     h.get.mockResolvedValue({ host: detail({ ...staleHost, findings: [] }), series: [] });
     await renderPage();
     const banner = await screen.findByTestId('stale-banner');
-    expect(banner.textContent).toContain('stopped reporting');
+    expect(banner.textContent).toMatch(/stopped reporting \(last data /);
     expect(banner.querySelector('time')).toBeTruthy();
     expect(screen.getByTestId('muted-badge')).toBeTruthy();
     expect(screen.getByRole('button', { name: /Unmute/ })).toBeTruthy();

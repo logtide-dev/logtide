@@ -210,7 +210,7 @@
   {#if onCreateAlert}
     <button
       type="button"
-      class="mt-1.5 inline-flex h-9 items-center gap-1 rounded text-xs text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:text-muted-foreground disabled:no-underline max-md:h-11"
+      class="mt-1.5 inline-flex h-9 items-center gap-1 rounded text-xs text-primary-text underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:text-muted-foreground disabled:no-underline max-md:h-11"
       title={alertProjectId ? undefined : ALERT_REASON}
       disabled={!alertProjectId}
       onclick={(e) => createAlert(e, r)}

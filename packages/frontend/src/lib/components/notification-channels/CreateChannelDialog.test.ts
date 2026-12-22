@@ -319,3 +319,21 @@ describe('CreateChannelDialog messaging destinations', () => {
 		expect(await screen.findByText(/stored unencrypted/)).toBeTruthy();
 	});
 });
+
+describe('CreateChannelDialog validation', () => {
+	it('marks every missing field, says why and moves to the first', async () => {
+		render(CreateChannelDialog, { props: { open: true } });
+		await pick(/^Telegram/);
+		const name = await screen.findByLabelText('Name *');
+		expect(name).toHaveAttribute('aria-invalid', 'false');
+		await fireEvent.click(screen.getByRole('button', { name: 'Create destination' }));
+
+		await waitFor(() => expect(name).toHaveFocus());
+		expect(name).toHaveAttribute('aria-invalid', 'true');
+		expect(name).toHaveAccessibleDescription('Name is required');
+		expect(screen.getByLabelText('Bot token *')).toHaveAccessibleDescription('Bot token is required');
+		expect(screen.getByLabelText('Chat ID *')).toHaveAccessibleDescription('Chat ID is required');
+		expect(screen.getByLabelText('Topic ID')).toHaveAttribute('aria-invalid', 'false');
+		expect(store.create).not.toHaveBeenCalled();
+	});
+});

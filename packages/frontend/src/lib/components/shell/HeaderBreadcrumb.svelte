@@ -97,7 +97,7 @@
   }
 </script>
 
-<nav aria-label="Breadcrumb" class="flex items-center gap-1 min-w-0">
+<nav aria-label="Organization and project" class="flex items-center gap-1 min-w-0">
   <OrganizationSwitcher variant="breadcrumb" />
   {#if visible}
     <ChevronRight class="w-4 h-4 text-muted-foreground flex-shrink-0" aria-hidden="true" />

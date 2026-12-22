@@ -1,6 +1,6 @@
 import yaml from 'js-yaml';
 import { z } from 'zod';
-import { stepSchema } from './step-schema.js';
+import { stepSchema, STEP_TYPES, PARSERS } from './step-schema.js';
 import type { PipelineStep } from './types.js';
 
 export interface ParsedPipelineYaml {
@@ -24,7 +24,7 @@ export function parsePipelineYaml(yamlText: string): ParsedPipelineYaml {
 
   // The same schema as the create route.
   const parsed = z.array(stepSchema).safeParse(steps);
-  if (!parsed.success) throw new Error(`Invalid pipeline steps: ${describe(parsed.error.issues[0])}`);
+  if (!parsed.success) throw new Error(`Invalid pipeline steps: ${describe(parsed.error.issues[0], steps)}`);
 
   return {
     ...(name ? { name: String(name) } : {}),
@@ -35,12 +35,19 @@ export function parsePipelineYaml(yamlText: string): ParsedPipelineYaml {
 }
 
 /** "Step 2: pattern is required", counting from 1 like the page does. */
-function describe(issue: z.core.$ZodIssue): string {
+function describe(issue: z.core.$ZodIssue, steps: unknown[]): string {
   const [index, ...path] = issue.path;
   if (typeof index !== 'number') return issue.message;
   const step = `Step ${index + 1}`;
   const field = path.join('.');
   if (!field) return `${step}: ${issue.message}`;
+  // A value outside a fixed list: name it and the list, not the validator's words for it.
+  const allowed = field === 'type' ? STEP_TYPES : field === 'parser' ? PARSERS : null;
+  if (allowed) {
+    const value = (steps[index] as Record<string, unknown> | null)?.[field];
+    const wrong = value === undefined || value === null ? 'is required' : `"${String(value)}" is not known`;
+    return `${step}: ${field} ${wrong}. Use one of: ${allowed.join(', ')}.`;
+  }
   const missing =
     issue.code === 'too_small' || (issue.code === 'invalid_type' && /received (undefined|null)/.test(issue.message));
   return missing ? `${step}: ${field} is required` : `${step}: ${field}: ${issue.message}`;

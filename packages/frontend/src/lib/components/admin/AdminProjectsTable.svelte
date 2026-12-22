@@ -46,7 +46,7 @@
     <div class="flex items-center gap-2">
       <a
         href="/dashboard/admin/projects/{p.id}"
-        class="truncate font-medium underline-offset-4 hover:text-primary hover:underline"
+        class="truncate font-medium underline-offset-4 hover:text-primary-text hover:underline"
       >
         {p.name}
       </a>
@@ -63,7 +63,7 @@
 {#snippet orgCell(p: ProjectBasic)}
   <a
     href="/dashboard/admin/organizations/{p.organizationId ?? p.organization_id}"
-    class="underline-offset-4 hover:text-primary hover:underline"
+    class="underline-offset-4 hover:text-primary-text hover:underline"
   >
     {p.organization_name}
   </a>
@@ -86,7 +86,7 @@
 {#snippet mobileRow(p: ProjectBasic)}
   <div class="space-y-1.5">
     <div class="flex items-start justify-between gap-2">
-      <a href="/dashboard/admin/projects/{p.id}" class="min-w-0 truncate font-medium hover:text-primary">{p.name}</a>
+      <a href="/dashboard/admin/projects/{p.id}" class="min-w-0 truncate font-medium hover:text-primary-text">{p.name}</a>
       {#if p.deletedAt}<Badge variant="outline">Deleted</Badge>{/if}
     </div>
     <p class="text-xs text-muted-foreground">{p.organization_name}</p>

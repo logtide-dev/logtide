@@ -5,7 +5,7 @@ import { config } from '../../config/index.js';
 import { sql } from 'kysely';
 import { db } from '../../database/index.js';
 import { safeFetch } from '../../utils/ssrf-guard.js';
-import { bundledPrices } from './bundled.js';
+import { bundledPrices, retiredPrices } from './bundled.js';
 import { thresholdsOf, type PriceRow } from './catalog.js';
 import { sameTiers } from './match.js';
 import { addShippedPrices, latestPrices, lockHistory, priceKey, writePrices, type HistoryRow } from './history.js';
@@ -93,7 +93,8 @@ async function store(list: PriceList, shipped: PriceRow[], today: string): Promi
 
     const priced = [...current.values()].filter((r) => r.tiers.length > 0);
     const unpriced = new Set(list.unpriced.map(priceKey));
-    const gone = priced.filter((r) => !listed.has(priceKey(r)));
+    const kept = new Set(retiredPrices().map(priceKey));
+    const gone = priced.filter((r) => !listed.has(priceKey(r)) && !kept.has(priceKey(r)));
     if (gone.length * 2 > priced.length) throw new Error('Most priced models are missing from the list');
     for (const row of gone) {
       // Listed without a price is the list's word; not listed may be a fault of one download.

@@ -229,7 +229,7 @@
 {#snippet projectNameCell(p: Project)}
     <a
         href="/dashboard/admin/projects/{p.id}"
-        class="block truncate font-medium hover:text-primary hover:underline underline-offset-4"
+        class="block truncate font-medium hover:text-primary-text hover:underline underline-offset-4"
     >
         {p.name}
     </a>
@@ -244,7 +244,7 @@
 {#snippet memberNameCell(m: Member)}
     <a
         href="/dashboard/admin/users/{m.id}"
-        class="block truncate font-medium hover:text-primary hover:underline underline-offset-4"
+        class="block truncate font-medium hover:text-primary-text hover:underline underline-offset-4"
     >
         {m.name || m.email}
     </a>
@@ -260,7 +260,7 @@
 
 {#snippet projectMobileRow(p: Project)}
     <div class="space-y-1">
-        <a href="/dashboard/admin/projects/{p.id}" class="block truncate font-medium hover:text-primary">{p.name}</a>
+        <a href="/dashboard/admin/projects/{p.id}" class="block truncate font-medium hover:text-primary-text">{p.name}</a>
         <p class="text-xs text-muted-foreground">
             {#if projectLogs && p.id in projectLogs}{formatCount(projectLogs[p.id])} logs in 30 days{:else}Created <Timestamp value={p.created_at} relative />{/if}
         </p>
@@ -270,7 +270,7 @@
 {#snippet memberMobileRow(m: Member)}
     <div class="space-y-1">
         <div class="flex items-center justify-between gap-2">
-            <a href="/dashboard/admin/users/{m.id}" class="block truncate font-medium hover:text-primary">{m.name || m.email}</a>
+            <a href="/dashboard/admin/users/{m.id}" class="block truncate font-medium hover:text-primary-text">{m.name || m.email}</a>
             <Badge variant={m.role === "owner" ? "default" : "secondary"}>{m.role}</Badge>
         </div>
         <p class="truncate text-xs text-muted-foreground">{m.email}</p>

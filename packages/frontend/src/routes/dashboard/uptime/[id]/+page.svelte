@@ -15,6 +15,8 @@
     monitorLocalUptime,
     monitorSummary,
     monitorResponseTimes,
+    monitorResponseTimesFailed,
+    monitorOutagesFailed,
     monitorResponseTimeRange,
     monitorOutages,
     monitorDetailLoading,
@@ -27,6 +29,7 @@
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
+  import LoadError from '$lib/components/pipelines/LoadError.svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import MonitorForm from '$lib/components/monitoring/MonitorForm.svelte';
@@ -67,6 +70,8 @@
   const responseTimes = $derived($monitorResponseTimes);
   const responseRange = $derived($monitorResponseTimeRange);
   const outages = $derived($monitorOutages);
+  const responseTimesFailed = $derived($monitorResponseTimesFailed);
+  const outagesFailed = $derived($monitorOutagesFailed);
   const loading = $derived($monitorDetailLoading);
   const error = $derived($monitorDetailError);
 
@@ -310,7 +315,11 @@
       {/if}
 
       <div id="response-time" class="scroll-mt-20 rounded-lg border bg-card p-4">
-        <ResponseTimeChart points={responseTimes} range={responseRange} onRangeChange={changeRange} />
+        {#if !responseTimesFailed}
+          <ResponseTimeChart points={responseTimes} range={responseRange} onRangeChange={changeRange} />
+        {:else}
+          <LoadError message="Could not load response times" onRetry={() => changeRange(responseRange)} />
+        {/if}
       </div>
 
       {#if local && localSlots}
@@ -338,7 +347,11 @@
 
       <div class="rounded-lg border bg-card p-4">
         <h2 class="mb-3 text-sm font-medium">Outages</h2>
-        <OutagesList {outages} />
+        {#if outagesFailed}
+          <LoadError message="Could not load outages" onRetry={() => void reload(false)} />
+        {:else}
+          <OutagesList {outages} />
+        {/if}
       </div>
       {/if}
 

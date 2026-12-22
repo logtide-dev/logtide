@@ -332,14 +332,14 @@
                   {#if item.traceId}
                     <a
                       href={traceHref(item.traceId)}
-                      class="font-mono text-xs text-primary hover:underline"
+                      class="font-mono text-xs text-primary-text hover:underline"
                       title={item.traceId}>Trace {item.traceId.slice(0, 8)}</a
                     >
                   {/if}
                   {#if item.errorGroupId && isErrorLevel(item.level)}
                     <a
                       href="/dashboard/errors/{encodeURIComponent(item.errorGroupId)}"
-                      class="text-xs text-primary hover:underline">View error</a
+                      class="text-xs text-primary-text hover:underline">View error</a
                     >
                   {/if}
                   {#if expandable}

@@ -187,7 +187,7 @@
       </div>
 
       {#if generic}
-        <fieldset class="space-y-2">
+        <fieldset class="min-w-0 space-y-2">
           <legend class="text-sm font-medium">
             Field mapping <span class="text-muted-foreground font-normal">(dot paths into the payload)</span>
           </legend>

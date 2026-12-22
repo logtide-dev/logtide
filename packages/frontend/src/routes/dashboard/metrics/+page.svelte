@@ -72,12 +72,16 @@
 
   let projects = $state<{ id: string; name: string }[]>([]);
   let projectsLoaded = $state(false);
+  let projectsError = $state<string | null>(null);
+  let projectsAttempt = $state(0);
 
   $effect(() => {
     const orgId = org?.id;
     if (!orgId) return;
+    void projectsAttempt;
     let cancelled = false;
     projectsLoaded = false;
+    projectsError = null;
     projectsAPI
       .getProjects(orgId)
       .then((res) => {
@@ -85,9 +89,10 @@
         projects = res.projects.map((p) => ({ id: p.id, name: p.name }));
         projectsLoaded = true;
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return;
         projects = [];
+        projectsError = err instanceof Error ? err.message : 'Could not load projects';
         projectsLoaded = true;
       });
     return () => {
@@ -425,6 +430,12 @@
 
   {#if !projectsLoaded || (loading && !data)}
     <div class="py-16 text-center text-sm text-muted-foreground" role="status">Loading sources</div>
+  {:else if projectsError}
+    <EmptyState variant="error" title="Could not load projects" description={projectsError}>
+      {#snippet actions()}
+        <Button variant="outline" size="sm" onclick={() => projectsAttempt++}>Retry</Button>
+      {/snippet}
+    </EmptyState>
   {:else if projects.length === 0}
     <EmptyState variant="setup" title="Create a project first" description="Hosts and services send their metrics to a project.">
       {#snippet actions()}

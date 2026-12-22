@@ -39,11 +39,14 @@
 		/** With it, rows can be chosen for bulk actions. */
 		selected?: string[];
 		selectable?: boolean;
+		/** The history could not be read: its counts are unknown, not zero. */
+		historyUnknown?: boolean;
 	}
 
 	let {
 		rules,
 		history,
+		historyUnknown = false,
 		projectNames,
 		channelNames,
 		loading,
@@ -149,7 +152,7 @@
 {/snippet}
 
 {#snippet triggersCell(r: AlertRule)}
-	<span class="tabular-nums">{countTriggers24h(r, history).toLocaleString('en-US')}</span>
+	<span class="tabular-nums">{historyUnknown ? '-' : countTriggers24h(r, history).toLocaleString('en-US')}</span>
 {/snippet}
 
 {#snippet notifyCell(r: AlertRule)}

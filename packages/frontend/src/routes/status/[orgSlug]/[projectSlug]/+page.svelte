@@ -387,7 +387,7 @@
       </p>
       <p>
         Powered by
-        <a href="https://logtide.dev" class="font-medium text-primary underline-offset-2 hover:underline">LogTide</a>
+        <a href="https://logtide.dev" class="font-medium text-primary-text underline-offset-2 hover:underline">LogTide</a>
       </p>
     </div>
   {/if}

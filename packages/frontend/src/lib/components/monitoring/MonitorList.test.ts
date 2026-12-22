@@ -224,3 +224,29 @@ describe('MonitorList project labels', () => {
     expect(screen.queryByTestId('monitor-project')).toBeNull();
   });
 });
+
+describe('MonitorList on a phone', () => {
+  it('shows the days left of a domain and keeps every action', () => {
+    const real = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('max-width'),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const domain = monitor({ id: 'd', name: 'Shop domain', type: 'domain' });
+      domain.status!.detail = { phase: 'warning', daysRemaining: 21 } as never;
+      render(MonitorList, {
+        props: { monitors: [domain], loading: false, orgId: 'org-1', onEdit: vi.fn(), onDuplicate: vi.fn(), onChanged: vi.fn() },
+      });
+      expect(screen.queryByRole('table')).toBeNull();
+      expect(screen.getByText('21 days left')).toBeInTheDocument();
+      for (const action of ['Pause', 'Edit', 'Duplicate', 'Delete']) {
+        expect(screen.getByRole('button', { name: `${action} Shop domain` })).toBeInTheDocument();
+      }
+    } finally {
+      window.matchMedia = real;
+    }
+  });
+});

@@ -19,6 +19,7 @@
 	import { detectWebhookFlavor } from '@logtide/shared';
 	import DestinationTypePicker from './DestinationTypePicker.svelte';
 	import DestinationTypeIcon from './DestinationTypeIcon.svelte';
+	import { tick } from 'svelte';
 	import MessagingChannelFields from './MessagingChannelFields.svelte';
 	import { MESSAGING_FIELDS, isMessagingType } from './messaging-fields';
 	import * as Alert from '$lib/components/ui/alert';
@@ -147,38 +148,46 @@
 		return typeInfo?.validateUrl?.(url) ?? null;
 	});
 
-	const validationError = $derived.by((): string | null => {
-		if (!destType) return 'Choose a destination type';
-		if (!name.trim()) return 'Name is required';
+	/** What is wrong, by the id of the field it is wrong in, in the order of the form. */
+	const fieldErrors = $derived.by((): Record<string, string> => {
+		const errors: Record<string, string> = {};
+		if (!destType) return errors;
+		if (!name.trim()) errors['channel-name'] = 'Name is required';
 
 		if (destType === 'email') {
 			const recipients = parseRecipients();
-			if (recipients.length === 0) return 'At least one email recipient is required';
 			const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-			const invalid = recipients.filter((e) => !emailRegex.test(e));
-			if (invalid.length > 0) return `Invalid email: ${invalid[0]}`;
-			return null;
-		}
-
-		if (destType === 'pagerduty') {
+			const invalid = recipients.find((e) => !emailRegex.test(e));
+			if (recipients.length === 0) errors['email-recipients'] = 'At least one email recipient is required';
+			else if (invalid) errors['email-recipients'] = `Invalid email: ${invalid}`;
+		} else if (destType === 'pagerduty') {
 			const key = routingKey.trim();
-			if (!key) return isEditing ? null : 'Routing key is required';
-			if (!/^[A-Za-z0-9]{20,40}$/.test(key)) {
-				return 'Routing key must be 20 to 40 letters and digits';
+			if (!key) {
+				if (!isEditing) errors['pagerduty-key'] = 'Routing key is required';
+			} else if (!/^[A-Za-z0-9]{20,40}$/.test(key)) {
+				errors['pagerduty-key'] = 'Routing key must be 20 to 40 letters and digits';
 			}
-			return null;
+		} else if (isMessagingType(destType)) {
+			for (const f of MESSAGING_FIELDS[destType]) {
+				if (f.optional || (isEditing && f.secret) || messagingValues[f.key]?.trim()) continue;
+				errors[`messaging-${f.key}`] = `${f.label} is required`;
+			}
+		} else {
+			if (urlError) errors['webhook-url'] = urlError;
+			if (headersError) errors['webhook-headers'] = headersError;
 		}
-
-		if (isMessagingType(destType)) {
-			const missing = MESSAGING_FIELDS[destType].find(
-				(f) => !f.optional && !(isEditing && f.secret) && !messagingValues[f.key]?.trim()
-			);
-			return missing ? `${missing.label} is required` : null;
-		}
-
-		if (urlError) return urlError;
-		return headersError;
+		return errors;
 	});
+
+	/** After a try, marks what is wrong and moves to the first of it. True when nothing is. */
+	async function checkFields(): Promise<boolean> {
+		const first = Object.keys(fieldErrors)[0];
+		if (!first) return true;
+		attempted = true;
+		await tick();
+		document.getElementById(first)?.focus();
+		return false;
+	}
 
 	/** What to know about how the secrets of this destination are stored. */
 	const secretNotice = $derived.by((): { text: string; urgent?: boolean } | null => {
@@ -364,11 +373,7 @@
 	async function handleTest() {
 		if (!currentOrg || !typeInfo) return;
 
-		if (validationError) {
-			attempted = true;
-			toastStore.error(validationError);
-			return;
-		}
+		if (!(await checkFields())) return;
 
 		testing = true;
 		testResult = null;
@@ -400,11 +405,7 @@
 			return;
 		}
 
-		if (validationError) {
-			attempted = true;
-			toastStore.error(validationError);
-			return;
-		}
+		if (!(await checkFields())) return;
 
 		submitting = true;
 
@@ -457,6 +458,12 @@
 	const failedTone = stateTone('failed');
 </script>
 
+{#snippet fieldError(id: string)}
+	{#if attempted && fieldErrors[id]}
+		<p id="{id}-error" class="text-xs {failedTone.text}">{fieldErrors[id]}</p>
+	{/if}
+{/snippet}
+
 <Dialog.Root
 	{open}
 	onOpenChange={(o) => {
@@ -484,6 +491,7 @@
 		{:else}
 			<form
 				class="space-y-4"
+				novalidate
 				onsubmit={(e) => {
 					e.preventDefault();
 					handleSubmit();
@@ -504,7 +512,10 @@
 						bind:value={name}
 						disabled={submitting}
 						required
+						aria-invalid={attempted && !!fieldErrors['channel-name']}
+						aria-describedby={attempted && fieldErrors['channel-name'] ? 'channel-name-error' : undefined}
 					/>
+					{@render fieldError('channel-name')}
 				</div>
 
 				{#if destType === 'email'}
@@ -516,7 +527,10 @@
 							bind:value={emailRecipients}
 							disabled={submitting}
 							rows={3}
+							aria-invalid={attempted && !!fieldErrors['email-recipients']}
+							aria-describedby={attempted && fieldErrors['email-recipients'] ? 'email-recipients-error' : undefined}
 						/>
+						{@render fieldError('email-recipients')}
 						<p class="text-xs text-muted-foreground">Comma-separated list of email addresses</p>
 					</div>
 				{/if}
@@ -528,7 +542,7 @@
 								<Label for="webhook-url">{isVendorWebhook ? 'Webhook URL *' : 'URL *'}</Label>
 								{#if flavorBadge}
 									<span
-										class="rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary"
+										class="rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary-text"
 									>
 										{flavorBadge.badge}
 									</span>
@@ -680,7 +694,10 @@
 							placeholder={isEditing ? 'Leave blank to keep current key' : 'Enter routing key'}
 							bind:value={routingKey}
 							disabled={submitting}
+							aria-invalid={attempted && !!fieldErrors['pagerduty-key']}
+							aria-describedby={attempted && fieldErrors['pagerduty-key'] ? 'pagerduty-key-error' : undefined}
 						/>
+						{@render fieldError('pagerduty-key')}
 						<p class="text-xs text-muted-foreground">
 							Integration key of an Events API v2 integration
 						</p>
@@ -697,6 +714,7 @@
 						bind:removeToken
 						{isEditing}
 						{hasSavedToken}
+						errors={attempted ? fieldErrors : {}}
 						disabled={submitting}
 					/>
 				{/if}
@@ -751,7 +769,7 @@
 					type="button"
 					variant="outline"
 					onclick={handleTest}
-					disabled={submitting || testing || !!validationError}
+					disabled={submitting || testing || Object.keys(fieldErrors).length > 0}
 					class="gap-2"
 				>
 					{#if testing}

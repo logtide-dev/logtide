@@ -23,6 +23,8 @@
     empty?: Snippet;
     /** Phone layout: one card per row instead of the table. */
     mobileRow?: Snippet<[T]>;
+    /** Height of a loading card in the phone layout: about that of a real one, so nothing jumps. */
+    mobileSkeletonClass?: string;
     /** Accessible name of a row's checkbox in the phone layout. */
     rowLabel?: (row: T) => string;
     /** Makes the whole row open this URL (links and controls inside keep their own click). */
@@ -49,6 +51,7 @@
     sort = $bindable(undefined),
     empty,
     mobileRow,
+    mobileSkeletonClass = 'h-20',
     rowLabel,
     rowHref,
     onRowOpen,
@@ -83,6 +86,11 @@
   }
 
   const SKELETON_ROWS = 5;
+
+  // Shared by every list: when the table is wider than its box (settings menu beside it, a tablet),
+  // the actions column stays in view at the right edge instead of being scrolled away.
+  const PINNED = '[[data-overflowing]_&]:sticky [[data-overflowing]_&]:right-0 [[data-overflowing]_&]:bg-card';
+  const columnClass = (col: DataTableColumn<T>) => (col.key === 'actions' ? `${PINNED} ${col.class ?? ''}` : (col.class ?? ''));
 
   const colCount = $derived(columns.length + (selectable ? 1 : 0));
   const renderedKeys = $derived(rows.map((r) => rowKey(r)));
@@ -175,7 +183,7 @@
     {#if loading}
       <div class="space-y-2" aria-busy="true">
         {#each Array(SKELETON_ROWS) as _, i (i)}
-          <div data-testid="skeleton-row" class="h-20 animate-pulse rounded-lg border bg-muted/40"></div>
+          <div data-testid="skeleton-row" class="animate-pulse rounded-lg border bg-muted/40 {mobileSkeletonClass}"></div>
         {/each}
       </div>
     {:else if rows.length === 0}
@@ -230,7 +238,7 @@
         </Table.Head>
       {/if}
       {#each columns as col (col.key)}
-        <Table.Head class="{dense ? 'h-9 px-3' : ''} {framed ? 'text-xs' : ''} {col.class ?? ''}" aria-sort={ariaSort(col)}>
+        <Table.Head class="{dense ? 'h-9 px-3' : ''} {framed ? 'text-xs' : ''} {columnClass(col)}" aria-sort={ariaSort(col)}>
           {#if col.sortable}
             <button
               type="button"
@@ -295,7 +303,7 @@
             </Table.Cell>
           {/if}
           {#each columns as col (col.key)}
-            <Table.Cell class="{dense ? 'px-3 py-1' : ''} {col.class ?? ''}">
+            <Table.Cell class="{dense ? 'px-3 py-1' : ''} {columnClass(col)}">
               {@render col.cell(row)}
             </Table.Cell>
           {/each}

@@ -8,12 +8,13 @@ const h = vi.hoisted(() => ({
   list: vi.fn(),
   create: vi.fn(),
   previewRows: vi.fn(),
+  importYaml: vi.fn(),
 }));
 
 vi.mock('$app/navigation', () => ({ goto: h.goto, beforeNavigate: h.beforeNavigate }));
 vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: h.getProjects } }));
 vi.mock('$lib/api/log-pipeline', () => ({
-  logPipelineAPI: { list: h.list, create: h.create, preview: vi.fn(), previewRows: h.previewRows, importYaml: vi.fn() },
+  logPipelineAPI: { list: h.list, create: h.create, preview: vi.fn(), previewRows: h.previewRows, importYaml: h.importYaml },
 }));
 
 import Page from './+page.svelte';
@@ -109,6 +110,18 @@ describe('new pipeline page', () => {
     await fireEvent.input(nameInput(), { target: { value: 'n' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Create pipeline' }));
     expect((await screen.findByRole('alert')).textContent).toContain('Step 2: pattern is required');
+    expect(h.goto).not.toHaveBeenCalled();
+  });
+
+  it('says in the import dialog what is wrong with the YAML', async () => {
+    h.importYaml.mockRejectedValue(new Error('Invalid pipeline steps: Step 1: type "nonsense" is not known.'));
+    render(Page);
+    await fireEvent.click(screen.getByRole('button', { name: 'Import pipeline from YAML' }));
+    await fireEvent.input(await screen.findByPlaceholderText(/name: my-pipeline/), {
+      target: { value: 'steps: []' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Import' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('type "nonsense" is not known');
     expect(h.goto).not.toHaveBeenCalled();
   });
 

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../../../config/index.js';
 import { db } from '../../../database/index.js';
+import { retiredPrices } from '../../../modules/ai-prices/bundled.js';
 import type { PriceRow } from '../../../modules/ai-prices/catalog.js';
 import { MAX_LIST_BYTES, downloadPrices } from '../../../modules/ai-prices/download.js';
 import { recordShippedPrices } from '../../../modules/ai-prices/history.js';
@@ -137,6 +138,13 @@ describe('AI price download', () => {
     expect(await inputs()).toEqual([1]);
     expect(await download(without(), [], plus(-4))).toEqual({ status: 'ok', changed: 1 });
     expect(await inputs()).toEqual([1, null]);
+  });
+
+  it('never withdraws a retired model the release keeps', async () => {
+    const [kept] = retiredPrices();
+    for (const days of [-3, -2, -1, 0]) await download(answering(list()), [kept], plus(days));
+    const rows = await db.selectFrom('ai_prices').select('tiers').where('model', '=', kept.model).where('provider', '=', kept.provider).execute();
+    expect(rows.map((r) => r.tiers.length)).toEqual([1]);
   });
 
   it('refuses a list that would take the price off most models', async () => {

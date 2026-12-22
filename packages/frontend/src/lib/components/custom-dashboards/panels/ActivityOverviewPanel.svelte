@@ -6,6 +6,7 @@
   import { formatTimestamp } from '$lib/utils/format-time';
   import DayZoneNote from '$lib/components/app/DayZoneNote.svelte';
   import { dayLabel } from '$lib/utils/day-buckets';
+  import { legendSpace } from '$lib/utils/legend-space';
   import {
     chartColors,
     getAxisStyle,
@@ -58,6 +59,14 @@
     alerts: { label: 'Alerts', color: chartColors.series.gray ?? '#9ca3af', key: 'alerts' },
   };
 
+  /** Room under the plot for the legend, which wraps when the panel is narrow. */
+  function gridBottom(): number {
+    return legendSpace(
+      config.series.map((s) => SERIES_META[s].label),
+      chart?.getWidth() ?? 0,
+    );
+  }
+
   function buildOption(): echarts.EChartsOption {
     const axisStyle = getAxisStyle();
     const tooltipStyle = getTooltipStyle();
@@ -84,7 +93,7 @@
     return {
       tooltip: { trigger: 'axis', axisPointer: { type: 'cross' }, ...tooltipStyle },
       legend: { bottom: 0, ...legendStyle },
-      grid: { left: '3%', right: '4%', top: 8, bottom: 32, containLabel: true },
+      grid: { left: '3%', right: '4%', top: 8, bottom: gridBottom(), containLabel: true },
       xAxis: {
         type: 'category',
         boundaryGap: false,
@@ -106,7 +115,10 @@
     chart = echarts.init(chartContainer);
     chart.setOption(buildOption());
 
-    const observer = new ResizeObserver(() => chart?.resize());
+    const observer = new ResizeObserver(() => {
+      chart?.resize();
+      chart?.setOption({ grid: { bottom: gridBottom() } });
+    });
     observer.observe(chartContainer);
 
     const unsub = themeStore.subscribe(() => {

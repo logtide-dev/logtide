@@ -24,7 +24,7 @@ export function packPrices(listed: ListedPrice[], meta: Pick<BundledFile, 'sourc
   return { ...meta, providers };
 }
 
-export function unpackPrices(file: BundledFile): PriceRow[] {
+export function unpackPrices(file: Pick<BundledFile, 'providers' | 'generatedAt'>): PriceRow[] {
   return Object.entries(file.providers).flatMap(([provider, models]) =>
     Object.entries(models).map(([model, tiers]) => ({
       provider,
@@ -34,9 +34,29 @@ export function unpackPrices(file: BundledFile): PriceRow[] {
     })));
 }
 
+const read = <T>(file: string): T => JSON.parse(readFileSync(new URL(file, import.meta.url), 'utf8')) as T;
+
 let loaded: PriceRow[] | null = null;
+let kept: PriceRow[] | null = null;
+
+/**
+ * Models the list stopped carrying whose calls are still costed: kept by hand in
+ * retired-prices.json, with the price the list last gave them. A download never
+ * withdraws them.
+ */
+export function retiredPrices(): PriceRow[] {
+  kept ??= unpackPrices({
+    providers: read<BundledFile>('./retired-prices.json').providers,
+    generatedAt: read<BundledFile>('./bundled-prices.json').generatedAt,
+  });
+  return kept;
+}
 
 export function bundledPrices(): PriceRow[] {
-  loaded ??= unpackPrices(JSON.parse(readFileSync(new URL('./bundled-prices.json', import.meta.url), 'utf8')) as BundledFile);
+  if (!loaded) {
+    const listed = unpackPrices(read<BundledFile>('./bundled-prices.json'));
+    const names = new Set(listed.map((r) => `${r.provider}\n${r.model}`));
+    loaded = [...listed, ...retiredPrices().filter((r) => !names.has(`${r.provider}\n${r.model}`))];
+  }
   return loaded;
 }

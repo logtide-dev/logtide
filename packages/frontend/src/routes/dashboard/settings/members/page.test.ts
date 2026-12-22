@@ -225,3 +225,19 @@ describe('members page', () => {
     expect(dialog.textContent).toContain('Leave organization');
   });
 });
+
+describe('members page when the lists cannot be loaded', () => {
+  it('shows the error and no empty text or zero count', async () => {
+    api.getOrganizationMembers.mockRejectedValue(new Error('Internal Server Error'));
+    api.getPendingInvitations.mockRejectedValue(new Error('Internal Server Error'));
+    loginAs('u-owner');
+    setOrg('owner');
+    render(Page);
+    expect(await screen.findByText('Could not load members')).toBeInTheDocument();
+    expect(screen.queryByText('No members found')).toBeNull();
+    expect(screen.queryByRole('tab', { name: /\(0\)/ })).toBeNull();
+    await fireEvent.click(screen.getByRole('tab', { name: 'Pending invitations' }));
+    expect(await screen.findByText('Could not load invitations')).toBeInTheDocument();
+    expect(screen.queryByText('No pending invitations')).toBeNull();
+  });
+});
