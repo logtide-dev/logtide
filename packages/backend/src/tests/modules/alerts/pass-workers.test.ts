@@ -7,7 +7,8 @@ import { alertsService, AlertsService } from '../../../modules/alerts/service.js
 import { baselineCalculator } from '../../../modules/alerts/baseline-calculator.js';
 import { takeLock } from '../../../modules/alerts/process-lock.js';
 import { allowEvaluations, stopEvaluations } from '../../../modules/alerts/query-limit.js';
-import { evaluatedThisMinute } from '../../../modules/alerts/rule-health.js';
+import { dueWindows } from '../../../modules/alerts/minute-windows.js';
+import { minuteIsOver } from '../../../modules/alerts/rule-health.js';
 import { incidentsService } from '../../../modules/incidents/service.js';
 import type { AlertEvaluationResult } from '../../../modules/alerts/types.js';
 import { createTestAlertRule, createTestContext } from '../../helpers/factories.js';
@@ -91,10 +92,19 @@ describe('several workers', () => {
 
   it('the clocks of two workers may differ, a clock moved back stops nothing', () => {
     const evaluated = { last_evaluated_at: at(0) };
-    expect(evaluatedThisMinute(evaluated, at(-1))).toBe(true);
-    expect(evaluatedThisMinute(evaluated, at(0, 10))).toBe(true);
-    expect(evaluatedThisMinute(evaluated, at(1))).toBe(false);
-    expect(evaluatedThisMinute(evaluated, at(-60))).toBe(false);
+    expect(minuteIsOver(evaluated, at(0, -20))).toBe(false);
+    expect(minuteIsOver(evaluated, at(0, 20))).toBe(false);
+    expect(minuteIsOver(evaluated, at(0, 50))).toBe(true);
+    expect(minuteIsOver(evaluated, at(-60))).toBe(true);
+    const minutes = (now: Date) => dueWindows(evaluated, now).map((t) => (t.getTime() - T0.getTime()) / 60_000);
+    expect(minutes(at(-1))).toEqual([]);
+    expect(minutes(at(0, 20))).toEqual([]);
+    expect(minutes(at(1))).toEqual([1]);
+    expect(minutes(at(2))).toEqual([1, 2]);
+    // After a long gap the last few, never all of them.
+    expect(minutes(at(30))).toEqual([28, 29, 30]);
+    expect(minutes(at(-60))).toEqual([-60]);
+    expect(dueWindows({ last_evaluated_at: null }, at(5))).toEqual([at(5)]);
   });
 
   it('an anomaly is as sustained with two workers as with one', async () => {

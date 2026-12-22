@@ -69,16 +69,6 @@ export function lastAttempt(rule: Pick<Rule, 'last_evaluated_at' | 'last_error_a
 }
 
 /**
- * Whether a rule was already evaluated in this minute, by another worker or an earlier
- * pass. One minute ahead counts too: the clocks of two workers are never the same.
- */
-export function evaluatedThisMinute(rule: Pick<Rule, 'last_evaluated_at'>, now: Date): boolean {
-  if (!rule.last_evaluated_at) return false;
-  const ahead = minuteOf(timeOf(rule.last_evaluated_at)) - minuteOf(now.getTime());
-  return ahead === 0 || ahead === 1;
-}
-
-/**
  * How much earlier than a whole number of minutes after its last attempt a rule may start:
  * its place in a pass differs from one to the next. The rest of a minute is more than half
  * of it, so two workers any number of seconds apart settle at one evaluation a minute.
@@ -86,29 +76,22 @@ export function evaluatedThisMinute(rule: Pick<Rule, 'last_evaluated_at'>, now: 
 const EARLY_MS = 25_000;
 
 /**
- * Whether a log or metric rule may be evaluated again, by the time since the start of its
- * own last attempt: a minute, or the pause after timeouts. Never by calendar minutes: a pass
- * that crosses one would make the next pass skip its rules.
+ * Whether a log rule was evaluated about a minute ago, by the time since the start of its own
+ * evaluation. Never by calendar minutes: a pass that crosses one would make the next pass skip
+ * its rules. Rules that read whole minutes have dueWindows instead (minute-windows.ts).
  */
-export function mayRunAgain(
-  rule: Pick<Rule, 'last_evaluated_at' | 'last_error_at' | 'consecutive_timeouts'>,
-  now: Date,
-  longest?: number
-): boolean {
-  const time = now.getTime();
-  if (ageOf(timeOf(rule.last_evaluated_at), time) < MINUTE_MS - EARLY_MS) return false;
-  return ageOf(timeOf(rule.last_error_at), time) >= pauseMinutes(rule.consecutive_timeouts, longest) * MINUTE_MS - EARLY_MS;
+export function minuteIsOver(rule: Pick<Rule, 'last_evaluated_at'>, now: Date): boolean {
+  return ageOf(timeOf(rule.last_evaluated_at), now.getTime()) >= MINUTE_MS - EARLY_MS;
 }
 
-/** Whether the pause after the last failure is over. Whole minutes, so timer jitter skips no run. */
+/** Whether the pause after the last failure is over, by the time since the start of that attempt. */
 export function pauseIsOver(
   rule: Pick<Rule, 'last_error_at' | 'consecutive_timeouts'>,
   now: Date,
   longest?: number
 ): boolean {
-  const failedAt = timeOf(rule.last_error_at);
-  if (ageOf(failedAt, now.getTime()) === Infinity) return true;
-  return minuteOf(failedAt) + pauseMinutes(rule.consecutive_timeouts, longest) <= minuteOf(now.getTime());
+  const pause = pauseMinutes(rule.consecutive_timeouts, longest) * MINUTE_MS - EARLY_MS;
+  return ageOf(timeOf(rule.last_error_at), now.getTime()) >= pause;
 }
 
 export interface FailureTexts {

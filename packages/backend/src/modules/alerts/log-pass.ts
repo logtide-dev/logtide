@@ -6,6 +6,7 @@ import type { AlertRulesTable } from '../../database/types.js';
 import { Slots } from '../../utils/slots.js';
 import { hookAllowsEvaluation } from './evaluation-hook.js';
 import { usesInstances } from './metric-evaluator.js';
+import { dueWindows } from './minute-windows.js';
 import { ProcessLock } from './process-lock.js';
 import { evaluationsStopped, RULE_CONNECTIONS, StoppedError, untilHandedOver } from './query-limit.js';
 import {
@@ -13,7 +14,8 @@ import {
   hasFailure,
   hasOpenChecks,
   lastAttempt,
-  mayRunAgain,
+  minuteIsOver,
+  pauseIsOver,
   QUERY_FAILURE_TEXTS,
   recordRuleFailure,
   recordRuleSuccess,
@@ -141,7 +143,13 @@ function outageVictim(rule: Rule, now: Date): boolean {
 
 const isSlow = (rule: Rule, now: Date) => rule.consecutive_timeouts > 0 && !outageVictim(rule, now);
 
-const isDue = (rule: Rule, now: Date) => outageVictim(rule, now) || mayRunAgain(rule, now, longestPause(rule));
+/** Metric rules read whole minutes, each one once (minute-windows.ts). */
+const readsMinutes = (rule: Rule) => usesInstances(rule.alert_type);
+
+const isDue = (rule: Rule, now: Date) =>
+  outageVictim(rule, now) ||
+  (pauseIsOver(rule, now, longestPause(rule)) &&
+    (readsMinutes(rule) ? dueWindows(rule, now).length > 0 : minuteIsOver(rule, now)));
 
 const oldestFirst = (rules: Rule[]) => [...rules].sort((a, b) => lastAttempt(a) - lastAttempt(b));
 
@@ -197,7 +205,7 @@ async function projectsOfOrgWideRules(rules: Rule[]): Promise<Map<string, string
   return projects;
 }
 
-/** One rule of a pass; `marked` when its success was already written, with the end of its failure. */
+/** One rule of a pass; `marked` when its success was already written. */
 type Worked = { kind: 'worked'; id: string; at: Date; marked: boolean };
 type Outcome = Worked | { kind: 'failed' } | { kind: 'skipped' };
 
@@ -217,40 +225,55 @@ async function runOrganization(
   const results: AlertEvaluationResult[] = [];
   let mayTell = rules.some(hasOpenChecks);
 
-  /** Evaluates one rule and hands its results over. The caller has a place. */
-  const attempt = (listed: Rule, slow: boolean) => untilHandedOver(async (): Promise<Outcome> => {
-    if (evaluationsStopped() || !(await hookAllowsEvaluation(listed))) return { kind: 'skipped' };
-    const at = clock();
-    // As it is now: the list can be minutes old.
-    const rule = await db
+  /** As it is now: the list can be minutes old. */
+  const current = (listed: Rule) =>
+    db
       .selectFrom('alert_rules')
       .selectAll()
       .where('id', '=', listed.id)
       .where('organization_id', '=', organizationId)
       .where('enabled', '=', true)
       .executeTakeFirst();
-    // What turned slow, or fast again, is for the other of the two: never both at a time.
-    if (!rule || isSlow(rule, at) !== slow || !isDue(rule, at)) return { kind: 'skipped' };
-    let found: AlertEvaluationResult[];
-    try {
-      found = await evaluate(rule, projectIds, at, () => noteAnswer(at.getTime()));
-    } catch (err) {
-      if (err instanceof StoppedError) return { kind: 'skipped' };
-      console.error(`[Alerts] Rule ${rule.id} skipped, evaluation failed:`, err);
-      if (asQueryTimeout(err, 0)) timedOut.add(rule.id);
-      await recordRuleFailure(rule, err, at, QUERY_FAILURE_TEXTS, longestPause(rule));
-      mayTell = true;
-      return { kind: 'failed' };
-    }
-    const failedBefore = hasFailure(rule);
-    if (failedBefore) await recordRuleSuccess(rule, at);
+
+  /** Evaluates a rule at `at` and hands its results over. */
+  const evaluateAt = async (rule: Rule, at: Date) => {
+    const found = await evaluate(rule, projectIds, at, () => noteAnswer(clock().getTime()));
+    if (hasFailure(rule)) await recordRuleSuccess(rule, at);
     results.push(...found);
     if (deliver && found.length > 0) {
       await deliverInTime(rule, found, deliver).catch((err) =>
         console.error(`[Alerts] Failed to hand over the notifications of rule ${rule.id}:`, err)
       );
     }
-    return { kind: 'worked', id: rule.id, at, marked: failedBefore };
+  };
+
+  /** One rule of the list. The caller has a place. */
+  const attempt = (listed: Rule, slow: boolean) => untilHandedOver(async (): Promise<Outcome> => {
+    if (evaluationsStopped() || !(await hookAllowsEvaluation(listed))) return { kind: 'skipped' };
+    const at = clock();
+    let rule = await current(listed);
+    // What turned slow, or fast again, is for the other of the two: never both at a time.
+    if (!rule || isSlow(rule, at) !== slow || !isDue(rule, at)) return { kind: 'skipped' };
+    // A metric rule writes the time of each window itself, a success after a failure as well.
+    const marked = readsMinutes(rule) || hasFailure(rule);
+    const id = rule.id;
+    try {
+      for (const time of readsMinutes(rule) ? dueWindows(rule, at) : [at]) {
+        rule ??= await current(listed);
+        if (!rule) break;
+        await evaluateAt(rule, time);
+        // The next window goes on from what this one wrote.
+        rule = undefined;
+      }
+    } catch (err) {
+      if (err instanceof StoppedError) return { kind: 'skipped' };
+      console.error(`[Alerts] Rule ${id} skipped, evaluation failed:`, err);
+      if (asQueryTimeout(err, 0)) timedOut.add(id);
+      if (rule) await recordRuleFailure(rule, err, at, QUERY_FAILURE_TEXTS, longestPause(rule));
+      mayTell = true;
+      return { kind: 'failed' };
+    }
+    return { kind: 'worked', id, at, marked };
   });
 
   /** Rules of `waiting` one after the other in the same place, for as long as they are quick and work. */

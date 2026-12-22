@@ -199,6 +199,52 @@ describe('span alert pass', () => {
     expect(await check(1)).toHaveLength(1);
   });
 
+  it.each([
+    ['one worker, passes that cross a minute', [50]],
+    ['two workers', [50, 10]],
+    ['two workers close to each other', [58, 1]],
+  ])('every window of a rule is evaluated exactly once: %s', async (_name, seconds) => {
+    const rules = [await spanRule(spanConfig(), { name: 'a' }), await spanRule(spanConfig(), { name: 'b' }), await spanRule(spanConfig(), { name: 'c' })];
+    const windows = new Map<string, number[]>();
+    const base = Math.floor(T0.getTime() / 60_000) * 60_000;
+    vi.useFakeTimers({ toFake: ['Date'], now: base });
+    vi.spyOn(reservoir, 'aggregateSpans').mockImplementation(async ({ projectId, to }) => {
+      windows.set(projectId as string, [...(windows.get(projectId as string) ?? []), (to.getTime() + 1 - base) / 60_000]);
+      vi.setSystemTime(Date.now() + 8_000);
+      return { groups: [], totalGroups: 0 } as never;
+    });
+    try {
+      const starts = Array.from({ length: 8 }, (_, minute) => seconds.map((second) => minute * 60 + second)).flat().sort((a, b) => a - b);
+      for (const start of starts) {
+        // A pass of the other worker may still have been going.
+        vi.setSystemTime(Math.max(Date.now(), base + start * 1000));
+        await alertsService.checkSpanAlertRules();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    for (const { scope } of rules) {
+      const seen = windows.get(scope.projectId)!;
+      expect(seen).toEqual(seen.map((_, i) => seen[0] + i));
+      // The first pass can reach a new rule only after the minute changed.
+      expect(seen.length).toBeGreaterThanOrEqual(7);
+    }
+  });
+
+  it('a window whose query failed is taken at the next pass, and a long gap brings the last three only', async () => {
+    const { scope } = await spanRule(spanConfig({ forEvaluations: 3 }));
+    await seedSpans(scope, [{ at: inside(0), count: 12, durationMs: 600 }]);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(await check(0)).toEqual([]);
+    const spy = vi.spyOn(reservoir, 'aggregateSpans').mockRejectedValueOnce(new Error('down'));
+    expect(await check(1)).toEqual([]);
+    // Minutes 1 and 2: the third breach in a row, none lost and none counted twice.
+    expect((await check(2)).map((r) => r.kind)).toEqual(['triggered']);
+    spy.mockClear();
+    await check(60);
+    expect(spy).toHaveBeenCalledTimes(3);
+  });
+
   it('only one pass runs at a time across workers, and the lock is released', async () => {
     await breachingRule();
     const client = await pool.connect();
