@@ -12,12 +12,16 @@ export interface SignInDefinition {
 }
 
 /**
- * OpenSSH, with or without a syslog header. Anchored: a user name in a failed
- * attempt is chosen by the attacker and must not read as a successful one.
+ * OpenSSH as a bare message, after a syslog header (RFC 3164, ISO time or
+ * RFC 5424), or as a journald record in JSON. Anchored at the start: a user
+ * name in a failed attempt is chosen by the attacker and must not read as a
+ * successful one, and inside JSON it cannot write an unescaped quote.
  */
 export const SSHD_PATTERN =
-  '^(?:[^\\[\\]]{0,200}?sshd(?:-session)?\\[\\d+\\]: )?' +
-  'Accepted %{NOTSPACE:ssh_method} for %{NOTSPACE:ssh_user} from %{NOTSPACE:ssh_ip} port %{INT:ssh_port}';
+  '^(?:[^\\[\\]]{0,200}?sshd(?:-session)?\\[\\d+\\]: ' +
+  '|<\\d{1,3}>1 [^ \\[\\]]+ [^ \\[\\]]+ sshd(?:-session)? \\S+ \\S+ (?:-|(?:\\[[^\\]]*\\])+) ' +
+  '|\\{(?=.{0,4000}?"SYSLOG_IDENTIFIER" ?: ?"sshd(?:-session)?").{0,4000}?"MESSAGE" ?: ?"' +
+  ')?Accepted %{NOTSPACE:ssh_method} for %{NOTSPACE:ssh_user} from %{NOTSPACE:ssh_ip} port %{INT:ssh_port}';
 
 export const SIGN_IN_DEFINITIONS: SignInDefinition[] = [
   {

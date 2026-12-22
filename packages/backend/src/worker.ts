@@ -7,9 +7,8 @@ import { loadExternalHooks } from './hooks/index.js';
 import { loadExtensionModules, startExtensionJobs, initExtensions } from './extensions/index.js';
 import { processAlertNotification, type AlertNotificationJobData } from './queue/jobs/alert-notification.js';
 import { logAlertCheckFailure, queueAlertResults, singleFlight } from './queue/jobs/alert-pass.js';
-import { processSignIns, type SignInBatch } from './modules/siem/detectors/travel/service.js';
+import { createSignInWorker } from './queue/jobs/signin-detection.js';
 import { cleanTravelData } from './modules/siem/detectors/travel/retention.js';
-import { SIGN_IN_QUEUE } from './modules/siem/detectors/trigger.js';
 import { processSigmaDetection, type SigmaDetectionData } from './queue/jobs/sigma-detection.js';
 import { processIncidentAutoGrouping } from './queue/jobs/incident-autogrouping.js';
 import { processInvitationEmail, type InvitationEmailData } from './queue/jobs/invitation-email.js';
@@ -72,9 +71,7 @@ const sigmaWorker = createWorker<SigmaDetectionData>('sigma-detection', async (j
 });
 
 // Sign-ins for the impossible travel detectors, apart from the Sigma job
-const signInWorker = createWorker<SignInBatch>(SIGN_IN_QUEUE, async (job) => {
-  await processSignIns(job.data);
-});
+const signInWorker = createSignInWorker();
 
 // Create worker for incident auto-grouping
 const autoGroupWorker = createWorker('incident-autogrouping', async (job) => {
