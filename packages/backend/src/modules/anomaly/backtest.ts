@@ -12,7 +12,7 @@ const DAYS_PER_ALLOWED_ALERT = 28;
  * often that happens shows in the single ones long before 35 days hold enough
  * pairs to tell. Above this many expected pairs in 28 days it is too irregular.
  */
-const MAX_EXPECTED_ALERTS = 0.5;
+const MAX_EXPECTED_ALERTS = 1;
 
 export interface Backtest {
   /** At least 14 days of history. Under that nothing else means anything. */
