@@ -27,18 +27,25 @@ function props(over: Record<string, unknown> = {}, inc: Record<string, unknown> 
   };
 }
 
+async function menu() {
+  await fireEvent.keyDown(screen.getByRole('button', { name: 'More actions' }), { key: 'Enter' });
+  return (await screen.findAllByRole('menuitem')).map((i) => i.textContent?.trim());
+}
+
 describe('IncidentDetailActions', () => {
-  it('open sigma incident shows Acknowledge and Mark false positive', () => {
+  it('open sigma incident shows Acknowledge alone, and Resolve and false positive in the menu', async () => {
     render(IncidentDetailActions, { props: props() });
-    expect(screen.getByRole('button', { name: 'Acknowledge' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Mark false positive' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Publish to status page' })).toBeNull();
+    expect(screen.getAllByRole('button').map((b) => b.textContent?.trim())).toEqual(['Acknowledge', '']);
+    const items = await menu();
+    expect(items).toEqual(expect.arrayContaining(['Resolve', 'Mark as false positive']));
+    expect(items).not.toContain('Publish to status page');
   });
 
-  it('monitor incident shows Publish to status page and no false positive', () => {
+  it('monitor incident shows Publish to status page and no false positive', async () => {
     render(IncidentDetailActions, { props: props({}, { source: 'monitor' }) });
-    expect(screen.getByRole('button', { name: 'Publish to status page' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Mark false positive' })).toBeNull();
+    const items = await menu();
+    expect(items).toContain('Publish to status page');
+    expect(items).not.toContain('Mark as false positive');
   });
 
   it('acknowledged incident offers Resolve as the primary action', async () => {
@@ -49,12 +56,14 @@ describe('IncidentDetailActions', () => {
     expect(p.onResolve).toHaveBeenCalledTimes(1);
   });
 
-  it('resolved shows Reopen only', () => {
+  it('resolved shows Reopen only', async () => {
     render(IncidentDetailActions, { props: props({}, { status: 'resolved' }) });
     expect(screen.getByRole('button', { name: 'Reopen' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Acknowledge' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Resolve' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Mark false positive' })).toBeNull();
+    const items = await menu();
+    expect(items).not.toContain('Resolve');
+    expect(items).not.toContain('Mark as false positive');
   });
 
   it('buttons are disabled while busy', () => {

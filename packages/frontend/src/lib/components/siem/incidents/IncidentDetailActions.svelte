@@ -1,9 +1,9 @@
 <script lang="ts">
 	import type { IncidentListItem } from '@logtide/shared';
 	import Button from '$lib/components/ui/button/button.svelte';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
+	import MoreActions from '$lib/components/app/MoreActions.svelte';
+	import type { MoreAction } from '$lib/components/app/more-actions';
 	import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
-	import MoreVertical from '@lucide/svelte/icons/more-vertical';
 	import FileDown from '@lucide/svelte/icons/file-down';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import Pencil from '@lucide/svelte/icons/pencil';
@@ -46,70 +46,31 @@
 		security && (incident.affectedServices?.length || incident.traceId) ? buildIncidentLogsUrl(incident) : null
 	);
 	let confirmDelete = $state(false);
+
+	const more = $derived.by<MoreAction[]>(() => {
+		const list: MoreAction[] = [];
+		if (actions.acknowledge && actions.resolve) list.push({ label: 'Resolve', disabled: busy, onSelect: onResolve });
+		if (actions.falsePositive && !merged) list.push({ label: 'Mark as false positive', disabled: busy, onSelect: onFalsePositive });
+		if (logs) list.push({ label: 'Show logs', href: logs });
+		if (actions.publishToStatusPage) list.push({ label: 'Publish to status page', disabled: busy, onSelect: onPublish });
+		if (onEdit && !merged) list.push({ label: 'Edit incident', icon: Pencil, onSelect: onEdit });
+		if (onMerge && security && !merged) list.push({ label: 'Merge with another', icon: Merge, onSelect: onMerge });
+		if (actions.exportPdf) list.push({ label: 'Export as PDF', icon: FileDown, onSelect: onExportPdf });
+		list.push({ label: 'Delete incident', icon: Trash2, destructive: true, onSelect: () => (confirmDelete = true) });
+		return list;
+	});
 </script>
 
-<div class="flex flex-wrap items-center gap-2 max-md:w-full">
+<!-- One main action, the next step of the incident; the rest is in the menu. -->
+<div class="flex flex-wrap items-center gap-2 max-md:flex-1">
 	{#if actions.acknowledge}
-		<Button class="max-md:flex-1" onclick={onAcknowledge} disabled={busy}>Acknowledge</Button>
-		{#if actions.resolve}
-			<Button variant="outline" class="max-md:flex-1" onclick={onResolve} disabled={busy}>Resolve</Button>
-		{/if}
+		<Button size="sm" class="max-md:h-11 max-md:flex-1" onclick={onAcknowledge} disabled={busy}>Acknowledge</Button>
 	{:else if actions.resolve}
-		<Button class="max-md:flex-1" onclick={onResolve} disabled={busy}>Resolve</Button>
+		<Button size="sm" class="max-md:h-11 max-md:flex-1" onclick={onResolve} disabled={busy}>Resolve</Button>
+	{:else if actions.reopen && !merged}
+		<Button size="sm" class="max-md:h-11 max-md:flex-1" onclick={onReopen} disabled={busy}>Reopen</Button>
 	{/if}
-	{#if actions.reopen && !merged}
-		<Button class="max-md:flex-1" onclick={onReopen} disabled={busy}>Reopen</Button>
-	{/if}
-
-	{#if actions.falsePositive && !merged}
-		<Button variant="outline" class="max-md:flex-1" onclick={onFalsePositive} disabled={busy}>Mark false positive</Button>
-	{/if}
-
-	{#if logs}
-		<Button variant="outline" class="max-md:flex-1" href={logs}>Show logs</Button>
-	{/if}
-
-	{#if actions.publishToStatusPage}
-		<Button variant="outline" class="max-md:flex-1" onclick={onPublish} disabled={busy}>Publish to status page</Button>
-	{/if}
-
-	<DropdownMenu.Root>
-		<DropdownMenu.Trigger>
-			{#snippet child({ props })}
-				<Button {...props} variant="outline" size="icon" aria-label="More actions">
-					<MoreVertical class="size-4" aria-hidden="true" />
-				</Button>
-			{/snippet}
-		</DropdownMenu.Trigger>
-		<DropdownMenu.Content align="end" class="w-48">
-			{#if onEdit && !merged}
-				<DropdownMenu.Item class="cursor-pointer" onclick={onEdit}>
-					<Pencil class="mr-2 size-4" aria-hidden="true" />
-					Edit incident
-				</DropdownMenu.Item>
-			{/if}
-			{#if onMerge && security && !merged}
-				<DropdownMenu.Item class="cursor-pointer" onclick={onMerge}>
-					<Merge class="mr-2 size-4" aria-hidden="true" />
-					Merge with another
-				</DropdownMenu.Item>
-			{/if}
-			{#if actions.exportPdf}
-				<DropdownMenu.Item class="cursor-pointer" onclick={onExportPdf}>
-					<FileDown class="mr-2 size-4" aria-hidden="true" />
-					Export as PDF
-				</DropdownMenu.Item>
-				<DropdownMenu.Separator />
-			{/if}
-			<DropdownMenu.Item
-				class="cursor-pointer text-destructive-text"
-				onclick={() => (confirmDelete = true)}
-			>
-				<Trash2 class="mr-2 size-4" aria-hidden="true" />
-				Delete incident
-			</DropdownMenu.Item>
-		</DropdownMenu.Content>
-	</DropdownMenu.Root>
+	<MoreActions actions={more} />
 </div>
 
 <ConfirmDialog
