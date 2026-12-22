@@ -50,6 +50,7 @@ import { capabilitiesRoutes, adminEntitlementsRoutes } from './modules/capabilit
 import { QuotaEvaluator } from './capabilities/index.js';
 import { loadExternalHooks } from './hooks/index.js';
 import { loadExtensionModules, initExtensions, type ExtensionRuntime } from './extensions/index.js';
+import { allowOwnJsonParser } from './extensions/json-parser.js';
 import { storageSnapshotJob } from './modules/metering/storage-snapshot.js';
 import { monitoringRoutes, heartbeatRoutes, publicStatusRoutes, statusPageRoutes } from './modules/monitoring/index.js';
 import { hardwareRoutes } from './modules/hardware/index.js';
@@ -339,6 +340,7 @@ export async function build(opts: BuildOptions = {}) {
   for (const { name, plugin } of extensions?.routes ?? []) {
     await fastify.register(
       async (scope) => {
+        allowOwnJsonParser(scope);
         await scope.register(plugin);
       },
       { prefix: `/api/v1/ext/${name}` }
