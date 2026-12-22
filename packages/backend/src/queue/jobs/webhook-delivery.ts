@@ -11,10 +11,7 @@ import { deliverOnce } from '../../modules/webhooks/dispatcher.js';
 import { WEBHOOK_DELIVERY_QUEUE, WEBHOOK_RENDERED_QUEUE } from '../../modules/webhooks/queues.js';
 import { webhookDeliveryService } from '../../modules/webhooks/service.js';
 import { OrgConcurrencyLimiter } from '../../modules/webhooks/concurrency.js';
-import type {
-  DeliverOnceResult,
-  WebhookDeliveryJobData,
-} from '../../modules/webhooks/types.js';
+import type { DeliverOnceResult, WebhookDeliveryJobData } from '../../modules/webhooks/types.js';
 import { sendStoredMessage } from '../../modules/notification-channels/render.js';
 import { restrictStored } from '../../modules/incidents/outgoing.js';
 

@@ -38,6 +38,7 @@ const NOT_ABOUT_INCIDENTS: Record<string, string> = {
   'modules/integrations/error-issues.ts': 'issue text of error groups',
   'modules/integrations/trackers/http.ts': 'transport of the trackers',
   'modules/monitoring/checker.ts': 'runs monitor checks',
+  'modules/sigma/rule-routes.ts': 'exports of detection rules and of sync results: rule text, no incident content',
   'modules/monitoring/domain-expiry/resolve.ts': 'registry lookups',
   'modules/monitoring/subscribers.ts': 'status page subscriptions',
   'modules/notification-channels/providers/email-provider.ts': 'transport, used by the channel test',
