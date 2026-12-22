@@ -108,7 +108,7 @@ describe('custom rules', () => {
       log('data'),
     ]);
     // The value with EMP-1 is tried as it came and after the first rule.
-    expect(state.told).toEqual([[ORG, 'masking', { ends: 3 }]]);
+    expect(state.told).toEqual([[ORG, 'masking', { ends: 2 }], [ORG, 'masking', { ends: 1 }]]);
   }, 15_000);
 
   it('do the same on spans, their bodies included', async () => {
