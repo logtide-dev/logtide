@@ -33,7 +33,11 @@ const NO_PRIORITY = 1000;
 export const isControls = <T>(col: DataTableColumn<T>) => col.controls === true || col.key === 'actions';
 
 export function mainColumn<T>(columns: DataTableColumn<T>[]): DataTableColumn<T> | undefined {
-  return columns.find((c) => c.main) ?? columns.find((c) => !isControls(c));
+  return (
+    columns.find((c) => c.main) ??
+    columns.find((c) => /(^|\s)max-w-0(\s|$)/.test(c.class ?? '')) ??
+    columns.find((c) => !isControls(c))
+  );
 }
 
 /** Keys of the columns that may leave, the first to go first. */
