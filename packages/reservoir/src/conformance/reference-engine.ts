@@ -1141,7 +1141,8 @@ export class ReferenceEngine {
     const rootServices = asList(params.rootServiceName);
     const from = params.from.getTime();
     const to = params.to.getTime();
-    const needsSpan = params.operation !== undefined || (params.attributeFilters?.length ?? 0) > 0;
+    const spanServices = asList(params.spanServiceName);
+    const needsSpan = params.operation !== undefined || (spanServices?.length ?? 0) > 0 || (params.attributeFilters?.length ?? 0) > 0;
     return [...this.traces.values()].filter((t) => {
       const start = t.startTime.getTime();
       if (projects && !projects.includes(t.projectId)) return false;
@@ -1163,6 +1164,7 @@ export class ReferenceEngine {
         && s.traceId === t.traceId
         && inRange(s.time.getTime(), params)
         && (params.operation === undefined || s.operationName === params.operation)
+        && (!spanServices?.length || spanServices.includes(s.serviceName))
         && spanFiltersMatch(s, params.attributeFilters));
     });
   }

@@ -84,6 +84,7 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
           projectId: scope.projectId,
           service: scope.service,
           rootService: scope.rootService,
+          touches: scope.touches,
           error: scope.error,
           from: scope.from,
           to: scope.to,
@@ -135,6 +136,7 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
           projectId: scope.projectId,
           service: scope.service,
           rootService: scope.rootService,
+          touches: scope.touches,
           error: scope.error,
           from: scope.from,
           to: scope.to,
@@ -180,6 +182,7 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
           projectId: scope.projectId,
           service: scope.service,
           rootService: scope.rootService,
+          touches: scope.touches,
           error: scope.error,
           from: window.from!,
           to: window.to!,
@@ -233,6 +236,7 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
             projectId: scope.projectId,
             service: scope.service,
             rootService: scope.rootService,
+            touches: scope.touches,
             error: scope.error,
             minDurationMs: scope.minDurationMs,
             maxDurationMs: scope.maxDurationMs,
@@ -509,6 +513,52 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
           to ? new Date(to) : undefined,
           { service: service || undefined, operation: operation || undefined }
         );
+      } catch (err) {
+        if (sendQueryError(reply, err)) return;
+        throw err;
+      }
+    },
+  });
+
+  // Totals of the list under its filters, parsed by the same function.
+  fastify.get('/api/v1/traces/stats/filtered', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          ...TRACE_FILTER_QUERY_PROPERTIES,
+          from: { type: 'string', format: 'date-time' },
+          to: { type: 'string', format: 'date-time' },
+        },
+        required: ['from', 'to'],
+      },
+    },
+    handler: async (request: any, reply) => {
+      if (!await requireFullAccess(request, reply)) return;
+
+      const scope = await parseListScope(request, reply);
+      if (!scope) return;
+
+      const window = resolveWindow(reply, request.query.from, request.query.to);
+      if (!window) return;
+
+      try {
+        return await tracesService.getFilteredStats({
+          projectId: scope.projectId,
+          service: scope.service,
+          rootService: scope.rootService,
+          touches: scope.touches,
+          error: scope.error,
+          from: window.from!,
+          to: window.to!,
+          minDurationMs: scope.minDurationMs,
+          maxDurationMs: scope.maxDurationMs,
+          operation: scope.operation,
+          operationExact: scope.operationExact,
+          attributeFilters: scope.attributeFilters,
+          durationComparisons: scope.durationComparisons,
+          spanCountComparisons: scope.spanCountComparisons,
+        });
       } catch (err) {
         if (sendQueryError(reply, err)) return;
         throw err;

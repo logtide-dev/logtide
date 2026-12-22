@@ -851,6 +851,12 @@ export interface TraceQueryParams {
    */
   operation?: string;
   attributeFilters?: MetadataFilter[];
+  /**
+   * Traces that touch any of these services: one span of theirs, starting
+   * inside [from, to]; the same span as `operation` and `attributeFilters`
+   * when those are set.
+   */
+  spanServiceName?: string | string[];
   /** Root service of the trace summary; the trace's own `serviceName` when the root span was not seen yet. Any of a list. */
   rootServiceName?: string | string[];
   /** Root operation of the trace summary equals this (1 to OPERATION_EXACT_MAX_LENGTH chars). Looks at the summary only, never at spans. */

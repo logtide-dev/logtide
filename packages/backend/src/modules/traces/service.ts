@@ -9,6 +9,7 @@ import { storableBatch } from '../ingestion/storable.js';
 import { aggregateTraces, type TransformedSpan, type AggregatedTrace } from '../otlp/trace-transformer.js';
 import { decideSpan } from './trace-sampling.js';
 import { estimatedFlag, isEstimated } from './estimated.js';
+import { QueryTimeoutError } from '@logtide/reservoir';
 import type {
   SpanRecord as ReservoirSpanRecord,
   TraceRecord as ReservoirTraceRecord,
@@ -17,6 +18,8 @@ import type {
 import type { MetadataFilter, NumericComparison } from '@logtide/shared';
 import { planTraceVolume, zeroFillVolume, TRACE_VOLUME_MAX_BUCKETS, type TraceVolumePoint } from './volume.js';
 
+/** Above this many matching traces the p95 of a filtered list is not computed. */
+const FILTERED_P95_MAX_TRACES = 1_000_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const STATS_P95_OPERATION_LIMIT = 100;
 
@@ -25,6 +28,8 @@ export interface TraceListQuery {
   service?: string | string[];
   /** Root service of the trace, any of a list. Never an empty list: leave it out. */
   rootService?: string | string[];
+  /** Traces with a span of one of these services, whatever their root. */
+  touches?: string | string[];
   /** Root operation, exact match. */
   operationExact?: string;
   error?: boolean;
@@ -480,6 +485,7 @@ export class TracesService {
       projectId: query.projectId,
       serviceName: query.service || undefined,
       rootServiceName: query.rootService && query.rootService.length > 0 ? query.rootService : undefined,
+      spanServiceName: query.touches && query.touches.length > 0 ? query.touches : undefined,
       operationExact: query.operationExact || undefined,
       error: query.error,
       minDurationMs: query.minDurationMs,
@@ -489,6 +495,42 @@ export class TracesService {
         query.attributeFilters && query.attributeFilters.length > 0 ? query.attributeFilters : undefined,
       durationComparisons: query.durationComparisons,
       spanCountComparisons: query.spanCountComparisons,
+    };
+  }
+
+  /**
+   * Totals of exactly the traces the list shows for these filters. The p95 is
+   * of their durations (not of entry spans, as in getStats), read as the trace
+   * at that rank; null above FILTERED_P95_MAX_TRACES or when it takes too long.
+   */
+  async getFilteredStats(query: TraceScopeQuery & { from: Date; to: Date }) {
+    const scope = { ...this.scopeParams(query), from: query.from, to: query.to };
+    const stats = await reservoir.getTraceStats(scope);
+    let p95: number | null = null;
+    if (stats.total > 0 && stats.total <= FILTERED_P95_MAX_TRACES) {
+      try {
+        const { traces } = await reservoir.queryTraces({
+          ...scope,
+          sortBy: 'duration',
+          sortOrder: 'desc',
+          // Nearest rank from the slow end.
+          offset: stats.total - Math.ceil(stats.total * 0.95),
+          limit: 1,
+          skipTotal: true,
+        });
+        p95 = traces[0]?.durationMs ?? null;
+      } catch (err) {
+        if (!(err instanceof QueryTimeoutError)) throw err;
+      }
+    }
+    return {
+      total_traces: stats.total,
+      total_spans: stats.spanCount,
+      avg_duration_ms: Math.round(stats.avgDurationMs),
+      max_duration_ms: stats.maxDurationMs,
+      error_count: stats.errorCount,
+      error_rate: stats.total > 0 ? stats.errorCount / stats.total : 0,
+      p95_duration_ms: p95,
     };
   }
 

@@ -587,7 +587,7 @@ export function orderSpanRows(
 }
 
 function hasSpanMatch(params: TraceQueryParams): boolean {
-  return params.operation !== undefined || (params.attributeFilters?.length ?? 0) > 0;
+  return params.operation !== undefined || (params.spanServiceName?.length ?? 0) > 0 || (params.attributeFilters?.length ?? 0) > 0;
 }
 
 /**
@@ -611,6 +611,10 @@ export function traceSpanMatchSql(params: TraceQueryParams, queryParams: Record<
   if (params.operation !== undefined) {
     conditions.push('operation_name = {p_op:String}');
     queryParams.p_op = params.operation;
+  }
+  if (params.spanServiceName?.length) {
+    conditions.push('service_name IN {p_span_svc:Array(String)}');
+    queryParams.p_span_svc = asList(params.spanServiceName);
   }
   conditions.push(...attributePredicates(params.attributeFilters, queryParams, { attributes: 'p_taf', resource: 'p_trf' }));
   return `(project_id, trace_id) IN (SELECT project_id, trace_id FROM spans WHERE ${conditions.join(' AND ')})`;

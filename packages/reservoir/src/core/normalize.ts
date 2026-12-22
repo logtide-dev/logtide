@@ -737,6 +737,11 @@ function normalizeTraceRootFilters<T extends TraceFacetParams>(out: T): T {
     }
   }
   if (out.operationExact !== undefined) checkOperationExact(out.operationExact);
+  if (out.spanServiceName !== undefined) {
+    const names = normalizeNameFilter(out.spanServiceName, 'spanServiceName');
+    if (names === undefined) delete out.spanServiceName;
+    else out.spanServiceName = names;
+  }
   setComparisons(out, 'durationComparisons');
   setComparisons(out, 'spanCountComparisons');
   return out;
