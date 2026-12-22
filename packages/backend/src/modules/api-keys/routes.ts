@@ -40,7 +40,7 @@ const updateApiKeySchema = z
     name: z.string().trim().min(1, 'Name is required').max(100, 'Name too long').optional(),
     allowedOrigins: allowedOriginsSchema,
     // What the caller was looking at: the write is refused if that is not so any more.
-    expected: z.strictObject({ name: z.string().optional(), allowedOrigins: z.array(z.string()).nullable().optional() }).optional(),
+    expected: z.strictObject({ name: z.string().max(100).optional(), allowedOrigins: z.array(z.string().max(200)).max(50).nullable().optional() }).optional(),
   })
   .refine((v) => v.name !== undefined || v.allowedOrigins !== undefined, {
     message: 'At least one field must be provided',

@@ -5,6 +5,7 @@ import { ingestRequestSchema, logSchema, type LogInput } from '@logtide/shared';
 import { ingestionService, type IngestRejection } from './service.js';
 import { config } from '../../config/index.js';
 import { requireFullAccess } from '../auth/guards.js';
+import { INGEST_BODY_BYTES } from '../../utils/input-limits.js';
 
 const MAX_LINE_BYTES = 1_000_000; // 1MB per NDJSON line
 
@@ -429,6 +430,7 @@ const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
 
   // POST /api/v1/ingest/single - Ingest logs from Fluent Bit (supports single or batch via NDJSON)
   fastify.post('/api/v1/ingest/single', {
+    bodyLimit: INGEST_BODY_BYTES,
     config: {
       rateLimit: {
         max: config.RATE_LIMIT_MAX, // configurable via RATE_LIMIT_MAX env var

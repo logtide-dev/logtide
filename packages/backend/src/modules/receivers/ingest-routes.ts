@@ -6,6 +6,7 @@ import { asIngestError } from '../ingestion/storage-write.js';
 import { assertOrganizationActive } from '../../capabilities/index.js';
 import { createQueue } from '../../queue/connection.js';
 import { RECEIVER_EVENTS_QUEUE, type ReceiverEventJobData } from '../../queue/jobs/receiver-event.js';
+import { INGEST_BODY_BYTES } from '../../utils/input-limits.js';
 
 const paramsSchema = z.object({
   receiverId: z.string().guid(),
@@ -31,7 +32,7 @@ const receiverEventsQueue = createQueue<ReceiverEventJobData>(RECEIVER_EVENTS_QU
  * Uptime Robot cannot send custom headers). The auth plugin skips this prefix.
  */
 export async function receiversIngestRoutes(fastify: FastifyInstance) {
-  fastify.post('/:receiverId/:token', async (request, reply) => {
+  fastify.post('/:receiverId/:token', { bodyLimit: INGEST_BODY_BYTES }, async (request, reply) => {
     const params = paramsSchema.safeParse(request.params);
     if (!params.success) {
       return reply.status(404).send({ error: 'Receiver not found' });

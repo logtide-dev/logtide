@@ -26,8 +26,8 @@ import { isLoginDenied, loginDeniedBody } from '../../extensions/login-guard.js'
 
 // Validation schemas
 const ldapLoginSchema = z.object({
-  username: z.string().min(1, 'Username is required'),
-  password: z.string().min(1, 'Password is required'),
+  username: z.string().min(1, 'Username is required').max(320),
+  password: z.string().min(1, 'Password is required').max(1024),
 });
 
 const createProviderSchema = z.object({
@@ -51,8 +51,8 @@ const updateProviderSchema = z.object({
 });
 
 const linkIdentitySchema = z.object({
-  username: z.string().optional(),
-  password: z.string().optional(),
+  username: z.string().max(320).optional(),
+  password: z.string().max(1024).optional(),
 });
 
 /**

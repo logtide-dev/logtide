@@ -2,9 +2,10 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { onboardingService, OnboardingScopeError, ONBOARDING_STEPS } from './service.js';
 import { authenticate } from '../auth/middleware.js';
+import { boundedRecord } from '../../utils/input-limits.js';
 
 const updateOnboardingSchema = z.object({
-  checklistItems: z.record(z.string(), z.boolean()).optional(),
+  checklistItems: boundedRecord(z.boolean(), 100, 'At most 100 checklist items').optional(),
   checklistCollapsed: z.boolean().optional(),
   checklistDismissed: z.boolean().optional(),
   tutorialCompleted: z.boolean().optional(),
@@ -16,7 +17,7 @@ const updateOnboardingSchema = z.object({
 });
 
 const completeItemSchema = z.object({
-  itemId: z.string().min(1),
+  itemId: z.string().min(1).max(100),
 });
 
 export async function onboardingRoutes(fastify: FastifyInstance) {

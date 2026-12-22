@@ -27,6 +27,7 @@ import { capabilities, assertWithinLimit, assertNotBelowFloor, withLimitLockWhen
 import { context } from '@logtide/shared/context';
 import { resolveOrgProjectFilter } from '../auth/org-project-scope.js';
 import { MonitorHeaderSecretError, mergeHeaderSecrets, serializeMonitor, serializeMonitors } from './serialize.js';
+import { channelIdsSchema } from '../../utils/input-limits.js';
 
 export const monitorService = new MonitorService(db);
 const organizationsService = new OrganizationsService();
@@ -205,7 +206,7 @@ const createMonitorSchema = z.object({
   projectId: z.string().guid(),
   name: z.string().min(1).max(255),
   type: z.enum(MONITOR_TYPES),
-  target: z.string().optional().nullable(),
+  target: z.string().max(2048).optional().nullable(),
   intervalSeconds: z.number().int().min(30).max(86400).optional(),
   timeoutSeconds: z.number().int().min(1).max(60).optional(),
   gracePeriodSeconds: z.number().int().min(60).max(86400).optional().nullable(),
@@ -234,7 +235,7 @@ const createMonitorSchema = z.object({
 
 const updateMonitorSchema = z.object({
   name: z.string().min(1).max(255).optional(),
-  target: z.string().nullable().optional(),
+  target: z.string().max(2048).nullable().optional(),
   intervalSeconds: z.number().int().min(30).max(86400).optional(),
   timeoutSeconds: z.number().int().min(1).max(60).optional(),
   gracePeriodSeconds: z.number().int().min(60).max(86400).optional().nullable(),
@@ -607,7 +608,7 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
       return reply.status(403).send({ error: MONITOR_ADMIN_ERROR });
     }
 
-    const parse = z.object({ channelIds: z.array(z.string().guid()) }).safeParse(request.body);
+    const parse = z.object({ channelIds: channelIdsSchema }).safeParse(request.body);
     if (!parse.success) return reply.status(400).send({ error: parse.error.issues[0].message });
 
     const monitor = await monitorService.getMonitor(id, organizationId);

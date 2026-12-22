@@ -32,7 +32,26 @@ describe('the size of a pipeline', () => {
     expect(stepsSchema.safeParse([{ type: 'grok', pattern: 'x', source: 'y'.repeat(257) }]).success).toBe(false);
     expect(stepsSchema.safeParse([{ type: 'geoip', field: long, target: 'geo' }]).success).toBe(false);
     expect(() => parsePipelineYaml(`name: ${'n'.repeat(201)}\n${yamlOf(1)}`)).toThrow('200 characters');
-    expect(() => parsePipelineYaml(`#${'x'.repeat(256 * 1024)}\n${yamlOf(1)}`)).toThrow('too large');
+    expect(() => parsePipelineYaml(`#${'x'.repeat(256 * 1024)}\n${yamlOf(1)}`)).toThrow('larger than');
+  });
+
+  it('refuses aliases that stand for far more than the file, and repeats no long value', () => {
+    const nested = ['a0: &a0 [x,x,x,x,x,x,x,x,x,x]']
+      .concat(Array.from({ length: 6 }, (_, i) => `a${i + 1}: &a${i + 1} [*a${i},*a${i},*a${i},*a${i},*a${i},*a${i},*a${i},*a${i},*a${i},*a${i}]`))
+      .join('\n');
+    for (const file of [`${nested}\nname: *a6\n${yamlOf(1)}`, `${nested}\nsteps:\n  - type: *a5\n`]) {
+      const message = (() => {
+        try {
+          parsePipelineYaml(file);
+          return '';
+        } catch (error) {
+          return (error as Error).message;
+        }
+      })();
+      expect(message).not.toBe('');
+      expect(message.length).toBeLessThan(500);
+    }
+    expect(() => parsePipelineYaml(`steps:\n  - type: ${'t'.repeat(5000)}\n`)).toThrow(/^.{1,400}$/s);
   });
 
   it('runs the first 50 steps of a longer pipeline and keeps every log', async () => {

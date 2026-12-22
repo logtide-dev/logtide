@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { SigmaService } from './service.js';
 import { sigmaSyncService } from './sync-service.js';
+import { categoryPathSchema, syncSelectionSchema } from './selection.js';
 import { MITREMapper } from './mitre-mapper.js';
 import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
@@ -28,6 +29,7 @@ import { ruleListQuerySchema } from './rule-query.js';
 import { SigmaParser } from './parser.js';
 import { SigmaRuleUnsupportedError } from './support-state.js';
 import { YamlTooLargeError, assertYamlWithinLimit } from './yaml.js';
+import { channelIdsSchema, emailRecipientsSchema } from '../../utils/input-limits.js';
 
 const sigmaService = new SigmaService();
 const organizationsService = new OrganizationsService();
@@ -94,9 +96,9 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
           yaml: z.string().min(1),
           organizationId: z.string().guid(),
           projectId: z.string().guid().optional(),
-          emailRecipients: z.array(z.string().email()).optional(),
+          emailRecipients: emailRecipientsSchema.optional(),
           webhookUrl: z.unknown().optional(),
-          channelIds: z.array(z.string().guid()).optional(),
+          channelIds: channelIdsSchema.optional(),
           createAlertRule: z.boolean().optional().default(true),
           // Production when left out, as before states existed.
           state: z.enum(SIGMA_RULE_STATES).optional(),
@@ -329,7 +331,7 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
         organizationId: z.string().guid(),
         enabled: z.boolean().optional(),
         state: z.enum(SIGMA_RULE_STATES).optional(),
-        channelIds: z.array(z.string().guid()).optional(),
+        channelIds: channelIdsSchema.optional(),
         yaml: z.string().min(1).optional(),
         // Minimum time between two notices, null for the default.
         noticeCooldownSeconds: z.number().int().min(0).max(MAX_NOTICE_COOLDOWN_SECONDS).nullable().optional(),
@@ -637,18 +639,13 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
         const schema = z.object({
           organizationId: z.string().guid(),
           projectId: z.string().guid().optional(),
-          category: z.string().optional(), // Legacy
-          selection: z
-            .object({
-              categories: z.array(z.string()).optional().default([]),
-              rules: z.array(z.string()).optional().default([]),
-            })
-            .optional(),
+          category: categoryPathSchema.optional(), // Legacy
+          selection: syncSelectionSchema.optional(),
           limit: z.number().min(1).max(1000).optional(),
           autoCreateAlerts: z.boolean().optional().default(false),
           // State of the rules it adds, test when left out.
           initialState: z.enum(SIGMA_RULE_STATES).optional(),
-          emailRecipients: z.array(z.string().email()).optional(),
+          emailRecipients: emailRecipientsSchema.optional(),
           webhookUrl: z.unknown().optional(),
         });
 

@@ -93,6 +93,7 @@ import { shutdownInOrder } from './utils/shutdown.js';
 import { rateLimitKeyGenerator } from './utils/rate-limit-key.js';
 import { createRouteRateLimitStore } from './utils/rate-limit-store.js';
 import { startOtlpGrpc, type RouteStore } from './modules/otlp/grpc/start.js';
+import { DEFAULT_BODY_BYTES } from './utils/input-limits.js';
 
 const __serverDirname = path.dirname(fileURLToPath(import.meta.url));
 const packageJson = JSON.parse(readFileSync(path.resolve(__serverDirname, '../package.json'), 'utf-8'));
@@ -124,7 +125,7 @@ export async function build(opts: BuildOptions = {}) {
 
   const fastify = Fastify({
     logger: requestLogger,
-    bodyLimit: 10 * 1024 * 1024,
+    bodyLimit: DEFAULT_BODY_BYTES,
     trustProxy: fastifyTrustProxy(config.TRUST_PROXY),
     ...fastifyOpts,
   });

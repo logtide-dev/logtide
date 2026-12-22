@@ -1,5 +1,5 @@
-import yaml from 'js-yaml';
 import type { z } from 'zod';
+import { loadYaml } from '../../utils/document-size.js';
 import { stepsSchema, STEP_TYPES, PARSERS } from './step-schema.js';
 import { MAX_DESCRIPTION_LENGTH, MAX_YAML_LENGTH } from './limits.js';
 import type { PipelineStep } from './types.js';
@@ -13,12 +13,11 @@ export interface ParsedPipelineYaml {
 
 /** Reads and validates the YAML of a pipeline. Throws with a message fit for the user. */
 export function parsePipelineYaml(yamlText: string): ParsedPipelineYaml {
-  if (yamlText.length > MAX_YAML_LENGTH) throw new Error('The YAML file is too large');
   let doc: unknown;
   try {
-    doc = yaml.load(yamlText);
+    doc = loadYaml(yamlText, { maxTextBytes: MAX_YAML_LENGTH, maxWrittenBytes: 1024 * 1024 });
   } catch (e: unknown) {
-    throw new Error(`Invalid YAML: ${e instanceof Error ? e.message : String(e)}`);
+    throw new Error(`Invalid YAML: ${shown(e instanceof Error ? e.message : String(e))}`);
   }
   if (!doc || typeof doc !== 'object') throw new Error('YAML must be a mapping object');
   const { name, description, enabled, steps } = doc as Record<string, unknown>;
@@ -28,6 +27,7 @@ export function parsePipelineYaml(yamlText: string): ParsedPipelineYaml {
   const parsed = stepsSchema.safeParse(steps);
   if (!parsed.success) throw new Error(`Invalid pipeline steps: ${describe(parsed.error.issues[0], steps)}`);
 
+  if (name && typeof name !== 'string' && typeof name !== 'number') throw new Error('The pipeline name must be a text');
   if (name && String(name).length > 200) throw new Error('The pipeline name is longer than 200 characters');
   if (typeof description === 'string' && description.length > MAX_DESCRIPTION_LENGTH) {
     throw new Error(`The description is longer than ${MAX_DESCRIPTION_LENGTH} characters`);
@@ -41,6 +41,9 @@ export function parsePipelineYaml(yamlText: string): ParsedPipelineYaml {
   };
 }
 
+/** As much of what a file holds as an error message repeats. */
+const shown = (text: string): string => (text.length > 200 ? `${text.slice(0, 200)}...` : text);
+
 /** "Step 2: pattern is required", counting from 1 like the page does. */
 function describe(issue: z.core.$ZodIssue, steps: unknown[]): string {
   const [index, ...path] = issue.path;
@@ -52,8 +55,9 @@ function describe(issue: z.core.$ZodIssue, steps: unknown[]): string {
   const allowed = field === 'type' ? STEP_TYPES : field === 'parser' ? PARSERS : null;
   if (allowed) {
     const value = (steps[index] as Record<string, unknown> | null)?.[field];
-    const wrong = value === undefined || value === null ? 'is required' : `"${String(value)}" is not known`;
-    return `${step}: ${field} ${wrong}. Use one of: ${allowed.join(', ')}.`;
+    const written = typeof value === 'string' || typeof value === 'number' ? ` "${shown(String(value))}"` : '';
+    const wrong = value === undefined || value === null ? ' is required' : `${written} is not known`;
+    return `${step}: ${field}${wrong}. Use one of: ${allowed.join(', ')}.`;
   }
   const missing =
     issue.code === 'too_small' || (issue.code === 'invalid_type' && /received (undefined|null)/.test(issue.message));

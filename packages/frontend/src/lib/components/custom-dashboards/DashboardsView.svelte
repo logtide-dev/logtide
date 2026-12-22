@@ -37,6 +37,7 @@
   import DashboardSwitcher from './DashboardSwitcher.svelte';
   import PanelConfigDialog from './PanelConfigDialog.svelte';
   import AddPanelDialog from './AddPanelDialog.svelte';
+  import { DASHBOARD_MAX_PANELS } from '@logtide/shared';
   import CreateDashboardDialog from './CreateDashboardDialog.svelte';
   import YamlImportDialog from './YamlImportDialog.svelte';
   import RenameDashboardDialog from './RenameDashboardDialog.svelte';
@@ -484,6 +485,17 @@
     editingPanelId ? (displayedPanels.find((p) => p.id === editingPanelId) ?? null) : null
   );
 
+  // A full dashboard says so here, not when it is saved.
+  function openAddPanel() {
+    if (displayedPanels.length >= DASHBOARD_MAX_PANELS) {
+      toastStore.warning(
+        `This dashboard is full: it can hold ${DASHBOARD_MAX_PANELS} panels. Remove one to add another.`
+      );
+      return;
+    }
+    showAddPanel = true;
+  }
+
   // ─── Shortcuts ────────────────────────────────────────────────────────
 
   onMount(() => {
@@ -524,7 +536,7 @@
           <SlidersHorizontal class="w-4 h-4" />
           Variables
         </Button>
-        <Button {@attach shortcutKey(PAGE_KEYS.create, 'Add a panel')} variant="outline" onclick={() => (showAddPanel = true)} class="gap-2">
+        <Button {@attach shortcutKey(PAGE_KEYS.create, 'Add a panel')} variant="outline" onclick={openAddPanel} class="gap-2">
           <Plus class="w-4 h-4" />
           Add panel
         </Button>
@@ -607,7 +619,7 @@
       >
         {#snippet actions()}
           {#if $editMode}
-            <Button onclick={() => (showAddPanel = true)} class="gap-2">
+            <Button onclick={openAddPanel} class="gap-2">
               <Plus class="w-4 h-4" />
               Add panel
             </Button>

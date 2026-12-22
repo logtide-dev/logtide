@@ -28,9 +28,9 @@ import {
 } from '../../extensions/login-guard.js';
 
 const registerSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(1, 'Password is required'),
-  name: z.string().min(1, 'Name is required'),
+  email: z.string().email().max(320),
+  password: z.string().min(1, 'Password is required').max(1024),
+  name: z.string().min(1, 'Name is required').max(255),
   // Must be exactly true only when the terms seam is active. Typed unknown so
   // an inactive seam never rejects a body it used to accept (unknown keys were
   // stripped before this field existed).
@@ -42,15 +42,15 @@ const acceptTermsSchema = z.object({
 });
 
 const loginSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(1, 'Password is required'),
+  email: z.string().email().max(320),
+  password: z.string().min(1, 'Password is required').max(1024),
 });
 
 const updateUserSchema = z.object({
   name: z.string().min(1).max(255).optional(),
-  email: z.string().email().optional(),
-  currentPassword: z.string().min(1).optional(),
-  newPassword: z.string().min(1).optional(),
+  email: z.string().email().max(320).optional(),
+  currentPassword: z.string().min(1).max(1024).optional(),
+  newPassword: z.string().min(1).max(1024).optional(),
 });
 
 const verifyEmailSchema = z.object({
@@ -58,7 +58,7 @@ const verifyEmailSchema = z.object({
 });
 
 const resendVerificationSchema = z.object({
-  email: z.string().email().optional(),
+  email: z.string().email().max(320).optional(),
 });
 
 const passwordResetRequestSchema = z.object({
@@ -67,7 +67,7 @@ const passwordResetRequestSchema = z.object({
 
 const passwordResetConfirmSchema = z.object({
   token: z.string().min(1).max(200),
-  password: z.string().min(1, 'Password is required'),
+  password: z.string().min(1, 'Password is required').max(1024),
 });
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
@@ -83,7 +83,7 @@ function logVerificationError(message: string, userId: string | null, error: unk
 
 // Accounts with a password send it; SSO-only accounts send their email address.
 const deleteUserSchema = z.object({
-  password: z.string().min(1).max(1024).optional(),
+  password: z.string().min(1).max(1024).max(1024).optional(),
   confirmEmail: z.string().max(320).optional(),
 });
 

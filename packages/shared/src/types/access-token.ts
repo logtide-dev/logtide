@@ -25,8 +25,8 @@ export const ACCESS_TOKEN_PREFIX = 'lta_';
 export const createAccessTokenSchema = z
   .object({
     name: z.string().min(1).max(100),
-    scopes: z.array(z.enum(ACCESS_TOKEN_SCOPES)).min(1),
-    writeScopes: z.array(z.enum(ACCESS_TOKEN_WRITABLE_SCOPES)).default([]),
+    scopes: z.array(z.enum(ACCESS_TOKEN_SCOPES)).min(1).max(ACCESS_TOKEN_SCOPES.length),
+    writeScopes: z.array(z.enum(ACCESS_TOKEN_WRITABLE_SCOPES)).max(ACCESS_TOKEN_WRITABLE_SCOPES.length).default([]),
     allProjects: z.boolean(),
     projectIds: z.array(z.guid()).max(200),
     expiresAt: z.iso.datetime().nullable(),

@@ -35,7 +35,10 @@ export const receiverIncidentMappingSchema = z
     /** The same key updates the same incident. */
     key: dotPath,
     severity: dotPath.optional(),
-    severityMap: z.record(z.string(), z.enum(SEVERITIES)).optional(),
+    severityMap: z
+      .record(z.string().max(200), z.enum(SEVERITIES))
+      .refine((map) => Object.keys(map).length <= 500, 'severityMap can have at most 500 entries')
+      .optional(),
     status: dotPath.optional(),
     /** Values of `status` that close the incident; the usual ones when not given. */
     resolvedValues: z.array(z.string().min(1).max(100)).max(20).optional(),
