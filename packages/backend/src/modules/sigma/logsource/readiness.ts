@@ -238,7 +238,15 @@ export async function readinessByRule(
   let query = db
     .selectFrom('sigma_rule_readiness')
     .select(['sigma_rule_id', 'state', 'missing', 'checked_at'])
-    .where('organization_id', '=', organizationId);
+    .where('organization_id', '=', organizationId)
+    // What was seen in a deleted project says nothing about today.
+    .where('project_id', 'in', (eb) =>
+      eb
+        .selectFrom('projects')
+        .select('id')
+        .where('organization_id', '=', organizationId)
+        .where('deleted_at', 'is', null)
+    );
   if (options.projectId) query = query.where('project_id', '=', options.projectId);
   if (options.ruleIds) query = query.where('sigma_rule_id', '=', sql<string>`ANY(${options.ruleIds}::uuid[])`);
 

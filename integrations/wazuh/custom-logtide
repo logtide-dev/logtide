@@ -1,0 +1,179 @@
+#!/var/ossec/framework/python/bin/python3
+"""Sends Wazuh 4.x alerts to a LogTide receiver.
+
+Run by wazuh-integratord as:
+    custom-logtide <alert file> <api_key> <hook_url> <debug> <options> <timeout> <retries>
+
+The receiver URL carries its token, so it is never printed or logged here:
+integratord copies the output of a failed script into ossec.log.
+"""
+import http.client
+import json
+import os
+import signal
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.request
+
+LOG_FILE = "/var/ossec/logs/integrations.log"
+# Written after a failed delivery: while it is fresh, try once and give up fast,
+# so that an unreachable receiver does not pile up alerts behind integratord.
+DOWN_FILE = "/var/ossec/logs/custom-logtide.down"
+DOWN_SECONDS = 60
+DEADLINE_SECONDS = 25
+MAX_BYTES = 250 * 1024  # the receiver accepts 256 KB
+SYSTEM_CA_FILES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt")
+
+
+def log(message):
+    line = "%s custom-logtide: %s" % (time.strftime("%Y/%m/%d %H:%M:%S"), message)
+    print(line)
+    try:
+        with open(LOG_FILE, "a") as out:
+            out.write(line + "\n")
+    except OSError:
+        pass
+
+
+def number(args, index, default, low, high):
+    try:
+        return max(low, min(high, int(args[index])))
+    except (IndexError, ValueError):
+        return default
+
+
+def cut(value, limit):
+    if isinstance(value, str):
+        return value[:limit]
+    if isinstance(value, list):
+        return [cut(item, limit) for item in value[:100]]
+    if isinstance(value, dict):
+        return {key: cut(item, limit) for key, item in value.items()}
+    return value
+
+
+def encode(alert):
+    for limit in (None, 8000, 1000, 200):
+        body = json.dumps(alert if limit is None else cut(alert, limit), separators=(",", ":"))
+        if len(body) <= MAX_BYTES:
+            return body.encode("ascii")
+    keep = ("timestamp", "id", "rule", "agent", "manager", "location", "decoder")
+    small = {key: cut(alert[key], 200) for key in keep if key in alert}
+    return json.dumps(small).encode("ascii")
+
+
+class Deadline(BaseException):
+    """Not an Exception, so that nothing below catches it."""
+
+
+def mark_down():
+    try:
+        open(DOWN_FILE, "w").close()
+    except OSError:
+        pass
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # a redirected POST would turn into a GET and look delivered
+
+
+def tls_context():
+    # Wazuh's Python has no default CA path: use its bundled certifi plus the
+    # system store, where a private CA is usually added.
+    context = ssl.create_default_context()
+    try:
+        import certifi
+
+        context.load_verify_locations(cafile=certifi.where())
+    except (ImportError, OSError):
+        pass
+    for path in SYSTEM_CA_FILES:
+        if os.path.exists(path):
+            try:
+                context.load_verify_locations(cafile=path)
+            except (OSError, ssl.SSLError):
+                pass
+    return context
+
+
+def post(url, body, timeout):
+    """Returns (delivered, what to do, reason without the URL).
+
+    "retry" tries again, "wait" leaves this alert but slows the next ones,
+    "drop" means that sending it again cannot help.
+    """
+    try:
+        request = urllib.request.Request(
+            url, data=body, headers={"Content-Type": "application/json", "User-Agent": "wazuh-logtide"}
+        )
+        opener = urllib.request.build_opener(NoRedirect, urllib.request.HTTPSHandler(context=tls_context()))
+        with opener.open(request, timeout=timeout):
+            return True, "", ""
+    except urllib.error.HTTPError as err:
+        # 429 asks for a long pause, longer than integratord can be held
+        action = "wait" if err.code == 429 else "retry" if err.code >= 500 else "drop"
+        return False, action, "HTTP %d" % err.code
+    except urllib.error.URLError as err:
+        return False, "retry", type(err.reason).__name__
+    except (ValueError, http.client.InvalidURL):
+        return False, "drop", "hook_url is not a valid http(s) URL"
+    except Exception as err:  # the text of an exception can contain the URL
+        return False, "retry", type(err).__name__
+
+
+def on_deadline(signum, frame):
+    raise Deadline
+
+
+def main(args):
+    if len(args) < 4 or not args[3].startswith(("http://", "https://")):
+        log("set <hook_url> to the receiver URL in ossec.conf")
+        return 2
+    try:
+        with open(args[1], encoding="utf-8", errors="replace") as source:
+            alert = json.load(source)
+        body = encode(alert)
+        alert_id = str(alert.get("id", "?"))[:40]
+    except (OSError, ValueError, AttributeError, RecursionError):
+        log("cannot read the alert, check that <alert_format> is json")
+        return 2
+
+    timeout = number(args, 6, 5, 1, 10)
+    attempts = 1 + number(args, 7, 2, 0, 3)
+    try:
+        if time.time() - os.path.getmtime(DOWN_FILE) < DOWN_SECONDS:
+            timeout, attempts = min(timeout, 2), 1
+    except OSError:
+        pass
+
+    signal.signal(signal.SIGALRM, on_deadline)
+    signal.alarm(DEADLINE_SECONDS)
+    action, reason = "", ""
+    try:
+        for attempt in range(attempts):
+            if attempt:
+                time.sleep(attempt)
+            delivered, action, reason = post(args[3], body, timeout)
+            if delivered:
+                try:
+                    os.remove(DOWN_FILE)
+                except OSError:
+                    pass
+                return 0
+            if action != "retry":
+                break
+    except Deadline:
+        action, reason = "retry", "no answer in %d seconds" % DEADLINE_SECONDS
+    finally:
+        signal.alarm(0)
+    if action != "drop":
+        mark_down()
+    log("alert %s not delivered: %s" % (alert_id, reason))
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -80,6 +80,8 @@ export function getIncidentSourceLabel(source: IncidentSource): string {
       return 'Manual';
     case 'hardware':
       return 'Hardware';
+    case 'external':
+      return 'External';
     default:
       return source;
   }

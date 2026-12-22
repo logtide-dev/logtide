@@ -1,6 +1,12 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import type { IncidentListItem, OrganizationMemberWithUser } from '@logtide/shared';
+	import {
+		suggestedPriority,
+		type IncidentListItem,
+		type IncidentSortKey,
+		type OrganizationMemberWithUser,
+	} from '@logtide/shared';
+	import TlpBadge from './TlpBadge.svelte';
 	import DataTable from '$lib/components/app/DataTable.svelte';
 	import Pagination from '$lib/components/app/Pagination.svelte';
 	import Timestamp from '$lib/components/app/Timestamp.svelte';
@@ -22,6 +28,9 @@
 		pageSize: number;
 		onPageChange: (page: number) => void;
 		empty?: Snippet;
+		sort?: IncidentSortKey;
+		order?: 'asc' | 'desc';
+		onSortChange?: (sort: IncidentSortKey, order: 'asc' | 'desc') => void;
 	}
 
 	let {
@@ -35,7 +44,28 @@
 		pageSize,
 		onPageChange,
 		empty,
+		sort,
+		order = 'desc',
+		onSortChange,
 	}: Props = $props();
+
+	/** Column key of each sort key the API takes. */
+	const SORT_COLUMNS: Record<IncidentSortKey, string> = {
+		severity: 'severity',
+		priority: 'priority',
+		tlp: 'tlp',
+		title: 'title',
+		created_at: 'age',
+		last_event_at: 'lastEvent',
+	};
+
+	const tableSort = $derived(sort ? { key: SORT_COLUMNS[sort], dir: order } : undefined);
+
+	function setSort(next: { key: string; dir: 'asc' | 'desc' } | undefined) {
+		if (!next) return;
+		const key = (Object.keys(SORT_COLUMNS) as IncidentSortKey[]).find((k) => SORT_COLUMNS[k] === next.key);
+		if (key) onSortChange?.(key, next.dir);
+	}
 
 	function projectLabel(i: IncidentListItem): string {
 		if (!i.projectId) return 'All projects';
@@ -55,13 +85,15 @@
 
 	const columns: DataTableColumn<IncidentListItem>[] = [
 		{ key: 'status', header: 'Status', cell: asCell(statusCell) },
-		{ key: 'severity', header: 'Severity', cell: asCell(severityCell) },
-		{ key: 'title', header: 'Title', class: 'min-w-[11rem] md:min-w-[16rem]', cell: asCell(titleCell) },
+		{ key: 'severity', header: 'Severity', sortable: true, cell: asCell(severityCell) },
+		{ key: 'priority', header: 'Priority', sortable: true, class: 'hidden md:table-cell', cell: asCell(priorityCell) },
+		{ key: 'tlp', header: 'TLP', sortable: true, class: 'hidden md:table-cell', cell: asCell(tlpCell) },
+		{ key: 'title', header: 'Title', sortable: true, class: 'min-w-[11rem] md:min-w-[16rem]', cell: asCell(titleCell) },
 		{ key: 'source', header: 'Source', class: 'hidden md:table-cell', cell: asCell(sourceCell) },
 		{ key: 'project', header: 'Project', class: 'hidden whitespace-nowrap md:table-cell', cell: asCell(projectCell) },
 		{ key: 'assignee', header: 'Assignee', class: 'hidden md:table-cell', cell: asCell(assigneeCell) },
-		{ key: 'age', header: 'Age', class: 'hidden whitespace-nowrap md:table-cell', cell: asCell(ageCell) },
-		{ key: 'lastEvent', header: 'Last event', class: 'hidden whitespace-nowrap md:table-cell', cell: asCell(lastEventCell) },
+		{ key: 'age', header: 'Age', sortable: true, class: 'hidden whitespace-nowrap md:table-cell', cell: asCell(ageCell) },
+		{ key: 'lastEvent', header: 'Last event', sortable: true, class: 'hidden whitespace-nowrap md:table-cell', cell: asCell(lastEventCell) },
 	];
 </script>
 
@@ -75,6 +107,8 @@
 		<span class="mt-2 flex flex-wrap items-center gap-1.5">
 			<IncidentStatusBadge status={i.status} size="sm" />
 			<SeverityBadge kind="severity" value={i.severity} />
+			<span class="text-xs font-medium">{i.priority ?? suggestedPriority(i.severity)}</span>
+			{#if i.tlp}<TlpBadge tlp={i.tlp} />{/if}
 			<IncidentSourceBadge source={i.source} />
 		</span>
 		<span class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
@@ -93,6 +127,18 @@
 
 {#snippet severityCell(i: IncidentListItem)}
 	<SeverityBadge kind="severity" value={i.severity} />
+{/snippet}
+
+{#snippet priorityCell(i: IncidentListItem)}
+	<span class={i.priority ? 'font-medium' : 'text-muted-foreground'}>{i.priority ?? suggestedPriority(i.severity)}</span>
+{/snippet}
+
+{#snippet tlpCell(i: IncidentListItem)}
+	{#if i.tlp}
+		<TlpBadge tlp={i.tlp} />
+	{:else}
+		<span class="text-muted-foreground">Not set</span>
+	{/if}
 {/snippet}
 
 {#snippet titleCell(i: IncidentListItem)}
@@ -135,6 +181,7 @@
 		{loading}
 		selectable
 		bind:selected
+		bind:sort={() => tableSort, setSort}
 		{empty}
 		mobileRow={asCell(mobileRow)}
 		rowLabel={(i: IncidentListItem) => i.title}

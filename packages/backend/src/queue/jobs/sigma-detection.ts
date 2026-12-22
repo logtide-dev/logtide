@@ -2,6 +2,7 @@ import { SigmaDetectionEngine, type LogEntry, type RuleErrorSummary } from '../.
 import { db } from '../../database/connection.js';
 import { createQueue } from '../connection.js';
 import { sql } from 'kysely';
+import { authorOf } from '../../modules/sigma/rule-authors.js';
 import { sigmaExceptionsService } from '../../modules/sigma/exceptions-service.js';
 import { partitionMatches } from '../../modules/sigma/exceptions.js';
 import { notificationChannelsService } from '../../modules/notification-channels/service.js';
@@ -246,8 +247,11 @@ export async function processSigmaDetection(job: any) {
     const matchesByRule = new Map<string, SigmaDetectionMatch[]>();
 
     const toldMatches = new Set<SigmaDetectionMatch>();
+    // For the TLP label: the incident of each notice is read when it is sent.
+    const detectionOf = new Map<SigmaDetectionMatch, string>();
     allMatches.forEach((match, i) => {
       const id = recorded.ids[i];
+      if (id) detectionOf.set(match, id);
       if (recorded.silent[i] || (id && silenced.has(id))) return;
       if (id && told.has(id)) toldMatches.add(match);
       const existing = matchesByRule.get(match.sigmaRuleId) || [];
@@ -268,6 +272,8 @@ export async function processSigmaDetection(job: any) {
             'sigma_rules.id',
             'sigma_rules.title',
             'sigma_rules.level',
+            'sigma_rules.author',
+            'sigma_rules.raw_yaml',
             'sigma_rules.webhook_url',
             // Recipients tuned on a synced rule replace the rule's.
             sql<string[]>`COALESCE(sigma_rule_overrides.email_recipients, sigma_rules.email_recipients)`.as('email_recipients'),
@@ -331,6 +337,7 @@ export async function processSigmaDetection(job: any) {
         // the worker use the 1.6 path (channels, org defaults, fallback);
         // `event_type` tells it which org defaults apply.
         const notificationQueue = createQueue('alert-notifications');
+        const author = authorOf(sigmaRule);
 
         const notice = {
           historyId: null, // No alert history for Sigma rules
@@ -347,7 +354,9 @@ export async function processSigmaDetection(job: any) {
           ...(covered && { own_recipients_only: true }),
           webhook_url: sigmaRule.webhook_url,
           rule_level: firstMatch.ruleLevel || sigmaRule.level,
+          detection_ids: matches.map((m) => detectionOf.get(m)).filter((id): id is string => !!id),
           service: (data.logs[firstMatch.logIndex] as { service?: string } | undefined)?.service || 'unknown',
+          ...(author && { rule_author: author }),
         };
         try {
           await notificationQueue.add('send-notification', notice);

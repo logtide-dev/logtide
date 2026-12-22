@@ -28,6 +28,14 @@
 	import DetectionPacksGalleryDialog from '$lib/components/DetectionPacksGalleryDialog.svelte';
 	import CreateAlertDialog from '$lib/components/CreateAlertDialog.svelte';
 	import EditAlertDialog from '$lib/components/EditAlertDialog.svelte';
+	import {
+		filterRules,
+		matchesText,
+		STATE_OPTIONS,
+		TYPE_OPTIONS,
+	} from '$lib/components/alerts/alert-filters';
+	import { Input } from '$lib/components/ui/input';
+	import { SelectField } from '$lib/components/ui/select';
 	import AlertRulesTable from '$lib/components/alerts/AlertRulesTable.svelte';
 	import AlertHistoryTable from '$lib/components/alerts/AlertHistoryTable.svelte';
 	import CreateMetricAlertDialog from '$lib/components/alerts/metric/CreateMetricAlertDialog.svelte';
@@ -117,6 +125,105 @@
 	const visibleHistory = $derived(history.filter((h) => inScope(h.projectId)));
 	const visibleDetections = $derived(detections.filter((d) => inScope(d.projectId)));
 	const projectNames = $derived(Object.fromEntries(projects.map((p) => [p.id, p.name])));
+	// Tab, search and filters live in the URL, so a view can be linked to.
+	let tab = $state('rules');
+	let search = $state('');
+	let stateFilter = $state('');
+	let typeFilter = $state('');
+	$effect(() => {
+		const params = page.url.searchParams;
+		tab = params.get('tab') === 'history' ? 'history' : 'rules';
+		search = params.get('q') ?? '';
+		stateFilter = params.get('state') ?? '';
+		typeFilter = params.get('type') ?? '';
+	});
+
+	function setParam(name: string, value: string) {
+		const url = new URL(page.url);
+		if (value) url.searchParams.set(name, value);
+		else url.searchParams.delete(name);
+		void goto(`${url.pathname}${url.search}`, { replaceState: true, keepFocus: true, noScroll: true });
+	}
+
+	const filtering = $derived(search.trim() !== '' || stateFilter !== '' || typeFilter !== '');
+	const shownRules = $derived(
+		filterRules(visibleRules, { q: search, state: stateFilter, type: typeFilter })
+	);
+	const shownHistory = $derived(visibleHistory.filter((h) => matchesText(search, h.ruleName, h.service)));
+	const shownDetections = $derived(
+		visibleDetections.filter((d) => matchesText(search, d.ruleTitle, d.service))
+	);
+
+	function clearFilters() {
+		search = stateFilter = typeFilter = '';
+		const url = new URL(page.url);
+		for (const name of ['q', 'state', 'type']) url.searchParams.delete(name);
+		void goto(`${url.pathname}${url.search}`, { replaceState: true, keepFocus: true, noScroll: true });
+	}
+
+	let selectedIds = $state<string[]>([]);
+	let bulkBusy = $state(false);
+	let showBulkDelete = $state(false);
+	// A rule that is filtered out is not acted on.
+	const chosen = $derived(shownRules.filter((r) => selectedIds.includes(r.id)));
+	const countRules = (n: number) => `${n.toLocaleString('en-US')} alert ${n === 1 ? 'rule' : 'rules'}`;
+
+	/** There is no bulk API for alert rules: one call each, and the result says how many worked. */
+	async function setEnabled(organizationId: string, targets: AlertRule[], enabled: boolean, undoable = true) {
+		bulkBusy = true;
+		const done: AlertRule[] = [];
+		let failed = 0;
+		for (const rule of targets.filter((r) => r.enabled !== enabled)) {
+			try {
+				const res = await alertsAPI.updateAlertRule(organizationId, rule.id, { enabled });
+				patchRow(res.alertRule);
+				done.push(res.alertRule);
+			} catch {
+				failed++;
+			}
+		}
+		bulkBusy = false;
+		if (failed > 0) toastStore.error(`${countRules(failed)} could not be changed`);
+		const message = `${countRules(done.length)} ${enabled ? 'enabled' : 'disabled'}`;
+		if (undoable && done.length > 0) {
+			toastStore.successWithAction(
+				message,
+				{ label: 'Undo', onClick: () => void setEnabled(organizationId, done, !enabled, false) },
+				10_000
+			);
+		} else {
+			toastStore.success(message);
+		}
+	}
+
+	async function bulkToggle(enabled: boolean) {
+		if (!orgId) return;
+		const targets = chosen;
+		selectedIds = [];
+		await setEnabled(orgId, targets, enabled);
+	}
+
+	async function bulkDelete() {
+		if (!orgId) return;
+		const id = orgId;
+		const targets = chosen;
+		let deleted = 0;
+		for (const rule of targets) {
+			try {
+				await alertsAPI.deleteAlertRule(rule.id, id);
+				rules = rules.filter((r) => r.id !== rule.id);
+				deleted++;
+			} catch {
+				// Counted below.
+			}
+		}
+		selectedIds = [];
+		if (deleted > 0) toastStore.success(`${countRules(deleted)} deleted`);
+		if (deleted < targets.length) {
+			toastStore.error(`${countRules(targets.length - deleted)} could not be deleted`);
+		}
+	}
+
 	// Deep link from the command palette and elsewhere: ?rule=<id>.
 	const ruleParam = $derived(page.url.searchParams.get('rule'));
 	const highlightRuleId = $derived(
@@ -458,15 +565,69 @@
 			{/snippet}
 		</EmptyState>
 	{:else}
-		<Tabs value="rules" class="space-y-4">
+		<Tabs value={tab} onValueChange={(v) => { tab = v; setParam('tab', v === 'history' ? v : ''); }} class="space-y-4">
 			<TabsList>
 				<TabsTrigger value="rules">Rules</TabsTrigger>
 				<TabsTrigger value="history">History</TabsTrigger>
 			</TabsList>
 
+			<div class="flex flex-wrap items-center gap-2">
+				<Input
+					type="search"
+					class="max-w-xs max-md:max-w-none"
+					aria-label="Search alerts"
+					placeholder="Search by name or service"
+					value={search}
+					oninput={(e) => {
+						search = e.currentTarget.value;
+						setParam('q', search);
+					}}
+				/>
+				{#if tab === 'rules'}
+					<SelectField
+						aria-label="State"
+						class="h-10 w-auto max-md:w-full"
+						value={stateFilter}
+						options={STATE_OPTIONS}
+						onValueChange={(v) => {
+							stateFilter = v;
+							setParam('state', v);
+						}}
+					/>
+					<SelectField
+						aria-label="Type"
+						class="h-10 w-auto max-md:w-full"
+						value={typeFilter}
+						options={TYPE_OPTIONS}
+						onValueChange={(v) => {
+							typeFilter = v;
+							setParam('type', v);
+						}}
+					/>
+				{/if}
+				{#if filtering}
+					<Button variant="ghost" size="sm" onclick={clearFilters}>Clear filters</Button>
+				{/if}
+			</div>
+
 			<TabsContent value="rules" class="space-y-4">
+				{#if canManage && chosen.length > 0}
+					<div
+						class="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/50 px-3 py-2"
+						role="region"
+						aria-label="Bulk actions"
+					>
+						<span class="text-sm" role="status">{chosen.length.toLocaleString('en-US')} selected</span>
+						<Button size="sm" variant="outline" disabled={bulkBusy} onclick={() => bulkToggle(true)}>Enable</Button>
+						<Button size="sm" variant="outline" disabled={bulkBusy} onclick={() => bulkToggle(false)}>Disable</Button>
+						<Button size="sm" variant="destructive" disabled={bulkBusy} onclick={() => (showBulkDelete = true)}>Delete</Button>
+						<Button size="sm" variant="ghost" onclick={() => (selectedIds = [])}>Clear selection</Button>
+					</div>
+				{/if}
 				<AlertRulesTable
-					rules={visibleRules}
+					rules={shownRules}
+					selectable={canManage}
+					bind:selected={selectedIds}
 					{history}
 					{projectNames}
 					{channelNames}
@@ -482,6 +643,13 @@
 					{canManage}
 				>
 					{#snippet empty()}
+					{#if filtering && visibleRules.length > 0}
+						<EmptyState variant="no-results" title="No alerts match these filters">
+							{#snippet actions()}
+								<Button variant="outline" onclick={clearFilters}>Clear filters</Button>
+							{/snippet}
+						</EmptyState>
+					{:else}
 					<EmptyState
 						variant="no-data"
 						title="No alert rules"
@@ -496,14 +664,15 @@
 							<Button variant="outline" href="/dashboard/security/rules">Open detection rules</Button>
 						{/snippet}
 					</EmptyState>
+					{/if}
 					{/snippet}
 				</AlertRulesTable>
 			</TabsContent>
 
 			<TabsContent value="history" class="space-y-4">
 				<AlertHistoryTable
-					alerts={visibleHistory}
-					detections={visibleDetections}
+					alerts={shownHistory}
+					detections={shownDetections}
 					{rules}
 					{projectNames}
 					{loading}
@@ -593,6 +762,14 @@
 		onSaved={reloadRules}
 	/>
 {/if}
+
+<ConfirmDialog
+	bind:open={showBulkDelete}
+	title="Delete alert rules"
+	description={`This permanently deletes ${countRules(chosen.length)} and stops their notifications. Past alerts stay in History.`}
+	confirmLabel="Delete"
+	onConfirm={bulkDelete}
+/>
 
 <ConfirmDialog
 	bind:open={showDelete}

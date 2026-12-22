@@ -10,6 +10,8 @@ function match(over: Partial<DetectionEvent> = {}): DetectionEvent {
     organizationId: 'org-1',
     projectId: 'proj-1',
     sigmaRuleId: 'rule-1',
+    sourceKind: 'sigma',
+    ruleId: 'rule-1',
     logId: 'log-1',
     severity: 'high',
     ruleTitle: 'Suspicious login',

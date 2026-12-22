@@ -4,12 +4,15 @@ import type {
   SigmaRuleDetail,
   SigmaRuleListItem,
   SigmaRuleListQuery,
+  SigmaRuleMatching,
 } from '@logtide/shared';
 import { db } from '../../database/index.js';
 import { sampleCounts } from './rule-samples.js';
 import { ignoresCount } from './rule-upgrade.js';
 import { listDetections } from '../siem/detections-query.js';
+import { ruleAttribution } from './attribution.js';
 import { classifySource, packIdFor, packSigmaIdPatterns, reconstructYaml } from './yaml.js';
+import { readAttack, tacticSpellings } from '../siem/attack/read.js';
 import { readinessByRule, type RuleReadinessSummary } from './logsource/readiness.js';
 import { loadOverrides, toOverride, type OverrideRow } from './override-service.js';
 
@@ -27,6 +30,14 @@ export type SigmaRuleListOptions = SigmaRuleListQuery & {
   /** Row offset; overrides the page based offset. */
   offset?: number;
 };
+
+/** Deleted, a rule its repository still has would be added again at the next synchronization. */
+export function comesBack(rule: { repository_id: string | null; source_removed_at: Date | string | null }): boolean {
+  return rule.repository_id !== null && rule.source_removed_at === null;
+}
+
+/** The most rules one bulk action or export takes. */
+export const MAX_BULK_RULES = 5000;
 
 const DEFAULT_PAGE_SIZE = 25;
 /** Best first. */
@@ -79,9 +90,11 @@ function toListItem(
     state: row.state,
     stateChangedAt: toIso(row.state_changed_at),
     tags: row.tags,
-    mitreTactics: row.mitre_tactics,
-    mitreTechniques: row.mitre_techniques,
+    ...readAttack(row.mitre_techniques, row.mitre_tactics),
     sigmahqPath: row.sigmahq_path,
+    repositoryId: row.repository_id,
+    repositoryPath: row.repository_path,
+    sourceRemovedAt: toIso(row.source_removed_at),
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
     source: classifySource(row),
@@ -135,7 +148,9 @@ export class RuleManagementService {
     }
     if (q.severity?.length) query = query.where(LEVEL_SQL, 'in', q.severity);
     if (q.tactic?.length) {
-      const tactics = q.tactic.map((t) => t.toLowerCase());
+      // The page says privilege_escalation, synced rules privilege-escalation,
+      // and Stealth was stored as defense-evasion.
+      const tactics = q.tactic.flatMap((t) => tacticSpellings(t.toLowerCase()));
       query = query.where(sql<boolean>`sigma_rules.mitre_tactics && ${tactics}::text[]`);
     }
     if (q.category?.length) query = query.where('sigma_rules.category', 'in', q.category);
@@ -143,6 +158,13 @@ export class RuleManagementService {
     if (q.state?.length) query = query.where('sigma_rules.state', 'in', q.state);
     if (q.supported !== undefined) {
       query = query.where('sigma_rules.support_problems', q.supported ? 'is' : 'is not', null);
+    }
+    if (q.quiet !== undefined) {
+      const quiet = sql<boolean>`COALESCE(sigma_rules.quiet_until > now(), false)`;
+      query = query.where(quiet, '=', q.quiet);
+    }
+    if (q.fired !== undefined) {
+      query = query.where('sigma_rules.last_fired_at', q.fired ? 'is not' : 'is', null);
     }
     if (q.readiness?.length) {
       // The best state of the rule, over the project asked for or all of them.
@@ -171,7 +193,8 @@ export class RuleManagementService {
       const clauses = q.source.map((s) => {
         if (s === 'pack') return isPack;
         if (s === 'sigmahq') return sql<boolean>`(sigma_rules.sigmahq_path IS NOT NULL AND NOT ${isPack})`;
-        return sql<boolean>`(sigma_rules.sigmahq_path IS NULL AND NOT ${isPack})`;
+        if (s === 'repository') return sql<boolean>`(sigma_rules.repository_id IS NOT NULL AND NOT ${isPack})`;
+        return sql<boolean>`(sigma_rules.sigmahq_path IS NULL AND sigma_rules.repository_id IS NULL AND NOT ${isPack})`;
       });
       query = query.where(sql<boolean>`(${sql.join(clauses, sql` OR `)})`);
     }
@@ -246,6 +269,31 @@ export class RuleManagementService {
     };
   }
 
+  /**
+   * Every rule the filters match, up to what one bulk action takes, with what
+   * is needed to say which ones an action would change.
+   */
+  async matching(q: SigmaRuleListOptions): Promise<SigmaRuleMatching> {
+    const rows: any[] = await this.applyFilters(
+      db.selectFrom('sigma_rules').where('sigma_rules.organization_id', '=', q.organizationId),
+      q
+    )
+      .select(['sigma_rules.id', 'sigma_rules.enabled', 'sigma_rules.state', 'sigma_rules.support_problems'])
+      .orderBy('sigma_rules.id')
+      .limit(MAX_BULK_RULES + 1)
+      .execute();
+    return {
+      rules: rows.slice(0, MAX_BULK_RULES).map((r) => ({
+        id: r.id,
+        enabled: r.enabled,
+        state: r.state,
+        // A rule that runs with its count ignored can be turned off and on again.
+        supported: !r.support_problems?.length || ignoresCount(r.support_problems),
+      })),
+      truncated: rows.length > MAX_BULK_RULES,
+    };
+  }
+
   /** Detections of the last 7 days per rule, those made in test apart. */
   async hitsFor(organizationId: string, ruleIds: string[]): Promise<Map<string, RuleHits>> {
     const result = new Map<string, RuleHits>();
@@ -284,7 +332,7 @@ export class RuleManagementService {
       )
       .groupBy('sigma_rule_id')
       .execute();
-    for (const r of rows) result.set(r.sigma_rule_id, Number(r.count));
+    for (const r of rows) result.set(r.sigma_rule_id!, Number(r.count));
     return result;
   }
 
@@ -309,6 +357,7 @@ export class RuleManagementService {
     const item = toListItem(row, hits, exceptions, readiness, overrides);
     return {
       ...item,
+      attribution: ruleAttribution(row),
       yaml: row.raw_yaml ?? reconstructYaml(row),
       yamlReconstructed: row.raw_yaml == null,
       editable: item.source === 'custom',
@@ -356,14 +405,20 @@ export class RuleManagementService {
   }
 
   /** Delete many rules, with their linked alert rules. Ids of other organizations are ignored. */
-  async deleteMany(organizationId: string, ids: string[]): Promise<number> {
-    const owned = await db
+  async deleteMany(
+    organizationId: string,
+    ids: string[],
+    options: { withRepository?: boolean } = {}
+  ): Promise<{ deleted: number; kept: string[] }> {
+    const found = await db
       .selectFrom('sigma_rules')
-      .select(['id', 'alert_rule_id'])
+      .select(['id', 'alert_rule_id', 'repository_id', 'source_removed_at'])
       .where('organization_id', '=', organizationId)
       .where('id', '=', sql<string>`ANY(${[...new Set(ids)]}::uuid[])`)
       .execute();
-    if (owned.length === 0) return 0;
+    const owned = options.withRepository ? found : found.filter((r) => !comesBack(r));
+    const kept = found.filter((r) => !owned.includes(r)).map((r) => r.id);
+    if (owned.length === 0) return { deleted: 0, kept };
     const ruleIds = owned.map((r) => r.id);
     const alertRuleIds = owned.map((r) => r.alert_rule_id).filter((x): x is string => !!x);
     await db.transaction().execute(async (trx) => {
@@ -380,7 +435,7 @@ export class RuleManagementService {
         .where('id', 'in', ruleIds)
         .execute();
     });
-    return ruleIds.length;
+    return { deleted: ruleIds.length, kept };
   }
 }
 

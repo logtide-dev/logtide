@@ -15,7 +15,17 @@ describe('nav-items', () => {
       NAV_SECTIONS.find((s) => s.id === section)!.items.map((i) => i.id);
     expect(ids('explore')).toEqual(['logs', 'traces', 'metrics', 'errors', 'sessions', 'web-vitals']);
     expect(ids('monitor')).toEqual(['incidents', 'alerts', 'uptime', 'hardware']);
-    expect(ids('security')).toEqual(['security-overview', 'security-rules']);
+    expect(ids('security')).toEqual([
+      'security-overview',
+      'security-detections',
+      'security-rules',
+      'security-log-sources',
+      'security-exceptions',
+      'security-coverage',
+      'security-compliance',
+      'security-detectors',
+      'security-entities',
+    ]);
     expect(ids('manage')).toEqual(['projects', 'settings']);
   });
 
@@ -39,7 +49,14 @@ describe('nav-items', () => {
       'Uptime',
       'Hardware',
       'Overview',
+      'Detections',
       'Rules',
+      'Log sources',
+      'Exceptions',
+      'Coverage',
+      'Compliance',
+      'Detectors',
+      'Entities',
       'Projects',
       'Settings',
       'Docs',

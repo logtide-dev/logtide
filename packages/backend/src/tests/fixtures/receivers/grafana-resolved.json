@@ -1,0 +1,55 @@
+{
+  "receiver": "hook",
+  "status": "resolved",
+  "alerts": [
+    {
+      "status": "resolved",
+      "labels": {
+        "alertname": "DiskAlmostFull",
+        "grafana_folder": "Demo",
+        "instance": "db-1.example.org",
+        "severity": "high"
+      },
+      "annotations": {
+        "description": "Less than 5% free.",
+        "grafana_state_reason": "Updated",
+        "summary": "Disk almost full on db-1"
+      },
+      "startsAt": "2026-12-22T01:45:20Z",
+      "endsAt": "2026-12-22T01:47:10.0763365Z",
+      "generatorURL": "http://localhost:3000/alerting/grafana/demo-rule/view?orgId=1",
+      "fingerprint": "9f01561b20753f9a",
+      "silenceURL": "http://localhost:3000/alerting/silence/new?alertmanager=grafana&matcher=__alert_rule_uid__%3Ddemo-rule&matcher=instance%3Ddb-1.example.org&matcher=severity%3Dhigh&orgId=1",
+      "dashboardURL": "",
+      "panelURL": "",
+      "ruleUID": "demo-rule",
+      "values": null,
+      "valueString": "[ var='A' labels={} type='math' value=1 ]",
+      "orgId": 1
+    }
+  ],
+  "groupLabels": {
+    "alertname": "DiskAlmostFull",
+    "grafana_folder": "Demo"
+  },
+  "commonLabels": {
+    "alertname": "DiskAlmostFull",
+    "grafana_folder": "Demo",
+    "instance": "db-1.example.org",
+    "severity": "high"
+  },
+  "commonAnnotations": {
+    "description": "Less than 5% free.",
+    "grafana_state_reason": "Updated",
+    "summary": "Disk almost full on db-1"
+  },
+  "externalURL": "http://localhost:3000/",
+  "appVersion": "13.4.0",
+  "version": "1",
+  "groupKey": "{}:{alertname=\"DiskAlmostFull\", grafana_folder=\"Demo\"}",
+  "truncatedAlerts": 0,
+  "orgId": 1,
+  "title": "[RESOLVED] DiskAlmostFull Demo (db-1.example.org high)",
+  "state": "ok",
+  "message": "**Resolved**\n\nValue: [no value]\nLabels:\n - alertname = DiskAlmostFull\n - grafana_folder = Demo\n - instance = db-1.example.org\n - severity = high\nAnnotations:\n - description = Less than 5% free.\n - grafana_state_reason = Updated\n - summary = Disk almost full on db-1\nSource: http://localhost:3000/alerting/grafana/demo-rule/view?orgId=1\nSilence: http://localhost:3000/alerting/silence/new?alertmanager=grafana&matcher=__alert_rule_uid__%3Ddemo-rule&matcher=instance%3Ddb-1.example.org&matcher=severity%3Dhigh&orgId=1\n"
+}

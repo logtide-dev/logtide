@@ -25,6 +25,8 @@ export interface CountedDetection {
   ruleId: string;
   /** Already in another active incident (a campaign). */
   placed: boolean;
+  /** Of a detector, which has its own brakes: it opens without reaching the thresholds. */
+  immediate?: boolean;
 }
 
 /**
@@ -34,7 +36,7 @@ export interface CountedDetection {
  */
 export function opensIncident(detections: CountedDetection[]): boolean {
   const sorted = [...detections].sort((a, b) => a.time.getTime() - b.time.getTime());
-  if (sorted.some((d) => d.severity === 'critical' && !d.placed)) return true;
+  if (sorted.some((d) => (d.severity === 'critical' || d.immediate) && !d.placed)) return true;
 
   let from = 0;
   for (let to = 0; to < sorted.length; to++) {

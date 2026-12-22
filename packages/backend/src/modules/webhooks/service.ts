@@ -76,6 +76,11 @@ export const webhookDeliveryService = {
       .executeTakeFirst();
   },
 
+  /** Cuts the stored content down once its incident became TLP:RED. */
+  async replaceContent(id: string, metadata: Record<string, unknown>): Promise<void> {
+    await db.updateTable('webhook_deliveries').set({ metadata }).where('id', '=', id).execute();
+  },
+
   async getDelivery(id: string): Promise<DeliveryRow | undefined> {
     return db.selectFrom('webhook_deliveries').selectAll().where('id', '=', id).executeTakeFirst();
   },

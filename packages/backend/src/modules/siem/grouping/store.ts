@@ -13,6 +13,7 @@
 import { sql, type ExpressionBuilder, type Kysely, type Selectable, type SqlBool, type Transaction } from 'kysely';
 import type { IncidentStatus } from '@logtide/shared';
 import type { Database, DetectionEventsTable, IncidentGroupingKeysTable, IncidentsTable } from '../../../database/types.js';
+import { SOURCE_COLUMNS } from '../detection-source.js';
 import { JOIN_WITHIN_MS, MAX_AGE_MS } from './thresholds.js';
 
 export type Trx = Transaction<Database>;
@@ -26,7 +27,7 @@ export interface Scope {
 }
 
 export const DETECTION_COLUMNS = [
-  'id', 'time', 'log_time', 'project_id', 'sigma_rule_id', 'rule_title', 'severity', 'service', 'trace_id',
+  'id', 'time', 'log_time', 'project_id', ...SOURCE_COLUMNS, 'rule_title', 'severity', 'service', 'trace_id',
   'mitre_tactics', 'mitre_techniques', 'entities', 'primary_entity_type', 'primary_entity_value',
   'grouping_state', 'grouping_key', 'incident_id',
 ] as const satisfies readonly (keyof DetectionEventsTable)[];

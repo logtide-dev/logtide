@@ -12,6 +12,7 @@ import { db } from '../../database/connection.js';
 import { notificationChannelsService } from '../notification-channels/service.js';
 import { requestReadiness } from './logsource/readiness-queue.js';
 import { SigmaParser } from './parser.js';
+import { keepAttribution } from './attribution.js';
 import { classifySource, reconstructYaml } from './yaml.js';
 import { recordVersion } from './rule-versions.js';
 import { storedRuleSupport, supportColumns, unsupportedNotes } from './support-state.js';
@@ -89,7 +90,7 @@ export async function setOverride(
 ): Promise<SigmaRuleOverride | null> {
   const rule = await ownRule(ruleId, organizationId);
   if (classifySource(rule) === 'custom') {
-    throw new OverrideError('Only SigmaHQ and pack rules are tuned this way: edit a custom rule directly', 409);
+    throw new OverrideError('Only synchronized and pack rules are tuned this way: edit a custom rule directly', 409);
   }
 
   const projectIds = input.projectIds ? [...new Set(input.projectIds)] : null;
@@ -216,7 +217,7 @@ export async function duplicateAsCustom(
   };
   const scope = override?.project_ids;
 
-  const text = copyYaml(copy);
+  const text = keepAttribution(copyYaml(copy), rule);
   return db.transaction().execute(async (trx) => {
     const inserted = await trx
       .insertInto('sigma_rules')

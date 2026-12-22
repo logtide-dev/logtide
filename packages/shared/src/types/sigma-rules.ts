@@ -1,3 +1,4 @@
+import type { DetectionSourceKind } from './siem.js';
 import type { SigmaLevel, SigmaStatus, PackCategory } from '../constants/sigma-constants.js';
 
 /** Maximum size of a rule YAML document, in bytes (64 KiB). */
@@ -19,7 +20,7 @@ export const MAX_RULE_SAMPLES = 20;
 /** Versions kept per rule. */
 export const MAX_RULE_VERSIONS = 50;
 
-export type SigmaRuleSource = 'custom' | 'sigmahq' | 'pack';
+export type SigmaRuleSource = 'custom' | 'sigmahq' | 'pack' | 'repository';
 
 export type SigmaRuleSortKey = 'title' | 'level' | 'hits7d' | 'lastFiredAt' | 'createdAt';
 
@@ -87,6 +88,11 @@ export interface SigmaRuleListItem {
   mitreTactics: string[] | null;
   mitreTechniques: string[] | null;
   sigmahqPath?: string | null;
+  /** The git repository it is synchronized from, and its file there. */
+  repositoryId?: string | null;
+  repositoryPath?: string | null;
+  /** The source no longer has the rule since then. */
+  sourceRemovedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   source: SigmaRuleSource;
@@ -118,6 +124,13 @@ export interface SigmaRuleListItem {
   readiness?: SigmaRuleReadinessSummary | null;
 }
 
+/** Every rule the filters of the list match, for actions on all of them. */
+export interface SigmaRuleMatching {
+  rules: Array<{ id: string; enabled: boolean; state: SigmaRuleState; supported: boolean }>;
+  /** More rules match than one bulk action takes. */
+  truncated: boolean;
+}
+
 export interface SigmaRuleDetail extends SigmaRuleListItem {
   yaml: string;
   yamlReconstructed: boolean;
@@ -128,6 +141,12 @@ export interface SigmaRuleDetail extends SigmaRuleListItem {
    */
   linkedAlert: { id: string; name: string; enabled: boolean; pausedByState: boolean } | null;
   samples: SigmaRuleSampleCounts;
+  /** Author, source and licence, where the rule has them. */
+  attribution?: {
+    author: string | null;
+    sourceUrl: string | null;
+    license: { name: string; url: string | null } | null;
+  };
 }
 
 export interface SigmaRuleSampleCounts {
@@ -214,6 +233,8 @@ export interface SigmaRuleListQuery {
   enabled?: boolean;
   state?: SigmaRuleState[];
   supported?: boolean;
+  quiet?: boolean;
+  fired?: boolean;
   readiness?: SigmaReadinessState[];
   projectId?: string;
   sortBy?: SigmaRuleSortKey;
@@ -235,9 +256,12 @@ export interface ExceptionCondition {
   values: string[];
 }
 
+/** An exception of a detection source: a Sigma rule, a detector or an external rule. */
 export interface SigmaException {
   id: string;
+  /** Id of the rule, the detector or the external rule. */
   ruleId: string;
+  sourceKind: DetectionSourceKind;
   conditions: ExceptionCondition[];
   reason: string | null;
   expiresAt: string | null;
