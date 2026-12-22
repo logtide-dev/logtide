@@ -45,12 +45,18 @@ describe('cost of the risk score', () => {
       EXPLAIN (ANALYZE, BUFFERS) SELECT id FROM detection_events d
       WHERE d.organization_id = ${s.orgId} AND d.time > now() - INTERVAL '14 days' AND d.entities @> ${wanted}::jsonb`.execute(db);
     const text = plan.rows.map((r) => r['QUERY PLAN']).join('\n');
+    process.stdout.write(`RISK PLAN\n${text}\n`);
     expect(text).toContain('idx_detection_events_entities');
 
+    const timed = async (name: string, run: () => Promise<unknown>) => {
+      const start = performance.now();
+      await run();
+      process.stdout.write(`RISK COST ${ROWS} rows ${ENTITIES} entities: ${name} ${Math.round(performance.now() - start)} ms\n`);
+    };
     const ids = (await db.selectFrom('detection_events').select('id').where('organization_id', '=', s.orgId).orderBy('time', 'desc').limit(20).execute()).map((r) => r.id);
-    await evaluateRisk(s.orgId, ids);
+    await timed('evaluate a batch of 20 entities', () => evaluateRisk(s.orgId, ids));
     const entity = { organizationId: s.orgId, projectId: s.projectId, entity: { type: 'host' as const, value: 'h7' }, limit: 200 };
-    await entityDetail(entity);
-    await listEntities({ organizationId: s.orgId, types: ['host'], includeExcluded: false, limit: 50, offset: 0 });
+    await timed('detail of one entity', () => entityDetail(entity));
+    await timed('list', () => listEntities({ organizationId: s.orgId, types: ['host'], includeExcluded: false, limit: 50, offset: 0 }));
   }, 600_000);
 });
