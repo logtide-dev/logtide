@@ -1,7 +1,6 @@
 <script lang="ts">
 	import type { IncidentListItem, IncidentMetricAlertDetail } from '@logtide/shared';
 	import type { AlertRule } from '$lib/api/alerts';
-	import { Card, CardContent, CardHeader, CardTitle } from '$lib/components/ui/card';
 	import { Badge } from '$lib/components/ui/badge';
 	import MitreTacticBadge from '$lib/components/siem/shared/MitreTacticBadge.svelte';
 	import MitreTechniqueBadge from '$lib/components/siem/shared/MitreTechniqueBadge.svelte';
@@ -106,11 +105,9 @@
 		resolvedAt={incident.resolvedAt}
 	/>
 {:else if incident.source === 'alert'}
-	<Card>
-		<CardHeader class="pb-3">
-			<CardTitle class="text-base font-semibold">Alert rule</CardTitle>
-		</CardHeader>
-		<CardContent class="space-y-3">
+	<section aria-label="Alert rule" class="rounded-lg border bg-card p-4">
+		<h2 class="mb-3 text-sm font-semibold">Alert rule</h2>
+		<div class="space-y-3">
 			{#if rule}
 				<div>
 					<p class="text-sm font-medium">{rule.name}</p>
@@ -129,14 +126,12 @@
 					{#if incident.sourceRef?.name}{incident.sourceRef.name}: {/if}Rule no longer exists
 				</p>
 			{/if}
-		</CardContent>
-	</Card>
+		</div>
+	</section>
 {:else if incident.source === 'monitor'}
-	<Card>
-		<CardHeader class="pb-3">
-			<CardTitle class="text-base font-semibold">Uptime monitor</CardTitle>
-		</CardHeader>
-		<CardContent class="space-y-2 text-sm">
+	<section aria-label="Uptime monitor" class="rounded-lg border bg-card p-4">
+		<h2 class="mb-3 text-sm font-semibold">Uptime monitor</h2>
+		<div class="space-y-2 text-sm">
 			{#if incident.monitorId}
 				<p>
 					<a class="text-primary-text hover:underline" href={`/dashboard/uptime/${encodeURIComponent(incident.monitorId)}`}>
@@ -154,16 +149,14 @@
 			{:else}
 				<p class="text-muted-foreground">Monitor no longer exists</p>
 			{/if}
-		</CardContent>
-	</Card>
+		</div>
+	</section>
 {:else if incident.source === 'external'}
 	<ExternalSourceCard name={incident.sourceRef?.name} url={incident.externalUrl} />
 {:else if incident.source === 'hardware'}
-	<Card>
-		<CardHeader class="pb-3">
-			<CardTitle class="text-base font-semibold">Hardware host</CardTitle>
-		</CardHeader>
-		<CardContent class="space-y-2 text-sm">
+	<section aria-label="Hardware host" class="rounded-lg border bg-card p-4">
+		<h2 class="mb-3 text-sm font-semibold">Hardware host</h2>
+		<div class="space-y-2 text-sm">
 			{#if hardwareHostId}
 				{#if incident.sourceRef?.name}
 					<p class="font-medium">{incident.sourceRef.name}</p>
@@ -178,6 +171,6 @@
 					{#if incident.sourceRef?.name}{incident.sourceRef.name}: {/if}Host no longer exists
 				</p>
 			{/if}
-		</CardContent>
-	</Card>
+		</div>
+	</section>
 {/if}

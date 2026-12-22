@@ -19,7 +19,6 @@
     type MetricQueryResponse,
   } from '@logtide/shared';
   import { metricsV2API } from '$lib/api/metrics-v2';
-  import { Card, CardContent, CardHeader, CardTitle } from '$lib/components/ui/card';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import MetricSeriesView from '$lib/components/metrics/v2/MetricSeriesView.svelte';
   import { instanceLabels, metricAlertExploreHref, targetMetricName } from './metric-alert-model';
@@ -83,11 +82,9 @@
   });
 </script>
 
-<Card data-testid="metric-incident-source">
-  <CardHeader class="pb-3">
-    <CardTitle class="text-base font-semibold">Metric alert</CardTitle>
-  </CardHeader>
-  <CardContent class="space-y-4 text-sm">
+<section aria-label="Metric alert" class="rounded-lg border bg-card p-4" data-testid="metric-incident-source">
+  <h2 class="mb-3 text-sm font-semibold">Metric alert</h2>
+  <div class="space-y-4 text-sm">
     <div>
       <p class="font-medium">{metricAlert.ruleName}</p>
       <p class="text-muted-foreground" data-testid="metric-incident-condition">
@@ -154,5 +151,5 @@
         {/if}
       </div>
     {/if}
-  </CardContent>
-</Card>
+  </div>
+</section>

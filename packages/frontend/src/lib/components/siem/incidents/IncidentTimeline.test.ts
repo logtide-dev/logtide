@@ -175,9 +175,14 @@ describe('IncidentTimeline', () => {
     expect(addComment).toHaveBeenCalledWith('i1', 'org1', 'done');
   });
 
-  it('Add comment is disabled for an empty draft', () => {
+  it('the comment box is one line without a button until it has the focus', async () => {
     render(IncidentTimeline, { props: props() });
+    const box = screen.getByLabelText('Add a comment');
+    expect(screen.queryByRole('button', { name: 'Add comment' })).toBeNull();
+    await fireEvent.focus(box);
     expect((screen.getByRole('button', { name: 'Add comment' }) as HTMLButtonElement).disabled).toBe(true);
+    await fireEvent.blur(box);
+    expect(screen.queryByRole('button', { name: 'Add comment' })).toBeNull();
   });
 
   it('empty timeline shows a message', () => {

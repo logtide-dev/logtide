@@ -44,6 +44,7 @@
 	import {
 		buildPublishToStatusPageUrl,
 		isListOfRules,
+		isAlertCount,
 	} from '$lib/components/siem/incidents/incident-model';
 
 	let maxWidthClass = $state('max-w-7xl');
@@ -98,9 +99,13 @@
 			(incident.source === 'sigma' || (incident.source === 'manual' && (incident.detectionCount ?? 0) > 0))
 	);
 	// What grouping wrote is told better below.
-	const description = $derived(
-		incident?.description && !isListOfRules(incident.description, summary?.rules.map((r) => r.title) ?? []) ? incident.description : undefined
-	);
+	const description = $derived.by(() => {
+		const text = incident?.description;
+		if (!text || isListOfRules(text, summary?.rules.map((r) => r.title) ?? [])) return undefined;
+		// Only while the sentence has the numbers, from the trigger on the timeline.
+		if (incident?.source === 'alert' && isAlertCount(text) && sourceEvents.some((e) => e.kind === 'alert_trigger')) return undefined;
+		return text;
+	});
 
 	// Sequence guard: only the newest request may write state.
 	let loadSeq = 0;

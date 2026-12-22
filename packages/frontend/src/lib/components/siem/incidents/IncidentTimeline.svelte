@@ -51,6 +51,9 @@
 
 	let draft = $state('');
 	let submitting = $state(false);
+	// One line until it is wanted, so that the timeline starts high; what was typed keeps it open.
+	let focused = $state(false);
+	const writing = $derived(focused || draft !== '');
 
 	// Phones show the newest entries first and the rest on request: a burst of
 	// detections would otherwise be a wall of identical cards.
@@ -92,14 +95,19 @@
 			id="incident-comment"
 			bind:value={draft}
 			placeholder="Share what you found or what you are doing"
-			rows={2}
+			rows={1}
+			class={writing ? '' : 'h-10 min-h-0 resize-none overflow-hidden max-md:h-11'}
+			onfocus={() => (focused = true)}
+			onblur={() => (focused = false)}
 			disabled={submitting}
 		/>
-		<div class="flex justify-end">
-			<Button size="sm" onclick={submit} disabled={submitting || !draft.trim()}>
-				Add comment
-			</Button>
-		</div>
+		{#if writing}
+			<div class="flex justify-end">
+				<Button size="sm" onclick={submit} disabled={submitting || !draft.trim()}>
+					Add comment
+				</Button>
+			</div>
+		{/if}
 	</div>
 
 	{#if loading}

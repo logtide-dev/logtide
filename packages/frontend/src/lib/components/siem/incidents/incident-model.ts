@@ -597,6 +597,11 @@ export function incidentStory(
   return parts.join(' ');
 }
 
+/** The description an alert writes for a count of logs is what the sentence of the page says. */
+export function isAlertCount(description: string): boolean {
+  return /^[\d,]+ matching logs in the last [\d,]+ minutes \(threshold [\d,]+\)$/.test(description.trim());
+}
+
 /** The description grouping writes, "Rules: A, B and 2 more.", says nothing the page does not. */
 export function isListOfRules(description: string, titles: string[]): boolean {
   const list = /^Rules?: (.+)\.$/s.exec(description.trim())?.[1];

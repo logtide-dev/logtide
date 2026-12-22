@@ -57,7 +57,10 @@
 			/>
 		{/key}
 		<span class={LABEL}>Assignee</span>
-		<div class="min-w-0 [&>button]:h-8 [&>button]:w-full [&>button]:text-xs max-md:[&>button]:h-11">
+		<!-- The look of the other fields of the card, which are selects. -->
+		<div
+			class="min-w-0 [&>button>svg:last-child]:ml-auto [&>button]:h-8 [&>button]:w-full [&>button]:border-input [&>button]:bg-background [&>button]:px-2 [&>button]:text-xs [&>button]:font-normal max-md:[&>button]:h-11"
+		>
 			<AssigneePicker {members} value={incident.assigneeId} disabled={busy} onChange={onAssign} />
 		</div>
 		<CaseFieldsPanel {incident} {organizationId} {onUpdated} />

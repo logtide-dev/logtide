@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { Card, CardContent, CardHeader, CardTitle } from '$lib/components/ui/card';
 	import { safeExternalUrl } from './external-link';
 
 	/** Where an incident of an external source comes from. The address is not ours. */
@@ -8,11 +7,9 @@
 	const link = $derived(safeExternalUrl(url));
 </script>
 
-<Card>
-	<CardHeader class="pb-3">
-		<CardTitle class="text-base font-semibold">External source</CardTitle>
-	</CardHeader>
-	<CardContent class="space-y-2 text-sm">
+<section aria-label="External source" class="rounded-lg border bg-card p-4">
+	<h2 class="mb-3 text-sm font-semibold">External source</h2>
+	<div class="space-y-2 text-sm">
 		<p>{name ?? 'Receiver no longer exists'}</p>
 		{#if link}
 			<p>
@@ -21,5 +18,5 @@
 				</a>
 			</p>
 		{/if}
-	</CardContent>
-</Card>
+	</div>
+</section>

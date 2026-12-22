@@ -341,6 +341,17 @@ describe('incident detections, links and editing', () => {
     expect(screen.getByLabelText('Add a comment')).toHaveValue('half a thought');
   });
 
+  it('does not repeat under the title the count an alert wrote, once the sentence has it', async () => {
+    const description = '27 matching logs in the last 5 minutes (threshold 15)';
+    h.get.mockResolvedValue(
+      withDetections({ source: 'alert', description }, {
+        sourceEvents: [{ id: 's1', kind: 'alert_trigger', time: '2026-10-22T10:00:00.000Z', summary: null, detail: { logCount: 27, threshold: 15, timeWindow: 5 } }],
+      })
+    );
+    await renderPage();
+    expect(screen.queryByText(description)).toBeNull();
+  });
+
   it('does not repeat the list of rules grouping wrote, and keeps what somebody wrote', async () => {
     h.get.mockResolvedValue(withDetections({ description: 'Rule: Failed logins.' }));
     await renderPage();

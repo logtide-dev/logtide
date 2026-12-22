@@ -201,7 +201,8 @@
 									indeterminate={selectedShown > 0 && selectedShown < loaded.length}
 									onCheckedChange={(v) => select(loaded.map((d) => d.id), v === true)}
 								/>
-								All detections shown
+								<!-- It takes the loaded ones only, and says so while there are more. -->
+								{loaded.length < total ? `Select the ${loaded.length.toLocaleString('en-US')} detections shown` : 'Select all detections'}
 							</label>
 						{/if}
 						{#if ruleId}
