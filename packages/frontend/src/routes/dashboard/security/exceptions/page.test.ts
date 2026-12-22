@@ -41,9 +41,9 @@ beforeEach(() => {
   h.update.mockResolvedValue(undefined);
   organizationStore.setCurrentOrganization({
     id: 'org-1', name: 'Acme', slug: 'acme', ownerId: 'u', role: 'admin',
-    createdAt: new Date(), updatedAt: new Date(),
+    retentionDays: 90, createdAt: new Date(), updatedAt: new Date(),
   });
-  page.url = new URL('http://localhost/dashboard/security/exceptions');
+  (page as { url: URL }).url = new URL('http://localhost/dashboard/security/exceptions');
 });
 
 describe('exceptions page', () => {

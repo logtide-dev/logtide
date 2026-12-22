@@ -311,15 +311,16 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
   await notifyMessagingTargets(targets.messaging, {
     organizationId: data.organizationId,
     eventType: 'incident.created',
-    eventKey: data.incidentId,
+    // A summary has no incident: it is known by its notice, and links to the list.
+    eventKey: data.incidentId ?? `incidents:${data.noticeId}`,
     about,
     message: {
       title: data.title,
       body: [data.description || `Security incident: ${data.title}`, by].filter(Boolean).join('\n'),
       severity: data.severity,
-      link: `${getFrontendUrl()}/dashboard/incidents/${data.incidentId}`,
+      link: `${getFrontendUrl()}${linkPath(data)}`,
       action: 'trigger',
-      dedupKey: `incident:${data.incidentId}`,
+      dedupKey: data.incidentId ? `incident:${data.incidentId}` : `incidents:${data.organizationId}:${data.noticeId}`,
     },
   });
 

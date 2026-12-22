@@ -24,9 +24,9 @@ beforeEach(() => {
   localStorage.clear();
   organizationStore.setCurrentOrganization({
     id: 'org-1', name: 'Acme', slug: 'acme', ownerId: 'u', role: 'member',
-    createdAt: new Date(), updatedAt: new Date(),
+    retentionDays: 90, createdAt: new Date(), updatedAt: new Date(),
   });
-  page.params = { id: 'r1' };
+  (page as { params: Record<string, string> }).params = { id: 'r1' };
   h.getRuleDetail.mockResolvedValue({
     rule: {
       id: 'r1', organizationId: 'org-1', title: 'Scanner', level: 'high', enabled: false, editable: false,

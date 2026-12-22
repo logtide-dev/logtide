@@ -51,14 +51,14 @@ beforeEach(() => {
   h.bulk.mockResolvedValue({ affected: 1, unsupported: ['c'] });
   organizationStore.setCurrentOrganization({
     id: 'org-1', name: 'Acme', slug: 'acme', ownerId: 'u', role: 'owner',
-    createdAt: new Date(), updatedAt: new Date(),
+    retentionDays: 90, createdAt: new Date(), updatedAt: new Date(),
   });
-  page.url = new URL('http://localhost/dashboard/security/rules');
+  (page as { url: URL }).url = new URL('http://localhost/dashboard/security/rules');
 });
 
 describe('rules page', () => {
   it('passes the state and project filters to the API', async () => {
-    page.url = new URL('http://localhost/dashboard/security/rules?readiness=no_logs,bogus&project=p1');
+    (page as { url: URL }).url = new URL('http://localhost/dashboard/security/rules?readiness=no_logs,bogus&project=p1');
     render(ListPage);
     await waitFor(() => expect(h.listRules).toHaveBeenCalled());
     expect(h.listRules.mock.calls[0][0]).toMatchObject({ readiness: ['no_logs'], projectId: 'p1' });
@@ -102,7 +102,7 @@ describe('rules page, everything that matches', () => {
   });
 
   it('opens a ready view and asks the API with its filters', async () => {
-    page.url = new URL('http://localhost/dashboard/security/rules?quiet=true&fired=false');
+    (page as { url: URL }).url = new URL('http://localhost/dashboard/security/rules?quiet=true&fired=false');
     render(ListPage);
     await waitFor(() => expect(h.listRules).toHaveBeenCalled());
     expect(h.listRules.mock.calls[0][0]).toMatchObject({ quiet: true, fired: false, category: ['security'] });

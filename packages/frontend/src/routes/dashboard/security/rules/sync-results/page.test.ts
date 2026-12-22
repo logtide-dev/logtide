@@ -25,9 +25,9 @@ beforeEach(() => {
   });
   organizationStore.setCurrentOrganization({
     id: 'org-1', name: 'Acme', slug: 'acme', ownerId: 'u', role: 'member',
-    createdAt: new Date(), updatedAt: new Date(),
+    retentionDays: 90, createdAt: new Date(), updatedAt: new Date(),
   });
-  page.url = new URL('http://localhost/dashboard/security/rules/sync-results?status=unsupported');
+  (page as { url: URL }).url = new URL('http://localhost/dashboard/security/rules/sync-results?status=unsupported');
 });
 
 describe('sync results', () => {
