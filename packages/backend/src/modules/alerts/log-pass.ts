@@ -116,6 +116,8 @@ const tellPlace = new Slots(1);
 
 /** How long a lane goes on in the same place, and a slow turn as long as its rules work. */
 const LANE_HOLD_MS = 5_000;
+/** A lane starts its last rule about this long after its first one (mayStartInPass). */
+const LANE_MS = 50_000;
 const SLOW_HOLD_MS = 30_000;
 
 /**
@@ -279,7 +281,8 @@ async function runOrganization(
 
   /** One rule of the list. The caller has a place. */
   const attempt = ({ rule: listed, clock: time }: Listed, slow: boolean) => untilHandedOver(async (): Promise<Outcome> => {
-    if (evaluationsStopped() || !(await hookAllowsEvaluation(listed))) return { kind: 'skipped' };
+    // At its own turn, not when the pass starts: a lane can take most of a minute to get here.
+    if (evaluationsStopped() || !isDue(listed, time()) || !(await hookAllowsEvaluation(listed))) return { kind: 'skipped' };
     const at = time();
     let rule = await current(listed);
     // What turned slow, or fast again, is for the other of the two: never both at a time.
@@ -323,8 +326,8 @@ async function runOrganization(
   };
 
   const now = clock();
-  const due = rules.filter((rule) => isDue(rule, now));
-  const fast = oldestFirst(due.filter((rule) => !isSlow(rule, now)));
+  const laneEnd = new Date(now.getTime() + LANE_MS);
+  const fast = oldestFirst(rules.filter((rule) => !isSlow(rule, now) && isDue(rule, laneEnd)));
   const nextFast = () => {
     const rule = fast.shift();
     return rule && { rule, clock };
@@ -344,7 +347,7 @@ async function runOrganization(
 
   // Also while a turn is going: a rule marked by an outage must not wait for the end of a long one.
   const waiting = slowWaiting.get(organizationId) ?? new Map<string, Listed>();
-  for (const rule of due) if (isSlow(rule, now)) waiting.set(rule.id, { rule, clock });
+  for (const rule of rules) if (isSlow(rule, now) && isDue(rule, now)) waiting.set(rule.id, { rule, clock });
   if (waiting.size > 0 && !slowTurns.has(organizationId)) {
     slowWaiting.set(organizationId, waiting);
     work.push(

@@ -565,8 +565,13 @@ export async function forgetChecksMessage(dropped: AlertChecksNotificationData):
   const ids = new Set(dropped.rules.map((rule) => rule.id));
   await db.transaction().execute(async (trx) => {
     for (const rule of await lockedRules(trx, dropped.organization_id)) {
-      const { told, toldAt, okSince: _worked, ...checks } = checksOf(rule);
-      if (ids.has(rule.id) && told && toldAt === dropped.at) await writeChecks(trx, rule, checks);
+      if (!ids.has(rule.id)) continue;
+      const { sending, ...kept } = checksOf(rule);
+      // The pass that offered it may not have noted yet that the queue took it: then it will find nothing to note.
+      const onItsWay = sending?.kind === 'checks_failing' && sending.at === dropped.at;
+      const { told: _told, toldAt, okSince: _worked, ...checks } = kept;
+      if (toldAt === dropped.at) await writeChecks(trx, rule, { ...checks, ...(sending && !onItsWay ? { sending } : {}) });
+      else if (onItsWay) await writeChecks(trx, rule, kept);
     }
   });
 }

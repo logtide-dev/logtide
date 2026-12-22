@@ -220,6 +220,15 @@ describe('what is told about the rules in the database', () => {
     expect((await claimChecksMessages(organization.id, later(5))).map((m) => m.kind)).toEqual(['checks_failing']);
   });
 
+  it('nor does one dropped before the pass noted that it was taken', async () => {
+    const { organization, rule: r } = await failingRule(failingFor(60), { last_error_at: new Date(ago(1)) });
+    const [offered] = await claimChecksMessages(organization.id, NOW);
+    await forgetChecksMessage(offered);
+    await settleChecksMessage(offered, true, NOW);
+    expect(await checksNow(r.id)).not.toHaveProperty('told');
+    expect((await claimChecksMessages(organization.id, later(1))).map((m) => m.kind)).toEqual(['checks_failing']);
+  });
+
   it('a success of a rule that was edited meanwhile says nothing about the new query', async () => {
     const { organization, rule: r } = await failingRule(failingFor(60, { told: true, toldAt: ago(40) }), { last_error_at: new Date(ago(1)) });
     const read = await getRuleRow(r.id);

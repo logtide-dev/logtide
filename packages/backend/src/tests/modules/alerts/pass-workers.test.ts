@@ -79,6 +79,14 @@ describe('several workers', () => {
     expect([...seen.values()].map((times) => times.length)).toEqual([10, 10, 10, 10]);
   });
 
+  it('a lane that takes most of a minute loses no rule', async () => {
+    const seen = await evaluationsAt(minutes, 10, 4);
+    for (const times of seen.values()) {
+      expect(times).toHaveLength(10);
+      expect(Math.max(...times.slice(1).map((t, i) => t - times[i]))).toBeLessThanOrEqual(64);
+    }
+  });
+
   it.each([1, 10, 20, 29, 30, 31, 34, 36, 45, 59])('two workers %i seconds apart settle at one evaluation a minute', async (apart) => {
     const seen = await evaluationsAt(minutes.flatMap((m) => [m, m + apart]).sort((a, b) => a - b), 2, 3);
     for (const times of seen.values()) {
