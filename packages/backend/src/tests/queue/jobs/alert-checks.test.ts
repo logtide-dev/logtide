@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { parseWebhookEvent } from '@logtide/shared';
+import { parseWebhookEvent, type NotificationChannelType } from '@logtide/shared';
 import { db } from '../../../database/index.js';
 import type { AlertChecksNotificationData } from '../../../modules/alerts/types.js';
 import { webhookDispatcher } from '../../../modules/webhooks/index.js';
@@ -37,7 +37,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function channel(organizationId: string, type: 'email' | 'webhook' | 'pagerduty', config: Record<string, unknown>, ruleIds: string[]) {
+async function channel(organizationId: string, type: NotificationChannelType, config: Record<string, unknown>, ruleIds: string[]): Promise<string> {
   const row = await db
     .insertInto('notification_channels')
     .values({ organization_id: organizationId, name: `${type} ${randomUUID()}`, type, config: config as never, enabled: true })
@@ -46,6 +46,7 @@ async function channel(organizationId: string, type: 'email' | 'webhook' | 'page
   for (const alert_rule_id of ruleIds) {
     await db.insertInto('alert_rule_channels').values({ alert_rule_id, channel_id: row.id }).execute();
   }
+  return row.id;
 }
 
 async function scene() {
@@ -131,6 +132,79 @@ describe('telling the receivers of alerts about failing rules', () => {
     await processAlertChecks({ ...mine.data('checks_failing', 1), rules: [checked(other.a.id, 'Rule a')] }, sendMail);
     await processAlertChecks(mine.data('checks_recovered', 0), sendMail);
     expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it('opens and closes a Jira Service Management alert as it does on PagerDuty', async () => {
+    const { organization, a, b, data } = await scene();
+    const jsm = await channel(organization.id, 'jsm', {}, [a.id]);
+    await channel(organization.id, 'pagerduty', { routingKey: 'b'.repeat(32) }, [b.id]);
+    await processAlertChecks(data('checks_failing', 2), sendMail);
+    const opened = enqueue.mock.calls.map(([job]) => job).find((job) => job.channelId === jsm);
+    expect(opened.render).toMatchObject({
+      kind: 'jsm',
+      message: { title: 'Alert rule cannot be checked: Rule a', action: 'trigger', dedupKey: `alert-checks:${organization.id}`, severity: 'low' },
+    });
+    expect(opened.render.message.body).toContain('The query took too long.');
+
+    // Rule a, the only one of that channel, was turned off earlier: rule b is the last to recover.
+    enqueue.mockClear();
+    await processAlertChecks({ ...data('checks_recovered', 0), rules: [checked(b.id, 'Rule b')] }, sendMail);
+    const jobs = enqueue.mock.calls.map(([job]) => job);
+    expect(jobs).toHaveLength(2);
+    expect(jobs.find((job) => job.channelId === jsm).render.message).toMatchObject({ action: 'resolve', dedupKey: `alert-checks:${organization.id}` });
+    expect(jobs.find((job) => job.channelId !== jsm).payload).toMatchObject({ event_action: 'resolve' });
+  });
+
+  it.each(['telegram', 'pushover', 'ntfy'] as const)('writes to %s, one message with its rules', async (type) => {
+    const { organization, a, b, data } = await scene();
+    const both = await channel(organization.id, type, { serverUrl: 'https://ntfy.example.test' }, [a.id, b.id]);
+    const one = await channel(organization.id, type, { serverUrl: 'https://ntfy.example.test' }, [b.id]);
+    await processAlertChecks(data('checks_failing', 2), sendMail);
+    const jobs = enqueue.mock.calls.map(([job]) => job);
+    expect(jobs).toHaveLength(2);
+    const { render } = jobs.find((job) => job.channelId === both);
+    expect(render).toMatchObject({ kind: type, message: { title: '2 alert rules cannot be checked', action: 'trigger', occurredAt: AT } });
+    expect(render.message.body).toContain('Rule a: The query took too long.');
+    expect(render.message.link).toMatch(/\/dashboard\/alerts$/);
+    expect(jobs.find((job) => job.channelId === one).render.message.title).toBe('Alert rule cannot be checked: Rule b');
+
+    enqueue.mockClear();
+    await processAlertChecks(data('checks_stopped', 0), sendMail);
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it('a recovery retires the failure message still being retried, unless other rules of it still fail', async () => {
+    const { organization, a, b, data } = await scene();
+    const id = await channel(organization.id, 'telegram', {}, [a.id, b.id]);
+    await processAlertChecks(data('checks_failing', 2), sendMail);
+    const { render } = enqueue.mock.calls[0][0];
+    const waiting = await db
+      .insertInto('webhook_deliveries')
+      .values({
+        organization_id: organization.id,
+        event_type: 'channel.notification',
+        event_id: randomUUID(),
+        url: 'https://api.telegram.org',
+        status: 'failed',
+        metadata: { channelId: id, render } as never,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const status = async () =>
+      (
+        await db
+          .selectFrom('webhook_deliveries')
+          .select('status')
+          .where('id', '=', waiting.id)
+          .where('organization_id', '=', organization.id)
+          .executeTakeFirstOrThrow()
+      ).status;
+
+    await processAlertChecks({ ...data('checks_recovered', 1), rules: [checked(a.id, 'Rule a')] }, sendMail);
+    expect(await status()).toBe('failed');
+    await processAlertChecks({ ...data('checks_recovered', 0), rules: [checked(b.id, 'Rule b')] }, sendMail);
+    expect(await status()).toBe('dead');
+    expect(enqueue.mock.calls.map(([job]) => job.render.message.action)).toEqual(['trigger', 'resolve', 'resolve']);
   });
 
   it('a destination that fails does not stop the others', async () => {

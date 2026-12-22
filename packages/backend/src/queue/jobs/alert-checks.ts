@@ -1,7 +1,7 @@
 import { db } from '../../database/connection.js';
 import { formatEmailDate, generateAlertChecksEmail, getFrontendUrl } from '../../lib/email-templates.js';
 import type { AlertChecksNotificationData } from '../../modules/alerts/types.js';
-import { notifyPagerDutyTargets } from '../../modules/notification-channels/dispatch.js';
+import { notifyMessagingTargets, notifyOnCallTargets } from '../../modules/notification-channels/dispatch.js';
 import { notificationChannelsService } from '../../modules/notification-channels/index.js';
 import {
   resolveChannelsForEvent,
@@ -15,11 +15,11 @@ import { buildEnvelope, webhookDispatcher } from '../../modules/webhooks/index.j
 /*
  * Tells the people who receive an alert that its rule cannot be evaluated, and that it
  * can again. One message per destination, whatever the number of rules:
- * - in-app for every member and email or webhook to the destinations of each rule (its
- *   channels, else the defaults of the organization, else owners and admins);
+ * - in-app for every member and email, webhook or message (Telegram, Pushover, ntfy) to the
+ *   destinations of each rule (its channels, else the defaults of the organization, else owners and admins);
  * - webhooks as the generic `channel.notification`, with `event` and `rules` in the data;
- * - PagerDuty as one low severity incident per organization. When no rule fails any more it is
- *   closed on every PagerDuty channel: the rule that opened it on one may have recovered, been
+ * - PagerDuty and Jira Service Management as one low severity incident per organization. When no
+ *   rule fails any more it is closed on every on-call channel: the rule that opened it on one may have recovered, been
  *   turned off or changed its channels before the last one did. A resolve of nothing is ignored.
  */
 
@@ -94,7 +94,8 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
 
   const emails = new Map<string, Destination<string>>();
   const webhooks = new Map<string, Destination<DeliveryTargets['webhooks'][number]>>();
-  const pagers = new Map<string, Destination<DeliveryTargets['pagerDuty'][number]>>();
+  const messaging = new Map<string, Destination<DeliveryTargets['messaging'][number]>>();
+  const onCall = new Map<string, Destination<DeliveryTargets['onCall'][number]>>();
   const channelsByRule = await notificationChannelsService.getChannelsForAlertRules(
     data.rules.map((rule) => rule.id),
     organizationId
@@ -109,7 +110,8 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
     const recipients = routing.fallback ? await resolveFallbackEmails(organizationId) : targets.emailRecipients;
     for (const email of recipients) add(emails, email.toLowerCase(), email, rule);
     for (const webhook of targets.webhooks) add(webhooks, webhook.url, webhook, rule);
-    for (const pager of targets.pagerDuty) add(pagers, pager.routingKey, pager, rule);
+    for (const target of targets.messaging) add(messaging, target.channelId, target, rule);
+    for (const target of targets.onCall) add(onCall, target.routingKey ?? target.channelId, target, rule);
   }
 
   const link = `${getFrontendUrl()}${ALERTS_PATH}`;
@@ -122,24 +124,26 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
   };
 
   const failing = data.kind === 'checks_failing';
-  const page = (targets: DeliveryTargets['pagerDuty'], rules: CheckedRule[]) => {
+  const action = failing ? 'trigger' : 'resolve';
+  const dedupKey = `alert-checks:${organizationId}`;
+  const page = (targets: DeliveryTargets['onCall'], rules: CheckedRule[]) => {
     const copy = checksCopy(data.kind, rules);
-    return notifyPagerDutyTargets(targets, {
+    return notifyOnCallTargets(targets, {
       organizationId,
-      action: failing ? 'trigger' : 'resolve',
-      dedupKey: `alert-checks:${organizationId}`,
+      action,
+      dedupKey,
       eventType: 'channel.notification',
       summary: copy.title,
       severity: 'low',
       link,
-      details: { message: copy.message, rules: copy.lines },
+      details: { message: inOneText(copy, rules), rules: copy.lines },
     });
   };
   if (failing) {
-    for (const { target, rules } of pagers.values()) await page([target], rules);
+    for (const { target, rules } of onCall.values()) await page([target], rules);
   } else if (data.still_failing === 0) {
-    const all = await notificationChannelsService.getChannels(organizationId, { enabledOnly: true, type: 'pagerduty' });
-    await page(toDeliveryTargets(all).pagerDuty, data.rules);
+    const all = await notificationChannelsService.getChannels(organizationId, { enabledOnly: true });
+    await page(toDeliveryTargets(all).onCall, data.rules);
   }
   if (data.kind === 'checks_stopped') return;
 
@@ -163,6 +167,26 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
       link,
     });
     await attempt('email', () => sendMail({ to: target, subject: `[Alert] ${copy.title}`, text, html }));
+  }
+
+  for (const { target, rules } of messaging.values()) {
+    const copy = checksCopy(data.kind, rules);
+    await notifyMessagingTargets([target], {
+      organizationId,
+      eventType: 'channel.notification',
+      eventKey: `alert-checks:${organizationId}:${data.kind}:${data.at}`,
+      message: {
+        title: copy.title,
+        body: inOneText(copy, rules),
+        severity: 'medium',
+        link,
+        action,
+        // The last recovery retires a failure message that is still being retried. One for some
+        // of the rules must not: that message also tells about the others, which still fail.
+        dedupKey: failing || data.still_failing === 0 ? dedupKey : `${dedupKey}:${data.at}`,
+        occurredAt: data.at,
+      },
+    });
   }
 
   for (const { target, rules } of webhooks.values()) {
