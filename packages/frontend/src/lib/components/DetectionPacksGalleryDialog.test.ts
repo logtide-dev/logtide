@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/svelte';
+import { render, screen, cleanup, fireEvent } from '@testing-library/svelte';
 import type { DetectionPackWithStatus } from '@logtide/shared';
 
 const listPacks = vi.hoisted(() => vi.fn());
@@ -104,5 +104,16 @@ describe('DetectionPacksGalleryDialog', () => {
       categories: ['security'],
     });
     expect(await screen.findByText('No detection packs available')).toBeInTheDocument();
+  });
+});
+
+describe('DetectionPacksGalleryDialog when the packs cannot be loaded', () => {
+  it('shows the error with a retry, not "no packs"', async () => {
+    listPacks.mockRejectedValueOnce(new Error('Internal Server Error'));
+    render(DetectionPacksGalleryDialog, { open: true, organizationId: 'org-1' });
+    expect(await screen.findByText('Could not load detection packs')).toBeInTheDocument();
+    expect(screen.queryByText('No detection packs available')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Auth attacks')).toBeInTheDocument();
   });
 });
