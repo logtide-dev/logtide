@@ -19,13 +19,14 @@ const destination = {
   provider: 'github',
   destinationId: 'acme/shop',
   name: 'acme/shop',
+  issueTypeId: null,
   issueTypeName: null,
   labels: ['bug'],
   isPublic: true,
   needsReconnect: false,
 };
 const linked = { state: 'linked', provider: 'github', destinationName: 'acme/shop', key: '#7', url: 'https://github.com/acme/shop/issues/7', issueState: 'open' };
-const unclear = { ...linked, state: 'needs_check', key: null, url: null, issueState: null };
+const unclear = { ...linked, state: 'needs_check', key: null, url: null, issueState: null, attempt: 'a1' };
 
 const open = () => render(IssuePanel, { props: { groupId: 'g1', organizationId: 'o1' } });
 
@@ -54,7 +55,9 @@ describe('issue panel', () => {
       integrationId: 'i1',
       destinationId: 'acme/shop',
       labels: ['bug'],
-      retry: false,
+      issueTypeId: null,
+      isPublic: true,
+      attempt: undefined,
     });
   });
 
@@ -67,9 +70,39 @@ describe('issue panel', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await screen.findByText('Public repository');
+    expect(screen.getByText(/earlier attempt may have created this issue/)).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Create issue' }));
     await waitFor(() => expect(api.createErrorGroupIssue).toHaveBeenCalledTimes(1));
-    expect(api.createErrorGroupIssue.mock.calls[0][2].retry).toBe(true);
+    expect(api.createErrorGroupIssue.mock.calls[0][2].attempt).toBe('a1');
+  });
+
+  it('after no answer from LogTide does not let the same dialog send again', async () => {
+    api.createErrorGroupIssue.mockRejectedValue(new Error('Failed to fetch'));
+    open();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Create issue' }));
+    await screen.findByText('Public repository');
+    api.getErrorGroupIssue.mockResolvedValue(unclear);
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Create issue' }).at(-1)!);
+    expect(await screen.findByText(/not known whether the issue was created. Close this/)).toBeInTheDocument();
+    const again = screen.getAllByRole('button', { name: 'Create issue' }).at(-1)!;
+    expect(again).toBeDisabled();
+    await fireEvent.click(again);
+    expect(api.createErrorGroupIssue).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the link on screen when LogTide could not save the issue', async () => {
+    api.createErrorGroupIssue.mockResolvedValue({
+      kind: 'unsaved',
+      issue: { ...linked, state: 'needs_check' },
+      error: `Link it by pasting ${linked.url}`,
+    });
+    open();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Create issue' }));
+    await screen.findByText('Public repository');
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Create issue' }).at(-1)!);
+    expect(await screen.findByText(`Link it by pasting ${linked.url}`)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: linked.url })).toHaveAttribute('href', linked.url);
+    expect(screen.getAllByRole('button', { name: 'Create issue' }).at(-1)!).toBeDisabled();
   });
 
   it('links an issue by its link', async () => {

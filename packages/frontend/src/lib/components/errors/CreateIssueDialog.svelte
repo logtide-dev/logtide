@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { ErrorGroupIssue } from '@logtide/shared';
+  import { untrack } from 'svelte';
   import { createErrorGroupIssue, getIssueDraft, type IssueDraft } from '$lib/api/error-issues';
   import { toastStore } from '$lib/stores/toast';
   import {
@@ -22,13 +23,13 @@
     open: boolean;
     groupId: string;
     organizationId: string;
-    /** The person is trying again after an unclear outcome. */
-    retry?: boolean;
+    /** Set when the person asks to try an unclear attempt again. */
+    attempt?: string;
     /** The issue of the group changed, or may have. */
     onChanged: (issue?: ErrorGroupIssue) => void;
   }
 
-  let { open = $bindable(), groupId, organizationId, retry = false, onChanged }: Props = $props();
+  let { open = $bindable(), groupId, organizationId, attempt, onChanged }: Props = $props();
 
   let destination = $state<IssueDraft['destination']>(null);
   let title = $state('');
@@ -36,11 +37,16 @@
   let loading = $state(false);
   let submitting = $state(false);
   let error = $state('');
+  // Taken when the dialog opens: it never becomes a retry while open.
+  let retrying = $state<string | undefined>(undefined);
+  /** This dialog must not send again. */
+  let sent = $state<{ link: string | null } | null>(null);
   let loadedFor = '';
 
   async function loadDraft() {
     loading = true;
     error = '';
+    sent = null;
     destination = null;
     title = '';
     body = '';
@@ -61,12 +67,13 @@
       loadedFor = '';
     } else if (loadedFor !== groupId) {
       loadedFor = groupId;
+      retrying = untrack(() => attempt);
       void loadDraft();
     }
   });
 
   const canCreate = $derived(
-    !!destination && !destination.needsReconnect && title.trim().length > 0 && !submitting && !loading
+    !!destination && !destination.needsReconnect && title.trim().length > 0 && !submitting && !loading && !sent
   );
 
   async function submit(e: Event) {
@@ -81,7 +88,9 @@
         integrationId: destination.integrationId,
         destinationId: destination.destinationId,
         labels: destination.labels,
-        retry,
+        issueTypeId: destination.issueTypeId,
+        isPublic: destination.isPublic,
+        attempt: retrying,
       });
       if (result.kind === 'created') {
         toastStore.success(`Issue ${result.issue.key} created`);
@@ -91,6 +100,10 @@
         toastStore.error('The tracker did not confirm the issue. Check it before trying again.');
         onChanged(result.issue);
         open = false;
+      } else if (result.kind === 'unsaved') {
+        error = result.error;
+        sent = { link: result.issue.url };
+        onChanged();
       } else if (result.kind === 'conflict' && result.destinationChanged) {
         // Show the new destination, keep the text as edited.
         destination = (await getIssueDraft(groupId, organizationId)).destination;
@@ -103,8 +116,10 @@
         error = result.error;
       }
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Failed to create the issue';
-      // No answer from LogTide: the panel reads what really happened.
+      const reason = err instanceof Error ? err.message : 'Failed to create the issue';
+      error = `${reason}. It is not known whether the issue was created. Close this and check the issue before trying again.`;
+      sent = { link: null };
+      // The panel reads what really happened.
       onChanged();
     } finally {
       submitting = false;
@@ -146,6 +161,11 @@
               Could not check whether this repository is public. Treat the text as public.
             </p>
           {/if}
+          {#if retrying}
+            <p class="text-sm" role="status">
+              An earlier attempt may have created this issue. Check the tracker first: this can create a second one.
+            </p>
+          {/if}
           {#if destination.needsReconnect}
             <p class="text-sm text-destructive" role="alert">
               This integration needs to be connected again. Ask an owner or admin to do it in Settings, Integrations.
@@ -171,6 +191,11 @@
 
         {#if error}
           <div class="text-sm text-destructive bg-destructive/10 p-3 rounded-md" role="alert">{error}</div>
+          {#if sent?.link?.startsWith('https://')}
+            <a class="break-all text-sm text-primary-text hover:underline" href={sent.link} target="_blank" rel="noopener noreferrer">
+              {sent.link}
+            </a>
+          {/if}
         {/if}
 
         <DialogFooter>
