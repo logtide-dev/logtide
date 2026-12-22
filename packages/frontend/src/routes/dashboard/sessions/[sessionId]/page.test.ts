@@ -139,7 +139,7 @@ describe('session detail page', () => {
     render(SessionPage);
     expect(await screen.findByText(/Showing 1 of 4,312 events/)).toBeInTheDocument();
     expect(screen.getByText('4,312')).toBeInTheDocument();
-    expect(screen.getByText(/^2h/)).toBeInTheDocument();
+    expect(screen.getByText('2 h')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Load next 1,000' }));
     expect(await screen.findByText('message e2')).toBeInTheDocument();
     expect(screen.getAllByText('message e1')).toHaveLength(1);
