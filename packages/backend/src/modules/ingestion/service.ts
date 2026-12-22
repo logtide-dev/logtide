@@ -65,6 +65,14 @@ function withFields(log: LogInput, fields: ExtractedFields | null): LogInput {
   return fields ? { ...log, metadata: { ...log.metadata, ...fields } } : log;
 }
 
+/** Moves a top-level hostname into the metadata; one already there stays. */
+function foldHostname(log: LogInput): void {
+  const { hostname } = log;
+  if (hostname === undefined) return;
+  delete log.hostname;
+  if (!log.metadata?.hostname) log.metadata = { ...log.metadata, hostname };
+}
+
 export class IngestionService {
   /**
    * Ingest logs in batch. A log is either stored or listed in `rejected`;
@@ -347,6 +355,10 @@ export class IngestionService {
     const ruleSet = await piiMaskingService.getRuleSet(organizationId, projectId);
 
     const run = await runPipeline(logs, scope);
+
+    // The SDKs send the host name beside the metadata: it goes in before masking,
+    // so the same rules apply to it and nothing keeps it as it was sent.
+    for (const log of logs) foldHostname(log);
 
     // Masking works in place: what comes after it needs the clear text too.
     // Without rules nothing changes, so there is nothing to copy.
