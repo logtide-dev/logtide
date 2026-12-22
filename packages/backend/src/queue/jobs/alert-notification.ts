@@ -8,6 +8,7 @@ import {
   type ResolvedRouting,
 } from '../../modules/notification-channels/resolver.js';
 import { notifyOnCallTargets, notifyMessagingTargets, hostOf } from '../../modules/notification-channels/dispatch.js';
+import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
 import nodemailer, { type Transporter, type TransportOptions } from 'nodemailer';
 import { config } from '../../config/index.js';
@@ -48,6 +49,8 @@ export type {
  *   is configured), webhook `alert.triggered`.
  * - `kind: 'resolved'`: only webhook `alert.resolved` to the same
  *   destinations; no email, no in-app, no history row.
+ * - `event_type: 'sigma'`: the same with the `sigma` defaults, plus an email to
+ *   the addresses set on the rule itself.
  * - no `kind` (Sigma detections, jobs left by a pre-1.6 worker): processed as
  *   before, triggered copy, rule channels only, markAsNotified only when
  *   historyId is set.
@@ -306,6 +309,29 @@ export async function dispatchAlertEnvelope(
   return errors;
 }
 
+/**
+ * The addresses set on a Sigma rule itself, on top of its channels, without
+ * the ones already written to and without the accounts that were disabled.
+ */
+async function ownRecipients(data: AlertNotificationData, already: Set<string>): Promise<string[]> {
+  if (data.event_type !== 'sigma' || data.kind === undefined) return [];
+  const known = new Set([...already].map((email) => email.toLowerCase()));
+  const own = new Map<string, string>();
+  for (const raw of data.email_recipients ?? []) {
+    const email = raw.trim();
+    if (email && !known.has(email.toLowerCase())) own.set(email.toLowerCase(), email);
+  }
+  if (own.size === 0) return [];
+  const disabled = await db
+    .selectFrom('users')
+    .select('email')
+    .where('disabled', '=', true)
+    .where(sql<boolean>`lower(email) = ANY(${[...own.keys()]}::text[])`)
+    .execute();
+  for (const { email } of disabled) own.delete(email.toLowerCase());
+  return [...own.values()];
+}
+
 async function processFiringNotification(data: AlertNotificationData) {
   console.log(`Processing alert notification: ${data.rule_name}`);
 
@@ -336,8 +362,10 @@ async function processFiringNotification(data: AlertNotificationData) {
 
     // STEP 1: Create in-app notifications for organization members
     try {
-      await createInAppNotifications(data, projectName);
-      console.log(`In-app notifications created: ${data.rule_name}`);
+      if (!data.own_recipients_only) {
+        await createInAppNotifications(data, projectName);
+        console.log(`In-app notifications created: ${data.rule_name}`);
+      }
     } catch (error) {
       const errMsg = `In-app notification failed: ${error instanceof Error ? error.message : 'Unknown error'}`;
       console.error(errMsg);
@@ -345,33 +373,41 @@ async function processFiringNotification(data: AlertNotificationData) {
     }
 
     // STEP 2: Destinations (rule channels, else org defaults for alert rules)
-    const routing = await resolveAlertChannels(data);
+    const routing: ResolvedRouting = data.own_recipients_only
+      ? { channels: [], source: 'none', fallback: null }
+      : await resolveAlertChannels(data);
     const channels = routing.channels;
 
     // STEP 3: Email recipients: email channels, or (nothing resolved and SMTP
-    // configured) the owners and admins, never every member.
+    // configured) the owners and admins, never every member. The addresses
+    // of a Sigma rule itself get an email of their own: who is on one list is
+    // not shown to the other, and one bad address does not stop the rest.
     const emailRecipients = new Set<string>(
       routing.fallback
         ? await resolveFallbackEmails(data.organization_id)
         : toDeliveryTargets(channels).emailRecipients
     );
 
+    const own = await ownRecipients(data, emailRecipients);
+
     // STEP 4: Send emails if there are recipients
-    if (emailRecipients.size > 0) {
+    for (const recipients of [[...emailRecipients], own]) {
+      if (recipients.length === 0) continue;
       try {
         await sendEmailNotification({
           ...data,
-          email_recipients: Array.from(emailRecipients),
+          email_recipients: recipients,
           organizationName: org?.name,
           projectName,
         });
-        console.log(`Email notifications sent: ${data.rule_name} (${emailRecipients.size} recipients)`);
+        console.log(`Email notifications sent: ${data.rule_name} (${recipients.length} recipients)`);
       } catch (error) {
         const errMsg = `Email failed: ${error instanceof Error ? error.message : 'Unknown error'}`;
         console.error(errMsg);
         errors.push(errMsg);
       }
-    } else {
+    }
+    if (emailRecipients.size === 0 && own.length === 0) {
       console.log(`No email recipients configured for: ${data.rule_name}`);
     }
 

@@ -374,6 +374,36 @@ describe('exceptions, previews and overrides', () => {
     expect((await incidentsOf(s.orgId)).map((i) => i.severity)).toEqual(['critical']);
   });
 
+  it('the addresses of a rule, or of its override, hear of it also when the incident told the others', async () => {
+    const s = await setup();
+    const from = { client_ip: IP };
+    const [own, tuned, silent, quiet] = [
+      await wordRule(s, 'own', 'critical', { emailRecipients: ['rule@example.com'] }),
+      await wordRule(s, 'tuned', 'critical', { emailRecipients: ['rule@example.com'] }),
+      await wordRule(s, 'silent', 'critical', { emailRecipients: ['rule@example.com'] }),
+      await wordRule(s, 'quiet', 'critical', { emailRecipients: ['rule@example.com'] }),
+    ];
+    for (const [rule, email_recipients] of [[tuned, ['soc@example.com']], [silent, []]] as const) {
+      await db.insertInto('sigma_rule_overrides').values({ sigma_rule_id: rule.id, organization_id: s.orgId, email_recipients: [...email_recipients] }).execute();
+    }
+    await quieten(quiet.id, inAnHour());
+    await see(s, ...['own', 'tuned', 'silent', 'quiet'].map((word) => ({ word, metadata: from })));
+    expect(sent('incident-notifications')).toHaveLength(1);
+    const notices = new Map(sent('alert-notifications').map((n) => [n.rule_id, n]));
+    expect([...notices.keys()].sort()).toEqual([own.id, tuned.id].sort());
+    expect(notices.get(own.id)).toMatchObject({ email_recipients: ['rule@example.com'], own_recipients_only: true });
+    expect(notices.get(tuned.id)).toMatchObject({ email_recipients: ['soc@example.com'], own_recipients_only: true });
+  });
+
+  it('without an incident they are told together with the defaults', async () => {
+    const s = await setup();
+    const rule = await wordRule(s, 'boom', 'low', { emailRecipients: ['rule@example.com'] });
+    await see(s, { word: 'boom', metadata: { client_ip: IP } });
+    const [notice] = sent('alert-notifications');
+    expect(notice).toMatchObject({ rule_id: rule.id, email_recipients: ['rule@example.com'] });
+    expect(notice.own_recipients_only).toBeUndefined();
+  });
+
   it('a rule with tuned channels is told besides its incident, one without is not', async () => {
     const s = await setup();
     const [tuned, plain] = [await wordRule(s, 'tuned', 'critical'), await wordRule(s, 'plain', 'critical')];
