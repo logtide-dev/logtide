@@ -42,8 +42,7 @@ export interface McpAlertRuleView {
   snoozedUntil: string | null;
   /** Last evaluation that worked: `state` is as of then. */
   lastEvaluatedAt: string | null;
-  /** Why the last evaluation failed, null when it worked. Written for people, never engine text. */
-  lastError: string | null;
+  /** When the last evaluation failed, null when it worked. The reason is only in the app: it can name filters. */
   lastErrorAt: string | null;
 }
 
@@ -127,7 +126,6 @@ export function toAlertRuleView(
     lastTriggeredAt: iso(rule.lastTriggeredAt),
     snoozedUntil: iso(rule.snoozedUntil),
     lastEvaluatedAt: iso(rule.lastEvaluatedAt),
-    lastError: rule.lastError ?? null,
     lastErrorAt: iso(rule.lastErrorAt),
   };
 }
