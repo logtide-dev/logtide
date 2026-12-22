@@ -419,6 +419,31 @@ describe('risk score beside rule grouping', () => {
     }
   });
 
+  it('the recovery job reads on past an entity it still owes a sum', async () => {
+    const s = await setup();
+    await enable(s);
+    const before = { ...limits };
+    Object.assign(limits, { history: 10, sharePerMinuteMs: 0 });
+    try {
+      const apart = () => db.updateTable('detection_events').set({ grouping_state: 'apart' }).where('organization_id', '=', s.orgId).execute();
+      const rules = async (n: number, level: 'low' | 'high') => {
+        const found = [];
+        for (let i = 0; i < n; i++) found.push(await s.rule(level));
+        return found;
+      };
+      const noisy = await record(s, (await rules(20, 'low')).map((rule) => ({ rule, metadata: { host: 'noisy' } })));
+      await apart();
+      await evaluateRisk(s.orgId, noisy);
+      // Another host no job looked at, further ahead than one page.
+      await record(s, (await rules(3, 'high')).map((rule) => ({ rule, metadata: { host: 'web-2' } })));
+      await apart();
+      await sweepRisk(new Date(Date.now() + 1_000), { pageSize: 5 });
+      expect((await riskIncidents(s.orgId)).map((i) => i.title)).toEqual(['High risk host: web-2']);
+    } finally {
+      Object.assign(limits, before);
+    }
+  });
+
   it('forgets a reset, and the name in it, after 21 days', async () => {
     const s = await setup();
     const entity = { type: 'user' as const, value: 'mario' };

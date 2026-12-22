@@ -217,6 +217,7 @@ export async function evaluateRisk(
     if (!opts.sweep && (outcome.evaluated >= MAX_PER_JOB || Date.now() - started > JOB_BUDGET_MS)) {
       const left = ordered.slice(position);
       outcome.deferred = left.length;
+      readAhead.delete(organizationId);
       await comeBackTo(organizationId, Math.min(...left.map((w) => w.since)));
       break;
     }
@@ -823,6 +824,13 @@ async function loadCursor(organizationId: string): Promise<Cursor> {
   return row ?? { time: null, id: null };
 }
 
+/**
+ * How far this process has read. The place kept in the database stays behind
+ * while a computation is owed, so that a restart reads it again; the reading
+ * goes on meanwhile. Only good while that place is the one it left.
+ */
+const readAhead = new Map<string, { kept: Cursor; read: Cursor }>();
+
 /** False when somebody else moved it since `from` was read. */
 async function moveCursor(organizationId: string, from: Cursor, to: Cursor): Promise<boolean> {
   const moved = await db
@@ -905,7 +913,8 @@ async function sweepOrganization(
 ): Promise<void> {
   const started = Date.now();
   let stored = await loadCursor(organizationId);
-  let cursor = stored;
+  const ahead = readAhead.get(organizationId);
+  let cursor = ahead && ahead.kept.time === stored.time && ahead.kept.id === stored.id ? ahead.read : stored;
   const reach = before.getTime() - SWEEP_REACH_MS;
   if (!cursor.time || Date.parse(cursor.time) < reach) cursor = cursorAt(cursor.time ? reach : before.getTime() - SWEEP_MS);
   for (let page = 0; page < pages && Date.now() - started < SWEEP_BUDGET_MS; page++) {
@@ -928,11 +937,16 @@ async function sweepOrganization(
     const last = recent[recent.length - 1];
     const caughtUp = recent.length < pageSize;
     cursor = caughtUp ? cursorAt(before.getTime() - SWEEP_OVERLAP_MS) : { time: last.at, id: last.id };
-    // Not past a detection whose entity is still owed a computation: a restart reads it again.
+    // The place kept is not past a detection whose entity is still owed a computation.
     const waiting = oldestOwed(organizationId);
-    if (waiting < Infinity && Date.parse(cursor.time!) >= waiting) cursor = cursorAt(waiting - 1);
+    const kept = waiting < Infinity && Date.parse(cursor.time!) >= waiting ? cursorAt(waiting - 1) : cursor;
     // Not moved on when a job asked to come back meanwhile, or another worker was here.
-    if (!(await moveCursor(organizationId, stored, cursor)) || caughtUp) return;
+    if (!(await moveCursor(organizationId, stored, kept))) {
+      readAhead.delete(organizationId);
+      return;
+    }
     stored = await loadCursor(organizationId);
+    readAhead.set(organizationId, { kept: stored, read: cursor });
+    if (caughtUp) return;
   }
 }
