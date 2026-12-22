@@ -191,7 +191,7 @@ describe('LogDetailsPanel', () => {
     expect(utils.onOpenContext).toHaveBeenCalledWith(log);
     await fireEvent.click(utils.getByRole('button', { name: 'Show events with Request ID req-9' }));
     expect(utils.onOpenCorrelation).toHaveBeenCalledWith(log, 'request_id', 'req-9');
-    expect(utils.getByRole('link', { name: 'Configure' })).toHaveAttribute('href', '/dashboard/settings/patterns');
+    expect(utils.getByRole('link', { name: 'Configure' })).toHaveAttribute('href', '/dashboard/settings/identifiers');
   });
 
   it('offers exception details for error and critical logs only', () => {

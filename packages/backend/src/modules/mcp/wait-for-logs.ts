@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { reservoir } from '../../database/reservoir.js';
 import { mapApiLog, queryService, type ApiLog } from '../query/service.js';
 import { buildLogFilter } from '../query/build-log-filter.js';
-import { createLiveTailFilter, notificationManager } from '../streaming/index.js';
+import { createLiveTailBatchFilter, notificationManager } from '../streaming/index.js';
 import { McpToolError } from './access-context.js';
 
 export const MAX_CONCURRENT_WAITS = 2;
@@ -61,11 +61,10 @@ export function waitForLogs(params: WaitForLogsParams): Promise<WaitForLogsResul
   const run = params.run ?? (<T>(fn: () => Promise<T>) => fn());
 
   const built = buildLogFilter({ q: filter.q, service: filter.service, level: filter.level as never });
-  const matches = createLiveTailFilter({
-    services: filter.service ? [filter.service] : undefined,
-    levels: filter.level,
-    query: built.query,
-  });
+  const filterBatch = createLiveTailBatchFilter(
+    { services: filter.service ? [filter.service] : undefined, levels: filter.level, query: built.query },
+    async () => params.organizationId,
+  );
   const started = new Date();
   const collected = new Map<string, ApiLog>();
 
@@ -144,7 +143,8 @@ export function waitForLogs(params: WaitForLogsParams): Promise<WaitForLogsResul
           try {
             const rows = await run(() => reservoir.getByIds({ ids: event.logIds, projectId }));
             if (settled) return;
-            add(rows.filter((row) => matches(row)).map(mapApiLog));
+            const { matched } = await filterBatch(rows);
+            if (!settled) add(matched.map(mapApiLog));
           } catch (err) {
             fail(err);
           }

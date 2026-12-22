@@ -16,6 +16,13 @@ export const FACETS_MAX_FIELDS = 20;
  */
 export const FACETS_SAMPLE_SIZE = 20_000;
 export const FACETS_SCAN_LIMIT = 2_000_000;
+/** Logs of the patterns sample (default and maximum). */
+export const LOG_SAMPLE_SIZE = 20_000;
+/** Logs one sample reads from, about: more than this and only random time windows are read (log-sample.ts). */
+export const LOG_SAMPLE_SCAN_LIMIT = 500_000;
+export const LOG_SAMPLE_WINDOWS = 200;
+/** Characters of each sampled message. */
+export const LOG_SAMPLE_MESSAGE_CHARS = 1_000;
 
 export const DISCOVER_DEFAULT_SAMPLE_SIZE = 1000;
 export const DISCOVER_MAX_SAMPLE_SIZE = 5000;

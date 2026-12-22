@@ -7,15 +7,24 @@
 // set of typed params with it and never widens them.
 
 import { LOG_LEVELS, isValidFieldKey } from '@logtide/shared';
-import type { FieldClause, LogSearchQuery, TextTerm } from '@logtide/shared';
+import type { FieldClause, LogQueryNode, LogSearchQuery, TextTerm } from '@logtide/shared';
 import { numericFilterBound } from './numeric-filter.js';
 import { legacySearchToTextQuery, isEmptyTextQuery } from './text-query.js';
-import type { LogExclude, LogLevel, MetadataFilter, QueryParams, TextQuery } from './types.js';
+import type { CompiledNode, LogExclude, LogLevel, MetadataFilter, QueryParams, TextQuery } from './types.js';
 
 /** Reservoir params produced by one parsed log query. */
 export type CompiledLogSearch = Pick<
   QueryParams,
-  'textQuery' | 'exclude' | 'metadataFilters' | 'level' | 'service' | 'hostname' | 'traceId' | 'sessionId' | 'spanId'
+  | 'textQuery'
+  | 'exclude'
+  | 'metadataFilters'
+  | 'level'
+  | 'service'
+  | 'hostname'
+  | 'traceId'
+  | 'sessionId'
+  | 'spanId'
+  | 'expression'
 >;
 
 type ListField = 'level' | 'service' | 'hostname';
@@ -98,6 +107,40 @@ function compileMetadata(key: string, clause: FieldClause): MetadataFilter {
   }
 }
 
+function compileClause(clause: FieldClause): CompiledNode {
+  if ('metadata' in clause.field) return { kind: 'metadata', filter: compileMetadata(clause.field.metadata, clause) };
+  const field = clause.field.builtin;
+  const listed = (LIST_FIELDS as readonly string[]).includes(field);
+  if (!listed && !(SINGLE_FIELDS as readonly string[]).includes(field)) {
+    throw new RangeError(`Unknown built-in field ${String(field)}`);
+  }
+  const negated = clause.op === 'not_equals' || clause.op === 'not_in';
+  if (listed ? !negated && clause.op !== 'equals' && clause.op !== 'in' : clause.op !== 'equals') {
+    throw new RangeError(`The ${field} field does not support the ${clause.op} operator`);
+  }
+  let values = clauseValues(clause, field);
+  if (field === 'level') values = checkLevels(values);
+  const node: CompiledNode = { kind: 'builtin', field, values: union(values) };
+  return negated ? { kind: 'not', node } : node;
+}
+
+function compileNode(node: LogQueryNode): CompiledNode {
+  switch (node.kind) {
+    case 'and':
+    case 'or':
+      if (node.nodes.length === 0) throw new RangeError(`An empty ${node.kind} in the query expression`);
+      return { kind: node.kind, nodes: node.nodes.map(compileNode) };
+    case 'not':
+      return { kind: 'not', node: compileNode(node.node) };
+    case 'text':
+      return { kind: 'text', term: copyTerm(node.term) };
+    case 'field':
+      return compileClause(node.clause);
+    case 'regex':
+      return { kind: 'regex', field: node.field, regex: node.regex };
+  }
+}
+
 /**
  * Compiles a parsed query (plan D6): built-in equals/in become typed params
  * (arrays for level, service and hostname, strings for trace, session and
@@ -152,6 +195,7 @@ export function compileLogSearch(query: LogSearchQuery): CompiledLogSearch {
   if (Object.keys(excluded).length > 0) out.exclude = excluded;
   if (metadataFilters.length > 0) out.metadataFilters = metadataFilters;
   if (!isEmptyTextQuery(query.text)) out.textQuery = copyText(query.text);
+  if (query.expression) out.expression = compileNode(query.expression);
   return out;
 }
 
@@ -228,6 +272,12 @@ export function mergeCompiledSearch(base: Partial<QueryParams>, compiled: Compil
       none: parts.flatMap((t) => t.none.map(copyTerm)),
     };
     if (!isEmptyTextQuery(text)) out.textQuery = text;
+  }
+
+  if (compiled.expression !== undefined) {
+    out.expression = base.expression
+      ? { kind: 'and', nodes: [base.expression, compiled.expression] }
+      : compiled.expression;
   }
 
   if (matchNothing) out.matchNothing = true;

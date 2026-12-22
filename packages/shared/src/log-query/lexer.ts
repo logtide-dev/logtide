@@ -8,6 +8,7 @@
 
 import { LOG_LEVELS } from '../constants/log-constants.js';
 import { isFieldKeySyntax } from './keys.js';
+import { LOG_REGEX_LIMITS } from './regex.js';
 import { LOG_QUERY_LIMITS } from './types.js';
 
 export type LexListValue = { text: string; quoted: boolean; start: number; end: number };
@@ -19,8 +20,25 @@ export type LexValue =
 export type LexItem =
   | { type: 'text'; start: number; end: number; negated: boolean; quoted: boolean; value: string }
   | { type: 'field'; start: number; end: number; negated: boolean; key: string; value: LexValue }
-  | { type: 'or' | 'and'; start: number; end: number }
+  | { type: 'or'; start: number; end: number }
+  | { type: 'and'; start: number; end: number }
+  | { type: 'open'; start: number; end: number; negated: boolean }
+  | { type: 'close'; start: number; end: number }
+  | LexRegexItem
   | { type: 'error'; start: number; end: number };
+
+/** `~("...")` on the message, or `key:~("...")`; `~i` ignores case. */
+export interface LexRegexItem {
+  type: 'regex';
+  start: number;
+  end: number;
+  negated: boolean;
+  key?: string;
+  source: string;
+  ignoreCase: boolean;
+  /** Input position of each source character, then of the closing quote. */
+  at: number[];
+}
 
 export interface LexResult {
   items: LexItem[];
@@ -38,11 +56,16 @@ const LEVEL_LIST = `${LOG_LEVELS.slice(0, -1).join(', ')} or ${LOG_LEVELS[LOG_LE
 export const LOG_QUERY_MESSAGES = {
   UNCLOSED_QUOTE: 'Unclosed quote',
   UNCLOSED_PAREN: 'Unclosed parenthesis',
-  STRAY_PAREN:
-    'Parentheses are only supported in field lists like key:(a OR b); put text in quotes to search for it',
+  STRAY_PAREN: 'Parentheses group whole terms, like (a OR b); put text in quotes to search for them',
+  EMPTY_GROUP: 'Empty parentheses',
+  AFTER_GROUP: 'Put a space after the closing parenthesis',
+  REGEX_QUOTES: 'A regex is written in quotes and parentheses, like ~("error [0-9]+")',
+  TOO_MANY_REGEXES: `Too many regex filters (max ${LOG_REGEX_LIMITS.maxPerQuery})`,
+  TOO_MANY_CONDITIONS: `Too many conditions (max ${LOG_QUERY_LIMITS.maxConditions})`,
+  TOO_DEEP: `Parentheses can be nested at most ${LOG_QUERY_LIMITS.maxDepth} deep`,
   OR_SIDES: 'OR needs a term on both sides',
   AND_SIDES: 'AND needs a term on both sides',
-  OR_MIXED: 'OR can only join free-text terms, or values of the same field; use key:(a OR b)',
+  OR_MIXED: (suggestion: string): string => `OR between different conditions needs parentheses: ${suggestion}`,
   OR_NEGATED: 'OR cannot join excluded terms',
   LIST_SEPARATOR: 'Separate values with OR, like key:(a OR b)',
   EMPTY_LIST: 'Empty value list',
@@ -202,6 +225,53 @@ function readList(input: string, open: number): ListRead {
   }
 }
 
+const startsRegex = (input: string, at: number): boolean => input.startsWith('~(', at) || input.startsWith('~i(', at);
+
+/**
+ * Reads `~("...")` or `~i("...")` from the `~`. In the quotes only `\"` is read
+ * by the query language: every other backslash pair belongs to the regex.
+ */
+function readRegex(
+  input: string,
+  tilde: number
+): { source: string; ignoreCase: boolean; at: number[]; end: number } | { message: string; position: number } {
+  const len = input.length;
+  const ignoreCase = input[tilde + 1] === 'i';
+  const open = tilde + (ignoreCase ? 2 : 1);
+  let k = open + 1;
+  const skipWs = (): void => {
+    while (k < len && isWs(input[k])) k++;
+  };
+  skipWs();
+  if (k >= len) return { message: LOG_QUERY_MESSAGES.UNCLOSED_PAREN, position: open };
+  if (input[k] !== '"') return { message: LOG_QUERY_MESSAGES.REGEX_QUOTES, position: k };
+  const quote = k++;
+  let source = '';
+  const at: number[] = [];
+  for (;;) {
+    if (k >= len) return { message: LOG_QUERY_MESSAGES.UNCLOSED_QUOTE, position: quote };
+    if (input[k] === '"') break;
+    if (input[k] === '\\' && k + 1 < len) {
+      if (input[k + 1] !== '"') {
+        at.push(k);
+        source += '\\';
+      }
+      at.push(k + 1);
+      source += input[k + 1];
+      k += 2;
+      continue;
+    }
+    at.push(k);
+    source += input[k];
+    k++;
+  }
+  at.push(k++);
+  skipWs();
+  if (k >= len) return { message: LOG_QUERY_MESSAGES.UNCLOSED_PAREN, position: open };
+  if (input[k] !== ')') return { message: LOG_QUERY_MESSAGES.REGEX_QUOTES, position: k };
+  return { source, ignoreCase, at, end: k + 1 };
+}
+
 export function lexLogQuery(input: string): LexResult {
   const len = input.length;
   if (len > LOG_QUERY_LIMITS.maxQueryLength) {
@@ -224,6 +294,24 @@ export function lexLogQuery(input: string): LexResult {
     if (isStructural) structural = true;
   };
 
+  // Positions of the group parentheses still open.
+  const groups: number[] = [];
+  let lastOpenEnd = -1;
+  // A group or a regex starts a term: after a space, another group's `(` or at the start.
+  const startsTerm = (at: number): boolean => at === 0 || isWs(input[at - 1]) || at === lastOpenEnd;
+  const endsRun = (k: number): boolean => isWs(input[k]) || (groups.length > 0 && input[k] === ')');
+  const regex = (start: number, tilde: number, negated: boolean, key?: string): number => {
+    const read = readRegex(input, tilde);
+    if ('message' in read) {
+      fail(read.message, read.position, true);
+      items.push({ type: 'error', start, end: len });
+      return len;
+    }
+    const { end, ...rest } = read;
+    items.push({ type: 'regex', start, end, negated, ...(key === undefined ? {} : { key }), ...rest });
+    return end;
+  };
+
   let i = 0;
   while (i < len) {
     if (isWs(input[i])) {
@@ -233,9 +321,27 @@ export function lexLogQuery(input: string): LexResult {
     const start = i;
     let j = i;
     let negated = false;
-    if (input[j] === '-' && j + 1 < len && !isWs(input[j + 1]) && input[j + 1] !== '-') {
+    if (input[j] === '-' && j + 1 < len && !endsRun(j + 1) && input[j + 1] !== '-') {
       negated = true;
       j++;
+    }
+
+    if (input[j] === '(' && startsTerm(start)) {
+      items.push({ type: 'open', start, end: j + 1, negated });
+      groups.push(j);
+      i = lastOpenEnd = j + 1;
+      continue;
+    }
+    if (input[j] === ')' && groups.length > 0) {
+      items.push({ type: 'close', start: j, end: j + 1 });
+      groups.pop();
+      i = j + 1;
+      if (i < len && !isWs(input[i]) && input[i] !== ')') fail(LOG_QUERY_MESSAGES.AFTER_GROUP, i);
+      continue;
+    }
+    if (startsRegex(input, j) && startsTerm(start)) {
+      i = regex(start, j, negated);
+      continue;
     }
 
     // Clause-initial quote: a phrase that ends at its closing quote.
@@ -253,11 +359,12 @@ export function lexLogQuery(input: string): LexResult {
     }
 
     let runEnd = j;
-    while (runEnd < len && !isWs(input[runEnd])) runEnd++;
+    while (runEnd < len && !endsRun(runEnd)) runEnd++;
     const run = input.slice(j, runEnd);
 
     if (!negated && (run === 'OR' || run === 'AND')) {
-      items.push({ type: run === 'OR' ? 'or' : 'and', start, end: runEnd });
+      if (run === 'OR') items.push({ type: 'or', start, end: runEnd });
+      else items.push({ type: 'and', start, end: runEnd });
       i = runEnd;
       continue;
     }
@@ -268,6 +375,10 @@ export function lexLogQuery(input: string): LexResult {
       const key = run.slice(0, colon);
       const vs = j + colon + 1;
       if (vs < runEnd && !input.startsWith('//', vs)) {
+        if (startsRegex(input, vs) && startsTerm(start)) {
+          i = regex(start, vs, negated, key);
+          continue;
+        }
         if (input[vs] === '(') {
           const list = readList(input, vs);
           if (list.error) {
@@ -328,6 +439,8 @@ export function lexLogQuery(input: string): LexResult {
     }
     i = runEnd;
   }
+
+  if (groups.length > 0) fail(LOG_QUERY_MESSAGES.UNCLOSED_PAREN, groups[groups.length - 1], true);
 
   return error ? { items, error, structural } : { items, structural };
 }

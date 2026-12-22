@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseLogQuery, type FieldClause } from '@logtide/shared';
+import { describeLogQuery, parseLogQuery, type FieldClause } from '@logtide/shared';
 import {
   BUILTIN_QUERY_KEYS,
   KEY_ALIASES,
@@ -197,4 +197,25 @@ describe('numeric comparisons', () => {
 
   it('values ignore comparison clauses', () =>
     expect(getFieldValues('status:>=500 status:503', 'status')).toEqual({ include: ['503'], exclude: [] }));
+});
+
+describe('click-to-filter on queries with groups and regex', () => {
+  const GROUPS = '(service:api level:error) OR (service:db "timeout")';
+
+  it('adds the value in AND to the whole query', () => {
+    const next = toggleFieldValue(GROUPS, 'level', 'warn', 'include');
+    expect(next).toBe(`${GROUPS} level:warn`);
+    const parsed = parseLogQuery(next);
+    expect(parsed.ok && describeLogQuery(parsed.query)).toContain(' AND (');
+    expect(toggleFieldValue(next, 'level', 'warn', 'include')).toBe(GROUPS);
+  });
+
+  it('keeps the meaning of an OR between a value and a regex', () => {
+    const q = 'service:api OR service:~("db-[0-9]")';
+    expect(toggleFieldValue(q, 'service', 'web', 'include')).toBe(`${q} service:web`);
+  });
+
+  it('leaves a half typed query alone', () => {
+    expect(toggleFieldValue('(level:error OR ', 'service', 'api', 'include')).toBe('(level:error OR ');
+  });
 });

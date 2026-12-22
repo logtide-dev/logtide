@@ -652,11 +652,11 @@ export function traceConditionParts(params: TraceQueryParams, queryParams: Recor
     queryParams.p_pids = asList(params.projectId);
   }
   if (params.minDurationMs !== undefined) {
-    common.push('duration_ms >= {p_minDur:UInt32}');
+    common.push('duration_ms >= {p_minDur:UInt64}');
     queryParams.p_minDur = params.minDurationMs;
   }
   if (params.maxDurationMs !== undefined) {
-    common.push('duration_ms <= {p_maxDur:UInt32}');
+    common.push('duration_ms <= {p_maxDur:UInt64}');
     queryParams.p_maxDur = params.maxDurationMs;
   }
   (params.durationComparisons ?? []).forEach((c, i) => {

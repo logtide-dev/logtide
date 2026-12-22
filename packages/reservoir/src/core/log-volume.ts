@@ -22,6 +22,7 @@ export function isVolumeOnlyFilter(filter: LogFilterParams): boolean {
   const text = filter.textQuery;
   if (text && (text.all.length > 0 || text.anyOf.length > 0 || text.none.length > 0)) return false;
   if (filter.metadataFilters && filter.metadataFilters.length > 0) return false;
+  if (filter.expression) return false;
   if (filter.exclude?.hostname && filter.exclude.hostname.length > 0) return false;
   return true;
 }

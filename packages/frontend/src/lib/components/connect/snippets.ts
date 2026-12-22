@@ -1,4 +1,10 @@
-import { API_KEY_PLACEHOLDER, buildDsn, type ConnectEndpoints } from './endpoints';
+import {
+  API_KEY_PLACEHOLDER,
+  buildDsn,
+  grpcEndpoint,
+  type ConnectEndpoints,
+  type OtlpGrpcInfo,
+} from './endpoints';
 
 export type PlatformId =
   | 'nodejs'
@@ -31,6 +37,7 @@ export interface Snippet {
   title: string;
   language: string;
   code: string;
+  note?: string;
 }
 
 export interface SnippetContext {
@@ -39,6 +46,8 @@ export interface SnippetContext {
   service: string;
   /** Timestamp used in the cURL body; defaults to now. */
   now?: Date;
+  /** Set only while the backend receives OTLP over gRPC. */
+  grpc?: OtlpGrpcInfo;
 }
 
 /** Version published on Maven Central (the README still says 0.2.0, which was never published). */
@@ -223,6 +232,7 @@ export function buildSnippets(platform: PlatformId, ctx: SnippetContext): Snippe
             `export OTEL_SERVICE_NAME=${service}`,
           ].join('\n'),
         },
+        ...(ctx.grpc ? [grpcSnippet(e, ctx.grpc, key, service)] : []),
       ];
     case 'fluent-bit':
       return [
@@ -270,6 +280,24 @@ export function buildSnippets(platform: PlatformId, ctx: SnippetContext): Snippe
       ];
     }
   }
+}
+
+function grpcSnippet(e: ConnectEndpoints, grpc: OtlpGrpcInfo, key: string, service: string): Snippet {
+  return {
+    title: 'Environment variables (gRPC)',
+    language: 'bash',
+    code: [
+      'export OTEL_EXPORTER_OTLP_PROTOCOL=grpc',
+      `export OTEL_EXPORTER_OTLP_ENDPOINT=${grpcEndpoint(e, grpc)}`,
+      `export OTEL_EXPORTER_OTLP_HEADERS=x-api-key=${key}`,
+      `export OTEL_SERVICE_NAME=${service}`,
+    ].join('\n'),
+    ...(grpc.publicUrl
+      ? {}
+      : {
+          note: `Port ${grpc.port} must be reachable from your application. The Docker Compose files do not publish it by default.`,
+        }),
+  };
 }
 
 function phpString(value: string): string {

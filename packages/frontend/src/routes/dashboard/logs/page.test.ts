@@ -131,7 +131,7 @@ const PROJECTS = [
 
 type Params = Record<string, unknown>;
 
-function response(logs: LogEntry[], extra: Partial<{ total: number; hasMore: boolean; nextCursor: string }> = {}) {
+function response(logs: LogEntry[], extra: Partial<{ total: number; totalAccuracy: 'estimate' | 'lowerBound'; hasMore: boolean; nextCursor: string }> = {}) {
   return { logs, total: extra.total ?? logs.length, hasMore: extra.hasMore ?? false, limit: 50, offset: 0, ...extra };
 }
 
@@ -334,6 +334,29 @@ describe('logs page: scope, url, window, states, shortcuts', () => {
     await waitFor(() => expect(h.getLogs).toHaveBeenCalledTimes(3));
     expect(logsCall().q).toBeUndefined();
     expect(queryInput().value).toBe('');
+  });
+
+  it('says "at least" for a total that was not counted to the end, until the chart has the whole one', async () => {
+    h.getLogs.mockResolvedValue(response(logsList(50), { total: 4000, totalAccuracy: 'lowerBound', hasMore: true, nextCursor: 'c1' }));
+    h.getHistogram.mockRejectedValue(new Error('too slow'));
+    await renderPage();
+    expect((await screen.findAllByText('at least 4,000 logs')).length).toBeGreaterThan(0);
+    expect(screen.queryByText('4,000 logs')).toBeNull();
+  });
+
+  it('says "about" for an estimated total', async () => {
+    h.getLogs.mockResolvedValue(response(logsList(50), { total: 80000, totalAccuracy: 'estimate', hasMore: true, nextCursor: 'c1' }));
+    h.getHistogram.mockRejectedValue(new Error('too slow'));
+    await renderPage();
+    expect((await screen.findAllByText('about 80,000 logs')).length).toBeGreaterThan(0);
+  });
+
+  it('shows the whole total of the chart over a floor', async () => {
+    h.getLogs.mockResolvedValue(response(logsList(50), { total: 51, totalAccuracy: 'lowerBound', hasMore: true, nextCursor: 'c1' }));
+    h.getHistogram.mockResolvedValue({ buckets: [], bucketSeconds: 60, total: 9000, from: '', to: '' });
+    await renderPage();
+    expect((await screen.findAllByText('9,000 logs')).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/at least/)).toBeNull();
   });
 
   it('shows onboarding only when the scoped projects never received logs', async () => {
@@ -809,17 +832,37 @@ describe('logs page: live tail', () => {
     expect(liveSwitch().getAttribute('aria-checked')).toBe('true');
   });
 
-  it('narrows several projects to the first one and says so', async () => {
+  it('follows the first of several projects without changing the selection', async () => {
     const info = vi.spyOn(toastStore, 'info').mockImplementation(() => {});
     await renderPage();
     await waitFor(() => expect(h.getLogs).toHaveBeenCalledTimes(1));
     await turnLiveOn();
     expect(info).toHaveBeenCalledWith('Live tail works with one project at a time. Showing Shop.');
-    expect(scopeStore.get().projectIds).toEqual(['p1']);
-    expect(h.createLogsWebSocket).toHaveBeenCalledTimes(1);
     expect(h.createLogsWebSocket).toHaveBeenCalledWith({ projectId: 'p1', q: undefined });
-    expect(lastGotoUrl().searchParams.get('project')).toBe('p1');
+    expect(screen.getByText('Showing Shop only, live tail follows one project')).toBeInTheDocument();
+    expect(scopeStore.get().projectIds).toEqual([]);
+    expect(scopeStore.getPersisted().projectIds).toEqual([]);
+    expect(lastGotoUrl().searchParams.get('project')).toBeNull();
     expect(lastGotoUrl().searchParams.get('live')).toBe('true');
+
+    // A new query reconnects without repeating the notice.
+    await submitQuery('boom');
+    await waitFor(() => expect(sockets).toHaveLength(2));
+    expect(info).toHaveBeenCalledTimes(1);
+
+    await fireEvent.click(liveSwitch());
+    await settle();
+    expect(logsCall().projectId).toEqual(['p1', 'p2']);
+    expect(screen.queryByText('Showing Shop only, live tail follows one project')).toBeNull();
+  });
+
+  it('shows the warning of a slow regex', async () => {
+    await renderPage('/dashboard/logs?project=p1&live=true');
+    await waitFor(() => expect(sockets.length).toBeGreaterThan(0));
+    sockets[0].emit({ type: 'connected' });
+    sockets[0].emit({ type: 'warning', error: 'Some logs were left out' });
+    await settle();
+    expect(screen.getByRole('status', { name: 'Live tail warning' }).textContent).toContain('Some logs were left out');
   });
 
   it('disables the time range while live', async () => {
@@ -1191,5 +1234,36 @@ describe('logs page: auto-refresh ticks', () => {
     slow.resolve(response(logsList(2, 'late')));
     await settle();
     expect(rowMessages()).toEqual(['query-0']);
+  });
+});
+
+describe('logs page: terminal paging', () => {
+  it('loads the next page as the table does', async () => {
+    h.getLogs
+      .mockResolvedValueOnce(response(logsList(50), { total: 60, hasMore: true, nextCursor: 'c1' }))
+      .mockResolvedValueOnce(response(logsList(10, 'older'), { total: 60 }));
+    await renderPage('/dashboard/logs?project=p1&view=terminal');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    await settle();
+    expect(logsCall().cursor).toBe('c1');
+    expect(document.querySelectorAll('.terminal-line')).toHaveLength(60);
+  });
+});
+
+describe('logs page: refused queries', () => {
+  it('keeps the error position in step with the text in the bar', async () => {
+    await renderPage();
+    await waitFor(() => expect(h.getLogs).toHaveBeenCalledTimes(1));
+    h.getLogs.mockRejectedValueOnce(new LogQueryError('Unknown key', 0));
+    await submitQuery('   foo:bar  ');
+    expect(queryInput().value).toBe('foo:bar');
+  });
+
+  it('does not say No logs match when a linked query is refused', async () => {
+    h.getLogs.mockRejectedValue(new LogQueryError('Regex refused', 0));
+    await renderPage('/dashboard/logs?project=p1&q=~(%22a%22)');
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Regex refused'));
+    expect(screen.queryByText(/No logs match/)).toBeNull();
+    expect(screen.getByText('Could not run this query')).toBeInTheDocument();
   });
 });

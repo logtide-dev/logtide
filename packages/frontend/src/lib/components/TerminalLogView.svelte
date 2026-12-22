@@ -5,7 +5,9 @@
 	import { formatTimestamp, getDisplayZoneLabel } from '$lib/utils/datetime';
 	import { levelTone } from '$lib/utils/severity';
 	import type { LogEntry } from '$lib/api/logs';
-	import { computeWindow } from '$lib/components/search/virtual-window';
+	import { computeWindow, isNearBottom } from '$lib/components/search/virtual-window';
+	import Button from '$lib/components/ui/button/button.svelte';
+	import Spinner from '$lib/components/Spinner.svelte';
 	import { rowKey } from '$lib/components/search/log-fields';
 
 	interface Props {
@@ -18,6 +20,10 @@
 		onSelect?: (log: LogEntry) => void;
 		/** Fires when the view reaches or leaves the newest lines (top 50 px). */
 		onScrollTopChange?: (atTop: boolean) => void;
+		/** Older lines exist: asked for near the bottom or with the button. */
+		hasMore?: boolean;
+		loadingMore?: boolean;
+		onLoadMore?: () => void;
 	}
 
 	let {
@@ -28,6 +34,9 @@
 		selectedId = null,
 		onSelect,
 		onScrollTopChange,
+		hasMore = false,
+		loadingMore = false,
+		onLoadMore,
 	}: Props = $props();
 
 	/** Fixed line height of the no-wrap mode, used for windowing. */
@@ -104,6 +113,15 @@
 	function handleScroll() {
 		measure();
 		syncScroll();
+		if (!containerRef || !hasMore || loadingMore) return;
+		// Real heights: wrapped lines are taller than LINE_HEIGHT.
+		const nearBottom = isNearBottom({
+			scrollTop,
+			viewportHeight: containerRef.clientHeight,
+			contentHeight: containerRef.scrollHeight,
+			threshold: 10 * LINE_HEIGHT,
+		});
+		if (nearBottom) onLoadMore?.();
 	}
 
 	/** Scroll back to the newest lines (new logs are prepended at the top). */
@@ -186,6 +204,15 @@
 		{/each}
 		{#if win.padBottom > 0}
 			<div aria-hidden="true" style="height: {win.padBottom}px;"></div>
+		{/if}
+		{#if loadingMore || hasMore}
+			<div class="py-2 text-center font-sans">
+				{#if loadingMore}
+					<Spinner size="sm" class="text-muted-foreground" />
+				{:else}
+					<Button variant="outline" size="sm" onclick={() => onLoadMore?.()}>Load more</Button>
+				{/if}
+			</div>
 		{/if}
 	{/if}
 </div>

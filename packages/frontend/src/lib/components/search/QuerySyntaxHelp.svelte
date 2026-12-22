@@ -26,13 +26,17 @@
     { example: "path:*admin*", meaning: "Field contains the text" },
     { example: "http.status:>=500", meaning: "Field is a number, at least 500 (also >, <, <=)" },
     { example: "latency:>=100 latency:<500", meaning: "Two comparisons make a range" },
+    { example: "(service:api) OR (level:error)", meaning: "Either group matches" },
+    { example: "-(service:api path:/health)", meaning: "Exclude the whole group" },
+    { example: '~("user [0-9]+")', meaning: "Message matches the regex" },
+    { example: 'path:~i("^/api/")', meaning: "Field matches the regex, ignoring case" },
   ];
 
   let {
     disabled = false,
     class: className = '',
     rows = ROWS,
-    intro = 'Clauses separated by spaces must all match.',
+    intro = 'Clauses separated by spaces must all match. OR binds tighter: a OR b c means (a OR b) c.',
     note = 'Built-in keys: level, service, host, trace, session, span. Any other key is a metadata key; dot paths reach nested values. Comparisons read plain numbers, without units.',
   }: Props = $props();
 </script>
@@ -53,7 +57,7 @@
       </Button>
     {/snippet}
   </Popover.Trigger>
-  <Popover.Content class="w-[440px] max-w-[calc(100vw-1.5rem)] p-3" align="end">
+  <Popover.Content class="max-h-[70dvh] w-[440px] max-w-[calc(100vw-1.5rem)] overflow-y-auto p-3" align="end">
     <div class="space-y-3 text-sm">
       <div>
         <p class="font-medium">Query syntax</p>

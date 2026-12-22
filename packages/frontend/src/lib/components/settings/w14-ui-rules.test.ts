@@ -16,7 +16,7 @@ const OWNED = [
   'routes/dashboard/settings/usage',
   'routes/dashboard/settings/pii-masking',
   'routes/dashboard/settings/pipelines',
-  'routes/dashboard/settings/patterns',
+  'routes/dashboard/settings/identifiers',
   'routes/dashboard/settings/account',
   'routes/dashboard/admin',
   'lib/components/admin',

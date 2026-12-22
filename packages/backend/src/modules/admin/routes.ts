@@ -17,6 +17,7 @@ import { requireAdmin } from './middleware.js';
 import { auditLogService } from '../audit-log/index.js';
 import { db } from '../../database/connection.js';
 import { assertStrongPassword, WeakPasswordError } from '../../lib/password-policy.js';
+import { getOtlpGrpcState } from '../otlp/grpc/state.js';
 
 const userLimitOverrideSchema = z.union([
     z.literal('default'),
@@ -195,7 +196,8 @@ export async function adminRoutes(fastify: FastifyInstance) {
         async (_request, reply) => {
             try {
                 const stats = await adminService.getHealthStats();
-                return reply.send(stats);
+                // Of the instance that answers.
+                return reply.send({ ...stats, otlpGrpc: getOtlpGrpcState() });
             } catch (error) {
                 console.error('Error getting health stats:', error);
                 return reply.status(500).send({

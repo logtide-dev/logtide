@@ -16,6 +16,8 @@ import { getPasswordResetConfig } from '../users/password-reset.js';
 import { getActiveTerms, TERMS_AUTH_FREE_ERROR, TERMS_AUTH_FREE_MESSAGE } from '../users/terms.js';
 import type { UserProfile } from '../users/service.js';
 import { auditLogService } from '../audit-log/service.js';
+import { publicOtlpGrpc } from '../otlp/grpc/state.js';
+import { config } from '../../config/index.js';
 
 // Validation schemas
 const updateSettingSchema = z.object({
@@ -271,6 +273,7 @@ export async function publicSettingsRoutes(
         ...(isUpgradeHandoffActive() ? { upgradeEnabled: true } : {}),
         ...(isEmailVerificationRequired() ? { emailVerificationRequired: true } : {}),
         ...passwordResetConfig,
+        ...publicOtlpGrpc(config.OTLP_GRPC_PUBLIC_URL),
         // Terms seam: termsUrl, privacyUrl, termsVersion only when active.
         ...(getActiveTerms() ?? {}),
         ...extensionsConfig,

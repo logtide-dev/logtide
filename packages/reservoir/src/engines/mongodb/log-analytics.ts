@@ -8,6 +8,8 @@
 // code.
 
 import type { Document } from 'mongodb';
+import type { SampleWindow } from '../../core/log-sample.js';
+import { LOG_SAMPLE_MESSAGE_CHARS } from '../../core/constants.js';
 import { buildFacet, compareByteOrder, encodeSessionCursor, zeroFillHistogram } from '../../core/aggregation-helpers.js';
 import type {
   DiscoverMetadataKeysParams,
@@ -158,6 +160,42 @@ export function assembleFacets(fields: LogFacetField[], rows: FacetRow[], limit:
       return buildFacet(field, top, toNumber(row.total), limit);
     }),
   };
+}
+
+// ----------------------------------------------------------------------------
+// Log sample
+// ----------------------------------------------------------------------------
+
+/** The filter of a log sample: `filter`, inside one of the windows when given. */
+export function sampleMatch(filter: Document, windows: SampleWindow[] | undefined): Document {
+  if (!windows) return filter;
+  return { $and: [filter, { $or: windows.map((w) => ({ time: { $gte: new Date(w.from), $lt: new Date(w.to) } })) }] };
+}
+
+/**
+ * The `size` matching logs that come first in a seeded order of their ids.
+ * MongoDB 7 has no seeded random nor hash operator, so the id (a random UUID)
+ * is rotated at a position picked by the seed, inside its last group, which is
+ * random in time ordered UUIDs too.
+ */
+export function samplePipeline(match: Document, size: number, seed: number): Document[] {
+  const at = 24 + (seed % 12);
+  return [
+    { $match: match },
+    {
+      $project: {
+        _id: 0,
+        id: 1,
+        time: 1,
+        service: 1,
+        level: 1,
+        message: { $substrCP: ['$message', 0, LOG_SAMPLE_MESSAGE_CHARS] },
+        k: { $concat: [{ $substrBytes: ['$id', at, -1] }, { $substrBytes: ['$id', 0, at] }] },
+      },
+    },
+    { $sort: { k: 1 } },
+    { $limit: size },
+  ];
 }
 
 // ----------------------------------------------------------------------------

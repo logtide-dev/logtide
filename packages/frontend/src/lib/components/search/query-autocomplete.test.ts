@@ -92,6 +92,7 @@ describe('getCompletionContext', () => {
       start: 8,
       end: 14,
       inList: false,
+      quoted: true,
     }));
 
   it('extends the end to the rest of the token under the caret', () => {
@@ -190,4 +191,46 @@ describe('comparison operands', () => {
     expect(ctx).toMatchObject({ kind: 'value', key: 'status', prefix: '>=5' });
     expect(suggest(ctx, { fields: [], valuesFor: () => ['>=500', '503'] })).toEqual([]);
   });
+});
+
+describe('groups and regex', () => {
+  it('completes keys and values inside groups', () => {
+    expect(getCompletionContext('(serv', 5)).toMatchObject({ kind: 'field', prefix: 'serv', start: 1 });
+    expect(getCompletionContext('-(a (serv', 9)).toMatchObject({ kind: 'field', prefix: 'serv' });
+    expect(getCompletionContext('(service:a', 10)).toMatchObject({ kind: 'value', key: 'service', inList: false });
+    expect(getCompletionContext('(service:"a', 11)).toMatchObject({ kind: 'value', key: 'service', prefix: 'a' });
+    expect(getCompletionContext('(env:(a OR b', 12)).toMatchObject({ kind: 'value', key: 'env', inList: true });
+  });
+
+  it('adds no space before a closing parenthesis', () => {
+    const ctx = active('(service:a)', 10);
+    expect(applySuggestion('(service:a)', ctx, { kind: 'value', label: 'api', insert: 'api' })).toEqual({
+      value: '(service:api)',
+      caret: 12,
+    });
+  });
+
+  it.each(['~', '~i', 'path:~', '(path:~i'])('offers the regex form for %j', (input) => {
+    const ctx = active(input);
+    const [s] = suggest(ctx, { fields: [], valuesFor: () => ['~x'] });
+    const tilde = input.slice(input.indexOf('~'));
+    expect(s).toMatchObject({ kind: 'regex', insert: `${tilde}("")` });
+    const applied = applySuggestion(input, ctx, s);
+    expect(applied).toEqual({ value: `${input}("")`, caret: input.length + 2 });
+  });
+
+  it('completes nothing inside a regex', () => {
+    expect(getCompletionContext('path:~("a', 9)).toEqual({ kind: 'none' });
+    expect(getCompletionContext('~("se', 5)).toEqual({ kind: 'none' });
+    expect(getCompletionContext('~("(a|se', 8)).toEqual({ kind: 'none' });
+  });
+});
+
+describe('regex form only where a regex can go', () => {
+  const sources = { fields: [] as string[], valuesFor: () => [] as string[] };
+
+  it.each(['status:(~', 'status:(500 OR ~', 'status:(~i', 'path:"~', 'path:"~i', '(env:(a OR ~'])(
+    'offers nothing for %j',
+    (input) => expect(suggest(getCompletionContext(input, input.length), sources)).toEqual([]),
+  );
 });

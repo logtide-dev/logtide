@@ -5,6 +5,7 @@
 // click-to-filter editors and the reservoir compiler.
 
 import type { NumericFilterOp } from '../schemas/metadata-filter.js';
+import type { LogRegex } from './regex.js';
 
 /** A free-text term: `word` is a case-insensitive token match, `phrase` a case-insensitive substring. */
 export type TextTerm = { kind: 'word' | 'phrase'; value: string };
@@ -22,9 +23,24 @@ export type FieldClause =
     }
   | { field: FieldRef; op: 'in' | 'not_in'; values: string[] };
 
+/**
+ * A boolean condition tree, for what the flat form cannot say: groups, OR
+ * across fields and regex. Field leaves read like flat clauses (a negative
+ * operator also matches a missing value); `not` is the negation of its whole
+ * node.
+ */
+export type LogQueryNode =
+  | { kind: 'and' | 'or'; nodes: LogQueryNode[] }
+  | { kind: 'not'; node: LogQueryNode }
+  | { kind: 'text'; term: TextTerm }
+  | { kind: 'field'; clause: FieldClause }
+  | { kind: 'regex'; field: FieldRef | 'message'; regex: LogRegex };
+
 export interface LogSearchQuery {
   text: { all: TextTerm[]; anyOf: TextTerm[][]; none: TextTerm[] };
   fields: FieldClause[];
+  /** Only on queries with groups or regex; ANDed with `text` and `fields`. */
+  expression?: LogQueryNode;
 }
 
 /**
@@ -32,7 +48,7 @@ export interface LogSearchQuery {
  * `start` inclusive, `end` exclusive.
  */
 export type QueryToken = {
-  kind: 'word' | 'phrase' | 'field' | 'operator' | 'negation' | 'error';
+  kind: 'word' | 'phrase' | 'field' | 'regex' | 'paren' | 'operator' | 'negation' | 'error';
   start: number;
   end: number;
 };
@@ -60,6 +76,9 @@ export const LOG_QUERY_LIMITS = {
   maxListValues: 50,
   maxValueLength: 1000,
   maxKeyLength: 200,
+  /** Conditions and nesting of a query with groups or regex. */
+  maxConditions: 50,
+  maxDepth: 10,
 } as const;
 
 /** Canonical grammar key per built-in field (used when building clause text). */

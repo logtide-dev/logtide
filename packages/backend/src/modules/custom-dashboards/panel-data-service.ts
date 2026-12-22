@@ -409,6 +409,7 @@ const singleStatFetcher: PanelDataSource<SingleStatConfig, SingleStatPanelData> 
         return {
           value: stats.totalLogsToday.value,
           trend: stats.totalLogsToday.trend,
+          ...(stats.totalLogsToday.accuracy ? { accuracy: stats.totalLogsToday.accuracy } : {}),
           unit: 'count',
           metric: 'total_logs',
         };
@@ -416,6 +417,7 @@ const singleStatFetcher: PanelDataSource<SingleStatConfig, SingleStatPanelData> 
         return {
           value: stats.errorRate.value,
           trend: stats.errorRate.trend,
+          ...(stats.errorRate.accuracy ? { accuracy: stats.errorRate.accuracy } : {}),
           unit: 'percent',
           metric: 'error_rate',
         };
@@ -430,6 +432,7 @@ const singleStatFetcher: PanelDataSource<SingleStatConfig, SingleStatPanelData> 
         return {
           value: stats.avgThroughput.value,
           trend: stats.avgThroughput.trend,
+          ...(stats.avgThroughput.accuracy ? { accuracy: stats.avgThroughput.accuracy } : {}),
           unit: 'rate',
           metric: 'throughput',
         };

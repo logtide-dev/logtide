@@ -3,7 +3,17 @@
 // before; the parsed query is evaluated with F3's `matchesLogSearch`, the
 // same oracle the engines are checked against, so live tail and search agree.
 
-import { matchesLogSearch, type FieldClause, type LogSearchQuery, type MetadataFilter } from '@logtide/shared';
+import {
+  logQueryRegexes,
+  matchesLogSearch,
+  regexSubject,
+  type FieldClause,
+  type LogSearchQuery,
+  type MetadataFilter,
+} from '@logtide/shared';
+import { toJs } from '@logtide/reservoir';
+import { grokPool, type GrokPool } from '../log-pipeline/grok-pool.js';
+import { BATCH_BUDGET_MS } from '../log-pipeline/limits.js';
 
 export interface LiveTailLog {
   service: string;
@@ -62,18 +72,30 @@ export function metadataFiltersToClauses(filters: MetadataFilter[]): FieldClause
 
 const hasQuery = (query: LogSearchQuery | undefined): query is LogSearchQuery =>
   query !== undefined &&
-  (query.fields.length > 0 || query.text.all.length > 0 || query.text.anyOf.length > 0 || query.text.none.length > 0);
+  (query.fields.length > 0 ||
+    query.text.all.length > 0 ||
+    query.text.anyOf.length > 0 ||
+    query.text.none.length > 0 ||
+    query.expression !== undefined);
 
 /**
  * A predicate for live tail: every non-empty list must contain the log's
  * value (the host comes from `metadata.hostname`; a missing or non-string
  * host fails a hostname list) AND the log must match the query.
+ *
+ * It runs no regex: a query with one matches nothing here, see
+ * createLiveTailBatchFilter.
  */
 export function createLiveTailFilter(opts: LiveTailFilterOptions): (log: LiveTailLog) => boolean {
+  const lists = listFilter(opts);
+  const query = hasQuery(opts.query) ? opts.query : undefined;
+  return (log) => lists(log) && (query ? matchesLogSearch(toMatchableLog(log), query) : true);
+}
+
+function listFilter(opts: LiveTailFilterOptions): (log: LiveTailLog) => boolean {
   const services = opts.services && opts.services.length > 0 ? new Set(opts.services) : undefined;
   const levels = opts.levels && opts.levels.length > 0 ? new Set(opts.levels) : undefined;
   const hostnames = opts.hostnames && opts.hostnames.length > 0 ? new Set(opts.hostnames) : undefined;
-  const query = hasQuery(opts.query) ? opts.query : undefined;
 
   return (log) => {
     if (services && !services.has(log.service)) return false;
@@ -82,6 +104,76 @@ export function createLiveTailFilter(opts: LiveTailFilterOptions): (log: LiveTai
       const host = metadataHostname(log);
       if (!host || !hostnames.has(host)) return false;
     }
-    return query ? matchesLogSearch(toMatchableLog(log), query) : true;
+    return true;
+  };
+}
+
+export interface LiveTailMatches<T> {
+  matched: T[];
+  /** A regex did not finish in time on some logs, which are left out. */
+  incomplete: boolean;
+}
+
+/**
+ * createLiveTailFilter for a batch of logs. The regexes of the query run on the
+ * worker threads of the grok pool, never on this one, and a slow one is
+ * suspended for its organization. A log some regex did not get to is left out,
+ * under a negation too.
+ */
+export function createLiveTailBatchFilter(
+  opts: LiveTailFilterOptions,
+  organizationId: () => Promise<string>,
+  pool: Pick<GrokPool, 'run'> = grokPool,
+): <T extends LiveTailLog>(logs: T[]) => Promise<LiveTailMatches<T>> {
+  const conditions = opts.query ? logQueryRegexes(opts.query) : [];
+  if (conditions.length === 0) {
+    const matches = createLiveTailFilter(opts);
+    return async (logs) => ({ matched: logs.filter(matches), incomplete: false });
+  }
+
+  const lists = listFilter(opts);
+  const sources = conditions.map((c) => toJs(c.regex));
+  const query = opts.query!;
+  let organization: Promise<string> | undefined;
+
+  return async (logs) => {
+    const rows = logs.filter(lists);
+    const matchable = rows.map(toMatchableLog);
+    const results = rows.map((): boolean[] => []);
+    const unfinished = new Set<number>();
+    if (rows.length === 0) return { matched: rows, incomplete: false };
+    organization ??= organizationId();
+    const owner = await organization;
+
+    for (let c = 0; c < conditions.length; c++) {
+      const values: string[] = [];
+      const at: number[] = [];
+      matchable.forEach((log, i) => {
+        const text = regexSubject(log, conditions[c].field);
+        results[i][c] = false;
+        if (text !== undefined) {
+          values.push(text);
+          at.push(i);
+        }
+      });
+      if (values.length === 0) continue;
+      const run = await pool.run({
+        organizationId: owner,
+        source: sources[c],
+        values,
+        budgetMs: BATCH_BUDGET_MS,
+        scope: 'live-tail',
+      });
+      at.forEach((i, k) => {
+        const found = run.groups[k];
+        if (found === undefined) unfinished.add(i);
+        else results[i][c] = found !== null;
+      });
+    }
+
+    return {
+      matched: rows.filter((_, i) => !unfinished.has(i) && matchesLogSearch(matchable[i], query, results[i])),
+      incomplete: unfinished.size > 0,
+    };
   };
 }

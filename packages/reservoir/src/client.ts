@@ -60,6 +60,8 @@ import type {
   LogHistogramResult,
   LogFacetsParams,
   LogFacetsResult,
+  LogSampleParams,
+  LogSampleResult,
   DiscoverMetadataKeysParams,
   MetadataKeyOccurrence,
   OperationStatsParams,
@@ -97,6 +99,7 @@ import {
   normalizeLogFilter,
   normalizeHistogramParams,
   normalizeFacetsParams,
+  normalizeLogSampleParams,
   normalizeDiscoverParams,
   normalizeOperationStatsParams,
   normalizeProjectScope,
@@ -290,6 +293,13 @@ export class Reservoir implements IReservoir {
       return { facets: normalized.fields.map((field) => ({ field: facetFieldName(field), values: [], otherCount: 0 })), sampleSize: 0 };
     }
     return this.engine.facets(forEngine(normalized));
+  }
+
+  async sampleLogs(params: LogSampleParams): Promise<LogSampleResult> {
+    this.ensureInitialized();
+    const normalized = normalizeLogSampleParams(params);
+    if (normalized.matchNothing) return { logs: [], total: 0, exact: true, totalEstimated: false };
+    return this.engine.sampleLogs(forEngine(normalized));
   }
 
   async discoverMetadataKeys(params: DiscoverMetadataKeysParams): Promise<MetadataKeyOccurrence[]> {

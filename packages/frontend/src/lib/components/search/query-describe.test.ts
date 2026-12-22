@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { parseLogQuery, type LogSearchQuery } from '@logtide/shared';
-import { describeQuery } from './query-describe';
+import { describeQuery, queryReading } from './query-describe';
 
 function parse(input: string): LogSearchQuery {
   const res = parseLogQuery(input);
@@ -48,4 +48,32 @@ describe('describeQuery comparisons', () => {
       'Metadata d is at most 4',
       'Level is error',
     ]));
+});
+
+describe('describeQuery with groups and regex', () => {
+  it('writes each condition of the expression in the query language', () =>
+    expect(describeQuery(parse('level:error (service:api) OR (service:db) ~i("fail")'))).toEqual([
+      'Level is error',
+      'Matches service:api OR service:db',
+      'Matches ~i("fail")',
+    ]));
+});
+
+describe('queryReading', () => {
+  const reading = (input: string) => {
+    const res = parseLogQuery(input);
+    return res.ok ? queryReading(input, res.tokens, res.query) : null;
+  };
+
+  it('writes the implied parentheses when AND and OR mix', () => {
+    expect(reading('a OR b c')).toBe('c AND (a OR b)');
+    expect(reading('a OR b AND c')).toBe('c AND (a OR b)');
+    expect(reading('(x) OR (y) level:error')).toBe('level:error AND (x OR y)');
+    expect(reading('(a OR b c)')).toBe('(a OR b) AND c');
+  });
+
+  it.each(['', 'a b', 'a OR b', '(a) OR (b)', '(a b) OR (c d)', 'env:(a OR b) c', '~("a OR b") c'])(
+    'says nothing for %j',
+    (input) => expect(reading(input)).toBeNull(),
+  );
 });
