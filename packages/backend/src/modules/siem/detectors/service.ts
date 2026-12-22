@@ -1,11 +1,13 @@
 /** Detectors of every kind. Every query is scoped to the organization. */
-import type { Selectable } from 'kysely';
+import { sql, type Selectable } from 'kysely';
 import { db } from '../../../database/connection.js';
 import type { DetectorsTable } from '../../../database/types.js';
 import { detectorKind } from './kinds.js';
 import { DetectorError, type DetectorListItem, type DetectorState, type DetectorType, type DetectorView } from './types.js';
 
 const LIST_LIMIT = 500;
+/** Each detector costs a job of its own: one organization cannot make any number of them. */
+export const MAX_DETECTORS_PER_ORGANIZATION = 20;
 
 const iso = (value: Date | string | null) => (value ? new Date(value).toISOString() : null);
 
@@ -112,7 +114,18 @@ export async function createDetector(
   const projectId = input.projectId ?? null;
   await checkReferences(organizationId, projectId, input.channelIds);
   const config = await kind.parseConfig(input.config, { organizationId, projectId });
-  const row = await db
+  const row = await db.transaction().execute(async (trx) => {
+    // Two creations at once must not both be the last one allowed.
+    await sql`SELECT pg_advisory_xact_lock(hashtext(${`logtide:detectors:${organizationId}`}))`.execute(trx);
+    const { count } = await trx
+      .selectFrom('detectors')
+      .select((eb) => eb.fn.countAll().as('count'))
+      .where('organization_id', '=', organizationId)
+      .executeTakeFirstOrThrow();
+    if (Number(count) >= MAX_DETECTORS_PER_ORGANIZATION) {
+      throw new DetectorError(`An organization can have at most ${MAX_DETECTORS_PER_ORGANIZATION} detectors`, 409);
+    }
+    return trx
     .insertInto('detectors')
     .values({
       organization_id: organizationId,
@@ -131,6 +144,7 @@ export async function createDetector(
     })
     .returningAll()
     .executeTakeFirstOrThrow();
+  });
   const detector = view(row);
   kind.onChange?.();
   if (detector.state === 'test') await kind.onActivate?.(detector, organizationId);
@@ -174,6 +188,7 @@ export async function updateDetector(
   const detector = view(row);
   kind.onChange?.();
   if (looks(detector.state) && !looks(current.state)) await kind.onActivate?.(detector, organizationId);
+  if (current.state === 'test' && detector.state === 'production') await kind.onPromote?.(detector, organizationId);
   return detector;
 }
 

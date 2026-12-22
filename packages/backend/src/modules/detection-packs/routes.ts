@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { ignoredWebhookWarnings } from '../sigma/webhook-address.js';
 import { SIGMA_LEVELS } from '@logtide/shared';
 import { detectionPacksService, DetectionPackChannelsError } from './service.js';
 import { getPackById } from './pack-definitions.js';
@@ -19,8 +20,8 @@ const enablePackSchema = z.object({
   customThresholds: z.record(z.string(), thresholdOverrideSchema).optional(),
   /** @deprecated Use channelIds instead */
   emailRecipients: z.array(z.string().email()).optional(),
-  /** @deprecated Use channelIds instead */
-  webhookUrl: z.string().url().optional().nullable(),
+  /** Ignored, whatever it holds: old clients still send it. */
+  webhookUrl: z.unknown().optional(),
   channelIds: z.array(z.string().guid()).optional(),
   /** Start in test: the rules record detections apart and notify nobody. */
   startInTest: z.boolean().optional(),
@@ -147,7 +148,6 @@ export async function detectionPacksRoutes(fastify: FastifyInstance) {
         packId,
         body.customThresholds,
         body.emailRecipients,
-        body.webhookUrl,
         body.channelIds,
         { startInTest: body.startInTest, userId: request.user.id }
       );
@@ -157,7 +157,7 @@ export async function detectionPacksRoutes(fastify: FastifyInstance) {
         packId
       );
 
-      return reply.status(201).send({ pack: updatedPack });
+      return reply.status(201).send({ pack: updatedPack, warnings: ignoredWebhookWarnings(body.webhookUrl) });
     } catch (error) {
       if (error instanceof z.ZodError) {
         return reply.status(400).send({

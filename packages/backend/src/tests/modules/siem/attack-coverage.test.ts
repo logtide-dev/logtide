@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { SIGMA_READINESS_STATES, type SigmaReadinessState } from '@logtide/shared';
 import { computeCoverage, navigatorLayer, type CoverageRule } from '../../../modules/siem/attack/coverage.js';
 
 let next = 0;
@@ -28,6 +29,20 @@ describe('state of one technique', () => {
     const found = technique(run([rule(['T1190'], { state, readiness })]), 'T1190');
     expect(found.state).toBe('limited');
     expect(found.reasons).toContain(reason);
+  });
+
+  it('knows every readiness there is', () => {
+    const expected: Record<SigmaReadinessState, [string, string[]]> = {
+      can_match: ['covered', []],
+      missing_fields: ['limited', ['missing_fields']],
+      unknown: ['limited', ['readiness_unknown']],
+      no_logs: ['limited', ['no_logs']],
+      not_supported: ['not_covered', []],
+    };
+    for (const readiness of SIGMA_READINESS_STATES) {
+      const found = technique(run([rule(['T1190'], { readiness })]), 'T1190');
+      expect([found.state, found.reasons], readiness).toEqual(expected[readiness]);
+    }
   });
 
   it('is available with rules in draft or off', () => {

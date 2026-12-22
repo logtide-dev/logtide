@@ -129,6 +129,8 @@ SpanConversationTurnsResult,
   LogSampleParams,
   LogSampleResult,
   DiscoverMetadataKeysParams,
+  ServiceActivityParams,
+  ServiceActivityResult,
   MetadataKeyOccurrence,
   OperationStatsParams,
   OperationStat,
@@ -153,6 +155,7 @@ import { runLogSample, sampleScope, sampleTimeLimit, type SampleWindow } from '.
 import {
   assertTimeRange,
   normalizeDiscoverParams,
+  normalizeServiceActivity,
   normalizeFacetsParams,
   normalizeHistogramParams,
   normalizeListSessionsParams,
@@ -179,6 +182,7 @@ import {
   assembleMetadataKeys,
   assembleSessions,
   translateDiscoverKeys,
+  translateServiceActivity,
   translateHasSessions,
   translateListSessions,
 } from './log-analytics.js';
@@ -252,7 +256,7 @@ import {
 import { metricAttrLabel } from '../../core/types.js';
 import type { MetricSource, MetricSourceSeriesParams, MetricSourceSeriesResult, MetricSourcesParams, MetricSourcesResult } from '../../core/types.js';
 import { compileMetricAttrFilters, metricAttrColumn, metricAttrLabelExpr } from './metric-attrs.js';
-import { isVolumeOnlyFilter, splitWholeMinutes } from '../../core/log-volume.js';
+import { assembleServiceActivity, isVolumeOnlyFilter, splitWholeMinutes } from '../../core/log-volume.js';
 import type { NativeQuery } from '../../core/query-translator.js';
 
 export interface ClickHouseEngineOptions {
@@ -1219,6 +1223,15 @@ export class ClickHouseEngine extends StorageEngine {
       'discover-keys',
     );
     return assembleMetadataKeys((await resultSet.json()) as Record<string, unknown>[]);
+  }
+
+  async getServiceActivity(params: ServiceActivityParams): Promise<ServiceActivityResult> {
+    const normalized = normalizeServiceActivity(params);
+    const rows = await this.runAnalyticsRows(translateServiceActivity(normalized, this.tableName), 'service-activity');
+    return {
+      services: assembleServiceActivity(rows.map((r) => ({ service: String(r.service), minute: Number(r.minute) * 1000 })), normalized),
+      complete: true,
+    };
   }
 
   async listSessions(params: ListSessionsParams): Promise<ListSessionsResult> {

@@ -2,6 +2,8 @@
  * ATT&CK coverage: what the detection rules of an organization can find.
  */
 
+import type { SigmaReadinessState } from './sigma-rules.js';
+
 export type CoverageState = 'covered' | 'limited' | 'available' | 'not_covered';
 
 /** Why a technique is only limited. */
@@ -46,7 +48,7 @@ export interface CoverageRuleInfo {
   level: string | null;
   state: 'draft' | 'test' | 'production' | 'off';
   supported: boolean;
-  readiness: 'can_match' | 'missing_fields' | 'no_logs' | 'not_supported' | null;
+  readiness: SigmaReadinessState | null;
   missing: string[];
   /** Out of the projects checked, those where it can match. */
   matchingProjects: number;

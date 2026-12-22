@@ -185,9 +185,9 @@ export function evaluateTravel(input: TravelInput): TravelResult {
   }
   const users = (ip: string) => usersByIp.get(ip)?.size ?? 0;
   const firstUse = new Map<string, number>();
-  for (const s of all) {
+  for (const s of [...(input.firstUses ?? []), ...all]) {
     const ip = comparableIp(s.ip);
-    if (ip && !firstUse.has(ip)) firstUse.set(ip, s.at.getTime());
+    if (ip) firstUse.set(ip, Math.min(firstUse.get(ip) ?? Infinity, s.at.getTime()));
   }
 
   const pending = new Set(input.pendingAddresses.map((ip) => comparableIp(ip)!));

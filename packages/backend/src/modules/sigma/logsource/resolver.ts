@@ -156,15 +156,30 @@ export function viewOf(context: LogsourceContext, flat: Record<string, any>): Re
   }
   for (const [field, names] of context.aliases) {
     if (SigmaFieldMatcher.getNestedField(view, field) !== undefined) continue;
-    for (const name of names) {
-      const value = aliasValue(view, name);
-      if (value !== undefined) {
-        view[field] = value;
-        break;
-      }
-    }
+    const value = firstValue(view, names);
+    if (value !== undefined) view[field] = value;
   }
   return view;
+}
+
+/**
+ * The value of the first name the log has. Of several "path?query" on the same
+ * path the one whose query is there goes before the path alone.
+ */
+function firstValue(view: Record<string, any>, names: string[]): unknown {
+  for (const name of names) {
+    const value = aliasValue(view, name);
+    if (value === undefined) continue;
+    const path = name.split('?')[0];
+    if (path === name) return value;
+    const bare = aliasValue(view, path);
+    const whole = names
+      .filter((other) => other.startsWith(`${path}?`))
+      .map((other) => aliasValue(view, other))
+      .find((joined) => joined !== undefined && joined !== bare);
+    return whole ?? value;
+  }
+  return undefined;
 }
 
 function aliasValue(view: Record<string, any>, name: string): unknown {

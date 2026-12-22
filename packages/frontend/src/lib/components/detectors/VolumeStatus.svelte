@@ -1,6 +1,7 @@
 <!-- What a log volume detector is doing, service by service. -->
 <script lang="ts">
-  import { detectorsAPI, type VolumeStatus } from '$lib/api/detectors';
+  import { detectorsAPI, type Detector, type VolumeStatus } from '$lib/api/detectors';
+  import { checkProblem, isChecking } from './check-health';
   import Pagination from '$lib/components/app/Pagination.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import { Button } from '$lib/components/ui/button';
@@ -10,7 +11,17 @@
   import Hourglass from '@lucide/svelte/icons/hourglass';
   import { ANOMALY_LABELS } from './detector-text';
 
-  let { organizationId, detectorId }: { organizationId: string; detectorId: string } = $props();
+  interface Props {
+    organizationId: string;
+    detector: Pick<Detector, 'id' | 'state' | 'updatedAt'>;
+    /** When it was last judged, for the page to show too. */
+    lastPassAt?: string | null;
+  }
+
+  let { organizationId, detector, lastPassAt = $bindable(null) }: Props = $props();
+  const detectorId = $derived(detector.id);
+  /** Taken when the status is read: what it says is true of that moment. */
+  let readAt = $state(0);
 
   const PAGE_SIZE = 50;
   let status = $state<VolumeStatus | null>(null);
@@ -22,6 +33,8 @@
     error = '';
     try {
       status = await detectorsAPI.volumeStatus(organizationId, detectorId);
+      readAt = Date.now();
+      lastPassAt = status.lastPassAt;
     } catch (e) {
       error = e instanceof Error ? e.message : 'Could not load the services';
     }
@@ -30,6 +43,9 @@
     detectorId;
     load();
   });
+
+  const checking = $derived(isChecking(detector.state));
+  const problem = $derived(status && checking ? checkProblem(status, detector.updatedAt, readAt) : null);
 
   const filtered = $derived.by(() => {
     const q = search.trim().toLowerCase();
@@ -47,6 +63,21 @@
   {:else if !status}
     <p role="status" class="text-sm text-muted-foreground">Loading...</p>
   {:else}
+    {#if problem}
+      <p role="alert" class="flex items-start gap-2 rounded-md border border-warning/50 bg-warning/10 p-3 text-sm">
+        <TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning-text" aria-hidden="true" />
+        <span>{problem.text} Since <Timestamp value={problem.since} precision="minute" />.</span>
+      </p>
+    {/if}
+    {#if checking}
+      <p class="text-sm text-muted-foreground">
+        {#if status.lastPassAt}
+          Last checked <Timestamp value={status.lastPassAt} relative />.
+        {:else}
+          Not checked yet. The first check comes within a few minutes.
+        {/if}
+      </p>
+    {/if}
     {#if status.hold}
       <p role="status" class="rounded-md border border-warning/50 bg-warning/10 p-3 text-sm">
         Alerts are held back since <Timestamp value={status.hold.since} precision="minute" />:
@@ -85,7 +116,7 @@
               </span>
             {:else if s.status === 'watching'}
               <CircleCheck class="mt-0.5 size-4 shrink-0 text-success-text" aria-hidden="true" />
-              <span>Watching, nothing unusual</span>
+              <span>{problem ? 'Nothing unusual when last judged' : 'Watching, nothing unusual'}</span>
             {:else if s.status === 'project_removed'}
               <span>Not watched: its project was removed</span>
             {:else}

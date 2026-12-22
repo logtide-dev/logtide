@@ -2,7 +2,7 @@
 // per-minute pre-aggregate (the ClickHouse minute projection) and by the
 // backend's TimescaleDB continuous aggregate.
 
-import type { LogFilterParams } from './types.js';
+import type { LogFilterParams, ServiceActivity } from './types.js';
 
 const MINUTE_MS = 60_000;
 
@@ -25,6 +25,37 @@ export function isVolumeOnlyFilter(filter: LogFilterParams): boolean {
   if (filter.expression) return false;
   if (filter.exclude?.hostname && filter.exclude.hostname.length > 0) return false;
   return true;
+}
+
+/** The minutes as half-open ranges, newest first, adjacent ones joined. */
+export function minuteRanges(minutes: Date[]): { from: Date; to: Date }[] {
+  const starts = [...new Set(minutes.map((m) => Math.floor(m.getTime() / MINUTE_MS) * MINUTE_MS))].sort((a, b) => b - a);
+  const ranges: { from: Date; to: Date }[] = [];
+  for (const start of starts) {
+    const last = ranges[ranges.length - 1];
+    if (last && last.from.getTime() === start + MINUTE_MS) last.from = new Date(start);
+    else ranges.push({ from: new Date(start), to: new Date(start + MINUTE_MS) });
+  }
+  return ranges;
+}
+
+/** Rows of (service, minute) in the shape and order of the contract. */
+export function assembleServiceActivity(
+  rows: Iterable<{ service: string; minute: number }>,
+  params: { minutes: number; limit: number },
+): ServiceActivity[] {
+  const found = new Map<string, Set<number>>();
+  for (const { service, minute } of rows) {
+    if (!service) continue;
+    const minutes = found.get(service);
+    if (minutes) minutes.add(minute);
+    else found.set(service, new Set([minute]));
+  }
+  return [...found]
+    .map(([service, minutes]) => ({ service, minutes: [...minutes].sort((a, b) => b - a).slice(0, params.minutes) }))
+    .sort((a, b) => b.minutes[0] - a.minutes[0] || (a.service < b.service ? -1 : 1))
+    .slice(0, params.limit)
+    .map(({ service, minutes }) => ({ service, minutes: minutes.map((m) => new Date(m)) }));
 }
 
 export interface VolumeRange {

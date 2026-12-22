@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import crypto from 'crypto';
+import { sql } from 'kysely';
 
 const { add, smtp } = vi.hoisted(() => ({ add: vi.fn(), smtp: { on: true } }));
 vi.mock('../../../../queue/connection.js', () => ({
@@ -150,9 +151,8 @@ describe('notices', () => {
 
   it('above ten incidents in an hour, one summary', async () => {
     const s = await setup();
-    // Private addresses never make a campaign.
-    const rule = await s.rule('critical');
-    for (let i = 1; i <= 30; i++) await run(s, [{ rule, ip: `10.0.0.${i}` }]);
+    // A rule for each: one rule with many addresses would be a campaign.
+    for (let i = 1; i <= 30; i++) await run(s, [{ rule: await s.rule('critical'), ip: `10.0.0.${i}` }]);
     const byJob = (job: string) => incidentNotices().filter((n) => n.job === job);
     expect(byJob('new-incident')).toHaveLength(10);
     expect(byJob('incident-summary')).toHaveLength(1);
@@ -169,11 +169,49 @@ describe('notices', () => {
 
   it('incidents of one job at once: ten notices and a summary', async () => {
     const s = await setup();
-    const rule = await s.rule('high');
-    await run(s, times(25 * 3, (i) => ({ rule, ip: `10.0.0.${Math.floor(i / 3)}` })));
+    const rules = await Promise.all(times(25, () => s.rule('high')));
+    await run(s, times(25 * 3, (i) => ({ rule: rules[Math.floor(i / 3)], ip: `10.0.0.${Math.floor(i / 3)}` })));
     expect(await incidentsOf(s.orgId)).toHaveLength(25);
     expect(incidentNotices().map((n) => n.job).filter((j) => j === 'new-incident')).toHaveLength(10);
     expect(incidentNotices().find((n) => n.kind === 'summary')).toMatchObject({ severity: 'high' });
+  });
+
+  it('a critical incident is told before a thousand mild ones that wait', async () => {
+    const s = await setup();
+    await sql`INSERT INTO incidents (organization_id, title, severity, status, source, created_at, pending_notice)
+      SELECT ${s.orgId}::uuid, 'noise ' || i, 'medium', 'open', 'sigma', now() - interval '20 minutes',
+        jsonb_build_object('id', gen_random_uuid(), 'kind', 'opened', 'held', true) FROM generate_series(1, 1500) i`.execute(db);
+    // Ten were already told in this hour: everything else goes in a summary.
+    await sql`INSERT INTO incidents (organization_id, title, severity, status, source, notified_at)
+      SELECT ${s.orgId}::uuid, 'told ' || i, 'medium', 'open', 'sigma', now() FROM generate_series(1, 10) i`.execute(db);
+    await db.updateTable('organizations').set({ siem_summary_at: new Date(Date.now() - 15 * MINUTE) }).where('id', '=', s.orgId).execute();
+    await run(s, [{ rule: await s.rule('critical'), ip: IP }]);
+    const [summary] = incidentNotices();
+    expect(summary).toMatchObject({ kind: 'summary', severity: 'critical' });
+    expect(summary.incidents[0]).toMatchObject({ severity: 'critical', title: `Suspicious activity from ${IP}` });
+  });
+
+  it('a campaign that grows tenfold is told once more, and once a day while it grows', async () => {
+    const s = await setup();
+    const rule = await s.rule('high');
+    const wave = (from: number, n: number) => run(s, times(n, (i) => ({ rule, ip: `81.2.${(from + i) >> 8}.${(from + i) & 255}` })));
+    const updates = () => incidentNotices().filter((n) => n.kind === 'updated').map((n) => n.description);
+    await wave(0, 10);
+    await wave(10, 80);
+    expect(updates()).toEqual([]);
+    await wave(90, 20);
+    await wave(110, 200);
+    // Soon after the first notice it waits, and says the size it has when it goes out.
+    await flushNotices(s.orgId, new Date(Date.now() + 6 * MINUTE));
+    expect(updates()).toEqual(['It grew from 10 to 310 detections.']);
+    await wave(310, 100);
+    expect(updates()).toHaveLength(1);
+    await db.updateTable('incidents').set({ notified_at: new Date(Date.now() - 25 * HOUR) }).where('organization_id', '=', s.orgId).execute();
+    await wave(410, 1);
+    expect(updates()[1]).toBe('It grew from 310 to 411 detections.');
+    await wave(411, 1);
+    expect(updates()).toHaveLength(2);
+    expect(await invariants(s.orgId, 412)).toEqual([]);
   });
 
   it('a notice that cannot be queued is sent later, once', async () => {

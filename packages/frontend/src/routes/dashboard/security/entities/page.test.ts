@@ -23,7 +23,7 @@ beforeEach(() => {
   Object.values(h).forEach((m) => m.mockReset());
   h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'Shop' }] });
   h.settings.mockResolvedValue(settings(true));
-  h.entities.mockResolvedValue({ entities: [], total: 0 });
+  h.entities.mockResolvedValue({ entities: [], total: 0, truncated: false });
   (page as { url: URL }).url = new URL('http://localhost/dashboard/security/entities');
   organizationStore.clear();
   organizationStore.setCurrentOrganization({ id: 'org-1', name: 'Acme', slug: 'acme', role: 'admin' } as never);
@@ -34,6 +34,7 @@ describe('entities list', () => {
     (page as { url: URL }).url = new URL('http://localhost/dashboard/security/entities?page=3');
     h.entities.mockResolvedValue({
       total: 4200,
+      truncated: true,
       entities: [
         {
           projectId: 'p1',
@@ -59,6 +60,7 @@ describe('entities list', () => {
     );
     expect(h.entities).toHaveBeenCalledWith(expect.objectContaining({ limit: 50, offset: 100 }));
     expect(screen.getByText('101 to 150 of 4,200')).toBeInTheDocument();
+    expect(screen.getByText(/come from the newest 100,000/)).toBeInTheDocument();
   });
 
   it('explains the score when it is off', async () => {

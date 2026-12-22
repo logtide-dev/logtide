@@ -15,7 +15,8 @@ import {
   FACETS_SAMPLE_SIZE,
   FACETS_SCAN_LIMIT,
   FACETS_MAX_FIELDS,
-  DISCOVER_DEFAULT_DEPTH, DISCOVER_DEFAULT_SAMPLE_SIZE, DISCOVER_MAX_DEPTH,
+  DISCOVER_DEFAULT_DEPTH, DISCOVER_DEFAULT_SAMPLE_SIZE, DISCOVER_MAX_DEPTH, DISCOVER_MAX_MINUTES,
+  SERVICE_ACTIVITY_DEFAULT_LIMIT, SERVICE_ACTIVITY_DEFAULT_MINUTES,
   DISCOVER_MAX_SAMPLE_SIZE,
   OPERATION_STATS_DEFAULT_LIMIT,
   OPERATION_STATS_MAX_LIMIT,
@@ -52,6 +53,7 @@ import type {
   LogFacetsParams,
   LogSampleParams,
   DiscoverMetadataKeysParams,
+  ServiceActivityParams,
   OperationStatsParams,
   SpanAggregateOrderBy,
   SpanConversationSortBy,
@@ -236,12 +238,29 @@ export function normalizeFacetsParams<T extends LogFacetsParams>(params: T): T {
 /** Metadata key discovery: `sampleSize` defaulted and clamped, `from <= to`. */
 export function normalizeDiscoverParams<T extends DiscoverMetadataKeysParams>(params: T): T {
   assertTimeRange(params.from, params.to);
+  if (params.minutes && params.minutes.length > DISCOVER_MAX_MINUTES) {
+    throw new RangeError(`At most ${DISCOVER_MAX_MINUTES} minutes`);
+  }
   return {
     ...params,
     sampleSize: clampLimit(params.sampleSize, DISCOVER_DEFAULT_SAMPLE_SIZE, DISCOVER_MAX_SAMPLE_SIZE, 'sampleSize'),
     depth: clampLimit(params.depth, DISCOVER_DEFAULT_DEPTH, DISCOVER_MAX_DEPTH, 'depth'),
   };
 }
+
+/** Service activity: whole minutes, defaults filled in; `to` becomes exclusive. */
+export function normalizeServiceActivity(params: ServiceActivityParams) {
+  assertTimeRange(params.from, params.to);
+  const minute = 60_000;
+  return {
+    projects: [...new Set([params.projectId].flat())],
+    from: new Date(Math.floor(params.from.getTime() / minute) * minute),
+    to: new Date((Math.floor(params.to.getTime() / minute) + 1) * minute),
+    minutes: clampLimit(params.minutes, SERVICE_ACTIVITY_DEFAULT_MINUTES, DISCOVER_MAX_MINUTES, 'minutes'),
+    limit: clampLimit(params.limit, SERVICE_ACTIVITY_DEFAULT_LIMIT, SERVICE_ACTIVITY_DEFAULT_LIMIT, 'limit'),
+  };
+}
+export type NormalizedServiceActivity = ReturnType<typeof normalizeServiceActivity>;
 
 /**
  * The project scope of the entry span, service map, sessions and conversations

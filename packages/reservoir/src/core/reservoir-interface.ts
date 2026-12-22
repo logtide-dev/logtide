@@ -83,6 +83,8 @@ import type {
   LogSampleParams,
   LogSampleResult,
   DiscoverMetadataKeysParams,
+  ServiceActivityParams,
+  ServiceActivityResult,
   MetadataKeyOccurrence,
   OperationStatsParams,
   OperationStat,
@@ -136,6 +138,8 @@ export interface IReservoir {
   sampleLogs(params: LogSampleParams): Promise<LogSampleResult>;
   /** Metadata keys of the most recent logs (top level and one nested level). */
   discoverMetadataKeys(params: DiscoverMetadataKeysParams): Promise<MetadataKeyOccurrence[]>;
+  /** When each service last wrote, from what the engine keeps for it, without reading the logs of the range. */
+  getServiceActivity(params: ServiceActivityParams): Promise<ServiceActivityResult>;
   /** Sessions grouped from logs, cursor paginated. */
   listSessions(params: ListSessionsParams): Promise<ListSessionsResult>;
   /** Whether any log in range carries a session id. */

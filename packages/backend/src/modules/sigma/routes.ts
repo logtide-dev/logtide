@@ -21,6 +21,7 @@ import { SourceRequestError } from './sources/request-error.js';
 import { logsourceRoutes } from './logsource/routes.js';
 import { overrideRoutes } from './override-routes.js';
 import { OverrideError, setOverrideChannels } from './override-service.js';
+import { ignoredWebhookWarnings } from './webhook-address.js';
 import { ruleManagementService } from './rule-management-service.js';
 import { ruleListQuerySchema } from './rule-query.js';
 import { SigmaParser } from './parser.js';
@@ -74,7 +75,8 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
               type: 'array',
               items: { type: 'string', format: 'email' },
             },
-            webhookUrl: { type: 'string', format: 'uri' },
+            // Ignored, whatever it holds: old clients still send it.
+            webhookUrl: {},
             channelIds: {
               type: 'array',
               items: { type: 'string', format: 'uuid' },
@@ -92,7 +94,7 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
           organizationId: z.string().guid(),
           projectId: z.string().guid().optional(),
           emailRecipients: z.array(z.string().email()).optional(),
-          webhookUrl: z.string().url().optional(),
+          webhookUrl: z.unknown().optional(),
           channelIds: z.array(z.string().guid()).optional(),
           createAlertRule: z.boolean().optional().default(true),
           // Production when left out, as before states existed.
@@ -100,7 +102,7 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
         });
 
         const body = schema.parse(request.body);
-        const { channelIds, ...importData } = body;
+        const { channelIds, webhookUrl, ...importData } = body;
 
         // Verify user is member of organization
         const isMember = await checkOrganizationMembership(
@@ -142,6 +144,8 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
         if (result.errors.length > 0) {
           return reply.code(400).send(result);
         }
+
+        result.warnings.push(...ignoredWebhookWarnings(webhookUrl));
 
         await auditLogService.record({
           action: 'rule.imported',
@@ -596,7 +600,8 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
               type: 'array',
               items: { type: 'string', format: 'email' },
             },
-            webhookUrl: { type: 'string', format: 'uri' },
+            // Ignored, whatever it holds: old clients still send it.
+            webhookUrl: {},
           },
         },
       },
@@ -618,7 +623,7 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
           // State of the rules it adds, test when left out.
           initialState: z.enum(SIGMA_RULE_STATES).optional(),
           emailRecipients: z.array(z.string().email()).optional(),
-          webhookUrl: z.string().url().optional(),
+          webhookUrl: z.unknown().optional(),
         });
 
         const body = schema.parse(request.body);
@@ -641,7 +646,9 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
 
         console.log(`[Sigma Sync API] Starting sync for organization ${body.organizationId}`);
 
-        const result = await sigmaSyncService.syncFromSigmaHQ({ ...body, userId: request.user.id });
+        const { webhookUrl, ...options } = body;
+        const result = await sigmaSyncService.syncFromSigmaHQ({ ...options, userId: request.user.id });
+        result.warnings.push(...ignoredWebhookWarnings(webhookUrl));
 
         return reply.send(result);
       } catch (error) {
