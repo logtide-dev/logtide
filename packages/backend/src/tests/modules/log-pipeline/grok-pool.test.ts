@@ -249,3 +249,14 @@ describe('GrokPool and the process around it', () => {
     expect(code).toBe(0);
   }, 30_000);
 });
+
+describe('GrokPool memory limits', () => {
+  it('refuses a batch when too much text is waiting already, and accepts again later', async () => {
+    const p = pool({ size: 1, maxWaitingChars: 100 });
+    const run = (values: string[]) => p.run({ organizationId: A, source: 'a', values, budgetMs: 1000 });
+    const first = run(['a'.repeat(80)]);
+    expect((await run(['a'.repeat(30)])).outcome).toBe('overload');
+    expect((await first).outcome).toBe('ok');
+    expect((await run(['a'.repeat(80)])).outcome).toBe('ok');
+  });
+});

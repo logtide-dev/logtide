@@ -189,7 +189,12 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
       return;
     }
 
-    let warnedIncomplete = false;
+    // Rows that are left out are always said, once per reason: the page keeps the text on screen.
+    const warned = new Set<string>();
+    const warn = (error: string) => {
+      if (warned.has(error)) return;
+      if (safeSend(JSON.stringify({ type: 'warning', error }))) warned.add(error);
+    };
 
     // Define subscriber for PostgreSQL LISTEN/NOTIFY
     const subscriber: LogSubscriber = {
@@ -219,14 +224,8 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
 
           // Server-side filters: legacy service / level / hostname lists AND q
           const { matched: filteredLogs, incomplete } = await filterBatch(logs);
-          if (incomplete && !warnedIncomplete) {
-            warnedIncomplete = true;
-            safeSend(
-              JSON.stringify({
-                type: 'warning',
-                error: 'Some logs were left out because the regex took too long on them. Simplify it.',
-              }),
-            );
+          if (incomplete) {
+            warn('Some rows may be missing: the regex took too long on new logs. Simplify it, or search to see them all.');
           }
 
           if (filteredLogs.length === 0) {
@@ -240,6 +239,7 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
           safeSend(JSON.stringify({ type: 'logs', logs: apiLogs }));
         } catch (error) {
           console.error(`[WebSocket:${subscriberId}] Error handling notification:`, error);
+          warn('Some rows may be missing: new logs could not be read for a moment. Search to see them all.');
         }
       },
     };

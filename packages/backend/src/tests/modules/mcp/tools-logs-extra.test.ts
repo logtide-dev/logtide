@@ -60,7 +60,7 @@ describe('MCP wait_for_logs and find_correlated_logs', () => {
     const ctx = await createTestContext();
     await createTestLog({ projectId: ctx.project.id, message: 'old log', time: new Date(Date.now() - 60_000) });
     const res = await call(ctx.apiKey.plainKey, 'wait_for_logs', { timeoutSeconds: 1 });
-    expect(res.data).toEqual({ logs: [], timedOut: true });
+    expect(res.data).toEqual({ logs: [], timedOut: true, incomplete: false });
   }, 10000);
 
   it('wait_for_logs rejects an invalid query and frees its slot', async () => {

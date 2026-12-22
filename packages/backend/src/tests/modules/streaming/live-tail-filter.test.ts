@@ -152,10 +152,10 @@ describe('createLiveTailBatchFilter', () => {
     }
   });
 
-  it('leaves out a log a regex did not finish on, under a negation too', async () => {
+  it('leaves out a log no engine could answer for, under a negation too', async () => {
     const pool = new GrokPool({ size: 2, valueBudgetMs: 50 });
     try {
-      const filter = createLiveTailBatchFilter({ query: query('-~("^(a+)+$")') }, org, pool);
+      const filter = createLiveTailBatchFilter({ query: query('-~("^(a+)+$")') }, org, pool, async () => null);
       let ticks = 0;
       const timer = setInterval(() => ticks++, 5);
       const result = await filter([log({ message: 'fine' }), log({ message: `${'a'.repeat(40)}!` }), log({ message: 'late' })]);
@@ -165,7 +165,7 @@ describe('createLiveTailBatchFilter', () => {
       // The event loop kept turning while the thread was stuck.
       expect(ticks).toBeGreaterThan(3);
       // Suspended for this organization now.
-      expect((await filter([log({ message: 'fine' })])).matched).toEqual([]);
+      expect(await filter([log({ message: 'fine' })])).toEqual({ matched: [], incomplete: true });
     } finally {
       await pool.close();
     }
