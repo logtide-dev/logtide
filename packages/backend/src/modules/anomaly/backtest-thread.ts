@@ -19,6 +19,10 @@ function start(): Worker {
     env: typescript ? { TEMP: process.env.TEMP, TMP: process.env.TMP, TMPDIR: process.env.TMPDIR } : {},
   });
   created.unref();
+  // Between two backtests nobody else listens, and an error nobody hears ends the process.
+  created.on('error', (error) => {
+    console.error('[VolumeDetector] backtest thread failed:', error instanceof Error ? error.message : error);
+  });
   created.once('exit', () => {
     if (worker === created) worker = null;
   });
