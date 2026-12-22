@@ -37,34 +37,81 @@ export class PatternsCancelledError extends Error {
   }
 }
 
-let running = 0;
-const waiting: (() => void)[] = [];
-const held = new Map<string, number>();
+interface Waiting {
+  owner: string;
+  grant: () => void;
+  /** Gives the place up to an organization that has none. */
+  evict: () => void;
+}
 
-async function acquire(signal: AbortSignal | undefined): Promise<void> {
+let running = 0;
+const waiting: Waiting[] = [];
+/** Places of an organization, running and waiting, and the running ones alone. */
+const held = new Map<string, number>();
+const active = new Map<string, number>();
+
+const TOO_MANY = 'Too many pattern searches are running. Try again in a moment.';
+
+function add(counts: Map<string, number>, owner: string, by: number): void {
+  const next = (counts.get(owner) ?? 0) + by;
+  if (next > 0) counts.set(owner, next);
+  else counts.delete(owner);
+}
+
+async function acquire(owner: string, signal: AbortSignal | undefined): Promise<void> {
   if (running < MAX_RUNNING) {
     running++;
+    add(active, owner, 1);
     return;
   }
   await new Promise<void>((resolve, reject) => {
-    // The slot is handed over by release, `running` stays.
-    const grant = (): void => {
+    const remove = (): void => {
+      waiting.splice(waiting.indexOf(entry), 1);
       signal?.removeEventListener('abort', leave);
-      resolve();
     };
     const leave = (): void => {
-      waiting.splice(waiting.indexOf(grant), 1);
+      remove();
       reject(new PatternsCancelledError());
     };
-    waiting.push(grant);
+    const entry: Waiting = {
+      owner,
+      // The slot is handed over by release, `running` stays.
+      grant: () => {
+        remove();
+        add(active, owner, 1);
+        resolve();
+      },
+      evict: () => {
+        remove();
+        reject(new PatternsBusyError(TOO_MANY, 429));
+      },
+    };
+    waiting.push(entry);
     signal?.addEventListener('abort', leave, { once: true });
   });
 }
 
-function release(): void {
-  const next = waiting.shift();
-  if (next) next();
+/** An organization with nothing running goes first, and not the one that just ran. */
+function release(owner: string): void {
+  add(active, owner, -1);
+  const next =
+    waiting.find((w) => w.owner !== owner && !active.has(w.owner)) ??
+    waiting.find((w) => !active.has(w.owner)) ??
+    waiting[0];
+  if (next) next.grant();
   else running--;
+}
+
+/**
+ * With every place taken, an organization that has none gets one from the
+ * latest waiting search of an organization that holds several.
+ */
+function makeRoom(owner: string): boolean {
+  if (running < MAX_RUNNING || waiting.length < MAX_WAITING) return true;
+  if (held.has(owner)) return false;
+  const spare = [...waiting].reverse().find((w) => held.get(w.owner)! > 1);
+  spare?.evict();
+  return spare !== undefined;
 }
 
 /** Runs `work` (sampling and grouping) in one of the few slots. */
@@ -73,22 +120,19 @@ export async function withPatternSlot<T>(
   work: () => Promise<T>,
 ): Promise<T> {
   if (signal?.aborted) throw new PatternsCancelledError();
-  const mine = held.get(owner) ?? 0;
-  if (mine >= MAX_PER_OWNER || (running >= MAX_RUNNING && waiting.length >= MAX_WAITING)) {
-    throw new PatternsBusyError('Too many pattern searches are running. Try again in a moment.', 429);
+  if ((held.get(owner) ?? 0) >= MAX_PER_OWNER || !makeRoom(owner)) {
+    throw new PatternsBusyError(TOO_MANY, 429);
   }
-  held.set(owner, mine + 1);
+  add(held, owner, 1);
   try {
-    await acquire(signal);
+    await acquire(owner, signal);
     try {
       return await work();
     } finally {
-      release();
+      release(owner);
     }
   } finally {
-    const left = held.get(owner)! - 1;
-    if (left > 0) held.set(owner, left);
-    else held.delete(owner);
+    add(held, owner, -1);
   }
 }
 
