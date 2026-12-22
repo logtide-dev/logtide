@@ -9,6 +9,7 @@ import type { LogEntry } from '../sigma/detection-engine.js';
 import { CacheManager } from '../../utils/cache.js';
 import { notificationPublisher } from '../streaming/index.js';
 import { correlationService, type IdentifierMatch } from '../correlation/service.js';
+import { startIdentifierRun } from '../correlation/pattern-registry.js';
 import { piiMaskingService } from '../pii-masking/service.js';
 import { projectsService } from '../projects/service.js';
 import { extractHostname } from './routes.js';
@@ -355,7 +356,9 @@ export class IngestionService {
 
     // PII masking: apply before DB insert so sensitive data never touches disk.
     // Fail-closed (WS1): records whose masking fails are rejected, never stored.
-    const failed = new Set(await piiMaskingService.maskLogBatch(logs, organizationId, projectId, ruleSet));
+    // Without a thread for a rule (RegexBusyError) the sender is asked for the batch again.
+    const masking = piiMaskingService.startRun(organizationId);
+    const failed = new Set(await piiMaskingService.maskLogBatch(logs, organizationId, projectId, ruleSet, masking));
     if (failed.size > 0) {
       rejected.push(...[...failed].map((i) => ({ index: positions[i], reason: 'pii_masking_failed' as const })));
       metering.record({
@@ -379,30 +382,39 @@ export class IngestionService {
           run,
           logs.map((log, i) => ({ raw: raw[i], masked: failed.has(i) ? null : log })),
           ruleSet,
-          scope
+          scope,
+          masking
         )
       : [];
 
     const hashOf = async (value: string) => piiMaskingService.hashWith(ruleSet, value);
+    const complete = logs.map((log, i) =>
+      withFields(log, fields[i] && Object.keys(fields[i]).length > 0 ? fields[i] : null)
+    );
+    const inClear = hasRules ? raw.map((log, i) => withFields(log, run?.batch.logs[i].merged ?? null)) : [];
+    const identifying = startIdentifierRun(organizationId);
+    // An error here comes back for each log below, where it is counted.
+    await correlationService.prepareIdentifiers([...inClear, ...complete], organizationId, identifying).catch(() => {});
+
     const entries: IngestEntry[] = [];
     for (let i = 0; i < logs.length; i++) {
       if (failed.has(i)) continue;
       const received = logs[i];
-      const extracted = fields[i] && Object.keys(fields[i]).length > 0 ? fields[i] : null;
-      const complete = withFields(received, extracted);
+      const extracted = complete[i] === received ? null : fields[i];
       // Note: org_id and project_id are excluded from extraction to avoid storing useless data
       const identifiers = await this.extractIdentifiers(organizationId, projectId, () =>
         hasRules
           ? correlationService.extractStorableIdentifiers(
-              withFields(raw[i], run?.batch.logs[i].merged ?? null),
-              complete,
+              inClear[i],
+              complete[i],
               organizationId,
               projectId,
-              hashOf
+              hashOf,
+              identifying
             )
-          : correlationService.extractIdentifiersAsync(complete, organizationId, projectId)
+          : correlationService.extractIdentifiersAsync(complete[i], organizationId, projectId, identifying)
       );
-      entries.push({ index: positions[i], received, complete, extracted, identifiers });
+      entries.push({ index: positions[i], received, complete: complete[i], extracted, identifiers });
     }
     return entries;
   }

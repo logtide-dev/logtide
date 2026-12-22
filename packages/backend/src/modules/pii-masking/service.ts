@@ -21,6 +21,8 @@ import {
 import isSafeRegex from 'safe-regex2';
 import { redactionLabel } from './masked-text.js';
 import { maskFormTextFields, maskJsonTextFields } from './json-text-fields.js';
+import { notifySlowRules } from './slow-rule-notice.js';
+import { mainThreadLength, readerRegexPool, RegexRun, type UserRegex } from '../../utils/regex/match-run.js';
 
 // Span attribute keys that carry full request/response payloads. Their values
 // are opaque (often a stringified JSON body) so field-name rules can't see the
@@ -47,6 +49,10 @@ const BODY_REDACTION_LABEL = '[REDACTED]';
 export interface CompiledContentRule {
   name: string;
   regex: RegExp;
+  /** The same expression for a RegexRun. */
+  user: UserRegex;
+  /** Text every match holds. */
+  needs?: string;
   action: PiiAction;
   redactLabel: string;
   maskFormatter: (match: string) => string;
@@ -507,12 +513,17 @@ export class PiiMaskingService {
    * Pass the rule set when something else is masked with it later (the fields
    * a pipeline extracted), so that a rule changed in between cannot make the
    * two differ. By default the current rules are used.
+   *
+   * A rule that cannot finish on a value hides the whole value. Throws
+   * RegexBusyError when there was no thread to run a rule on: the batch can be
+   * sent again then, and must not be stored as it is.
    */
   async maskLogBatch(
     logs: LogInput[],
     organizationId: string,
     projectId: string,
-    rules?: CompiledRuleSet
+    rules?: CompiledRuleSet,
+    run: RegexRun = this.startRun(organizationId)
   ): Promise<number[]> {
     const ruleSet = rules ?? (await this.getCompiledRules(organizationId, projectId));
 
@@ -521,30 +532,27 @@ export class PiiMaskingService {
       return [];
     }
 
-    const failed: number[] = [];
-    for (let i = 0; i < logs.length; i++) {
+    return run.each([...logs.keys()], (i) => {
       const log = logs[i];
-      try {
-        // Mask message with content rules
-        if (log.message) {
-          log.message = this.maskText(log.message, ruleSet);
-        }
-        // Mask metadata recursively (field name rules + content rules)
-        if (log.metadata && typeof log.metadata === 'object') {
-          this.maskObject(log.metadata as Record<string, unknown>, ruleSet, '', false);
-        }
-      } catch {
-        failed.push(i);
+      // Mask message with content rules
+      if (log.message) {
+        const message = log.message;
+        run.onUndo(() => (log.message = message));
+        log.message = this.maskText(message, ruleSet, run);
       }
-    }
-    return failed;
+      // Mask metadata recursively (field name rules + content rules)
+      if (log.metadata && typeof log.metadata === 'object') {
+        this.maskObject(log.metadata as Record<string, unknown>, ruleSet, run, '', false);
+      }
+    });
   }
 
   /**
    * Mask a batch of spans in place (attributes, resource attributes, and the
    * attributes on each event/link). Mirrors maskLogBatch: returns the indices
    * of spans whose masking FAILED so the caller can drop them (fail-closed).
-   * Throws when the rules cannot be read.
+   * Throws when the rules cannot be read, and like maskLogBatch when there was
+   * no thread to run a rule on.
    */
   async maskSpanBatch(
     spans: SpanMaskInput[],
@@ -558,27 +566,22 @@ export class PiiMaskingService {
       return [];
     }
 
-    const failed: number[] = [];
-    for (let i = 0; i < spans.length; i++) {
+    const run = this.startRun(organizationId);
+    return run.each([...spans.keys()], (i) => {
       const span = spans[i];
-      try {
-        if (span.attributes && typeof span.attributes === 'object') {
-          this.maskSpanAttributes(span.attributes, ruleSet);
-        }
-        if (span.resourceAttributes && typeof span.resourceAttributes === 'object') {
-          this.maskSpanAttributes(span.resourceAttributes, ruleSet);
-        }
-        for (const entry of [...(span.events ?? []), ...(span.links ?? [])]) {
-          const attrs = entry && typeof entry === 'object' ? entry.attributes : undefined;
-          if (attrs && typeof attrs === 'object') {
-            this.maskSpanAttributes(attrs as Record<string, unknown>, ruleSet);
-          }
-        }
-      } catch {
-        failed.push(i);
+      if (span.attributes && typeof span.attributes === 'object') {
+        this.maskSpanAttributes(span.attributes, ruleSet, run);
       }
-    }
-    return failed;
+      if (span.resourceAttributes && typeof span.resourceAttributes === 'object') {
+        this.maskSpanAttributes(span.resourceAttributes, ruleSet, run);
+      }
+      for (const entry of [...(span.events ?? []), ...(span.links ?? [])]) {
+        const attrs = entry && typeof entry === 'object' ? entry.attributes : undefined;
+        if (attrs && typeof attrs === 'object') {
+          this.maskSpanAttributes(attrs as Record<string, unknown>, ruleSet, run);
+        }
+      }
+    });
   }
 
   /**
@@ -588,29 +591,29 @@ export class PiiMaskingService {
    * are caught). A known body attribute that is not parseable keeps its text,
    * masked by maskBodyText.
    */
-  private maskSpanAttributes(attrs: Record<string, unknown>, ruleSet: CompiledRuleSet): void {
+  private maskSpanAttributes(attrs: Record<string, unknown>, ruleSet: CompiledRuleSet, run: RegexRun): void {
     for (const key of Object.keys(attrs)) {
       const value = attrs[key];
       if (typeof value !== 'string') continue;
 
-      const deep = this.maskJsonStringValue(value, ruleSet);
+      const deep = this.maskJsonStringValue(value, ruleSet, run);
       if (deep.handled) {
-        attrs[key] = deep.value;
+        write(attrs, key, deep.value, run);
       } else if (BODY_ATTRIBUTE_KEYS.has(key.toLowerCase())) {
         // A body attribute that isn't parseable JSON (plain text, or JSON cut
         // at a size limit) keeps its text masked; redacted whole only when
         // masking it fails.
         try {
-          attrs[key] = this.maskBodyText(value, ruleSet);
+          write(attrs, key, this.maskBodyText(value, ruleSet, run), run);
         } catch {
-          attrs[key] = BODY_REDACTION_LABEL;
+          write(attrs, key, BODY_REDACTION_LABEL, run);
         }
       }
       // Other plain strings are left for the content rules in maskObject below.
     }
 
     // Field-name redaction + content masking over the whole attributes object.
-    this.maskObject(attrs, ruleSet, '', false);
+    this.maskObject(attrs, ruleSet, run, '', false);
   }
 
   /**
@@ -619,7 +622,7 @@ export class PiiMaskingService {
    * carries them) and over `field=value` pairs (form-encoded bodies), then
    * the content rules over the whole string.
    */
-  private maskBodyText(value: string, ruleSet: CompiledRuleSet): string {
+  private maskBodyText(value: string, ruleSet: CompiledRuleSet, run: RegexRun): string {
     const fieldsMasked = ruleSet.fieldRules.length === 0 ? value : maskJsonTextFields(value, (keyLower) => {
       const rule = ruleSet.fieldRules.find((r) => r.fieldNamesLower.has(keyLower));
       if (!rule) return null;
@@ -637,7 +640,7 @@ export class PiiMaskingService {
       if (!rule || raw === '') return null;
       return this.applyAction(raw, rule.action, rule.redactLabel, () => rule.redactLabel, ruleSet.orgSalt);
     });
-    return this.maskText(formMasked, ruleSet);
+    return this.maskText(formMasked, ruleSet, run);
   }
 
   /**
@@ -647,7 +650,8 @@ export class PiiMaskingService {
    */
   private maskJsonStringValue(
     value: string,
-    ruleSet: CompiledRuleSet
+    ruleSet: CompiledRuleSet,
+    run: RegexRun
   ): { handled: boolean; value: string } {
     const trimmed = value.trim();
     if (trimmed.length < 2 || (trimmed[0] !== '{' && trimmed[0] !== '[')) {
@@ -656,7 +660,7 @@ export class PiiMaskingService {
     try {
       const parsed = JSON.parse(trimmed);
       if (parsed && typeof parsed === 'object') {
-        this.maskObject(parsed as Record<string, unknown>, ruleSet, '', false);
+        this.maskObject(parsed as Record<string, unknown>, ruleSet, run, '', false);
         return { handled: true, value: JSON.stringify(parsed) };
       }
     } catch {
@@ -674,25 +678,36 @@ export class PiiMaskingService {
     return ruleSet.contentRules.length > 0 || ruleSet.fieldRules.length > 0;
   }
 
+  /** The matches of the rules for one batch. `forReader`: somebody waits for a page, nothing is being ingested. */
+  startRun(organizationId: string, { forReader = false } = {}): RegexRun {
+    return new RegexRun(organizationId, {
+      ...(forReader ? { pool: readerRegexPool } : {}),
+      onSlow: (slow) => notifySlowRules(organizationId, 'masking', slow),
+    });
+  }
+
   /**
    * Masks a set of fields like the metadata of a log and returns a new copy.
-   * Throws when masking fails: the fields must not be stored then.
+   * Throws when masking fails: the fields must not be stored then. Throws
+   * MatchesNeededError when `run` has to `resolve` first.
    */
-  applyRules(ruleSet: CompiledRuleSet, fields: Record<string, unknown>): Record<string, unknown> {
+  applyRules(ruleSet: CompiledRuleSet, fields: Record<string, unknown>, run: RegexRun): Record<string, unknown> {
     const copy = structuredClone(fields);
-    this.maskObject(copy, ruleSet, '', false);
+    this.maskObject(copy, ruleSet, run, '', false);
+    run.need();
     return copy;
   }
 
   /**
    * The parts of `text` that masking leaves as they are, as [start, end) in
    * `text`. Null when `masked` is not what the content rules make of it (a
-   * rule on the name replaced it whole, for instance).
+   * rule on the name replaced it whole, for instance). Throws
+   * MatchesNeededError like applyRules.
    */
-  untouchedRanges(ruleSet: CompiledRuleSet, text: string, masked: string): Array<[number, number]> | null {
+  untouchedRanges(ruleSet: CompiledRuleSet, text: string, masked: string, run: RegexRun): Array<[number, number]> | null {
     // `at` is the position in the text after the rules applied so far.
     let kept = [{ at: 0, start: 0, length: text.length }];
-    const result = this.maskText(text, ruleSet, (edits) => {
+    const result = this.maskText(text, ruleSet, run, (edits) => {
       const next: typeof kept = [];
       let e = 0;
       let shift = 0;
@@ -712,6 +727,7 @@ export class PiiMaskingService {
       }
       kept = next;
     });
+    run.need();
     return result === masked ? kept.map(({ start, length }) => [start, start + length]) : null;
   }
 
@@ -733,7 +749,9 @@ export class PiiMaskingService {
     organizationId: string,
     projectId: string
   ): Promise<Record<string, unknown>> {
-    return this.applyRules(await this.getCompiledRules(organizationId, projectId), fields);
+    const ruleSet = await this.getCompiledRules(organizationId, projectId);
+    const run = this.startRun(organizationId);
+    return run.one(() => this.applyRules(ruleSet, fields, run));
   }
 
   /** `hashWith` with the current rules. */
@@ -750,11 +768,16 @@ export class PiiMaskingService {
     input: TestMaskingInput
   ): Promise<TestMaskingResult> {
     const ruleSet = await this.getCompiledRules(organizationId, projectId || null);
+    const run = this.startRun(organizationId, { forReader: true });
+    return run.one(() => this.maskSample(input, ruleSet, run));
+  }
+
+  private maskSample(input: TestMaskingInput, ruleSet: CompiledRuleSet, run: RegexRun): TestMaskingResult {
     const maskedFields: string[] = [];
 
     let maskedMessage = input.message;
     if (maskedMessage) {
-      const result = this.maskText(maskedMessage, ruleSet);
+      const result = this.maskText(maskedMessage, ruleSet, run);
       if (result !== maskedMessage) {
         maskedFields.push('message');
       }
@@ -764,7 +787,7 @@ export class PiiMaskingService {
     let maskedMetadata: Record<string, unknown> | undefined = input.metadata;
     if (maskedMetadata && typeof maskedMetadata === 'object') {
       const cloned: Record<string, unknown> = JSON.parse(JSON.stringify(maskedMetadata));
-      const changedKeys = this.maskObject(cloned, ruleSet);
+      const changedKeys = this.maskObject(cloned, ruleSet, run);
       maskedFields.push(...changedKeys);
       maskedMetadata = cloned;
     }
@@ -850,6 +873,8 @@ export class PiiMaskingService {
       contentRules.push({
         name: builtin.name,
         regex: new RegExp(builtin.pattern.source, builtin.pattern.flags),
+        user: userRegex(builtin.name, builtin.pattern.source, builtin.pattern.flags, builtin.mainUpTo),
+        needs: builtin.needs,
         action: dbRule.action || builtin.defaultAction,
         redactLabel: builtin.redactLabel,
         maskFormatter: builtin.maskFormatter,
@@ -881,10 +906,11 @@ export class PiiMaskingService {
       if (!dbRule.regex_pattern) continue;
 
       try {
-        const regex = new RegExp(dbRule.regex_pattern, 'gi'); // lgtm[js/regex-injection] - validated by isSafeRegex at creation time
+        const regex = new RegExp(dbRule.regex_pattern, 'gi'); // lgtm[js/regex-injection] - run by RegexRun, on a thread unless its cost is bounded
         contentRules.push({
           name,
           regex,
+          user: userRegex(name, dbRule.regex_pattern, 'gi'),
           action: dbRule.action,
           redactLabel: redactionLabel(name),
           maskFormatter: () => redactionLabel(name),
@@ -961,10 +987,16 @@ export class PiiMaskingService {
   // Masking helpers
   // -------------------------------------------------------------------------
 
-  /** `onEdits` gets, after each rule, what it replaced: positions refer to the text it read. */
+  /**
+   * When `run` lacks some matches the text comes back as it is so far, and the
+   * work has to be done again.
+   *
+   * `onEdits` gets, after each rule, what it replaced: positions refer to the text it read.
+   */
   private maskText(
     text: string,
     ruleSet: CompiledRuleSet,
+    run: RegexRun,
     onEdits?: (edits: Array<{ at: number; length: number; newLength: number }>) => void
   ): string {
     // Early exit only for strings too short to contain any supported PII. Do NOT
@@ -976,9 +1008,38 @@ export class PiiMaskingService {
 
     let result = text;
     for (const rule of ruleSet.contentRules) {
+      if (rule.needs !== undefined && !result.includes(rule.needs)) continue;
+      const edits: Array<{ at: number; length: number; newLength: number }> = [];
+      if (!run.onMain(rule.user, result)) {
+        const places = run.matches(rule.user, result);
+        if (places === 'missing') {
+          // Most rules change nothing: the next ones are likely to read this same text.
+          for (const next of ruleSet.contentRules.slice(ruleSet.contentRules.indexOf(rule) + 1)) {
+            if (next.needs === undefined || result.includes(next.needs)) run.want(next.user, result);
+          }
+          return result;
+        }
+        if (places === 'slow') {
+          // Nobody knows what the rule would have found: the value is hidden whole.
+          const label = redactionLabel(rule.name);
+          onEdits?.([{ at: 0, length: result.length, newLength: label.length }]);
+          return label;
+        }
+        let written = '';
+        let last = 0;
+        for (let i = 0; i < places.length; i += 2) {
+          const [at, length] = [places[i] as number, places[i + 1] as number];
+          const value = this.applyAction(result.slice(at, at + length), rule.action, rule.redactLabel, rule.maskFormatter, ruleSet.orgSalt);
+          written += result.slice(last, at) + value;
+          last = at + length;
+          edits.push({ at, length, newLength: value.length });
+        }
+        if (edits.length > 0) result = written + result.slice(last);
+        if (onEdits && edits.length > 0) onEdits(edits);
+        continue;
+      }
       // Reuse compiled regex - just reset lastIndex for global regexes
       rule.regex.lastIndex = 0;
-      const edits: Array<{ at: number; length: number; newLength: number }> = [];
       result = result.replace(rule.regex, (match: string, ...args: unknown[]) => {
         const written = this.applyAction(match, rule.action, rule.redactLabel, rule.maskFormatter, ruleSet.orgSalt);
         // The capture groups come first, the position is the first number.
@@ -1001,6 +1062,7 @@ export class PiiMaskingService {
   private maskObject(
     obj: Record<string, unknown>,
     ruleSet: CompiledRuleSet,
+    run: RegexRun,
     prefix = '',
     trackPaths = true
   ): string[] {
@@ -1017,9 +1079,9 @@ export class PiiMaskingService {
       for (const rule of ruleSet.fieldRules) {
         if (rule.fieldNamesLower.has(keyLower) && value !== null && value !== undefined) {
           if (typeof value === 'string') {
-            obj[key] = this.applyAction(value, rule.action, rule.redactLabel, () => rule.redactLabel, ruleSet.orgSalt);
+            write(obj, key, this.applyAction(value, rule.action, rule.redactLabel, () => rule.redactLabel, ruleSet.orgSalt), run);
           } else {
-            obj[key] = rule.redactLabel;
+            write(obj, key, rule.redactLabel, run);
           }
           if (maskedKeys) maskedKeys.push(prefix ? `${prefix}.${key}` : key);
           fieldMasked = true;
@@ -1034,6 +1096,7 @@ export class PiiMaskingService {
         const nested = this.maskObject(
           value as Record<string, unknown>,
           ruleSet,
+          run,
           trackPaths ? (prefix ? `${prefix}.${key}` : key) : '',
           trackPaths
         );
@@ -1043,9 +1106,9 @@ export class PiiMaskingService {
 
       // Apply content regex rules to string values
       if (typeof value === 'string') {
-        const masked = this.maskText(value, ruleSet);
+        const masked = this.maskText(value, ruleSet, run);
         if (masked !== value) {
-          obj[key] = masked;
+          write(obj, key, masked, run);
           if (maskedKeys) maskedKeys.push(prefix ? `${prefix}.${key}` : key);
         }
       }
@@ -1055,15 +1118,16 @@ export class PiiMaskingService {
         for (let i = 0; i < value.length; i++) {
           const item = value[i];
           if (typeof item === 'string') {
-            const masked = this.maskText(item, ruleSet);
+            const masked = this.maskText(item, ruleSet, run);
             if (masked !== item) {
-              value[i] = masked;
+              write(value, i, masked, run);
               if (maskedKeys) maskedKeys.push(`${prefix ? `${prefix}.${key}` : key}[${i}]`);
             }
           } else if (item && typeof item === 'object') {
             const nested = this.maskObject(
               item as Record<string, unknown>,
               ruleSet,
+              run,
               trackPaths ? `${prefix ? `${prefix}.${key}` : key}[${i}]` : '',
               trackPaths
             );
@@ -1178,6 +1242,18 @@ export class PiiMaskingService {
       return undefined;
     }
   }
+}
+
+function userRegex(name: string, source: string, flags: string, mainUpTo = mainThreadLength(source, flags)): UserRegex {
+  return { name, source, flags, find: 'places', mainUpTo };
+}
+
+/** Changes a value in place, so that the run can take it back. */
+function write(target: Record<string, unknown> | unknown[], key: string | number, value: unknown, run: RegexRun): void {
+  const holder = target as Record<string | number, unknown>;
+  const old = holder[key];
+  run.onUndo(() => (holder[key] = old));
+  holder[key] = value;
 }
 
 export const piiMaskingService = new PiiMaskingService();

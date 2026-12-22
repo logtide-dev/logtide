@@ -15,6 +15,10 @@ export interface BuiltInContentRule {
   defaultAction: PiiAction;
   redactLabel: string;
   maskFormatter: (match: string) => string;
+  /** Text every match holds: without it there is nothing to look for. */
+  needs?: string;
+  /** Longest text the pattern may read on the event loop, where its own bound says too little. */
+  mainUpTo?: number;
 }
 
 export interface BuiltInFieldRule {
@@ -33,6 +37,9 @@ export const BUILTIN_CONTENT_RULES: BuiltInContentRule[] = [
     displayName: 'Email Address',
     description: 'Detects email addresses (user@domain.tld)',
     pattern: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
+    needs: '@',
+    // Quadratic on a long run of letters and dots.
+    mainUpTo: 1_500,
     defaultAction: 'mask',
     redactLabel: '[REDACTED_EMAIL]',
     maskFormatter: (match: string) => {
@@ -82,6 +89,8 @@ export const BUILTIN_CONTENT_RULES: BuiltInContentRule[] = [
     displayName: 'IP Address (v4)',
     description: 'Detects IPv4 addresses',
     pattern: /\b(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b/g,
+    // A match takes at most 15 characters, so each start costs little.
+    mainUpTo: 20_000,
     defaultAction: 'mask',
     redactLabel: '[REDACTED_IP]',
     maskFormatter: (match: string) => {
@@ -94,6 +103,8 @@ export const BUILTIN_CONTENT_RULES: BuiltInContentRule[] = [
     displayName: 'API Key / Secret',
     description: 'Detects common API key patterns (long hex/base64 strings preceded by key-like labels)',
     pattern: /(?:api[_-]?key|api[_-]?secret|access[_-]?token|secret[_-]?key|auth[_-]?token)[\s:=]+["']?([A-Za-z0-9+/=_-]{20,})["']?/gi,
+    // Linear: the separators after a label are read once, for that label.
+    mainUpTo: 50_000,
     defaultAction: 'redact',
     redactLabel: '[REDACTED_KEY]',
     maskFormatter: () => {

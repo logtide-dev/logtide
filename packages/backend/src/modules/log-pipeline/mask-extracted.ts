@@ -1,5 +1,6 @@
 import { MaskedText, REDACTED, isMaskingLabel } from '../pii-masking/masked-text.js';
 import { piiMaskingService, type CompiledRuleSet } from '../pii-masking/service.js';
+import { MatchesNeededError, RegexBusyError, type RegexRun } from '../../utils/regex/match-run.js';
 import { BatchClock } from './batch-clock.js';
 import { storableFields } from './field-values.js';
 import { expandGrok } from './parsers/grok-engine.js';
@@ -36,6 +37,8 @@ export interface MaskExtractedBatchInput {
   logs: Array<{ raw: LogForPipeline; masked: MaskedLog | null }>;
   /** The rules the logs were masked with. */
   ruleSet: CompiledRuleSet;
+  /** The run the logs were masked with. Default: a new one. */
+  masking?: RegexRun;
 }
 
 export interface MaskedFieldsResult {
@@ -70,8 +73,9 @@ export async function maskExtracted(input: MaskExtractedInput): Promise<Extracte
 }
 
 /**
- * Masks the fields a pipeline extracted from logs in clear. Never rejects:
- * fields that cannot be masked are left out and reported in `failures`.
+ * Masks the fields a pipeline extracted from logs in clear. Fields that cannot
+ * be masked are left out and reported in `failures`. Rejects only with
+ * RegexBusyError, when there was no thread to run a rule on.
  *
  * The normal rules are not enough. `password=\S+` hides the value in the
  * message but not in a field `pwd` that holds the value alone. So when masking
@@ -88,7 +92,7 @@ export async function maskExtractedBatch(input: MaskExtractedBatchInput): Promis
   if (!piiMaskingService.hasRules(ruleSet)) {
     return { fields: batch.logs.map((log) => ({ ...log.merged })), failures: [] };
   }
-  return new BatchMasker(batch, logs, ruleSet).run();
+  return new BatchMasker(batch, logs, ruleSet, input.masking ?? piiMaskingService.startRun(batch.run.organizationId)).run();
 }
 
 /** The fields one step gave to one log, read from a text that masking changed. */
@@ -118,7 +122,8 @@ class BatchMasker {
   constructor(
     private readonly batch: BatchResult,
     private readonly logs: MaskExtractedBatchInput['logs'],
-    private readonly ruleSet: CompiledRuleSet
+    private readonly ruleSet: CompiledRuleSet,
+    private readonly masking: RegexRun
   ) {
     this.out = batch.logs.map(() => ({}));
     this.clock = new BatchClock(batch.run.usedMs, batch.run.waitedMs);
@@ -130,28 +135,42 @@ class BatchMasker {
       const step = this.batch.run.steps[stepIndex];
       const changed: ChangedLog[] = [];
 
-      for (let index = 0; index < this.logs.length; index++) {
-        if (this.clock.isTurnOver()) await this.clock.giveWay();
-        if (!this.logs[index].masked) continue;
+      await this.each([...this.logs.keys()], (index) => {
+        if (!this.logs[index].masked) return true;
         const keys = this.keysOf(index, stepIndex);
-        if (keys.length === 0) continue;
-        this.guard(index, stepIndex, keys, () => {
+        if (keys.length === 0) return true;
+        return this.guard(index, stepIndex, keys, () => {
           if (step.type === 'geoip') return this.maskGeo(index, stepIndex, step, keys);
           const source = this.source(index, this.batch.logs[index].origins[keys[0]]);
           // Every value can be read where it comes from: only the rules apply.
           if (!source.changed) Object.assign(this.out[index], this.applyRules(index, keys));
           else changed.push({ index, keys, source, hidden: false });
         });
-      }
+      });
+      // Logs that waited for a thread come last.
+      changed.sort((a, b) => a.index - b.index);
 
       if (changed.length === 0 || step.type === 'geoip') continue;
       if (step.type === 'grok') await this.locateGrok(step, changed);
-      for (const log of changed) {
-        if (this.clock.isTurnOver()) await this.clock.giveWay();
-        this.guard(log.index, stepIndex, log.keys, () => this.maskChanged(log, stepIndex, step));
-      }
+      await this.each(changed, (log) =>
+        this.guard(log.index, stepIndex, log.keys, () => this.maskChanged(log, stepIndex, step))
+      );
     }
     return { fields: this.out, failures: this.failures };
+  }
+
+  /** Does `work` for every item, again for those where it returned false once the matches they need are found. */
+  private async each<T>(items: T[], work: (item: T) => boolean): Promise<void> {
+    for (let pending = items; pending.length > 0; ) {
+      const again: T[] = [];
+      for (const item of pending) {
+        if (this.clock.isTurnOver()) await this.clock.giveWay();
+        this.masking.begin();
+        if (!work(item)) again.push(item);
+      }
+      if (again.length > 0) await this.clock.pause(() => this.masking.resolve());
+      pending = again;
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -175,16 +194,19 @@ class BatchMasker {
               scope: preview ? 'positions-preview' : 'positions',
             })
           : null;
-      changed.forEach((log, i) => {
+      await this.each([...changed.entries()], ([i, log]) => {
         const found = result?.ranges?.[i];
         if (!found) {
           log.notRun = grokFailure(result?.outcome ?? 'timeout');
-          return;
+          return true;
         }
-        const kept = piiMaskingService.untouchedRanges(this.ruleSet, log.source.raw, log.source.masked) ?? [];
-        log.untouched = new Set(log.keys.filter((key) => isWithin(own(found, key), kept)));
+        return this.unlessNeeded(() => {
+          const kept = piiMaskingService.untouchedRanges(this.ruleSet, log.source.raw, log.source.masked, this.masking) ?? [];
+          log.untouched = new Set(log.keys.filter((key) => isWithin(own(found, key), kept)));
+        });
       });
     } catch (err) {
+      if (err instanceof RegexBusyError) throw err;
       for (const log of changed) log.notRun = ['error', errorText(err)];
     }
   }
@@ -267,7 +289,7 @@ class BatchMasker {
       const names = [hitHostField(step.hit), ...(step.hit.roleField ? [step.hit.roleField] : [])];
       const masked = Object.fromEntries(names.map((name) => [name, this.maskedInput(index, name, stepIndex)]));
       const hit = buildHitField(step.hit, String(label), masked);
-      if (hit !== null) Object.assign(fields, piiMaskingService.applyRules(this.ruleSet, { [hitKey]: hit }));
+      if (hit !== null) Object.assign(fields, piiMaskingService.applyRules(this.ruleSet, { [hitKey]: hit }, this.masking));
     }
 
     Object.assign(this.out[index], fields);
@@ -291,7 +313,7 @@ class BatchMasker {
 
   private applyRules(index: number, keys: string[]): ExtractedFields {
     const { merged } = this.batch.logs[index];
-    return piiMaskingService.applyRules(this.ruleSet, Object.fromEntries(keys.map((key) => [key, merged[key]])));
+    return piiMaskingService.applyRules(this.ruleSet, Object.fromEntries(keys.map((key) => [key, merged[key]])), this.masking);
   }
 
   /**
@@ -307,13 +329,28 @@ class BatchMasker {
     return new MaskedText(asText(own(before, origin.source)), asText(own(after, origin.source)));
   }
 
-  /** A log whose fields cannot be masked loses the ones of this step, nothing else. */
-  private guard(index: number, stepIndex: number, keys: string[], work: () => void): void {
+  /** False when `work` stopped because the rules have to run on a thread first. */
+  private unlessNeeded(work: () => void): boolean {
     try {
       work();
+      return true;
+    } catch (err) {
+      if (err instanceof MatchesNeededError) return false;
+      throw err;
+    }
+  }
+
+  /**
+   * A log whose fields cannot be masked loses the ones of this step, nothing
+   * else. False when the work has to be done again.
+   */
+  private guard(index: number, stepIndex: number, keys: string[], work: () => void): boolean {
+    try {
+      return this.unlessNeeded(work);
     } catch (err) {
       for (const key of keys) delete this.out[index][key];
       this.fail(stepIndex, 'error', errorText(err));
+      return true;
     }
   }
 

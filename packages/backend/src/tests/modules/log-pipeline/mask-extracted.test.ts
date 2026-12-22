@@ -434,9 +434,9 @@ describe('maskExtractedBatch', () => {
     useRules(builtin('ip_address', 'mask'));
     const { batch, logs, ruleSet } = await runBatch([entry('a=1 b=2 10.0.0.1'), entry('a=3 b=4 10.0.0.1')], [grok('a=%{INT:x}'), logfmt]);
     const real = piiMaskingService.applyRules.bind(piiMaskingService);
-    vi.spyOn(piiMaskingService, 'applyRules').mockImplementation((rules, f) => {
+    vi.spyOn(piiMaskingService, 'applyRules').mockImplementation((rules, f, masking) => {
       if (f.x === '1') throw new Error('no');
-      return real(rules, f);
+      return real(rules, f, masking);
     });
     const { fields, failures } = await maskExtractedBatch({ batch, logs, ruleSet });
     expect(fields).toEqual([{ a: '1', b: '2' }, { x: '3', a: '3', b: '4' }]);
@@ -503,12 +503,12 @@ describe('untouchedRanges', () => {
         chars = [...next, ...chars.slice(at)];
       });
       const ruleSet = await piiMaskingService.getRuleSet(ORG, PROJECT);
-      const ranges = piiMaskingService.untouchedRanges(ruleSet, text, chars.map((x) => x.c).join(''));
+      const ranges = piiMaskingService.untouchedRanges(ruleSet, text, chars.map((x) => x.c).join(''), piiMaskingService.startRun(ORG));
       const kept = (ranges ?? []).flatMap(([from, to]) => Array.from({ length: to - from }, (_, k) => from + k));
       expect(ranges).not.toBeNull();
       expect(kept).toEqual(chars.filter((x) => x.i >= 0).map((x) => x.i));
     }
     const ruleSet = await piiMaskingService.getRuleSet(ORG, PROJECT);
-    expect(piiMaskingService.untouchedRanges(ruleSet, 'something', '[REDACTED]')).toBeNull();
+    expect(piiMaskingService.untouchedRanges(ruleSet, 'something', '[REDACTED]', piiMaskingService.startRun(ORG))).toBeNull();
   });
 });

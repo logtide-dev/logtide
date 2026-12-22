@@ -48,15 +48,17 @@ export async function previewRows({
   const batch = await PipelineExecutor.executeBatch(logs, steps, { organizationId });
   const ruleSet = await piiMaskingService.getRuleSet(organizationId, projectId);
 
+  const masking = piiMaskingService.startRun(organizationId, { forReader: true });
   // Masking works in place: it gets a copy, the pipeline's input stays as the raw one.
   const masked = logs.map((log) => ({ message: log.message, metadata: structuredClone(log.metadata) }));
   const rejected = new Set(
-    await piiMaskingService.maskLogBatch(masked as unknown as LogInput[], organizationId, projectId, ruleSet)
+    await piiMaskingService.maskLogBatch(masked as unknown as LogInput[], organizationId, projectId, ruleSet, masking)
   );
   const { fields, failures } = await maskExtractedBatch({
     batch,
     logs: logs.map((raw, i) => ({ raw, masked: rejected.has(i) ? null : masked[i] })),
     ruleSet,
+    masking,
   });
 
   const rows = logs.map((log, i): PreviewRow => {
