@@ -35,6 +35,7 @@
 		PAGE_SIZE,
 		parseFilters,
 		periodOf,
+		rowEnd,
 		serializeFilters,
 		type DetectionFilterState,
 	} from '$lib/components/siem/detections/detections-model';
@@ -73,7 +74,7 @@
 		JSON.stringify([orgId, projectIds, $scopeStore.range, { ...filters, page: 0 }])
 	);
 	let periodKey = '';
-	let period = { from: '', to: '' };
+	let period: { from: string; to?: string } = { from: '' };
 	let seq = 0;
 	let selectionKey = '';
 
@@ -112,6 +113,11 @@
 			if (f.page > last) {
 				update({ page: last });
 				return;
+			}
+			// Later pages and silent reads stop at the newest detection seen. It is the
+			// server's clock: the one of the browser could hide the latest ones.
+			if (f.page === 1 && !period.to && result.groups.length > 0) {
+				period = { ...period, to: rowEnd(result.groups[0]) };
 			}
 			rows = result.groups;
 			total = result.total;

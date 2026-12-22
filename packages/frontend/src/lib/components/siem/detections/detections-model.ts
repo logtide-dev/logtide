@@ -82,13 +82,10 @@ export function detectionsHref(filter: Partial<DetectionFilterState>): string {
   return `${url.pathname}${url.search}`;
 }
 
-/** The period of the scope at `now`: the list keeps it until the analyst reloads. */
-export function periodOf(range: TimeRangeValue, now: Date): { from: string; to: string } {
+/** The period of the scope at `now`. A preset has no end: the list sets one from what it reads. */
+export function periodOf(range: TimeRangeValue, now: Date): { from: string; to?: string } {
   if (range.kind === 'custom') return { from: range.from, to: range.to };
-  return {
-    from: new Date(now.getTime() - timeRangePresetToMs(range.preset)).toISOString(),
-    to: now.toISOString(),
-  };
+  return { from: new Date(now.getTime() - timeRangePresetToMs(range.preset)).toISOString() };
 }
 
 /** A row of the grouped list stays the same row while detections join it. */

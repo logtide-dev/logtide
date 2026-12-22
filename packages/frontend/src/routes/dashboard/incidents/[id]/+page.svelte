@@ -7,6 +7,7 @@
 	import type {
 		DetectionEvent,
 		IncidentComment,
+		IncidentDetectionSummary,
 		IncidentHistoryEntry,
 		IncidentListItem,
 		IncidentMetricAlertDetail,
@@ -17,6 +18,12 @@
 	import { layoutStore } from '$lib/stores/layout';
 	import { toastStore } from '$lib/stores/toast';
 	import { incidentsAPI, type IncidentPatch, type IncidentSourceEvent } from '$lib/api/incidents';
+	import { detectionsAPI } from '$lib/api/detections';
+	import IncidentDetections from '$lib/components/siem/incidents/IncidentDetections.svelte';
+	import IncidentFormDialog, { type IncidentFormValues } from '$lib/components/siem/detections/IncidentFormDialog.svelte';
+	import IncidentPickerDialog from '$lib/components/siem/detections/IncidentPickerDialog.svelte';
+	import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
+	import * as Tabs from '$lib/components/ui/tabs';
 	import { alertsAPI, type AlertRule } from '$lib/api/alerts';
 	import { organizationsAPI } from '$lib/api/organizations';
 	import { exportIncidentToPdf } from '$lib/utils/siem';
@@ -60,6 +67,11 @@
 	let notFound = $state(false);
 	let loadError = $state('');
 	let busy = $state(false);
+	let summary = $state.raw<IncidentDetectionSummary | undefined>(undefined);
+	let editOpen = $state(false);
+	let mergeOpen = $state(false);
+	/** The newer incident that holds the key, when reopening was refused. */
+	let conflicting = $state<{ id: string; title: string } | null>(null);
 	let exceptionOpen = $state(false);
 	let exceptionTarget = $state<{
 		ruleId: string;
@@ -75,8 +87,13 @@
 	const incidentId = $derived(page.params.id ?? null);
 	// Derived so the realtime effect only reruns when the id itself changes.
 	const loadedId = $derived(incident?.id ?? null);
+	// Security incidents list their detections apart, paginated; the timeline keeps what people did.
+	const holdsDetections = $derived(
+		!!incident &&
+			(incident.source === 'sigma' || (incident.source === 'manual' && (incident.detectionCount ?? 0) > 0))
+	);
 	const entries = $derived(
-		buildMergedTimeline({ detections, comments, history, sourceEvents })
+		buildMergedTimeline({ detections: holdsDetections ? [] : detections, comments, history, sourceEvents })
 	);
 
 	// Sequence guard: only the newest request may write state.
@@ -122,6 +139,7 @@
 			if (seq !== loadSeq) return;
 			incident = detail.incident;
 			detections = detail.detections;
+			summary = detail.detectionSummary;
 			comments = detail.comments;
 			history = detail.history;
 			sourceEvents = detail.sourceEvents;
@@ -157,6 +175,11 @@
 		untrack(() => {
 			incident = null;
 			rule = null;
+			summary = undefined;
+			editOpen = false;
+			mergeOpen = false;
+			exceptionOpen = false;
+			conflicting = null;
 			void loadIncident();
 		});
 	});
@@ -219,6 +242,11 @@
 			await loadIncident({ silent: true });
 			return true;
 		} catch (e) {
+			const refused = e as { code?: string; body?: { conflictingIncident?: { id: string; title: string } } };
+			if (refused.code === 'key_in_use' && refused.body?.conflictingIncident) {
+				conflicting = refused.body.conflictingIncident;
+				return false;
+			}
 			toastStore.error(e instanceof Error ? e.message : 'Could not update incident');
 			return false;
 		} finally {
@@ -241,6 +269,44 @@
 	}
 	const assign = (userId: string | null) =>
 		apply({ assigneeId: userId }, userId ? 'Assignee updated' : 'Assignee removed');
+
+	async function save(values: IncidentFormValues) {
+		if (!incident || !orgId) return;
+		// Only what changed: a severity sent again would count as set by hand.
+		const patch: IncidentPatch = {};
+		if (values.title !== incident.title) patch.title = values.title;
+		if (values.description !== (incident.description ?? '')) patch.description = values.description;
+		if (values.severity && values.severity !== incident.severity) patch.severity = values.severity;
+		if (Object.keys(patch).length === 0) return;
+		const updated = await incidentsAPI.update(incident.id, orgId, patch);
+		incident = { ...incident, ...updated };
+		siemStore.seedIncidents([incident]);
+		toastStore.success('Incident updated');
+		await loadIncident({ silent: true });
+	}
+
+	/** The older of the two keeps everything: the analyst lands on it. */
+	async function merge(otherId: string) {
+		if (!incident || !orgId) return;
+		const result = await detectionsAPI.merge(incident.id, orgId, otherId);
+		toastStore.success('Incidents merged');
+		if (result.incident.id === incident.id) {
+			await loadIncident();
+		} else {
+			await goto(`/dashboard/incidents/${result.incident.id}`);
+		}
+	}
+
+	async function mergeConflicting() {
+		if (!conflicting) return;
+		try {
+			await merge(conflicting.id);
+		} catch (e) {
+			toastStore.error(e instanceof Error ? e.message : 'Could not merge the incidents');
+			throw e;
+		}
+		conflicting = null;
+	}
 
 	function publish() {
 		if (incident) void goto(buildPublishToStatusPageUrl(incident));
@@ -333,24 +399,99 @@
 					onPublish={publish}
 					onExportPdf={exportPdf}
 					onDelete={remove}
+					onEdit={() => (editOpen = true)}
+					onMerge={() => (mergeOpen = true)}
 				/>
 			{/snippet}
 		</PageHeader>
 
+		{#if incident.mergedIntoIncidentId}
+			<p class="mb-4 rounded-lg border bg-muted/50 px-4 py-3 text-sm" role="status">
+				This incident was merged into another one.
+				<a class="text-primary-text underline" href="/dashboard/incidents/{incident.mergedIntoIncidentId}">
+					Open the incident that holds it now
+				</a>
+			</p>
+		{/if}
+		{#if incident.previousIncidentId}
+			<p class="mb-4 text-sm text-muted-foreground">
+				The same attacker had an earlier incident.
+				<a class="text-primary-text underline" href="/dashboard/incidents/{incident.previousIncidentId}">
+					Open the previous incident
+				</a>
+			</p>
+		{/if}
+
+		{#snippet timeline()}
+			<IncidentTimeline
+				{entries}
+				{members}
+				organizationId={orgId ?? ''}
+				incidentId={incident!.id}
+				onCommentAdded={commentAdded}
+			/>
+		{/snippet}
+
 		<div class="grid gap-6 lg:grid-cols-3">
-			<div class="lg:col-span-2">
-				<IncidentTimeline
-					{entries}
-					{members}
-					organizationId={orgId ?? ''}
-					incidentId={incident.id}
-					onCommentAdded={commentAdded}
-				/>
+			<div class="min-w-0 lg:col-span-2">
+				{#if holdsDetections && orgId}
+					{#key incident.id}
+						<Tabs.Root value="detections">
+							<Tabs.List class="max-md:w-full">
+								<Tabs.Trigger value="detections" class="max-md:flex-1">
+									Detections ({(incident.detectionCount ?? 0).toLocaleString('en-US')})
+								</Tabs.Trigger>
+								<Tabs.Trigger value="activity" class="max-md:flex-1">Activity</Tabs.Trigger>
+							</Tabs.List>
+							<Tabs.Content value="detections">
+								<IncidentDetections
+									{incident}
+									organizationId={orgId}
+									{summary}
+									onChanged={() => loadIncident({ silent: true })}
+								/>
+							</Tabs.Content>
+							<Tabs.Content value="activity">{@render timeline()}</Tabs.Content>
+						</Tabs.Root>
+					{/key}
+				{:else}
+					{@render timeline()}
+				{/if}
 			</div>
 			<IncidentSourcePanel {incident} {members} {rule} {metricAlert} onAssign={assign} />
 		</div>
 	{/if}
 </div>
+
+{#if orgId && incident}
+	<IncidentFormDialog
+		bind:open={editOpen}
+		heading="Edit incident"
+		submitLabel="Save changes"
+		initial={{ title: incident.title, description: incident.description ?? '', severity: incident.severity }}
+		onSubmit={save}
+	/>
+	<IncidentPickerDialog
+		bind:open={mergeOpen}
+		organizationId={orgId}
+		excludeId={incident.id}
+		heading="Merge with another incident"
+		description="The older of the two keeps the detections and comments of both; the other one is resolved and points to it."
+		submitLabel="Merge incidents"
+		onPick={(other) => merge(other.id)}
+	/>
+{/if}
+
+{#if conflicting}
+	<ConfirmDialog
+		bind:open={() => true, (v) => !v && (conflicting = null)}
+		title="Merge instead of reopening?"
+		description={`A newer incident of the same attacker is open: "${conflicting.title}". Merging keeps everything in the older one and reopens it.`}
+		confirmLabel="Merge incidents"
+		destructive={false}
+		onConfirm={mergeConflicting}
+	/>
+{/if}
 
 {#if orgId && exceptionTarget}
 	<AddExceptionDialog

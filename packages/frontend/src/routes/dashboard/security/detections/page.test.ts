@@ -129,6 +129,7 @@ describe('detections page', () => {
 
     h.groups.mockResolvedValue({ groups: [row({ count: 702 })], total: 1 });
     await fireEvent.click(screen.getByRole('button', { name: 'Show them' }));
+    expect(h.groups.mock.calls[0][0].to).toBeUndefined();
     await screen.findByText('702');
     expect(screen.getByText('1 row selected, 702 detections')).toBeTruthy();
     expect(screen.queryByText('New detections have arrived')).toBeNull();

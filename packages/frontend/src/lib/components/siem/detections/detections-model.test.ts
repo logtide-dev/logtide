@@ -49,9 +49,9 @@ describe('rows', () => {
     expect(rowEnd(ref)).toBe('2026-12-22T10:05:00.001Z');
   });
 
-  it('a preset period ends when the list was loaded', () => {
+  it('a preset period starts from now and has no end of its own', () => {
     expect(periodOf({ kind: 'preset', preset: '24h' }, new Date('2026-12-22T12:00:00.000Z'))).toEqual({
-      from: '2026-12-21T12:00:00.000Z', to: '2026-12-22T12:00:00.000Z',
+      from: '2026-12-21T12:00:00.000Z',
     });
   });
 

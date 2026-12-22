@@ -149,7 +149,7 @@ export async function exportIncidentToPdf(data: PdfExportData): Promise<void> {
 
   ${detections.length > 0 ? `
   <div class="section">
-    <h2 class="section-title">Detection Events (${detections.length})</h2>
+    <h2 class="section-title">Detection Events (${Math.max(incident.detectionCount ?? 0, detections.length)})</h2>
     <table>
       <thead><tr><th>Time</th><th>Severity</th><th>Rule</th><th>Service</th><th>Message</th></tr></thead>
       <tbody>
@@ -164,7 +164,7 @@ export async function exportIncidentToPdf(data: PdfExportData): Promise<void> {
         `).join('')}
       </tbody>
     </table>
-    ${detections.length > 50 ? `<p style="margin-top: 8px; color: #6b7280; font-size: 10px;">Showing 50 of ${detections.length} detection events</p>` : ''}
+    ${Math.max(incident.detectionCount ?? 0, detections.length) > Math.min(detections.length, 50) ? `<p style="margin-top: 8px; color: #6b7280; font-size: 10px;">Showing the newest ${Math.min(detections.length, 50)} of ${Math.max(incident.detectionCount ?? 0, detections.length)} detection events</p>` : ''}
   </div>
   ` : ''}
 

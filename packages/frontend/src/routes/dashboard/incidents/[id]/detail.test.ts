@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => ({
   goto: vi.fn(),
@@ -11,11 +11,19 @@ const h = vi.hoisted(() => ({
   getAlertRule: vi.fn(),
   success: vi.fn(),
   error: vi.fn(),
+  ofIncident: vi.fn(),
+  merge: vi.fn(),
+  createIncident: vi.fn(),
+  list: vi.fn(),
 }));
 
 vi.mock('$app/navigation', () => ({ goto: h.goto }));
 vi.mock('$lib/api/incidents', () => ({
-  incidentsAPI: { get: h.get, update: h.update, remove: h.remove, addComment: h.addComment },
+  incidentsAPI: { get: h.get, update: h.update, remove: h.remove, addComment: h.addComment, list: h.list },
+}));
+vi.mock('$lib/api/detections', async (original) => ({
+  ...(await original<typeof import('$lib/api/detections')>()),
+  detectionsAPI: { ofIncident: h.ofIncident, merge: h.merge, createIncident: h.createIncident },
 }));
 vi.mock('$lib/api/alerts', () => ({ alertsAPI: { getAlertRule: h.getAlertRule } }));
 vi.mock('$lib/api/organizations', () => ({
@@ -99,6 +107,7 @@ beforeEach(() => {
   FakeEventSource.instances = [];
   Object.values(h).forEach((m) => m.mockReset());
   h.get.mockResolvedValue(detail());
+  h.ofIncident.mockResolvedValue({ detections: [], total: 0 });
   h.getMembers.mockResolvedValue({
     members: [{ id: 'm1', user: { id: 'u1', name: 'Ada Lovelace', email: 'ada@example.com' } }],
   });
@@ -269,5 +278,116 @@ describe('incident detail refresh control', () => {
     expect(screen.queryByTestId('refresh-interval')).toBeNull();
     await fireEvent.keyDown(screen.getByRole('button', { name: 'Auto-refresh options' }), { key: 'Enter' });
     expect(await screen.findByTestId('refresh-note')).toHaveTextContent('This page updates live');
+  });
+});
+
+const detection = (id: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  time: '2026-10-22T10:00:00.000Z',
+  organizationId: 'org-1',
+  projectId: 'p1',
+  sigmaRuleId: 'rule-7',
+  logId: `log-${id}`,
+  severity: 'high',
+  ruleTitle: 'Failed logins',
+  ruleDescription: null,
+  mitreTactics: null,
+  mitreTechniques: null,
+  service: 'auth',
+  logLevel: 'error',
+  logMessage: `bad password ${id}`,
+  traceId: null,
+  matchedFields: null,
+  incidentId: 'i1',
+  category: 'security',
+  ...extra,
+});
+
+const withDetections = (incExtra: Record<string, unknown> = {}, total = 120) => ({
+  ...detail({ detectionCount: total, ...incExtra }),
+  detectionSummary: {
+    total,
+    rules: [{ ruleId: 'rule-7', title: 'Failed logins', severity: 'high', count: total, lastTime: '2026-10-22T10:00:00.000Z', deleted: false }],
+    services: [{ name: 'auth', count: total }],
+    entities: [{ type: 'ip', value: '81.2.69.160', count: total }],
+  },
+});
+
+describe('incident detections, links and editing', () => {
+  beforeEach(() => {
+    h.get.mockResolvedValue(withDetections());
+    h.ofIncident.mockResolvedValue({ detections: [detection('d1')], total: 120 });
+  });
+
+  it('states the true total, lists a page with links, and counts by rule', async () => {
+    await renderPage();
+    expect(screen.getByRole('tab', { name: 'Detections (120)' })).toBeTruthy();
+    expect(await screen.findByText('bad password d1')).toBeTruthy();
+    expect(h.ofIncident.mock.calls[0][1]).toMatchObject({ organizationId: 'org-1', limit: 50, offset: 0 });
+    expect(screen.getByRole('link', { name: /81\.2\.69\.160/ }).getAttribute('href')).toBe(
+      '/dashboard/security/detections?entityType=ip&entity=81.2.69.160'
+    );
+    expect(screen.getByRole('link', { name: 'Show logs' }).getAttribute('href')).toContain('/dashboard/logs?');
+    await fireEvent.click(screen.getByRole('button', { name: 'Failed logins' }));
+    await waitFor(() => expect(h.ofIncident.mock.calls.at(-1)![1]).toMatchObject({ ruleId: 'rule-7' }));
+  });
+
+  it('does not change the list when detections arrive, until asked', async () => {
+    await renderPage();
+    await screen.findByText('bad password d1');
+    await fireEvent.click(screen.getByRole('checkbox', { name: /Select detection/ }));
+    await waitFor(() => expect(FakeEventSource.instances.length).toBe(1));
+    h.get.mockResolvedValue(withDetections({}, 121));
+    FakeEventSource.instances[0].emit({ type: 'detection_created', data: {} });
+    await screen.findByText('The detections of this incident changed', undefined, { timeout: 3000 });
+    expect(h.ofIncident).toHaveBeenCalledTimes(1);
+    await fireEvent.click(screen.getByRole('button', { name: 'Show latest' }));
+    await waitFor(() => expect(h.ofIncident).toHaveBeenCalledTimes(2));
+    expect(screen.getByText('1 detection selected')).toBeTruthy();
+  });
+
+  it('splits the selected detections into a new incident', async () => {
+    h.createIncident.mockResolvedValue({ id: 'i2', title: 'The other one' });
+    await renderPage();
+    await screen.findByText('bad password d1');
+    await fireEvent.click(screen.getByRole('checkbox', { name: /Select detection/ }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Move to new incident' }));
+    await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Create incident' }));
+    await waitFor(() =>
+      expect(h.createIncident).toHaveBeenCalledWith({ organizationId: 'org-1', detectionEventIds: ['d1'], move: true })
+    );
+    expect(await screen.findByRole('link', { name: 'The other one' })).toBeTruthy();
+  });
+
+  it('a merged incident points to the other one and offers no triage', async () => {
+    h.get.mockResolvedValue(withDetections({ status: 'resolved', mergedIntoIncidentId: 'i0', previousIncidentId: 'i-old' }, 0));
+    await renderPage();
+    expect(screen.getByRole('link', { name: /holds it now/ }).getAttribute('href')).toBe('/dashboard/incidents/i0');
+    expect(screen.getByRole('link', { name: 'Open the previous incident' }).getAttribute('href')).toBe('/dashboard/incidents/i-old');
+    expect(screen.queryByRole('button', { name: 'Reopen' })).toBeNull();
+  });
+
+  it('edits the title and sends only what changed', async () => {
+    h.update.mockResolvedValue(inc({ title: 'Brute force on auth', description: 'seen it' }));
+    await renderPage();
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'More actions' }), { key: 'Enter' });
+    await fireEvent.click(await screen.findByRole('menuitem', { name: /Edit incident/ }));
+    await fireEvent.input(await screen.findByLabelText('Description'), { target: { value: 'seen it' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(h.update).toHaveBeenCalledWith('i1', 'org-1', { description: 'seen it' }));
+  });
+
+  it('proposes the merge when reopening is refused', async () => {
+    h.get.mockResolvedValue(detail({ status: 'resolved' }));
+    h.update.mockRejectedValue(
+      Object.assign(new Error('key in use'), { code: 'key_in_use', body: { conflictingIncident: { id: 'i5', title: 'Newer' } } })
+    );
+    h.merge.mockResolvedValue({ incident: inc(), absorbedIncidentId: 'i5' });
+    await renderPage();
+    await fireEvent.click(screen.getByRole('button', { name: 'Reopen' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('Newer');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Merge incidents' }));
+    await waitFor(() => expect(h.merge).toHaveBeenCalledWith('i1', 'org-1', 'i5'));
   });
 });

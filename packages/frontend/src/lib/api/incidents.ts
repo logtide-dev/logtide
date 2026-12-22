@@ -10,6 +10,7 @@ import type {
   IncidentSourceEvent,
   IncidentStatus,
   DetectionEvent,
+  IncidentDetectionSummary,
   Severity,
 } from '@logtide/shared';
 
@@ -48,7 +49,9 @@ export interface InboxFilters {
 
 export interface IncidentDetail {
   incident: IncidentListItem;
+  /** The newest ones only; `detectionSummary` counts them all. */
   detections: DetectionEvent[];
+  detectionSummary?: IncidentDetectionSummary;
   comments: IncidentComment[];
   history: IncidentHistoryEntry[];
   sourceEvents: IncidentSourceEvent[];
@@ -90,8 +93,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const message =
       (body && (typeof body.error === 'string' ? body.error : body.message)) ||
       `HTTP ${response.status}`;
-    const error = new Error(message) as Error & { status?: number; code?: string };
+    const error = new Error(message) as Error & { status?: number; code?: string; body?: unknown };
     error.status = response.status;
+    error.body = body;
     if (body && typeof body.code === 'string') error.code = body.code;
     throw error;
   }
@@ -132,6 +136,7 @@ export const incidentsAPI = {
     return {
       incident: data.incident,
       detections: data.detections ?? [],
+      detectionSummary: data.detectionSummary,
       comments: data.comments ?? [],
       history: data.history ?? [],
       sourceEvents: data.sourceEvents ?? [],
