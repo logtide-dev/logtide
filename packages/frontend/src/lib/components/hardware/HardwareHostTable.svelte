@@ -45,7 +45,7 @@
 
 {#snippet hostName(h: HardwareHostSummary)}
   <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-    <a href={hostHref(h)} class="font-medium text-foreground underline-offset-4 hover:text-primary hover:underline">
+    <a href={hostHref(h)} class="font-medium text-foreground underline-offset-4 hover:text-primary-text hover:underline">
       {h.hostName}
     </a>
     {#if h.isVirtual}

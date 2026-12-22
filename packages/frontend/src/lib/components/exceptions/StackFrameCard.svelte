@@ -54,7 +54,7 @@
 <Card
 	class="border-l-4 {frame.isAppCode
 		? 'border-l-info bg-info/5'
-		: 'border-l-border opacity-75'}"
+		: 'border-l-border'}"
 >
 	<CardContent class="p-3">
 		<!-- Header row -->

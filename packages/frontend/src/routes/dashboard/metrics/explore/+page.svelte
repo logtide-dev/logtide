@@ -258,7 +258,7 @@
         description="Choose a metric above, or browse the catalog to see what your sources send."
       >
         {#snippet actions()}
-          <a class="text-sm text-primary hover:underline" href="/dashboard/metrics/catalog?{scopeSearch}">Open the catalog</a>
+          <a class="text-sm text-primary-text hover:underline" href="/dashboard/metrics/catalog?{scopeSearch}">Open the catalog</a>
         {/snippet}
       </EmptyState>
     {:else}

@@ -84,7 +84,7 @@
           {/if}
           <span class="truncate flex-1">{dashboard.name}</span>
           {#if active?.id === dashboard.id}
-            <span class="text-xs text-primary">Active</span>
+            <span class="text-xs text-primary-text">Active</span>
           {/if}
           {#if canBeDefault(dashboard)}
             <button

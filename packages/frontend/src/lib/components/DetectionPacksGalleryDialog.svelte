@@ -262,7 +262,7 @@
 				href={suggestPackUrl}
 				target="_blank"
 				rel="noopener noreferrer"
-				class="inline-flex items-center justify-center gap-2 text-sm font-medium text-muted-foreground hover:text-primary transition-colors"
+				class="inline-flex items-center justify-center gap-2 text-sm font-medium text-muted-foreground hover:text-primary-text transition-colors"
 			>
 				<MessageSquarePlus class="w-4 h-4" />
 				Suggest a new pack

@@ -160,7 +160,7 @@
     title="Connect an app"
     description="Send logs from your application to a project."
   >
-    <a href={connectHref} class="inline-flex items-center gap-2 text-sm font-medium text-primary hover:underline">
+    <a href={connectHref} class="inline-flex items-center gap-2 text-sm font-medium text-primary-text hover:underline">
       <Plug class="h-4 w-4" aria-hidden="true" />
       Connect an app
     </a>

@@ -308,7 +308,7 @@
                                                 <span class="font-medium">{user.name}</span>
                                                 <span class="text-muted-foreground">({user.email})</span>
                                                 {#if user.is_admin}
-                                                    <span class="rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">Admin</span>
+                                                    <span class="rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary-text">Admin</span>
                                                 {/if}
                                                 {#if user.disabled}
                                                     <span class="text-xs text-muted-foreground">(disabled)</span>

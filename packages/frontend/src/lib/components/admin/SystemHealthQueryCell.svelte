@@ -13,7 +13,7 @@
     {#if long}
       <button
         type="button"
-        class="text-xs text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        class="text-xs text-primary-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         aria-expanded={expanded}
         onclick={() => (expanded = !expanded)}
       >

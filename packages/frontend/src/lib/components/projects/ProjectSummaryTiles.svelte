@@ -90,7 +90,7 @@
           </p>
         {/if}
         {#if tile.sub}
-          <p class="text-xs text-primary group-hover:underline">{tile.sub}</p>
+          <p class="text-xs text-primary-text group-hover:underline">{tile.sub}</p>
         {/if}
       </a>
     </li>

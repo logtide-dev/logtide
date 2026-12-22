@@ -113,7 +113,7 @@
       <label class="text-xs font-medium" for="badge-html">HTML</label>
       <button
         type="button"
-        class="flex items-center gap-1 text-xs text-primary hover:underline"
+        class="flex items-center gap-1 text-xs text-primary-text hover:underline"
         onclick={() => copy(htmlSnippet, 'HTML snippet')}
       >
         <Copy class="h-3 w-3" />
@@ -136,7 +136,7 @@
       <label class="text-xs font-medium" for="badge-md">Markdown</label>
       <button
         type="button"
-        class="flex items-center gap-1 text-xs text-primary hover:underline"
+        class="flex items-center gap-1 text-xs text-primary-text hover:underline"
         onclick={() => copy(markdownSnippet, 'Markdown snippet')}
       >
         <Copy class="h-3 w-3" />
@@ -159,7 +159,7 @@
       <label class="text-xs font-medium" for="badge-json">JSON endpoint</label>
       <button
         type="button"
-        class="flex items-center gap-1 text-xs text-primary hover:underline"
+        class="flex items-center gap-1 text-xs text-primary-text hover:underline"
         onclick={() => copy(jsonUrl, 'JSON URL')}
       >
         <Copy class="h-3 w-3" />

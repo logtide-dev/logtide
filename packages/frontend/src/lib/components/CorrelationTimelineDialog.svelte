@@ -223,7 +223,7 @@
 
     <Dialog.Footer class="border-t pt-4">
       <div class="flex w-full items-center justify-between">
-        <a href="/dashboard/settings/identifiers" class="text-sm text-primary hover:underline">
+        <a href="/dashboard/settings/identifiers" class="text-sm text-primary-text hover:underline">
           Configure custom patterns
         </a>
         <Button variant="outline" onclick={onClose}>Close</Button>

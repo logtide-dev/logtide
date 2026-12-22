@@ -95,7 +95,7 @@
       {#each seriesOptions as opt}
         <button
           type="button"
-          class="px-2.5 py-1 rounded border text-xs transition-colors {config.series.includes(opt.key) ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:bg-accent'}"
+          class="px-2.5 py-1 rounded border text-xs transition-colors {config.series.includes(opt.key) ? 'border-primary bg-primary/10 text-primary-text' : 'border-border text-muted-foreground hover:bg-accent'}"
           onclick={() => toggleSeries(opt.key)}
         >
           {opt.label}

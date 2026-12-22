@@ -20,7 +20,7 @@
         <SeverityBadge kind="severity" value={outage.severity} />
         <a
           href="/dashboard/incidents/{outage.incidentId}"
-          class="font-medium hover:text-primary hover:underline"
+          class="font-medium hover:text-primary-text hover:underline"
         >
           {outage.title}
         </a>

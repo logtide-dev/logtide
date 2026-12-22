@@ -144,7 +144,7 @@
       {#if channels.length === 0}
         <p class="text-sm text-muted-foreground">
           No enabled channels yet.
-          <a href="/dashboard/settings/channels" class="text-primary hover:underline">Add a channel</a>
+          <a href="/dashboard/settings/channels" class="text-primary-text hover:underline">Add a channel</a>
         </p>
       {:else}
         <ul class="grid gap-2 sm:grid-cols-2">
@@ -167,7 +167,7 @@
       {#if selected.length === 0 && preview}
         <p class="text-sm text-muted-foreground" data-testid="org-defaults">
           Using organization defaults: <span class="text-foreground">{defaultsText}</span>.
-          <a href="/dashboard/settings/notifications/routing" class="text-primary hover:underline">Edit routing</a>
+          <a href="/dashboard/settings/notifications/routing" class="text-primary-text hover:underline">Edit routing</a>
         </p>
       {/if}
     </fieldset>
@@ -187,7 +187,7 @@
       <p class="text-xs text-muted-foreground" data-testid="silent-hint">
         Off by default: a project can be quiet without being broken (nights, batch jobs, low traffic).
         Turn it on only if this project should send data all the time. To know whether a service is up,
-        use an <a href="/dashboard/uptime" class="text-primary hover:underline">uptime monitor</a>
+        use an <a href="/dashboard/uptime" class="text-primary-text hover:underline">uptime monitor</a>
         instead: a heartbeat your app pings, or a log heartbeat on one service.
       </p>
     </div>

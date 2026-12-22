@@ -103,7 +103,7 @@
     </ul>
     <a
       href={spanLogsUrl(span, trace, projectId)}
-      class="text-xs text-primary underline-offset-2 hover:underline"
+      class="text-xs text-primary-text underline-offset-2 hover:underline"
     >
       Open in Logs
     </a>

@@ -37,7 +37,7 @@
     <div class="min-w-0">
       <a
         href="/dashboard/admin/users/{u.id}"
-        class="block truncate font-medium underline-offset-4 hover:text-primary hover:underline"
+        class="block truncate font-medium underline-offset-4 hover:text-primary-text hover:underline"
       >
         {u.email}
       </a>
@@ -79,7 +79,7 @@
 {#snippet mobileRow(u: UserBasic)}
   <div class="space-y-1.5">
     <div class="flex items-start justify-between gap-2">
-      <a href="/dashboard/admin/users/{u.id}" class="min-w-0 truncate font-medium hover:text-primary">{u.email}</a>
+      <a href="/dashboard/admin/users/{u.id}" class="min-w-0 truncate font-medium hover:text-primary-text">{u.email}</a>
       <SeverityBadge kind="state" value={u.disabled ? 'disabled' : 'active'} />
     </div>
     <p class="text-xs text-muted-foreground">

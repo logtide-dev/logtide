@@ -168,7 +168,7 @@
     <div class="min-w-0">
         <a
             href="/dashboard/admin/organizations/{o.id}"
-            class="block truncate font-medium hover:text-primary hover:underline underline-offset-4"
+            class="block truncate font-medium hover:text-primary-text hover:underline underline-offset-4"
         >
             {o.name}
         </a>
@@ -180,7 +180,7 @@
     {#if o.ownerId && o.ownerEmail}
         <a
             href="/dashboard/admin/users/{o.ownerId}"
-            class="block max-w-[16rem] truncate text-sm hover:text-primary hover:underline underline-offset-4"
+            class="block max-w-[16rem] truncate text-sm hover:text-primary-text hover:underline underline-offset-4"
         >
             {o.ownerEmail}
         </a>
@@ -195,14 +195,14 @@
 
 {#snippet mobileRow(o: OrgRow)}
     <div class="space-y-1">
-        <a href="/dashboard/admin/organizations/{o.id}" class="block truncate font-medium hover:text-primary">{o.name}</a>
+        <a href="/dashboard/admin/organizations/{o.id}" class="block truncate font-medium hover:text-primary-text">{o.name}</a>
         <p class="truncate font-mono text-xs text-muted-foreground">{o.slug}</p>
         <p class="text-xs text-muted-foreground">
             {formatCount(o.memberCount)} {o.memberCount === 1 ? "member" : "members"},
             {formatCount(o.projectCount)} {o.projectCount === 1 ? "project" : "projects"}
         </p>
         {#if o.ownerId && o.ownerEmail}
-            <a href="/dashboard/admin/users/{o.ownerId}" class="block truncate text-xs text-muted-foreground hover:text-primary">
+            <a href="/dashboard/admin/users/{o.ownerId}" class="block truncate text-xs text-muted-foreground hover:text-primary-text">
                 Owner: {o.ownerEmail}
             </a>
         {/if}
