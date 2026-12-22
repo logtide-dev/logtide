@@ -46,6 +46,8 @@ export interface SessionEventsParams {
   projectId: string;
   sessionId: string;
   limit?: number;
+  /** Events to skip, in time order: the next page of a long session. */
+  offset?: number;
 }
 
 export interface SessionEvent {
@@ -61,7 +63,17 @@ export interface SessionEvent {
   errorGroupId?: string;
 }
 
+/** The whole session, whatever page of its events was read. */
+export interface SessionTotals {
+  eventCount: number;
+  errorCount: number;
+  firstEvent: string;
+  lastEvent: string;
+}
+
 export interface SessionEventsResult {
+  /** Null when the session has no event. */
+  summary: SessionTotals | null;
   events: SessionEvent[];
   window: { from: string; to: string } | null;
   truncated: boolean;
@@ -183,18 +195,39 @@ class SessionsService {
     return nextCursor ? { sessions, nextCursor } : { sessions };
   }
 
+  /** The totals of a session, over all its events. */
+  private async sessionTotals(projectId: string, sessionId: string): Promise<SessionTotals | null> {
+    const scope = { projectId, sessionId, from: new Date(0), to: new Date() };
+    const end = (sortOrder: 'asc' | 'desc') =>
+      reservoir.query({ ...scope, limit: 1, offset: 0, sortBy: 'time', sortOrder });
+    const [all, errors, first, last] = await Promise.all([
+      reservoir.count(scope),
+      reservoir.count({ ...scope, level: ['error', 'critical'] }),
+      end('asc'),
+      end('desc'),
+    ]);
+    if (first.logs.length === 0 || last.logs.length === 0) return null;
+    return {
+      eventCount: all.count,
+      errorCount: errors.count,
+      firstEvent: new Date(first.logs[0].time).toISOString(),
+      lastEvent: new Date(last.logs[0].time).toISOString(),
+    };
+  }
+
   /**
-   * Get the events of a session, ordered chronologically, with the error
-   * group each error event belongs to.
+   * Get one page of the events of a session, ordered chronologically, with the
+   * error group each error event belongs to, and the totals of the session.
    */
   async getSessionEvents(params: SessionEventsParams): Promise<SessionEventsResult> {
-    const { projectId, sessionId, limit = 1000 } = params;
+    const { projectId, sessionId, limit = 1000, offset = 0 } = params;
 
+    const totals = this.sessionTotals(projectId, sessionId);
     const result = await reservoir.query({
       projectId,
       sessionId,
       limit,
-      offset: 0,
+      offset,
       from: new Date(0),
       to: new Date(),
       sortBy: 'time',
@@ -213,8 +246,10 @@ class SessionsService {
       sessionId: row.sessionId,
     }));
 
+    const summary = await totals;
+    const window = summary ? { from: summary.firstEvent, to: summary.lastEvent } : null;
     if (events.length === 0) {
-      return { events, window: null, truncated: false };
+      return { summary, events, window, truncated: false };
     }
 
     const errorGroups = await this.resolveErrorGroups(projectId, events);
@@ -224,8 +259,9 @@ class SessionsService {
     }
 
     return {
+      summary,
       events,
-      window: { from: events[0].time, to: events[events.length - 1].time },
+      window,
       truncated: result.hasMore === true,
     };
   }

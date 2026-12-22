@@ -40,6 +40,8 @@ export interface SessionEvent {
 }
 
 export interface SessionEventsResponse {
+  /** Totals of the whole session, whatever page of events this is. */
+  summary?: { eventCount: number; errorCount: number; firstEvent: string; lastEvent: string } | null;
   events: SessionEvent[];
   window: { from: string; to: string } | null;
   truncated: boolean;
@@ -60,6 +62,7 @@ interface GetSessionEventsParams {
   projectId: string;
   sessionId: string;
   limit?: number;
+  offset?: number;
 }
 
 class SessionsAPI {
@@ -99,6 +102,7 @@ class SessionsAPI {
     const qs = new URLSearchParams();
     qs.append('projectId', params.projectId);
     if (params.limit) qs.append('limit', String(params.limit));
+    if (params.offset) qs.append('offset', String(params.offset));
 
     const response = await fetch(
       `${getApiBaseUrl()}/sessions/${encodeURIComponent(params.sessionId)}/events?${qs}`,

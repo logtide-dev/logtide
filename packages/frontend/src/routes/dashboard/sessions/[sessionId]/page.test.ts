@@ -131,10 +131,20 @@ describe('session detail page', () => {
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
   });
 
-  it('truncated notice shown', async () => {
-    h.getSessionEvents.mockResolvedValue({ events: [ev('e1')], window: WINDOW, truncated: true });
+  it('shows the totals of the whole session and loads the next events', async () => {
+    const summary = { eventCount: 4312, errorCount: 7, firstEvent: '2026-01-01T10:00:00.000Z', lastEvent: '2026-01-01T12:00:00.000Z' };
+    h.getSessionEvents
+      .mockResolvedValueOnce({ summary, events: [ev('e1')], window: WINDOW, truncated: true })
+      .mockResolvedValueOnce({ summary, events: [ev('e1'), ev('e2')], window: WINDOW, truncated: false });
     render(SessionPage);
-    expect(await screen.findByText('Showing the first 1,000 events')).toBeInTheDocument();
+    expect(await screen.findByText(/Showing 1 of 4,312 events/)).toBeInTheDocument();
+    expect(screen.getByText('4,312')).toBeInTheDocument();
+    expect(screen.getByText(/^2h/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Load next 1,000' }));
+    expect(await screen.findByText('message e2')).toBeInTheDocument();
+    expect(screen.getAllByText('message e1')).toHaveLength(1);
+    expect(h.getSessionEvents).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 1 }));
+    expect(screen.queryByRole('button', { name: /Load next/ })).toBeNull();
   });
 
   it('missing project param shows guidance state', async () => {

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { browser } from '$app/environment';
   import { page } from '$app/state';
-  import { sessionsAPI, type SessionEvent } from '$lib/api/sessions';
+  import { sessionsAPI, type SessionEvent, type SessionEventsResponse } from '$lib/api/sessions';
   import { layoutStore } from '$lib/stores/layout';
   import { formatDuration } from '$lib/utils/format-duration';
 
@@ -35,6 +35,9 @@
   let events = $state<SessionEvent[]>([]);
   let windowRange = $state<{ from: string; to: string } | null>(null);
   let truncated = $state(false);
+  let summary = $state<SessionEventsResponse['summary']>(null);
+  let loadingMore = $state(false);
+  let moreError = $state<string | null>(null);
   let loading = $state(true);
   let error = $state<string | null>(null);
   let notFound = $state(false);
@@ -48,18 +51,24 @@
       loading = true;
       error = null;
       notFound = false;
+      loadingMore = false;
+      moreError = null;
     }
     try {
       const result = await sessionsAPI.getSessionEvents({ projectId, sessionId, limit: EVENT_LIMIT });
       if (token !== request) return;
       error = null;
-      events = result.events ?? [];
+      summary = result.summary ?? null;
       windowRange = result.window ?? null;
+      // A tick keeps the pages already loaded on screen; the totals still move.
+      if (quiet && events.length > EVENT_LIMIT) return;
+      events = result.events ?? [];
       truncated = Boolean(result.truncated);
       notFound = events.length === 0;
     } catch (e) {
       if (token !== request || quiet) return;
       events = [];
+      summary = null;
       windowRange = null;
       truncated = false;
       const message = e instanceof Error ? e.message : 'Could not load session';
@@ -67,6 +76,25 @@
       else error = message;
     } finally {
       if (token === request) loading = false;
+    }
+  }
+
+  async function loadMore() {
+    const token = ++request;
+    loadingMore = true;
+    moreError = null;
+    try {
+      const result = await sessionsAPI.getSessionEvents({ projectId, sessionId, limit: EVENT_LIMIT, offset: events.length });
+      if (token !== request) return;
+      const known = new Set(events.map((e) => e.id));
+      events = [...events, ...result.events.filter((e) => !known.has(e.id))];
+      summary = result.summary ?? summary;
+      windowRange = result.window ?? windowRange;
+      truncated = result.truncated && result.events.length > 0;
+    } catch (e) {
+      if (token === request) moreError = e instanceof Error ? e.message : 'Could not load more events';
+    } finally {
+      if (token === request) loadingMore = false;
     }
   }
 
@@ -91,13 +119,14 @@
     if (events.length === 0) return null;
     const times = events.map((e) => new Date(e.time).getTime()).filter((t) => Number.isFinite(t));
     if (times.length === 0) return null;
-    const first = Math.min(...times);
-    const last = Math.max(...times);
+    // The totals are of the whole session; the loaded events may be a part of it.
+    const first = summary ? Date.parse(summary.firstEvent) : Math.min(...times);
+    const last = summary ? Date.parse(summary.lastEvent) : Math.max(...times);
     return {
       firstEvent: new Date(first).toISOString(),
       durationMs: last - first,
-      eventCount: events.length,
-      errorCount: events.filter((e) => e.level === 'error' || e.level === 'critical').length,
+      eventCount: summary?.eventCount ?? events.length,
+      errorCount: summary?.errorCount ?? events.filter((e) => e.level === 'error' || e.level === 'critical').length,
       services: [...new Set(events.map((e) => e.service))],
     };
   });
@@ -224,13 +253,25 @@
         </CardContent>
       </Card>
 
-      {#if truncated}
-        <p class="rounded-md border border-warning/30 bg-warning/15 px-3 py-2 text-sm text-warning-text" role="status">
-          Showing the first {EVENT_LIMIT.toLocaleString('en-US')} events
-        </p>
-      {/if}
+      {#snippet more()}
+        {#if truncated}
+          <div class="flex flex-wrap items-center gap-3 rounded-md border border-warning/30 bg-warning/15 px-3 py-2 text-sm text-warning-text">
+            <p role="status">
+              Showing {events.length.toLocaleString('en-US')} of {stats.eventCount.toLocaleString('en-US')} events. The filters below look at these only.
+            </p>
+            <Button variant="outline" size="sm" class="text-foreground max-md:h-11" disabled={loadingMore || loading} onclick={loadMore}>
+              {loadingMore ? 'Loading' : `Load next ${EVENT_LIMIT.toLocaleString('en-US')}`}
+            </Button>
+            {#if moreError}<p role="alert" class="text-destructive-text">{moreError}</p>{/if}
+          </div>
+        {/if}
+      {/snippet}
 
+      {@render more()}
       <SessionTimeline {events} {projectId} />
+      {#if truncated && events.length >= EVENT_LIMIT}
+        {@render more()}
+      {/if}
     </div>
   {/if}
 </div>
