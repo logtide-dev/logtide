@@ -40,7 +40,7 @@
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import Plus from '@lucide/svelte/icons/plus';
   import { viewerTimeZone } from '$lib/utils/day-buckets';
-  import { timeZoneOptions } from '$lib/utils/time-zones';
+  import TimeZoneSelect from '$lib/components/app/TimeZoneSelect.svelte';
 
   let currentOrg = $state<OrganizationWithRole | null>(null);
   let loading = $state(true);
@@ -58,7 +58,6 @@
   let deliveryDayOfWeek = $state(1);
   // A new digest starts in its creator's zone; a stored one keeps its own.
   let timeZone = $state(viewerTimeZone());
-  let zoneOptions = $derived(timeZoneOptions(timeZone));
   let newRecipientEmail = $state('');
   // Always a complete record: the API returns the merged sections, and before
   // the first load (or after a failed one) the shared defaults stand in.
@@ -346,21 +345,12 @@
 
               <div class="space-y-2">
                 <Label>Time zone</Label>
-                <Select
-                  type="single"
+                <TimeZoneSelect
+                  aria-label="Digest time zone"
                   value={timeZone}
-                  onValueChange={(v) => v && (timeZone = v)}
+                  onValueChange={(v) => (timeZone = v)}
                   disabled={!canManage || saving}
-                >
-                  <SelectTrigger aria-label="Digest time zone">
-                    <SelectValue>{timeZone}</SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {#each zoneOptions as zone (zone)}
-                      <SelectItem value={zone}>{zone}</SelectItem>
-                    {/each}
-                  </SelectContent>
-                </Select>
+                />
               </div>
 
               {#if frequency === 'weekly'}

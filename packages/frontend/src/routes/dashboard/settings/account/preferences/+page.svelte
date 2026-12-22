@@ -12,7 +12,7 @@
   import { displayPreferences, resolveTimeZone } from '$lib/stores/display-preferences';
   import { themeStore, type ThemePreference } from '$lib/stores/theme';
   import { scopeStore } from '$lib/stores/scope';
-  import { timeZoneOptions } from '$lib/utils/time-zones';
+  import TimeZoneSelect from '$lib/components/app/TimeZoneSelect.svelte';
   import { formatTimestamp, getDisplayZoneLabel } from '$lib/utils/datetime';
   import Sun from '@lucide/svelte/icons/sun';
   import Moon from '@lucide/svelte/icons/moon';
@@ -49,11 +49,9 @@
     return zone === 'UTC' || isValidZone(zone) ? zone : null;
   });
 
-  let zoneOptions = $derived(timeZoneOptions(storedZone));
 
   let timeFormatValue = $derived($displayPreferences.hour12 ? '12' : '24');
   let timeZoneValue = $derived(storedZone ?? BROWSER_VALUE);
-  let timeZoneLabel = $derived(storedZone ?? 'Browser default');
 
   // Depends on the stored preferences so the sample follows every change.
   let sample = $derived.by(() => {
@@ -117,17 +115,7 @@
     <div class="space-y-4 max-w-sm">
       <div class="space-y-2">
         <Label>Time zone</Label>
-        <Select type="single" value={timeZoneValue} onValueChange={(v) => v && setTimeZone(v)}>
-          <SelectTrigger aria-label="Time zone">
-            <SelectValue>{timeZoneLabel}</SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={BROWSER_VALUE}>Browser default</SelectItem>
-            {#each zoneOptions as zone (zone)}
-              <SelectItem value={zone}>{zone}</SelectItem>
-            {/each}
-          </SelectContent>
-        </Select>
+        <TimeZoneSelect aria-label="Time zone" value={timeZoneValue} browserValue={BROWSER_VALUE} onValueChange={setTimeZone} />
       </div>
       <p class="text-sm text-muted-foreground" data-testid="time-sample">
         Now: {sample}
