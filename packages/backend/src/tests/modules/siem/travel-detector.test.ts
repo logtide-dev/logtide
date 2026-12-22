@@ -288,6 +288,34 @@ describe('impossible travel under strain', () => {
       .execute();
     await run(s, ...trip('elena', 5));
     expect(sent).toHaveBeenCalledTimes(2);
+    // carla and dario had no message of their own: the next one counts them.
+    expect(sent.mock.calls[1][2].title).toBe('Impossible travel: user elena and 2 others');
+  });
+
+  it('counts in one message the users an address hit in one batch', async () => {
+    const s = await setup();
+    const { id } = await channel(s.orgId);
+    const sent = delivered();
+    await detector(s, { opens_incident: false, channel_ids: [id] });
+    await run(s, ...Array.from({ length: 12 }, (_, i) => trip(`user${i}`, 10)).flat());
+    expect(sent.mock.calls.map((c) => c[2].title)).toEqual(['Impossible travel: user user0 and 11 others']);
+  });
+
+  it('tells the admins once when the retries are spent', async () => {
+    const s = await setup();
+    const { id } = await channel(s.orgId);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(notificationChannelsService, 'sendToChannels').mockRejectedValue(new Error('gone'));
+    vi.spyOn(geoLite2Service, 'lookup').mockImplementation((ip) => {
+      const found = lookup(ip)!;
+      return { ip, country: found.countryCode, timezone: null, subdivision: null, postalCode: null, ...found };
+    });
+    await detector(s, { opens_incident: false, channel_ids: [id] });
+    const job = { organizationId: s.orgId, projectId: s.projectId, logs: trip('anna', 10), retry: 50 };
+    await processSignInJob(job);
+    await processSignInJob(job);
+    const told = await db.selectFrom('notifications').select('title').where('organization_id', '=', s.orgId).execute();
+    expect(told.map((n) => n.title)).toEqual(['Impossible travel: an alert may not have been sent']);
   });
 
   it('forgets the waiting proposals when a detector is promoted', async () => {
@@ -352,7 +380,9 @@ describe('impossible travel under strain', () => {
     await run(s, login('deploy', MILAN, 0));
     expect((await detectionsOf(s.orgId)).length).toBeGreaterThanOrEqual(1);
     const told = await db.selectFrom('notifications').selectAll().where('organization_id', '=', s.orgId).execute();
-    expect(told.filter((n) => n.title.includes('signs in too often'))).toHaveLength(1);
+    const busy = told.filter((n) => n.title.includes('signs in very often'));
+    expect(busy).toHaveLength(1);
+    expect(busy[0].message).toContain('First check who is signing in and from where');
   }, 120_000);
 
   it('deletes a sign-in dated in the future with the others', async () => {

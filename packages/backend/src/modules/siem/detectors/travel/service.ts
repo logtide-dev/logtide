@@ -113,18 +113,45 @@ export async function processSignIns(batch: SignInBatch, lookup: PlaceLookup = g
   const failed = new Set<string>();
   let cause: unknown;
   for (const detector of detectors) {
+    // A detector without incidents tells once all are judged, to say how many an address hit.
+    const later: Raised[] = [];
+    const laterLogs = new Map<string, string[]>();
     for (const [user, signIns] of await extract(detector, batch.logs, lookup)) {
       try {
-        await processUser(detector, batch, user, signIns);
+        const raised = await processUser(detector, batch, user, signIns);
+        if (detector.opensIncident) {
+          await follow(detector, batch.organizationId, raised);
+        } else if (raised.length > 0) {
+          later.push(...raised);
+          laterLogs.set(user, signIns.map((s) => s.logId));
+        }
       } catch (error) {
         console.error(`[Travel] Sign-ins of one user not judged (detector ${detector.id}):`, error);
         for (const signIn of signIns) failed.add(signIn.logId);
         cause = error;
       }
     }
+    try {
+      await follow(detector, batch.organizationId, later);
+    } catch (error) {
+      console.error(`[Travel] Channels not told (detector ${detector.id}):`, error);
+      const users = error instanceof NotTold ? error.users : laterLogs.keys();
+      for (const user of users) for (const id of laterLogs.get(user) ?? []) failed.add(id);
+      cause = error;
+    }
   }
   // The other users are done. Running these again stores and raises nothing twice.
   if (failed.size > 0) throw new SignInsNotDone(failed, cause);
+}
+
+/** Some notices did not go out: the users they are about. */
+class NotTold extends Error {
+  constructor(
+    readonly users: Set<string>,
+    override readonly cause: unknown,
+  ) {
+    super('Channel notices not delivered');
+  }
 }
 
 interface Raised {
@@ -151,10 +178,15 @@ async function storedSignIns(
   trx: Trx,
   detector: ActiveDetector,
   user: string,
-  range: { from: Date; to: Date; bucketSeconds: number; fresh: string[] },
+  range: { from: Date; to: Date; bucketSeconds: number; fresh: string[]; near?: { from: Date; to: Date } },
 ): Promise<SignIn[]> {
   const spot = sql`ip, place, country, latitude, longitude, accuracy_km, floor(extract(epoch from log_time) / ${sql.lit(range.bucketSeconds)})`;
   const isFresh = sql`(log_id = ANY(${range.fresh}::uuid[]))`;
+  // When there are too many rows, the ones closest in time to the new sign-ins decide.
+  // No term without them: a constant in ORDER BY is read as a column number.
+  const nearest = range.near
+    ? sql`greatest(extract(epoch FROM ${range.near.from}::timestamptz - log_time), extract(epoch FROM log_time - ${range.near.to}::timestamptz), 0),`
+    : sql``;
   const { rows } = await sql<{
     log_id: string;
     ip: string | null;
@@ -176,7 +208,7 @@ async function storedSignIns(
         AND log_time > ${range.from} AND log_time < ${range.to}
     ) AS thinned
     WHERE first_rank = 1 OR last_rank = 1
-    ORDER BY fresh DESC, log_time DESC
+    ORDER BY fresh DESC, ${nearest} log_time DESC
     LIMIT ${MAX_ROWS}
   `.execute(trx);
   return rows.map((r) => ({
@@ -193,7 +225,7 @@ async function processUser(
   batch: SignInBatch,
   user: string,
   fresh: ExtractedSignIn[],
-): Promise<void> {
+): Promise<Raised[]> {
   const { organizationId, projectId } = batch;
   const detectorId = detector.id;
   let busy = 0;
@@ -253,6 +285,7 @@ async function processUser(
       to: new Date(times.max + reachMs),
       bucketSeconds: JUDGE_BUCKET_S,
       fresh: freshIds,
+      near: { from: new Date(times.min), to: new Date(times.max) },
     });
     if (signIns.length === 0) return [];
 
@@ -369,14 +402,15 @@ async function processUser(
       console.error(`[Travel] Admins not told about a busy account (detector ${detectorId}):`, error),
     );
   }
-  if (raised.length === 0) return;
-  await db
-    .updateTable('detectors')
-    .set({ last_fired_at: new Date() })
-    .where('id', '=', detectorId)
-    .where('organization_id', '=', organizationId)
-    .execute();
-  await follow(detector, organizationId, raised);
+  if (raised.length > 0) {
+    await db
+      .updateTable('detectors')
+      .set({ last_fired_at: new Date() })
+      .where('id', '=', detectorId)
+      .where('organization_id', '=', organizationId)
+      .execute();
+  }
+  return raised;
 }
 
 /** Tells owners and admins, once a day, about an account that looks like a machine. */
@@ -397,14 +431,48 @@ async function tellBusyAccount(detector: ActiveDetector, user: string, signIns: 
     .where('organization_id', '=', detector.organizationId)
     .where('role', 'in', ['owner', 'admin'])
     .execute();
+  const names = await hiddenNames(detector.organizationId, [user]);
   for (const admin of admins) {
     await notificationsService.createNotification({
       userId: admin.user_id,
       type: 'monitoring',
-      title: `Impossible travel: ${user} signs in too often`,
-      message: `${user} signed in ${signIns} times in ${HISTORY_DAYS} days, which looks like an automation account. Add it to the excluded users of the detector.`,
+      title: withoutNames(`${RULE_TITLE}: ${user} signs in very often`, names),
+      message: withoutNames(
+        `${user} signed in ${signIns} times in ${HISTORY_DAYS} days. First check who is signing in and from where: ` +
+          'somebody who has the password can cause this. If it is a service account, you can add it to the excluded users of the detector.',
+        names,
+      ),
       organizationId: detector.organizationId,
       metadata: { detectorId: detector.id, busyAccount: about },
+    });
+  }
+}
+
+/** Tells owners and admins, once a day, that what the retries could not do is dropped. */
+export async function tellGivenUp(organizationId: string, signIns: number): Promise<void> {
+  const told = await db
+    .selectFrom('notifications')
+    .select('id')
+    .where('organization_id', '=', organizationId)
+    .where(sql<string>`metadata->>'travelGivenUp'`, '=', 'true')
+    .where('created_at', '>', new Date(Date.now() - DAY_MS))
+    .limit(1)
+    .executeTakeFirst();
+  if (told) return;
+  const admins = await db
+    .selectFrom('organization_members')
+    .select('user_id')
+    .where('organization_id', '=', organizationId)
+    .where('role', 'in', ['owner', 'admin'])
+    .execute();
+  for (const admin of admins) {
+    await notificationsService.createNotification({
+      userId: admin.user_id,
+      type: 'monitoring',
+      title: `${RULE_TITLE}: an alert may not have been sent`,
+      message: `After many tries, ${signIns} sign-ins could not be judged or their alerts sent. Check the detections and the notification channels of the detector.`,
+      organizationId,
+      metadata: { travelGivenUp: true },
     });
   }
 }
@@ -756,6 +824,31 @@ async function followAddresses(
   }
 }
 
+/** Users of an address that no message of a detector without incidents has counted. */
+async function uncounted(detector: ActiveDetector, organizationId: string, address: string, user: string) {
+  const rows = await db
+    .selectFrom('detection_events')
+    .select(['id', sql<string>`matched_fields->>'travel_user'`.as('user')])
+    .where('organization_id', '=', organizationId)
+    .where('detector_id', '=', detector.id)
+    .where('time', '>', new Date(Date.now() - PROPOSAL_EXPIRY_DAYS * DAY_MS))
+    .where(sql<string>`matched_fields->>'travel_address'`, '=', address)
+    .where(sql<string>`matched_fields->>'travel_user'`, '!=', user)
+    .where(sql<boolean>`NOT matched_fields ? 'travel_counted'`)
+    .limit(MAX_ROWS)
+    .execute();
+  return { users: new Set(rows.map((r) => r.user)).size, ids: rows.map((r) => r.id) };
+}
+
+async function markCounted(organizationId: string, ids: string[]): Promise<void> {
+  await db
+    .updateTable('detection_events')
+    .set({ matched_fields: sql`jsonb_set(matched_fields, '{travel_counted}', 'true')` as never })
+    .where('organization_id', '=', organizationId)
+    .where('id', '=', sql<string>`ANY(${ids}::uuid[])`)
+    .execute();
+}
+
 /** For a detector that opens no incident: the channels that have not heard yet. */
 async function tellChannels(detector: ActiveDetector, organizationId: string, raised: Raised[]): Promise<void> {
   const organization = await db
@@ -764,25 +857,39 @@ async function tellChannels(detector: ActiveDetector, organizationId: string, ra
     .where('id', '=', organizationId)
     .executeTakeFirst();
   const names = await hiddenNames(organizationId, raised.map((r) => r.alert.userKey));
-  let unheard = 0;
-  for (const { id, alert, toTell } of raised) {
+  // One that fails never holds the others back.
+  const unheard = new Set<string>();
+  let cause: unknown;
+  for (const { id, alert, address, toTell } of raised) {
     if (!Array.isArray(toTell)) continue;
-    const from = alert.from.place!;
-    const to = alert.to.place!;
-    // An analyst may have put it in a TLP:RED incident already.
-    const held = await restrictedIncident(organizationId, { detectionIds: [id] });
-    const context = held ? restrictedContext({ id: organizationId, name: organization?.name ?? '' }, held.incidentId) : {
-      organizationId,
-      organizationName: organization?.name ?? '',
-      eventType: 'sigma' as const,
-      title: withoutNames(`${RULE_TITLE}: user ${alert.userKey}`, names),
-      message: `Sign-ins from ${from.city}, ${from.countryCode} and ${to.city}, ${to.countryCode}, ${Math.round(alert.distanceKm)} km apart.`,
-      severity: detector.severity,
-    };
-    const results = await notificationChannelsService.sendToChannels(toTell, organizationId, context);
-    const left = toTell.filter((channel) => results?.get(channel)?.success === false);
-    unheard += left.length;
-    await stillToTell(organizationId, id, left.length > 0 ? left : false);
+    try {
+      const from = alert.from.place!;
+      const to = alert.to.place!;
+      // Those the same address hit and no message has counted yet.
+      const others = address ? await uncounted(detector, organizationId, address, alert.userKey) : { users: 0, ids: [] };
+      const more = others.users ? ` and ${others.users} ${others.users === 1 ? 'other' : 'others'}` : '';
+      // An analyst may have put it in a TLP:RED incident already.
+      const held = await restrictedIncident(organizationId, { detectionIds: [id] });
+      const context = held ? restrictedContext({ id: organizationId, name: organization?.name ?? '' }, held.incidentId) : {
+        organizationId,
+        organizationName: organization?.name ?? '',
+        eventType: 'sigma' as const,
+        title: `${withoutNames(`${RULE_TITLE}: user ${alert.userKey}`, names)}${more}`,
+        message: `Sign-ins from ${from.city}, ${from.countryCode} and ${to.city}, ${to.countryCode}, ${Math.round(alert.distanceKm)} km apart.`,
+        severity: detector.severity,
+      };
+      const results = await notificationChannelsService.sendToChannels(toTell, organizationId, context);
+      const left = toTell.filter((channel) => results?.get(channel)?.success === false);
+      if (left.length > 0) {
+        unheard.add(alert.userKey);
+        cause ??= new Error(`${left.length} channel notices not delivered`);
+      }
+      if (address && left.length < toTell.length) await markCounted(organizationId, [id, ...others.ids]);
+      await stillToTell(organizationId, id, left.length > 0 ? left : false);
+    } catch (error) {
+      unheard.add(alert.userKey);
+      cause = error;
+    }
   }
-  if (unheard > 0) throw new Error(`${unheard} channel notices not delivered`);
+  if (unheard.size > 0) throw new NotTold(unheard, cause);
 }
