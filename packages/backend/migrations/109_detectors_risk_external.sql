@@ -213,6 +213,9 @@ CREATE TABLE IF NOT EXISTS entity_risk_resets (
 CREATE INDEX IF NOT EXISTS idx_entity_risk_resets
   ON entity_risk_resets (organization_id, entity_type, entity_value, reset_at);
 
+-- Why somebody reset a score by hand.
+ALTER TABLE entity_risk_resets ADD COLUMN IF NOT EXISTS reason TEXT NULL;
+
 CREATE TABLE IF NOT EXISTS organization_detection_settings (
   organization_id UUID PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
   -- The score of users stays off until an owner turns it on.
