@@ -43,7 +43,6 @@ function setup(over: Record<string, unknown> = {}, state: Partial<ErrorsListStat
     onWidenRange: vi.fn(),
     onShowAllStatuses: vi.fn(),
     onClearFilters: vi.fn(),
-    onOpen: vi.fn(),
     onSort: vi.fn(),
   };
   const props = {
@@ -72,8 +71,7 @@ describe('ErrorsTable', () => {
     });
     expect(screen.getByText('TypeError')).toBeInTheDocument();
     expect(screen.getByText('x is undefined')).toBeInTheDocument();
-    expect(screen.getByText('Checkout')).toBeInTheDocument();
-    expect(screen.getByText('api')).toBeInTheDocument();
+    expect(screen.getByTestId('error-place')).toHaveTextContent('Checkout / api');
     expect(screen.getByText('Open')).toBeInTheDocument();
     expect(screen.getByRole('img', { name: /events over time/i })).toBeInTheDocument();
     expect(setOption).toHaveBeenCalled();
@@ -156,11 +154,13 @@ describe('ErrorsTable', () => {
   });
 
   it('row link uses the detail href with scope params', async () => {
-    const { handlers } = setup();
+    setup();
     const link = screen.getByRole('link', { name: /TypeError/ });
     expect(link).toHaveAttribute('href', '/dashboard/errors/g1?range=24h');
-    await fireEvent.click(link);
-    expect(handlers.onOpen).toHaveBeenCalledTimes(1);
-    expect(within(screen.getAllByRole('row')[1]).getByRole('link')).toBe(link);
+    const row = screen.getAllByRole('row')[1];
+    expect(within(row).getByRole('link')).toBe(link);
+    // The rest of the row leads to the same page.
+    for (const a of row.querySelectorAll('a[data-row-link]')) expect(a).toHaveAttribute('href', link.getAttribute('href'));
+    expect(row.querySelectorAll('a[data-row-link]').length).toBeGreaterThan(5);
   });
 });
