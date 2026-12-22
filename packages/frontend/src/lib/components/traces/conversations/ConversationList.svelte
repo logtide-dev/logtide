@@ -218,7 +218,7 @@
 
 <div class="mb-4 flex flex-wrap items-center gap-2">
 <form
-  class="min-w-64 max-w-xl flex-1"
+  class="min-w-64 flex-1"
   onsubmit={(e) => {
     e.preventDefault();
     search();
@@ -239,25 +239,25 @@
   </div>
 </form>
   <SelectField
-    class="w-44 max-md:h-11"
+    class="w-44 max-md:h-11 max-md:flex-1"
     aria-label="Filter by service"
     value={view.service}
     onValueChange={(service) => patch({ service })}
     options={options('All services', choices.services, view.service)}
   />
   <SelectField
-    class="w-48 max-md:h-11"
+    class="w-48 max-md:h-11 max-md:flex-1"
     aria-label="Filter by model"
     value={view.model}
     onValueChange={(model) => patch({ model })}
     options={options('All models', choices.models, view.model)}
   />
   <SelectField
-    class="w-40 max-md:h-11"
+    class="w-40 max-md:h-11 max-md:flex-1"
     aria-label="Filter by errors"
     value={view.errorsOnly ? '1' : ''}
     onValueChange={(v) => patch({ errorsOnly: v === '1' })}
-    options={[{ value: '', label: 'With or without errors' }, { value: '1', label: 'With errors' }]}
+    options={[{ value: '', label: 'All conversations' }, { value: '1', label: 'With errors' }]}
   />
   {#if choices.modelsFrom || choices.servicesCapped}
     <p class="w-full text-xs text-muted-foreground" data-testid="filters-note">
