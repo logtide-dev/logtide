@@ -110,6 +110,10 @@ class QueueSystemManager {
       this.pgPool.on('error', (err) => {
         console.error('[QueueSystem] Unexpected error on idle PG queue client:', err.message);
       });
+      // The pool stops listening to a client it hands out, and quickAddJob does not listen either
+      this.pgPool.on('connect', (client) => {
+        client.on('error', (err) => console.error('[QueueSystem] PG queue connection lost:', err.message));
+      });
       console.log('[QueueSystem] Using graphile-worker (PostgreSQL) backend');
     }
 
