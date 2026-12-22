@@ -281,8 +281,11 @@ export class RegexRun {
     return asked;
   }
 
-  /** Reads the clock now and then: this is asked for every rule on every text. */
-  private isLate(length: number): boolean {
+  /**
+   * Whether this log has taken so long that the rest of it goes to the threads.
+   * The clock is read once in a few thousand characters, `length` of them now.
+   */
+  isLate(length: number): boolean {
     this.sinceClock += length + 50;
     if (this.sinceClock < 5_000) return this.late;
     this.sinceClock = 0;

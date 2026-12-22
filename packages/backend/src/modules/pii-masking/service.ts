@@ -997,7 +997,7 @@ export class PiiMaskingService {
     text: string,
     ruleSet: CompiledRuleSet,
     run: RegexRun,
-    onEdits?: (edits: Array<{ at: number; length: number; newLength: number }>) => void
+    onEdits?: (edits: Edit[]) => void
   ): string {
     // Early exit only for strings too short to contain any supported PII. Do NOT
     // skip pure-alphanumeric strings: credit card numbers, account numbers, phone
@@ -1007,10 +1007,14 @@ export class PiiMaskingService {
     }
 
     let result = text;
+    // Every value of every log passes here: on a short one the clock is read for all the rules at once.
+    const isShort = text.length < 500;
+    let late = isShort && run.isLate(text.length * ruleSet.contentRules.length);
     for (const rule of ruleSet.contentRules) {
       if (rule.needs !== undefined && !result.includes(rule.needs)) continue;
-      const edits: Array<{ at: number; length: number; newLength: number }> = [];
-      if (!run.onMain(rule.user, result)) {
+      if (!isShort) late = run.isLate(result.length);
+      if (late || result.length > rule.user.mainUpTo) {
+        const edits: Edit[] = [];
         const places = run.matches(rule.user, result);
         if (places === 'missing') {
           // Most rules change nothing: the next ones are likely to read this same text.
@@ -1040,16 +1044,21 @@ export class PiiMaskingService {
       }
       // Reuse compiled regex - just reset lastIndex for global regexes
       rule.regex.lastIndex = 0;
+      if (!onEdits) {
+        result = result.replace(rule.regex, (match) =>
+          this.applyAction(match, rule.action, rule.redactLabel, rule.maskFormatter, ruleSet.orgSalt)
+        );
+        continue;
+      }
+      const edits: Edit[] = [];
       result = result.replace(rule.regex, (match: string, ...args: unknown[]) => {
         const written = this.applyAction(match, rule.action, rule.redactLabel, rule.maskFormatter, ruleSet.orgSalt);
         // The capture groups come first, the position is the first number.
-        if (onEdits) {
-          const at = args.find((arg) => typeof arg === 'number') as number;
-          edits.push({ at, length: match.length, newLength: written.length });
-        }
+        const at = args.find((arg) => typeof arg === 'number') as number;
+        edits.push({ at, length: match.length, newLength: written.length });
         return written;
       });
-      if (onEdits && edits.length > 0) onEdits(edits);
+      if (edits.length > 0) onEdits(edits);
     }
     return result;
   }
@@ -1246,6 +1255,13 @@ export class PiiMaskingService {
 
 function userRegex(name: string, source: string, flags: string, mainUpTo = mainThreadLength(source, flags)): UserRegex {
   return { name, source, flags, find: 'places', mainUpTo };
+}
+
+/** What a rule replaced in the text it read. */
+interface Edit {
+  at: number;
+  length: number;
+  newLength: number;
 }
 
 /** Changes a value in place, so that the run can take it back. */
