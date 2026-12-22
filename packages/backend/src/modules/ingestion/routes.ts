@@ -2,6 +2,8 @@ import type { FastifyPluginAsync } from 'fastify';
 import { ingestRequestSchema, logSchema, type LogInput } from '@logtide/shared';
 import { takingTurns } from '../../utils/turns.js';
 import { assertParseable, needsCounting } from '../../utils/json-bounds.js';
+import { boundBodies } from '../otlp/bound.js';
+import { exportCost } from '../otlp/memory-budget.js';
 import { ingestionService, type IngestRejection } from './service.js';
 import { config } from '../../config/index.js';
 import { requireFullAccess } from '../auth/guards.js';
@@ -385,7 +387,29 @@ const ingestEach = async (
   };
 };
 
+/** Logs in a body, whatever its form. */
+const logsIn = (body: any): number => {
+  if (Array.isArray(body?._ndjsonLogs)) return body._ndjsonLogs.length;
+  if (Array.isArray(body?.logs)) return body.logs.length;
+  if (!Array.isArray(body)) return 1;
+  return body.reduce((sum: number, item: any) => sum + (Array.isArray(item?.logs) ? item.logs.length : 1), 0);
+};
+
+/** A large batch gets the time it needs at 100 KB a second, within two minutes. */
+const receiveMs = (length: number) => Math.min(Math.max(30_000, length / 100), 120_000);
+
 const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
+  // Takes part in the memory budget of the exports: a full server answers 503
+  // with Retry-After and the sender keeps its logs.
+  boundBodies(
+    fastify,
+    (request, body) => {
+      const logs = logsIn(body);
+      return exportCost(Number(request.headers['content-length']) || 0, { records: logs, messages: logs * 4 });
+    },
+    { receiveMs }
+  );
+
   // Add parser for Fluent Bit's NDJSON format (application/x-ndjson)
   const unreadable = (kind: string, err: any): Error & { statusCode?: number } =>
     err.statusCode === 413 ? err : Object.assign(new Error(`Invalid ${kind}: ${err.message}`), { statusCode: 400 });
