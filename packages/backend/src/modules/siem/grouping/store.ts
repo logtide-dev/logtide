@@ -13,7 +13,8 @@
 import { sql, type ExpressionBuilder, type Kysely, type Selectable, type SqlBool, type Transaction } from 'kysely';
 import type { IncidentStatus } from '@logtide/shared';
 import type { Database, DetectionEventsTable, IncidentGroupingKeysTable, IncidentsTable } from '../../../database/types.js';
-import { SOURCE_COLUMNS } from '../detection-source.js';
+import { fromSources, SOURCE_COLUMNS } from '../detection-source.js';
+import { ruleOfCampaign } from './key.js';
 import { JOIN_WITHIN_MS, MAX_AGE_MS } from './thresholds.js';
 
 export type Trx = Transaction<Database>;
@@ -80,6 +81,33 @@ export function inProject<T extends 'detection_events' | 'incident_grouping_keys
     (projectId === null
       ? eb('project_id' as never, 'is', null as never)
       : eb('project_id' as never, '=', projectId as never)) as ReturnType<typeof eb.val<SqlBool>>;
+}
+
+/**
+ * Detections a campaign can take. One user is one incident for a detector
+ * (impossible travel), so only its addresses count.
+ */
+export function campaignable(table?: string) {
+  const column = (name: string) => sql.ref(table ? `${table}.${name}` : name);
+  return sql<SqlBool>`(${column('grouping_key')} LIKE 'ip:%' OR (${column('grouping_key')} IS NOT NULL AND ${column('detector_id')} IS NULL))`;
+}
+
+/**
+ * Detections of a key without an incident, newest first. For the key of a
+ * campaign: the ones of its rule, about anybody, that opened nothing.
+ */
+export function unplacedRows(trx: Kysely<Database>, scope: Scope, key: string) {
+  const ruleId = ruleOfCampaign(key);
+  const query = trx
+    .selectFrom('detection_events')
+    .select(DETECTION_COLUMNS)
+    .where('organization_id', '=', scope.organizationId)
+    .where('project_id', scope.projectId === null ? 'is' : '=', scope.projectId)
+    .where('incident_id', 'is', null)
+    .orderBy('time', 'desc');
+  return ruleId === null
+    ? query.where('grouping_key', '=', key).where('grouping_state', 'in', ['apart', 'pending'])
+    : query.where(fromSources([ruleId])).where(campaignable()).where('grouping_state', '=', 'apart');
 }
 
 export function isActive(status: IncidentStatus): boolean {

@@ -271,12 +271,41 @@ describe('analyst API', () => {
         expect.objectContaining({
           ruleId: rule.id, count: 4, deleted: false,
           services: [{ name: 'api', count: 4 }], entities: [{ type: 'ip', value: IP, count: 4 }],
-          conditions: [{ field: 'service', operator: 'in', values: ['api'] }, { field: 'entity.ip', operator: 'in', values: [IP] }],
+          conditions: [{ field: 'entity.ip', operator: 'in', values: [IP] }], noProposal: null,
           estimate: { scanned: 5, excluded: 4, unknown: 0, truncated: false, days: 30 },
         }),
       ]);
       expect((await incidentsService.getItem(id, s.orgId))!.status).toBe('open');
       expect(await sigmaExceptionsService.list(rule.id, s.orgId)).toEqual([]);
+    });
+
+    it('proposes the attacker, never the proxy, a host, a service or a crowd', async () => {
+      const cases: [Hit[], object][] = [
+        [[{ rule: null as never, metadata: { x_forwarded_for: IP, remote_addr: '10.0.0.1', host: 'web-1' } }], { conditions: [{ field: 'entity.ip', operator: 'in', values: [IP] }], noProposal: null }],
+        [[{ rule: null as never, metadata: { username: 'bob', host: 'web-1' } }], { conditions: [{ field: 'entity.user', operator: 'in', values: ['bob'] }], noProposal: null }],
+        [[{ rule: null as never, metadata: { host: 'web-1' } }], { conditions: [], noProposal: 'shared', estimate: null }],
+        [[{ rule: null as never }], { conditions: [], noProposal: 'shared' }],
+        [times(11, (i) => ({ rule: null as never, ip: `81.2.70.${i}`, metadata: { host: 'web-1' } })), { conditions: [], noProposal: 'many' }],
+      ];
+      for (const [hits, expected] of cases) {
+        const s = await setup();
+        const { member } = await people(s);
+        const rule = await s.rule('critical');
+        await group(s, hits.map((h) => ({ ...h, rule })));
+        const [{ id }] = await incidentsOf(s.orgId);
+        const { body } = await member('GET', `/api/v1/incidents/${id}/false-positive?organizationId=${s.orgId}`);
+        expect(body.proposals).toEqual([expect.objectContaining(expected)]);
+      }
+    });
+
+    it('an exception lasts 30 days unless told otherwise', async () => {
+      const { s, rule, owner, url } = await noisy();
+      const base = { ruleId: rule.id, conditions: [{ field: 'entity.ip', operator: 'in', values: [IP] }] };
+      const soon = new Date(Date.now() + 86_400_000).toISOString();
+      const { body } = await owner('POST', url, { organizationId: s.orgId, exceptions: [base, { ...base, expiresAt: null }, { ...base, expiresAt: soon }] });
+      const [usual, never, chosen] = body.exceptions.map((e: { expiresAt: string | null }) => e.expiresAt);
+      expect(Math.round((Date.parse(usual) - Date.now()) / 86_400_000)).toBe(30);
+      expect([never, chosen]).toEqual([null, soon]);
     });
 
     it('members just mark; owners also create the exceptions, all or none', async () => {
@@ -344,6 +373,40 @@ describe('analyst API', () => {
     for (const bad of ['0.0.0.0/0', '::/0', 'proxy.local', '10.0.0.0/99']) expect((await put(owner, [bad])).status).toBe(400);
     expect((await put(owner, ['5.5.5.5', '2001:db8::/32', '5.5.5.5'])).body).toEqual({ proxyIps: ['5.5.5.5', '2001:db8::/32'] });
     expect((await member('GET', `/api/v1/siem/settings?organizationId=${s.orgId}`)).body.proxyIps).toHaveLength(2);
+  });
+
+  it('says whom a false positive silences and how many detections it silenced', async () => {
+    const s = await setup();
+    const { member } = await people(s);
+    const rule = await s.rule('critical');
+    await group(s, times(6, (i) => ({ rule, ip: `81.2.70.${i}` })));
+    const [{ id }] = await incidentsOf(s.orgId);
+    const mute = async () => (await member('GET', `/api/v1/incidents/${id}?organizationId=${s.orgId}`)).body.mute;
+    expect(await mute()).toEqual({ entities: 6, rules: 1, until: null, silenced: 0 });
+    await member('POST', `/api/v1/incidents/${id}/false-positive`, { organizationId: s.orgId });
+    await group(s, [...times(4, (i) => ({ rule, ip: `81.2.70.${i}` })), { rule, ip: IP }]);
+    expect(await mute()).toEqual({ entities: 6, rules: 1, until: expect.any(String), silenced: 4 });
+  });
+
+  it('proposes an address in front of many clients as a proxy, to admins only', async () => {
+    const s = await setup();
+    const { owner, member, stranger, strangerOrg } = await people(s);
+    const rule = await s.rule('low');
+    await group(s, [
+      ...times(12, (i) => ({ rule, metadata: { remote_addr: '93.184.216.34', x_forwarded_for: `81.2.71.${i}` } })),
+      ...times(3, (i) => ({ rule, metadata: { remote_addr: '172.68.10.10', x_forwarded_for: `81.2.72.${i}` } })),
+      ...times(5, (i) => ({ rule, metadata: { remote_addr: '93.184.216.35', x_forwarded_for: `81.2.73.${i}` } })),
+    ]);
+    const settings = (who: typeof owner, org = s.orgId) => who('GET', `/api/v1/siem/settings?organizationId=${org}`);
+    const { body } = await settings(owner);
+    expect(body.suggestedProxies).toEqual([
+      expect.objectContaining({ entry: '93.184.216.34', provider: null, clients: 12, detections: 12 }),
+      expect.objectContaining({ entry: '172.64.0.0/13', provider: 'Cloudflare', clients: 3 }),
+    ]);
+    expect((await settings(member)).body).toEqual({ proxyIps: [] });
+    expect((await settings(stranger, strangerOrg.orgId)).body.suggestedProxies).toEqual([]);
+    await owner('PUT', '/api/v1/siem/settings', { organizationId: s.orgId, proxyIps: ['93.184.216.34', '172.64.0.0/13'] });
+    expect((await settings(owner)).body.suggestedProxies).toEqual([]);
   });
 
   it('nobody reaches another organization', async () => {

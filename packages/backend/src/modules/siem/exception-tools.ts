@@ -1,5 +1,5 @@
 import type { ExceptionCondition, ExceptionEstimate, FalsePositiveProposal, SigmaException } from '@logtide/shared';
-import { EXCEPTION_ENTITY_FIELDS } from '@logtide/shared';
+import { EXCEPTION_ENTITY_FIELDS, EXCEPTION_DAYS } from '@logtide/shared';
 import { context } from '@logtide/shared/context';
 import { db } from '../../database/connection.js';
 import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
@@ -11,13 +11,21 @@ import { DAY_MS } from './grouping/thresholds.js';
 
 const ESTIMATE_DAYS = 30;
 const ESTIMATE_ROWS = 5_000;
-/** An exception lists at most this many addresses, users or hosts by itself. */
+/** An exception lists at most this many addresses or users by itself. */
 const PROPOSED_VALUES = 10;
 export const PROPOSED_RULES = 20;
 
-/** Creates an exception within the limit of the plan (CapabilityError past it). */
-export async function createExceptionChecked(input: CreateExceptionInput): Promise<SigmaException> {
+/**
+ * Creates an exception within the limit of the plan (CapabilityError past it).
+ * Every way to make one goes through here, so all have the same end:
+ * EXCEPTION_DAYS from now when nothing is said, never only for an explicit null.
+ */
+export async function createExceptionChecked(
+  input: Omit<CreateExceptionInput, 'expiresAt'> & { expiresAt?: string | null }
+): Promise<SigmaException> {
   const { organizationId, ruleId } = input;
+  const expiresAt =
+    input.expiresAt === undefined ? new Date(Date.now() + EXCEPTION_DAYS * DAY_MS).toISOString() : (input.expiresAt ?? undefined);
   return withLimitLock(organizationId, 'sigma.exceptions.max_per_rule', async () => {
     await context.runAsSystem('sigma:exception-limit-check', () =>
       context.with({ organizationId }, async () => {
@@ -27,7 +35,7 @@ export async function createExceptionChecked(input: CreateExceptionInput): Promi
         );
       })
     );
-    return sigmaExceptionsService.create(input);
+    return sigmaExceptionsService.create({ ...input, expiresAt });
   });
 }
 
@@ -43,7 +51,7 @@ export async function estimateException(
   const rule = (await stateIn('sigma_rules')) ?? (await stateIn('detectors'));
   const rows = await db
     .selectFrom(rule?.state === 'test' ? 'test_detections' : 'detection_events')
-    .select(['service', 'log_level', 'log_message', 'trace_id', 'matched_fields', 'entities'])
+    .select(['service', 'log_level', 'log_message', 'trace_id', 'matched_fields', 'entities', 'detector_id'])
     .where('organization_id', '=', organizationId)
     .where(fromSources([ruleId]))
     .where('time', '>=', new Date(Date.now() - ESTIMATE_DAYS * DAY_MS))
@@ -63,28 +71,52 @@ export async function estimateException(
       message: row.log_message,
       trace_id: row.trace_id,
     };
-    if (matchesException(stored, { conditions }, row.entities ? { entities: row.entities } : undefined)) excluded++;
+    const scope = row.entities ? { entities: row.entities, either: row.detector_id !== null } : undefined;
+    if (matchesException(stored, { conditions }, scope)) excluded++;
     else if (conditions.some((c) => !entityFields.has(c.field) && !(c.field in stored))) unknown++;
   }
   return { scanned: compared.length, excluded, unknown, truncated: rows.length > ESTIMATE_ROWS, days: ESTIMATE_DAYS };
 }
 
-/** One narrow exception per rule of the incident: its services, and its entities when they are few. */
+/** Who the detections of a rule in an incident are about: the entity each is grouped by, most seen first. */
+async function primariesOf(organizationId: string, incidentId: string, ruleId: string) {
+  return db
+    .selectFrom('detection_events')
+    .select(['primary_entity_type as type', 'primary_entity_value as value'])
+    .where('organization_id', '=', organizationId)
+    .where('incident_id', '=', incidentId)
+    .where(fromSources([ruleId]))
+    .where('primary_entity_type', 'is not', null)
+    .where('primary_entity_value', 'is not', null)
+    .groupBy(['primary_entity_type', 'primary_entity_value'])
+    .orderBy((eb) => eb.fn.countAll(), 'desc')
+    .limit(PROPOSED_VALUES + 1)
+    .execute();
+}
+
+/**
+ * The narrowest exception for these entities: the addresses or the users the
+ * detections are about, nothing else found in the logs (a proxy in front of
+ * everybody is found in all of them). A host or a service alone would silence
+ * the rule for whoever uses it, so that is left to the analyst.
+ */
+export function proposedConditions(
+  primaries: { type: string | null; value: string | null }[]
+): Pick<FalsePositiveProposal, 'conditions' | 'noProposal'> {
+  if (primaries.length > PROPOSED_VALUES) return { conditions: [], noProposal: 'many' };
+  const type = primaries[0]?.type;
+  if (type !== 'ip' && type !== 'user') return { conditions: [], noProposal: 'shared' };
+  const values = primaries.filter((p) => p.type === type).map((p) => p.value!);
+  return { conditions: [{ field: `entity.${type}`, operator: 'in', values }], noProposal: null };
+}
+
+/** One narrow exception per rule of the incident, when there is one. */
 export async function proposeExceptions(organizationId: string, incidentId: string): Promise<FalsePositiveProposal[]> {
   const summary = await summarizeIncident(organizationId, incidentId);
   const proposals: FalsePositiveProposal[] = [];
   for (const rule of summary.rules.slice(0, PROPOSED_RULES)) {
     const { services, entities } = await summarizeIncident(organizationId, incidentId, { ruleId: rule.ruleId });
-    const conditions: ExceptionCondition[] = [];
-    if (services.length > 0) {
-      conditions.push({ field: 'service', operator: 'in', values: services.map((s) => s.name).slice(0, 50) });
-    }
-    for (const type of ['ip', 'user', 'host'] as const) {
-      const values = entities.filter((e) => e.type === type).map((e) => e.value);
-      if (values.length === 0 || values.length > PROPOSED_VALUES) continue;
-      conditions.push({ field: `entity.${type}`, operator: 'in', values });
-      break;
-    }
+    const { conditions, noProposal } = proposedConditions(await primariesOf(organizationId, incidentId, rule.ruleId));
     proposals.push({
       ruleId: rule.ruleId,
       ruleTitle: rule.title,
@@ -93,7 +125,8 @@ export async function proposeExceptions(organizationId: string, incidentId: stri
       services,
       entities,
       conditions,
-      estimate: rule.deleted ? null : await estimateException(organizationId, rule.ruleId, conditions),
+      noProposal,
+      estimate: rule.deleted || conditions.length === 0 ? null : await estimateException(organizationId, rule.ruleId, conditions),
     });
   }
   return proposals;
@@ -103,7 +136,7 @@ export interface FalsePositiveException {
   ruleId: string;
   conditions: ExceptionCondition[];
   reason?: string;
-  expiresAt?: string;
+  expiresAt?: string | null;
 }
 
 /**

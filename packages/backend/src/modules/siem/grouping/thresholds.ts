@@ -7,14 +7,16 @@ export const DAY_MS = 24 * HOUR_MS;
 export const HIGH_COUNT = 3;
 export const HIGH_RULES = 2;
 export const MEDIUM_COUNT = 5;
-/** Different addresses for one rule in one hour that make a campaign. */
-export const CAMPAIGN_ADDRESSES = 5;
+/** Different addresses, users or hosts for one rule in one hour that make a campaign. */
+export const CAMPAIGN_ENTITIES = 5;
 /** A detection joins within this time from the last one... */
 export const JOIN_WITHIN_MS = DAY_MS;
 /** ...and while the incident is younger than this. */
 export const MAX_AGE_MS = 7 * DAY_MS;
 export const MUTE_MS = DAY_MS;
 export const ENTITIES_PER_TRACE = 10;
+/** Keys an incident has when traces stop adding others: each trace could bring its ten. */
+export const ENTITIES_PER_INCIDENT = 20;
 
 /** Severities that can open an incident. */
 export const OPENING_SEVERITIES = ['critical', 'high', 'medium'] as const satisfies readonly Severity[];

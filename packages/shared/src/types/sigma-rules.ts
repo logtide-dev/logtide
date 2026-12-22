@@ -245,8 +245,9 @@ export interface SigmaRuleListQuery {
 export type ExceptionOperator = 'equals' | 'contains' | 'in' | 'cidr';
 
 /**
- * Fields of an exception that look at the entities LogTide found in the log
- * (whatever field they came from) instead of at one field.
+ * Fields of an exception that look at the address, user or host a detection is
+ * about, as grouping chooses it, whatever field it came from. Other addresses
+ * of the same log do not count: the client can write those.
  */
 export const EXCEPTION_ENTITY_FIELDS = ['entity.ip', 'entity.user', 'entity.host'] as const;
 
@@ -300,9 +301,15 @@ export interface FalsePositiveProposal {
   deleted: boolean;
   services: { name: string; count: number }[];
   entities: { type: 'ip' | 'user' | 'host' | 'service'; value: string; count: number }[];
+  /** Empty when no exception is narrow enough to propose: `noProposal` says why. */
   conditions: ExceptionCondition[];
+  /** `many`: too many addresses or users. `shared`: only a host or a service, which others use too. */
+  noProposal: 'many' | 'shared' | null;
   estimate: ExceptionEstimate | null;
 }
+
+/** Days a new exception lasts, wherever it is made, unless somebody chooses otherwise. */
+export const EXCEPTION_DAYS = 30;
 
 export interface SigmaPreviewSample {
   id: string;

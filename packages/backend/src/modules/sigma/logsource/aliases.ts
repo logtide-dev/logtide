@@ -15,9 +15,13 @@ export type SourceFamily = 'webserver' | 'process' | 'auditd' | 'cloudtrail';
 
 /**
  * An alias is a field name, or "path?query": the first field joined with the
- * second by "?" when the log has it, so that a split URL reads as one.
+ * second by "?", so that a split URL reads as one. The first pair whose query
+ * the log has wins; without any, the first path alone.
  */
-const URI = ['request_uri', 'uri', 'url.original', 'url.full', 'http_path?http_query', 'url.path?url.query', 'path?query_string', 'url'];
+const URI = [
+  'request_uri', 'uri?args', 'uri?query_string', 'url.original', 'url.full',
+  'http_path?http_query', 'url.path?url.query', 'path?query_string', 'url?query',
+];
 const QUERY = ['query_string', 'args', 'url.query', 'http_query'];
 const PATH = ['http_path', 'url.path', 'path'];
 const USER_AGENT = ['user_agent', 'http_user_agent', 'user_agent.original', 'http.user_agent', 'userAgent'];

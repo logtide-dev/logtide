@@ -39,6 +39,11 @@ export function isPublicAddressKey(key: string | null): boolean {
   return key !== null && key.startsWith(PUBLIC_PREFIX);
 }
 
+/** Id of the rule of a campaign key, null for any other key. */
+export function ruleOfCampaign(key: string): string | null {
+  return key.startsWith(CAMPAIGN_PREFIX) ? key.slice(CAMPAIGN_PREFIX.length) : null;
+}
+
 export function isCampaignKey(key: string): boolean {
   return key.startsWith(CAMPAIGN_PREFIX);
 }

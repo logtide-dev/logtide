@@ -549,6 +549,8 @@ export interface PendingNoticeRow {
   severityFrom?: Severity;
   /** Critical and high rules that joined since the last notice. */
   rules?: string[];
+  /** A campaign grew: detections it had at the last notice. */
+  grownFrom?: number;
   /** Waits for the next summary instead of going out alone. */
   held?: boolean;
 }
