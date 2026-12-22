@@ -1,5 +1,6 @@
+import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
-import { SigmaConditionEvaluator } from './condition-evaluator.js';
+import { SigmaConditionEvaluator, UNCHECKED_FILTER_NOTE } from './condition-evaluator.js';
 import { SigmaFieldMatcher, newBudget } from './field-matcher.js';
 import { parseFieldKey } from './modifiers.js';
 import { ignoresCount, isStale, planRuleUpgrade, withoutCount } from './rule-upgrade.js';
@@ -22,6 +23,35 @@ const YIELD_AFTER_MS = 50;
 /** Time one rule may take out of one batch before it sits out the rest of it. */
 export const RULE_BATCH_ALLOWANCE_MS = 5_000;
 const TOOK_TOO_LONG = 'The rule took too long on a batch of logs and was not run on the rest of them';
+
+/** A single evaluation slower than this is a costly one. */
+const COSTLY_MS = 20;
+/** Time the costly rules of one organization may take within a window, over all its batches. */
+export const organizationLimit = { costlyMs: 10_000, windowMs: 60_000 };
+const ORG_HELD_BACK =
+  'Not run: the costly rules of this organization used their share of the detection worker for now';
+
+interface Costly {
+  since: number;
+  ms: number;
+  rules: Set<string>;
+}
+
+const costlyByOrganization = new Map<string, Costly>();
+
+function costlyOf(organizationId: string): Costly {
+  const now = Date.now();
+  let known = costlyByOrganization.get(organizationId);
+  if (!known) {
+    if (costlyByOrganization.size >= 10_000) costlyByOrganization.clear();
+    costlyByOrganization.set(organizationId, (known = { since: now, ms: 0, rules: new Set() }));
+  } else if (now - known.since >= organizationLimit.windowMs) {
+    // A new share of time; which rules are costly is still known.
+    known.since = now;
+    known.ms = 0;
+  }
+  return known;
+}
 
 /** A rule as the engine runs it. */
 export type EngineRule = ParsedSigmaRule & {
@@ -190,6 +220,8 @@ export class SigmaDetectionEngine {
       if (!view) return null;
 
       const matchedFields = this.extractMatchedFields(rule.detection, view);
+      // Said on the detection itself: a filter might have excluded it.
+      if (budget.unchecked) matchedFields['logtide.note'] = UNCHECKED_FILTER_NOTE;
       const aliased = viaMapping
         ? Object.fromEntries(
             Object.entries(matchedFields).filter(([field]) => SigmaFieldMatcher.getNestedField(flat!, field) === undefined)
@@ -258,7 +290,12 @@ export class SigmaDetectionEngine {
 
     let query = db
       .selectFrom('sigma_rules')
-      .selectAll()
+      // What counts towards the size limits (organization-size.ts), and little else.
+      .select([
+        'id', 'project_id', 'title', 'description', 'level', 'status', 'logsource', 'detection', 'tags', 'state', 'quiet_until',
+        'sigma_id', 'sigmahq_path', 'repository_id', 'conversion_status', 'support_version', 'support_problems',
+        sql<boolean>`raw_yaml IS NOT NULL`.as('has_text'),
+      ])
       .where('organization_id', '=', organizationId)
       .where('conversion_status', 'in', ['success', 'partial'])
       .where('state', 'in', RUNNING_STATES);
@@ -292,7 +329,8 @@ export class SigmaDetectionEngine {
       let upgrade: ReturnType<typeof planRuleUpgrade> | null = null;
       if (isStale(rule)) {
         try {
-          upgrade = planRuleUpgrade({ ...rule, conversion_status: rule.conversion_status ?? 'success' });
+          // Whether it has a text of its own is all the plan needs to know of it here.
+          upgrade = planRuleUpgrade({ ...rule, raw_yaml: rule.has_text ? 'title: kept' : null, conversion_status: rule.conversion_status ?? 'success' });
         } catch (error) {
           console.error('[SigmaDetectionEngine] Error checking rule %s:', rule.id, error);
         }
@@ -422,12 +460,23 @@ export class SigmaDetectionEngine {
             onError?.(rule.id, TOOK_TOO_LONG);
             continue;
           }
+          // Cheap rules always run: only the costly ones are held back, so that
+          // other organizations' batches get their turn.
+          const costly = costlyOf(organizationId);
+          if (costly.ms > organizationLimit.costlyMs && costly.rules.has(rule.id)) {
+            onError?.(rule.id, ORG_HELD_BACK);
+            continue;
+          }
           const started = performance.now();
           const matched = this.matchRule(rule, logEntry, flattenedLog, onError, mapped);
           if (matched) matchedRules.push(matched);
           const now = performance.now();
           // Only what is worth keeping: nearly every rule takes no time at all.
           if (now - started > 1) spent.set(rule.id, used + now - started);
+          if (now - started > COSTLY_MS) {
+            costly.ms += now - started;
+            costly.rules.add(rule.id);
+          }
           if (now - yielded > YIELD_AFTER_MS) {
             await new Promise((resolve) => setImmediate(resolve));
             yielded = performance.now();

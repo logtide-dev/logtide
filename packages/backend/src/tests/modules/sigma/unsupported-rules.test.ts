@@ -292,6 +292,16 @@ describe('unsupported rules', () => {
     expect(Number(row.eval_error_count)).toBe(2);
     expect(row.eval_error_message).toContain('condition');
     expect(row.eval_error_at).not.toBeNull();
+
+    // the admins hear of it once a day, however many batches go wrong
+    await processSigmaDetection({ data: { logs: logs('boom'), organizationId: orgId, projectId } });
+    const notices = await db.selectFrom('notifications').selectAll().where('organization_id', '=', orgId).execute();
+    expect(notices).toHaveLength(1);
+    expect(notices[0].user_id).toBe(userId);
+    expect(notices[0].message).toContain('could not be evaluated on 2 logs');
+    expect(notices[0].metadata).toMatchObject({ ruleId: rule.id, link: `/dashboard/security/rules/${rule.id}` });
+    const other = await createTestContext();
+    expect(await db.selectFrom('notifications').select('id').where('organization_id', '=', other.organization.id).execute()).toEqual([]);
   });
 
   it('keeps every detection pack rule on and lowers the noisy ones', async () => {

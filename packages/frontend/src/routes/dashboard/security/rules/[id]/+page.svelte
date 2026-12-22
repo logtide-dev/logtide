@@ -26,6 +26,7 @@
   import { ignoresCount, IGNORES_COUNT_TEXT } from '$lib/components/siem/rules/readiness';
   import { formatDateTime } from '$lib/utils/datetime';
   import RuleExceptionsPanel from '$lib/components/siem/rules/RuleExceptionsPanel.svelte';
+  import RuleNoticeField from '$lib/components/siem/rules/RuleNoticeField.svelte';
   import WillNotify from '$lib/components/notification-channels/WillNotify.svelte';
   import EditSigmaChannelsDialog from '$lib/components/EditSigmaChannelsDialog.svelte';
   import WebhookAddressNotice from '$lib/components/siem/rules/WebhookAddressNotice.svelte';
@@ -203,6 +204,10 @@
     document.getElementById('rule-yaml')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
   }
 
+  function cooldownSaved(cooldownSeconds: number | null) {
+    if (rule) rule = { ...rule, notices: { ...rule.notices, cooldownSeconds } };
+  }
+
   function reloadAfterSave() {
     const org = $currentOrganization;
     if (org && rule) loadRule(rule.id, org.id, true);
@@ -273,6 +278,15 @@
         <p role="status" class="rounded-md border border-border bg-muted/50 px-3 py-2 text-sm">
           Quiet until {formatDateTime(rule.quietUntil!)}. Matches are recorded, but open no incident and notify nobody.
           An update changed the way this rule is read, so you get time to look at what it finds.
+        </p>
+      {/if}
+
+      {#if rule.evaluationErrors > 0}
+        <p role="status" class="rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-sm">
+          This rule could not be evaluated on {rule.evaluationErrors.toLocaleString('en-US')}
+          {rule.evaluationErrors === 1 ? 'log' : 'logs'} since it was last changed, so it may have missed detections.
+          {rule.lastEvaluationError}
+          {#if rule.lastEvaluationErrorAt}(last on {formatDateTime(rule.lastEvaluationErrorAt)}){/if}
         </p>
       {/if}
 
@@ -444,6 +458,10 @@
         <WillNotify eventType="sigma" projectId={rule.projectId} channelIds={rule.override?.channelIds ?? channelIds} />
         {#if canManage && !rule.override?.channelIds}
           <Button variant="outline" onclick={() => (showChannels = true)}>Edit destinations</Button>
+        {/if}
+        <!-- Missing while a server of the version before is still answering. -->
+        {#if rule.notices}
+          <RuleNoticeField ruleId={rule.id} organizationId={loadedRuleOrgId!} notices={rule.notices} {canManage} onSaved={cooldownSaved} />
         {/if}
       </section>
     </div>

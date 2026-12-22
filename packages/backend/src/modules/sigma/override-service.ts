@@ -6,12 +6,16 @@
  */
 
 import crypto from 'crypto';
+import { sql, type Transaction } from 'kysely';
 import yaml from 'js-yaml';
 import type { SigmaLevel, SigmaRuleOverride } from '@logtide/shared';
 import { db } from '../../database/connection.js';
+import type { Database } from '../../database/types.js';
 import { notificationChannelsService } from '../notification-channels/service.js';
 import { requestReadiness } from './logsource/readiness-queue.js';
+import { assertRoomForRuleBytes } from './organization-size.js';
 import { SigmaParser } from './parser.js';
+import { loadedBytes } from './rule-size.js';
 import { keepAttribution } from './attribution.js';
 import { classifySource, reconstructYaml } from './yaml.js';
 import { recordVersion } from './rule-versions.js';
@@ -33,6 +37,8 @@ export interface OverrideInput {
   notes?: string | null;
   emailRecipients?: string[] | null;
   channelIds?: string[] | null;
+  /** Left out, it stays as it is: it has a field of its own on the page. */
+  noticeCooldownSeconds?: number | null;
 }
 
 export type OverrideRow = {
@@ -43,6 +49,7 @@ export type OverrideRow = {
   notes: string | null;
   email_recipients: string[] | null;
   channel_ids: string[] | null;
+  notice_cooldown_seconds: number | null;
   updated_by: string | null;
   updated_at: Date | string;
 };
@@ -55,6 +62,7 @@ export function toOverride(row: OverrideRow, ruleLevel: string | null): SigmaRul
     notes: row.notes,
     emailRecipients: row.email_recipients,
     channelIds: row.channel_ids,
+    noticeCooldownSeconds: row.notice_cooldown_seconds,
     sourceLevel: (row.source_level as SigmaLevel | null) ?? null,
     sourceLevelChanged: row.level !== null && (row.source_level ?? null) !== (ruleLevel ?? null),
     updatedAt: new Date(row.updated_at).toISOString(),
@@ -89,7 +97,10 @@ export async function setOverride(
   userId: string
 ): Promise<SigmaRuleOverride | null> {
   const rule = await ownRule(ruleId, organizationId);
-  if (classifySource(rule) === 'custom') {
+  const custom = classifySource(rule) === 'custom';
+  // Projects are all that is left of the tuning of a rule whose repository was removed.
+  const projectsOnly = [input.level, input.notes, input.emailRecipients, input.channelIds].every((value) => value === undefined || value === null);
+  if (custom && !(projectsOnly && (await loadOverrides(organizationId, [ruleId])).has(ruleId))) {
     throw new OverrideError('Only synchronized and pack rules are tuned this way: edit a custom rule directly', 409);
   }
 
@@ -105,10 +116,26 @@ export async function setOverride(
       .execute();
     if (found.length !== projectIds.length) throw new OverrideError('Project not found', 404);
   }
+  if (custom && projectIds?.length === 1) {
+    // A custom rule can say this by itself.
+    await db
+      .updateTable('sigma_rules')
+      .set({ project_id: projectIds[0], updated_at: new Date() })
+      .where('id', '=', ruleId)
+      .where('organization_id', '=', organizationId)
+      .execute();
+    await resetOverride(ruleId, organizationId);
+    return null;
+  }
   const channelIds = input.channelIds ? [...new Set(input.channelIds)] : null;
   if (channelIds?.length && !(await notificationChannelsService.channelsBelongToOrg(channelIds, organizationId))) {
     throw new OverrideError('Notification channel not found', 404);
   }
+
+  const cooldown =
+    input.noticeCooldownSeconds !== undefined
+      ? input.noticeCooldownSeconds
+      : ((await loadOverrides(organizationId, [ruleId])).get(ruleId)?.notice_cooldown_seconds ?? null);
 
   const values = {
     level: input.level ?? null,
@@ -117,6 +144,7 @@ export async function setOverride(
     notes: input.notes?.trim() ? input.notes.trim() : null,
     email_recipients: input.emailRecipients ?? null,
     channel_ids: channelIds,
+    notice_cooldown_seconds: cooldown,
   };
   if (Object.values(values).every((v) => v === null)) {
     await resetOverride(ruleId, organizationId);
@@ -161,6 +189,57 @@ export async function setOverrideChannels(
   return true;
 }
 
+/**
+ * The minimum time between two notices of a rule, null for the default: on the
+ * override of a synced or pack rule, which a synchronization never touches, and
+ * on a custom rule itself. True when it went into an override.
+ */
+export async function setNoticeCooldown(
+  ruleId: string,
+  organizationId: string,
+  seconds: number | null,
+  userId: string
+): Promise<boolean> {
+  const rule = await ownRule(ruleId, organizationId);
+  if (classifySource(rule) === 'custom') {
+    await db
+      .updateTable('sigma_rules')
+      .set({ notice_cooldown_seconds: seconds })
+      .where('id', '=', ruleId)
+      .where('organization_id', '=', organizationId)
+      .execute();
+    return false;
+  }
+  // updated_at stays: the page starts its tuning form again when it changes.
+  const stored = { notice_cooldown_seconds: seconds, updated_by: userId };
+  if (seconds !== null) {
+    await db
+      .insertInto('sigma_rule_overrides')
+      .values({ sigma_rule_id: ruleId, organization_id: organizationId, ...stored })
+      .onConflict((oc) => oc.column('sigma_rule_id').doUpdateSet(stored).where('sigma_rule_overrides.organization_id', '=', organizationId))
+      .execute();
+    return true;
+  }
+  await db.transaction().execute(async (trx) => {
+    await trx
+      .updateTable('sigma_rule_overrides')
+      .set(stored)
+      .where('sigma_rule_id', '=', ruleId)
+      .where('organization_id', '=', organizationId)
+      .execute();
+    // Nothing else tuned: the rule is as its source has it.
+    await trx
+      .deleteFrom('sigma_rule_overrides')
+      .where('sigma_rule_id', '=', ruleId)
+      .where('organization_id', '=', organizationId)
+      .where((eb) =>
+        eb.and((['level', 'project_ids', 'notes', 'email_recipients', 'channel_ids'] as const).map((c) => eb(c, 'is', null)))
+      )
+      .execute();
+  });
+  return true;
+}
+
 /** Back to the source's values. */
 export async function resetOverride(ruleId: string, organizationId: string): Promise<boolean> {
   await ownRule(ruleId, organizationId);
@@ -172,6 +251,112 @@ export async function resetOverride(ruleId: string, organizationId: string): Pro
   const removed = Number(result.numDeletedRows) > 0;
   if (removed) await requestReadiness(organizationId);
   return removed;
+}
+
+/**
+ * Writes the tuning of rules into the rules themselves, for when they stop being
+ * synchronized: a custom rule is edited directly, and tuning left behind would
+ * go on winning over what people write. Projects stay in the override when they
+ * are several, because a rule has one project or all of them, and all of them
+ * would alert on logs nobody asked for. `nowhere`: rules tuned only to projects
+ * that no longer exist, which ran nowhere and must not start to run everywhere.
+ */
+export async function writeOverridesIntoRules(
+  trx: Transaction<Database>,
+  organizationId: string,
+  ruleIds: string[],
+  userId: string | null
+): Promise<{ nowhere: string[] }> {
+  const nowhere: string[] = [];
+  if (ruleIds.length === 0) return { nowhere };
+  const projects = new Set(
+    (
+      await trx.selectFrom('projects').select('id').where('organization_id', '=', organizationId).where('deleted_at', 'is', null).execute()
+    ).map((project) => project.id)
+  );
+  const rows = await trx
+    .selectFrom('sigma_rule_overrides')
+    .selectAll()
+    .where('organization_id', '=', organizationId)
+    .where('sigma_rule_id', '=', sql<string>`ANY(${ruleIds}::uuid[])`)
+    .execute();
+  for (const override of rows as OverrideRow[]) {
+    const rule = await trx
+      .selectFrom('sigma_rules')
+      .selectAll()
+      .where('organization_id', '=', organizationId)
+      .where('id', '=', override.sigma_rule_id)
+      .executeTakeFirst();
+    if (!rule) continue;
+    const before = rule.raw_yaml ?? reconstructYaml(rule);
+    let text = override.level && override.level !== rule.level ? withLevel(before, override.level) : before;
+    if (override.notes) {
+      const notes = override.notes.split(/\r?\n/).map((note) => `# ${note}`.trimEnd()).join('\n');
+      text = `# Notes kept from when it was synchronized:\n${notes}\n${text}`;
+    }
+    const scope = override.project_ids?.filter((id) => projects.has(id)) ?? null;
+    const several = (scope?.length ?? 0) > 1;
+    if (scope?.length === 0) nowhere.push(rule.id);
+    await trx
+      .updateTable('sigma_rules')
+      .set({
+        level: override.level ?? rule.level,
+        raw_yaml: text,
+        ...(override.email_recipients ? { email_recipients: override.email_recipients } : {}),
+        ...(override.notice_cooldown_seconds !== null ? { notice_cooldown_seconds: override.notice_cooldown_seconds } : {}),
+        ...(scope?.length === 1 ? { project_id: scope[0] } : {}),
+        updated_at: new Date(),
+      })
+      .where('organization_id', '=', organizationId)
+      .where('id', '=', rule.id)
+      .execute();
+    if (text !== before) {
+      await recordVersion(trx, {
+        organizationId, ruleId: rule.id, yaml: text, origin: 'edited', userId, previous: { yaml: before, updatedAt: rule.updated_at },
+      });
+    }
+    if (override.channel_ids) {
+      await trx.deleteFrom('sigma_rule_channels').where('sigma_rule_id', '=', rule.id).execute();
+      if (override.channel_ids.length > 0) {
+        await trx
+          .insertInto('sigma_rule_channels')
+          .columns(['sigma_rule_id', 'channel_id'])
+          .expression((eb) =>
+            eb
+              .selectFrom('notification_channels')
+              .select([eb.val(rule.id).as('sigma_rule_id'), 'id'])
+              .where('organization_id', '=', organizationId)
+              .where('id', 'in', override.channel_ids!)
+          )
+          .execute();
+      }
+    }
+    const tuning = trx.updateTable('sigma_rule_overrides').where('organization_id', '=', organizationId).where('sigma_rule_id', '=', rule.id);
+    if (several) {
+      await tuning
+        .set({
+          project_ids: scope, level: null, source_level: null, notes: null, email_recipients: null, channel_ids: null,
+          notice_cooldown_seconds: null, updated_at: new Date(),
+        })
+        .execute();
+    } else {
+      await trx
+        .deleteFrom('sigma_rule_overrides')
+        .where('organization_id', '=', organizationId)
+        .where('sigma_rule_id', '=', rule.id)
+        .execute();
+    }
+  }
+  return { nowhere };
+}
+
+/** The rule text with another level, whatever way it is written. */
+function withLevel(text: string, level: SigmaLevel): string {
+  const line = `level: ${level}`;
+  const edited = /^level:.*$/m.test(text) ? text.replace(/^level:.*$/m, line) : `${text.trimEnd()}\n${line}\n`;
+  if (SigmaParser.parse(edited).rule?.level === level) return edited;
+  // Written as JSON, or with the level on more lines.
+  return yaml.dump({ ...(yaml.load(text) as object), level }, { lineWidth: -1, noRefs: true });
 }
 
 /** The source text with a new id, title and level. */
@@ -216,8 +401,9 @@ export async function duplicateAsCustom(
     level: override?.level ?? rule.level,
   };
   const scope = override?.project_ids;
-
   const text = keepAttribution(copyYaml(copy), rule);
+  await assertRoomForRuleBytes(organizationId, loadedBytes({ ...rule, detection }), Buffer.byteLength(text));
+
   return db.transaction().execute(async (trx) => {
     const inserted = await trx
       .insertInto('sigma_rules')
@@ -235,6 +421,7 @@ export async function duplicateAsCustom(
         logsource: rule.logsource,
         detection,
         email_recipients: override?.email_recipients ?? rule.email_recipients,
+        notice_cooldown_seconds: override?.notice_cooldown_seconds ?? rule.notice_cooldown_seconds,
         alert_rule_id: null,
         ...supportColumns(support),
         state: 'draft',

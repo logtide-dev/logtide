@@ -29,6 +29,9 @@ const RANGES = Object.entries(PROVIDERS).flatMap(([provider, ranges]) =>
   ranges.map((range) => ({ provider, range, matcher: addressMatcher([range]) }))
 );
 
+/** An address of a provider that stands in front of many sites and clients. */
+export const isProviderAddress = (address: string) => RANGES.some((r) => r.matcher.has(address));
+
 export async function suggestProxies(organizationId: string, known: string[]): Promise<ProxySuggestion[]> {
   const { rows } = await sql<{ address: string; clients: number; detections: number; last: Date }>`
     SELECT d.primary_entity_value AS address, count(DISTINCT e.value)::int AS clients,

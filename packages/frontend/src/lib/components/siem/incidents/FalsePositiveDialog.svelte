@@ -205,7 +205,7 @@
 								<p class="text-sm text-muted-foreground">
 									{p.noProposal === 'many'
 										? 'Too many addresses or users to except one by one. An exception for all of them would hide new attackers too.'
-										: 'Only a host or a service is known. An exception for it would hide everybody who uses it.'}
+										: 'No public address is known, only something others can share: a private address, a proxy, a user, a host or a service. An exception for it would hide everybody who uses it.'}
 									Tick the box to choose the conditions yourself.
 								</p>
 							{:else if draft.include}

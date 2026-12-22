@@ -7,6 +7,9 @@ import { matchesException } from '../sigma/exceptions.js';
 import { sigmaExceptionsService, type CreateExceptionInput } from '../sigma/exceptions-service.js';
 import { summarizeIncident } from './detections-query.js';
 import { fromSources } from './detection-source.js';
+import { addressKind, addressMatcher } from './grouping/address.js';
+import { loadEntityContext } from './grouping/context.js';
+import { isProviderAddress } from './grouping/proxies.js';
 import { DAY_MS } from './grouping/thresholds.js';
 
 const ESTIMATE_DAYS = 30;
@@ -95,28 +98,39 @@ async function primariesOf(organizationId: string, incidentId: string, ruleId: s
 }
 
 /**
- * The narrowest exception for these entities: the addresses or the users the
- * detections are about, nothing else found in the logs (a proxy in front of
- * everybody is found in all of them). A host or a service alone would silence
- * the rule for whoever uses it, so that is left to the analyst.
+ * The narrowest exception for these entities: the public addresses the
+ * detections are about, nothing else found in the logs. Whatever many can
+ * share would silence the rule for all of them, so it is left to the analyst:
+ * a proxy, a private address, a host, a service, and a user, whose name
+ * (root) anybody can try. Only a detector looks at one user at a time.
  */
 export function proposedConditions(
-  primaries: { type: string | null; value: string | null }[]
+  primaries: { type: string | null; value: string | null }[],
+  opts: { detector: boolean; isProxy: (address: string) => boolean }
 ): Pick<FalsePositiveProposal, 'conditions' | 'noProposal'> {
   if (primaries.length > PROPOSED_VALUES) return { conditions: [], noProposal: 'many' };
-  const type = primaries[0]?.type;
-  if (type !== 'ip' && type !== 'user') return { conditions: [], noProposal: 'shared' };
-  const values = primaries.filter((p) => p.type === type).map((p) => p.value!);
-  return { conditions: [{ field: `entity.${type}`, operator: 'in', values }], noProposal: null };
+  const valuesOf = (type: string) => primaries.filter((p) => p.type === type).map((p) => p.value!);
+  const addresses = valuesOf('ip').filter((a) => addressKind(a) === 'public' && !opts.isProxy(a));
+  if (addresses.length > 0) {
+    return { conditions: [{ field: 'entity.ip', operator: 'in', values: addresses }], noProposal: null };
+  }
+  const users = opts.detector ? valuesOf('user') : [];
+  if (users.length > 0) return { conditions: [{ field: 'entity.user', operator: 'in', values: users }], noProposal: null };
+  return { conditions: [], noProposal: 'shared' };
 }
 
 /** One narrow exception per rule of the incident, when there is one. */
 export async function proposeExceptions(organizationId: string, incidentId: string): Promise<FalsePositiveProposal[]> {
   const summary = await summarizeIncident(organizationId, incidentId);
   const proposals: FalsePositiveProposal[] = [];
+  const proxies = addressMatcher((await loadEntityContext(organizationId, null)).proxies);
+  const isProxy = (address: string) => proxies.has(address) || isProviderAddress(address);
   for (const rule of summary.rules.slice(0, PROPOSED_RULES)) {
     const { services, entities } = await summarizeIncident(organizationId, incidentId, { ruleId: rule.ruleId });
-    const { conditions, noProposal } = proposedConditions(await primariesOf(organizationId, incidentId, rule.ruleId));
+    const { conditions, noProposal } = proposedConditions(await primariesOf(organizationId, incidentId, rule.ruleId), {
+      detector: rule.sourceKind === 'detector',
+      isProxy,
+    });
     proposals.push({
       ruleId: rule.ruleId,
       ruleTitle: rule.title,

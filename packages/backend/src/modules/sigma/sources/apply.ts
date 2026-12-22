@@ -21,10 +21,10 @@ import { UPGRADE_QUIET_MS } from '../rule-upgrade.js';
 import { recordVersion, yamlOf } from '../rule-versions.js';
 import { startingState } from '../service.js';
 import { checkRuleSupport, type SupportResult } from '../support-check.js';
-import { planSourceUpdate, supportColumns, unsupportedNotes } from '../support-state.js';
+import { canRun, planSourceUpdate, supportColumns, unsupportedNotes } from '../support-state.js';
 import type { SyncEntry } from '../sync-results.js';
 import { isRunning, type ParsedSigmaRule } from '../types.js';
-import type { SourceChange } from './diff.js';
+import { goesOnAsItWas, heldAsDoubtful, isKept, turnsOff, type SourceChange } from './diff.js';
 import { textHash } from './rule-files.js';
 
 export interface ApplyTarget {
@@ -38,6 +38,8 @@ export interface ApplyTarget {
   initialState: SigmaRuleState;
   /** Who accepted the changes, null when nobody was asked. */
   userId: string | null;
+  /** The changes were shown to someone earlier: a rule that is no longer as they saw it is left alone. */
+  reviewed?: boolean;
   /** Called now and then; throws when this run is no longer the one in charge. */
   stillInCharge?: () => Promise<void>;
 }
@@ -48,6 +50,8 @@ export interface AppliedChanges {
   entries: SyncEntry[];
   /** Rules switched off because the source no longer has them. */
   stopped: { id: string; title: string }[];
+  /** Left as they were, for a person to decide: the rule was put in production meanwhile. */
+  held: SourceChange[];
 }
 
 const CHECK_EVERY = 100;
@@ -55,79 +59,177 @@ const CHECK_EVERY = 100;
 class UnusableRule extends Error {}
 
 export function emptyResult(): AppliedChanges {
-  return { done: [], entries: [], stopped: [] };
-}
-
-/** Fills `result` as it goes, so that what was done is known even if it throws. */
-export async function applyChanges(target: ApplyTarget, changes: SourceChange[], result: AppliedChanges): Promise<void> {
-  const { organizationId } = target;
-  await leavePlaces(target, changes);
-
-  const added = changes.filter((c) => c.kind === 'added' && !c.ruleId);
-  const firstState = await stateForNew(target, added.length);
-  let count = 0;
-
-  for (const change of changes) {
-    if (count++ % CHECK_EVERY === 0) await target.stillInCharge?.();
-    if (change.kind === 'invalid') {
-      result.done.push(change);
-      result.entries.push({ status: 'error', rule: change.path, title: change.title, sigmaRuleId: change.ruleId, message: change.message ?? '' });
-      continue;
-    }
-    if (change.kind === 'removed') continue;
-    try {
-      const applied = change.ruleId
-        ? await updateRule(target, change, result.entries)
-        : change.kind === 'added'
-          ? await addRule(target, change, firstState, result.entries)
-          : null;
-      if (applied) result.done.push({ ...change, ruleId: applied });
-    } catch (error) {
-      if (!isAboutTheRule(error)) throw error;
-      const message = 'The rule could not be saved, so it was left out';
-      result.done.push({ ...change, kind: 'invalid', beforeYaml: null, afterYaml: null, message });
-      result.entries.push({ status: 'error', rule: change.path, title: change.title, sigmaRuleId: change.ruleId, message });
-    }
-  }
-
-  const removed = changes.filter((c) => c.kind === 'removed' && c.ruleId);
-  if (removed.length > 0) {
-    await target.stillInCharge?.();
-    const ids = removed.map((c) => c.ruleId!);
-    // Off, never deleted: detections, exceptions and versions stay with it.
-    const { changed } = await setRuleState(ids, 'off', { organizationId, userId: target.userId });
-    await db
-      .updateTable('sigma_rules')
-      .set({ source_removed_at: new Date() })
-      .where('organization_id', '=', organizationId)
-      .where('id', '=', sql<string>`ANY(${ids}::uuid[])`)
-      .execute();
-    result.done.push(...removed);
-    result.stopped.push(...changed.filter((c) => isRunning(c.from)).map((c) => ({ id: c.id, title: c.title })));
-  }
+  return { done: [], entries: [], stopped: [], held: [] };
 }
 
 /**
- * Rules that move or go away first leave the place they had in their file:
- * another rule may be about to take it, and a place holds one rule.
+ * Fills `result` as it goes, so that what was done is known even if it throws.
+ *
+ * Cut short at any point, it leaves every rule with its state and a place of its
+ * own: first the rules that are gone, then all the places at once, then the
+ * texts one by one.
  */
-async function leavePlaces(target: ApplyTarget, changes: SourceChange[]): Promise<void> {
-  if (!target.repositoryId) return;
-  const ids = changes.filter((c) => c.ruleId && c.kind !== 'invalid').map((c) => c.ruleId!);
-  if (ids.length === 0) return;
-  await sql`
-    UPDATE sigma_rules r
-    SET repository_position = places.lowest - places.n
-    FROM (
-      SELECT id, row_number() OVER (ORDER BY id)::int AS n,
-        (SELECT least(0, min(repository_position)) FROM sigma_rules
-         WHERE organization_id = ${target.organizationId} AND repository_id = ${target.repositoryId}) AS lowest
-      FROM sigma_rules
-      WHERE organization_id = ${target.organizationId} AND repository_id = ${target.repositoryId}
-        AND id = ANY(${ids}::uuid[])
-    ) places
-    WHERE r.id = places.id AND r.organization_id = ${target.organizationId}
-  `.execute(db);
+export async function applyChanges(target: ApplyTarget, planned: SourceChange[], result: AppliedChanges): Promise<void> {
+  const { organizationId } = target;
+  await target.stillInCharge?.();
+  const refuse = (change: SourceChange, message: string, status: SyncEntry['status'] = 'error') => {
+    result.done.push({ ...change, kind: 'invalid', beforeYaml: null, afterYaml: null, message });
+    result.entries.push({ status, rule: change.path, title: change.title, sigmaRuleId: change.ruleId, message });
+  };
+
+  const current = await rulesNow(target, planned);
+  const changes = planned.filter((change) => {
+    if (change.kind === 'invalid') {
+      refuse(change, change.message ?? '', isKept(change) ? 'unsupported' : 'error');
+      return false;
+    }
+    if (current.inserted.has(change)) {
+      result.done.push({ ...change, ruleId: current.inserted.get(change)! });
+      return false;
+    }
+    if (target.reviewed && current.differs(change)) {
+      refuse(change, 'The rule has changed since these changes were shown, so it was left as it is', 'warning');
+      return false;
+    }
+    return true;
+  });
+
+  const removed = changes.filter((c) => c.kind === 'removed' && c.ruleId);
+  if (removed.length > 0) {
+    const ids = removed.map((c) => c.ruleId!);
+    // Off, never deleted: detections, exceptions and versions stay with it.
+    // Someone may have put one in production since the comparison: nobody was asked about that one.
+    const { changed } = await setRuleState(
+      ids, 'off', { organizationId, userId: target.userId }, target.reviewed ? undefined : 'production'
+    );
+    let gone = db
+      .updateTable('sigma_rules')
+      .set({ source_removed_at: new Date() })
+      .where('organization_id', '=', organizationId)
+      .where('id', '=', sql<string>`ANY(${ids}::uuid[])`);
+    if (!target.reviewed) gone = gone.where('state', '!=', 'production');
+    await gone.execute();
+    const left = await db
+      .selectFrom('sigma_rules')
+      .select('id')
+      .where('organization_id', '=', organizationId)
+      .where('id', '=', sql<string>`ANY(${ids}::uuid[])`)
+      .where('source_removed_at', 'is', null)
+      .execute();
+    const kept = new Set(left.map((row) => row.id));
+    result.done.push(...removed.filter((c) => !kept.has(c.ruleId!)));
+    result.held.push(...removed.filter((c) => kept.has(c.ruleId!)).map((c) => ({ ...c, hold: true })));
+    result.stopped.push(...changed.filter((c) => isRunning(c.from)).map((c) => ({ id: c.id, title: c.title })));
+  }
+  await takePlaces(target, changes);
+
+  const texts = changes.filter((c) => c.kind !== 'removed');
+  const firstState = await stateForNew(target, texts.filter((c) => c.kind === 'added' && !c.ruleId).length);
+  let off = 0;
+  for (const [index, change] of texts.entries()) {
+    if (index % CHECK_EVERY === 0) await target.stillInCharge?.();
+    try {
+      if (change.ruleId) {
+        const outcome = await updateRule(target, change, result.entries);
+        if (outcome === 'updated') result.done.push(change);
+        else if (outcome && 'held' in outcome) result.held.push(outcome.held);
+        else if (outcome) refuse(change, goesOnAsItWas(outcome.kept), 'unsupported');
+      } else if (change.kind === 'added') {
+        const added = await addRule(target, change, firstState, result.entries);
+        if (added.full) off++;
+        result.done.push({ ...change, ruleId: added.id });
+      }
+    } catch (error) {
+      if (!isAboutTheRule(error)) throw error;
+      refuse(change, 'The rule could not be saved, so it was left out');
+    }
+  }
+  if (off > 0) {
+    result.entries.push({
+      status: 'warning', rule: 'SYNC_PROCESS',
+      message: `${off} new ${off === 1 ? 'rule was' : 'rules were'} added turned off: the plan has no room for more active rules`,
+    });
+  }
+}
+
+/** The rules the changes are about, as they are now. */
+async function rulesNow(target: ApplyTarget, changes: SourceChange[]) {
+  const ids = changes.filter((c) => c.ruleId).map((c) => c.ruleId!);
+  const rows = target.reviewed && ids.length > 0
+    ? await db
+        .selectFrom('sigma_rules')
+        .selectAll()
+        .where('organization_id', '=', target.organizationId)
+        .where('id', '=', sql<string>`ANY(${ids}::uuid[])`)
+        .execute()
+    : [];
+  const byId = new Map(rows.map((row) => [row.id, { yaml: yamlOf(row), path: target.repositoryId ? row.repository_path : row.sigmahq_path }]));
+
+  // Added already by the same run, before it was cut short.
+  const inserted = new Map<SourceChange, string>();
+  const added = changes.filter((c) => c.kind === 'added' && !c.ruleId && c.afterYaml !== null);
+  if (target.repositoryId && added.length > 0) {
+    const there = await db
+      .selectFrom('sigma_rules')
+      .select(['id', 'repository_path', 'repository_position', 'source_hash'])
+      .where('organization_id', '=', target.organizationId)
+      .where('repository_id', '=', target.repositoryId)
+      .where('repository_commit', '=', target.commit)
+      .execute();
+    const at = new Map(there.map((row) => [`${row.repository_path}\0${row.repository_position}\0${row.source_hash}`, row.id]));
+    for (const change of added) {
+      const id = at.get(`${change.path}\0${change.position}\0${textHash(change.afterYaml!)}`);
+      if (id) inserted.set(change, id);
+    }
+  }
+  return {
+    inserted,
+    differs: (change: SourceChange): boolean => {
+      const now = change.ruleId ? byId.get(change.ruleId) : undefined;
+      if (!now) return false;
+      // Or as the same run already left it, before it was cut short.
+      const text = change.beforeYaml === null || now.yaml === change.beforeYaml || now.yaml === change.afterYaml;
+      const path = now.path === (change.previousPath ?? change.path) || now.path === change.path;
+      return !text || !path;
+    },
+  };
+}
+
+/**
+ * Gives every rule its place in the files at once. A place holds one rule, so
+ * whoever moves, goes away or is in the way of another first gets one that is
+ * no place (a negative position); nobody sees that, it is one transaction.
+ */
+async function takePlaces(target: ApplyTarget, changes: SourceChange[]): Promise<void> {
+  const { organizationId, repositoryId } = target;
+  if (!repositoryId || changes.length === 0) return;
+  const leaving = changes.filter((c) => c.ruleId).map((c) => c.ruleId!);
+  const wanted = changes.filter((c) => c.kind !== 'removed');
+  const placed = wanted.filter((c) => c.ruleId);
+  await db.transaction().execute(async (trx) => {
+    await sql`
+      UPDATE sigma_rules r
+      SET repository_position = places.lowest - places.n
+      FROM (
+        SELECT id, row_number() OVER (ORDER BY id)::int AS n,
+          (SELECT least(0, min(repository_position)) FROM sigma_rules
+           WHERE organization_id = ${organizationId} AND repository_id = ${repositoryId}) AS lowest
+        FROM sigma_rules
+        WHERE organization_id = ${organizationId} AND repository_id = ${repositoryId}
+          AND (id = ANY(${leaving}::uuid[]) OR (repository_path, repository_position) IN (
+            SELECT * FROM unnest(${wanted.map((c) => c.path)}::text[], ${wanted.map((c) => c.position)}::int[])))
+      ) places
+      WHERE r.id = places.id AND r.organization_id = ${organizationId}
+    `.execute(trx);
+    if (placed.length === 0) return;
+    await sql`
+      UPDATE sigma_rules r
+      SET repository_path = places.path, repository_position = places.position
+      FROM unnest(${placed.map((c) => c.ruleId!)}::uuid[], ${placed.map((c) => c.path)}::text[], ${placed.map((c) => c.position)}::int[])
+        AS places(id, path, position)
+      WHERE r.id = places.id AND r.organization_id = ${organizationId} AND r.repository_id = ${repositoryId}
+    `.execute(trx);
+  });
 }
 
 /** The state asked for, or off for all of them when the plan has no room: choosing some would be arbitrary. */
@@ -181,16 +283,14 @@ function parse(change: SourceChange): { rule: ParsedSigmaRule; yaml: string; sup
   return { rule, yaml, support: checkRuleSupport(rule) };
 }
 
-function noteUnsupported(
-  change: SourceChange, ruleId: string, support: SupportResult, entries: SyncEntry[], switchedOff = false
-): void {
+function noteUnsupported(change: SourceChange, ruleId: string, support: SupportResult, entries: SyncEntry[]): void {
   if (support.supported) return;
   entries.push({
     status: 'unsupported',
     rule: change.path,
     title: change.title,
     sigmaRuleId: ruleId,
-    message: (switchedOff ? 'Switched off by this sync. ' : '') + support.problems.map((p) => p.message).join('; '),
+    message: support.problems.map((p) => p.message).join('; '),
   });
 }
 
@@ -199,12 +299,8 @@ async function addRule(
   change: SourceChange,
   first: { state: SigmaRuleState; full: boolean },
   entries: SyncEntry[]
-): Promise<string> {
+): Promise<{ id: string; full: boolean }> {
   const { organizationId } = target;
-  // Already there when an accepted run starts again after being cut short.
-  const there = target.repositoryId ? await ruleAt(target, change) : null;
-  if (there) return (await updateRule(target, { ...change, ruleId: there, message: null }, entries)) ?? there;
-
   const { rule, yaml, support } = parse(change);
   const insert = (state: SigmaRuleState) =>
     db.transaction().execute(async (trx) => {
@@ -232,7 +328,7 @@ async function addRule(
     });
 
   const wanted = startingState(first.state, support);
-  let full = first.full && support.supported;
+  let full = first.full && canRun(support);
   let id: string;
   if (!isRunning(wanted)) {
     id = await insert(wanted);
@@ -248,33 +344,20 @@ async function addRule(
       return insert(full ? 'off' : wanted);
     });
   }
-  if (full) {
-    entries.push({
-      status: 'warning', rule: change.path, title: change.title, sigmaRuleId: id,
-      message: 'It was added turned off: the plan has no room for more active rules',
-    });
-  }
   if (change.message) {
     entries.push({ status: 'warning', rule: change.path, title: change.title, sigmaRuleId: id, message: change.message });
   }
   noteUnsupported(change, id, support, entries);
-  return id;
+  return { id, full };
 }
 
-async function ruleAt(target: ApplyTarget, change: SourceChange): Promise<string | null> {
-  const row = await db
-    .selectFrom('sigma_rules')
-    .select('id')
-    .where('organization_id', '=', target.organizationId)
-    .where('repository_id', '=', target.repositoryId)
-    .where('repository_path', '=', change.path)
-    .where('repository_position', '=', change.position)
-    .executeTakeFirst();
-  return row?.id ?? null;
-}
-
-/** Null when the rule has been deleted meanwhile. */
-async function updateRule(target: ApplyTarget, change: SourceChange, entries: SyncEntry[]): Promise<string | null> {
+/**
+ * `kept` says why the engine could not run the new text of a rule that runs,
+ * which goes on with the one it had. Null when it has been deleted meanwhile.
+ */
+async function updateRule(
+  target: ApplyTarget, change: SourceChange, entries: SyncEntry[]
+): Promise<'updated' | { kept: string } | { held: SourceChange } | null> {
   const { organizationId } = target;
   const ruleId = change.ruleId!;
   const parsed = change.afterYaml === null ? null : parse(change);
@@ -288,6 +371,7 @@ async function updateRule(target: ApplyTarget, change: SourceChange, entries: Sy
       .forUpdate()
       .executeTakeFirst();
     if (!existing) return null;
+    if (change.doubtful && !target.reviewed && existing.state === 'production') return { held: heldAsDoubtful(change, existing.title) };
     const write = (columns: Record<string, unknown>) =>
       trx
         .updateTable('sigma_rules')
@@ -297,17 +381,18 @@ async function updateRule(target: ApplyTarget, change: SourceChange, entries: Sy
         .execute();
     if (!parsed) {
       await write({});
-      return { switchOff: false, support: null };
+      return { kept: null, support: null, stops: false };
     }
 
     const { rule, yaml } = parsed;
     const { support, switchOff, quiet, startsIgnoring } = planSourceUpdate(existing, rule);
+    // Never stop a rule that detects, unless whoever accepted this was told so.
+    if (switchOff && !(target.reviewed && turnsOff(change))) return { kept: support.problems.map((p) => p.message).join('; '), support, stops: false };
     await write({
       ...definitionColumns(rule, change.sigmaId, yaml, support),
       eval_error_count: 0,
       eval_error_message: null,
       eval_error_at: null,
-      ...(switchOff ? { support_notice: 'disabled' } : {}),
       ...(quiet ? { quiet_until: new Date(Date.now() + UPGRADE_QUIET_MS), support_notice: 'quiet' } : {}),
       ...(startsIgnoring ? { support_notice: 'ignores_count' } : {}),
       updated_at: new Date(),
@@ -316,17 +401,18 @@ async function updateRule(target: ApplyTarget, change: SourceChange, entries: Sy
       organizationId, ruleId, yaml, origin: 'synced', sourceCommit: target.commit, userId: target.userId,
       previous: { yaml: yamlOf(existing), updatedAt: existing.updated_at },
     });
-    return { switchOff, support };
+    return { kept: null, support, stops: switchOff };
   });
   if (!outcome) return null;
-  if (!parsed) return ruleId;
-
-  // The engine already leaves it out: it only loads rules it can run.
-  if (outcome.switchOff) await setRuleState([ruleId], 'off', { organizationId, userId: null });
-  noteUnsupported(change, ruleId, outcome.support ?? parsed.support, entries, outcome.switchOff);
-  if (change.message) {
+  if ('held' in outcome) return { held: outcome.held! };
+  if (outcome.kept !== null) return { kept: outcome.kept };
+  if (outcome.stops) await setRuleState([ruleId], 'off', { organizationId, userId: target.userId });
+  if (change.message && !target.reviewed) {
     entries.push({ status: 'warning', rule: change.path, title: change.title, sigmaRuleId: ruleId, message: change.message });
   }
+  if (!outcome.support) return 'updated';
+
+  noteUnsupported(change, ruleId, outcome.support, entries);
   const { failing, total } = await trySamples(ruleId, organizationId);
   if (failing > 0) {
     entries.push({
@@ -334,7 +420,7 @@ async function updateRule(target: ApplyTarget, change: SourceChange, entries: Sy
       message: `${failing} of ${total} sample logs no longer behave as expected`,
     });
   }
-  return ruleId;
+  return 'updated';
 }
 
 /** A value the database refuses (data, constraint, limit), not a database that does not answer. */

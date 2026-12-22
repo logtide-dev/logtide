@@ -16,6 +16,7 @@ import { CapabilityError } from '../../capabilities/errors.js';
 import type { SigmaRuleState } from '@logtide/shared';
 import { startingState } from './service.js';
 import { assertRoomForRules, setRuleState } from './rule-state.js';
+import { assertRoomForRuleBytes } from './organization-size.js';
 import { trySamples } from './rule-samples.js';
 import { recordVersion, yamlOf } from './rule-versions.js';
 import { isRunning } from './types.js';
@@ -143,6 +144,7 @@ export class SigmaSyncService {
     };
 
     try {
+      await assertRoomForRuleBytes(organizationId, 0);
       // Get latest commit hash for versioning
       result.commitHash = await sigmahqClient.getLatestCommit();
       console.log(`[SigmaSync] Latest commit: ${result.commitHash}`);

@@ -13,7 +13,7 @@ const dbState = vi.hoisted(() => ({
 
 vi.mock('../../../database/connection.js', () => {
     const builder: any = {
-        selectAll: () => builder,
+        select: () => builder,
         where: (...args: any[]) => {
             if (typeof args[0] === 'function') {
                 const eb: any = (...cmp: any[]) => ({ cmp });

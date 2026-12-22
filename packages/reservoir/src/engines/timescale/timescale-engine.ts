@@ -888,9 +888,13 @@ export class TimescaleEngine extends StorageEngine {
 
   async getByIds(params: GetByIdsParams): Promise<StoredLogRecord[]> {
     if (params.ids.length === 0) return [];
+    const values: unknown[] = [params.ids, params.projectId];
+    let range = '';
+    if (params.from) range += ` AND time >= $${values.push(params.from)}`;
+    if (params.to) range += ` AND time <= $${values.push(params.to)}`;
     const result = await this.runQuery(
-      `SELECT * FROM ${this.schema}.${this.tableName} WHERE id = ANY($1::uuid[]) AND project_id = $2 ORDER BY time DESC`,
-      [params.ids, params.projectId],
+      `SELECT * FROM ${this.schema}.${this.tableName} WHERE id = ANY($1::uuid[]) AND project_id = $2${range} ORDER BY time DESC`,
+      values,
     );
     return result.rows.map(mapRowToStoredLogRecord);
   }
@@ -1410,6 +1414,8 @@ export class TimescaleEngine extends StorageEngine {
   ): Promise<T> {
     const client = await this.getPool().connect();
     let broken: Error | undefined;
+    const ended = (err: Error) => { broken = err; }; // as in inTransaction
+    client.on?.('error', ended);
     try {
       await client.query(begin);
       await client.query("SELECT set_config('statement_timeout', $1, true)", [String(ms > 0 ? Math.ceil(ms) : 0)]);
@@ -1426,6 +1432,7 @@ export class TimescaleEngine extends StorageEngine {
       }
       throw asQueryTimeout(err, ms, 'timescale') ?? err;
     } finally {
+      client.off?.('error', ended);
       client.release(broken);
     }
   }

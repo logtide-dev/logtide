@@ -267,6 +267,9 @@ CREATE TABLE IF NOT EXISTS organization_detection_settings (
 
 -- IP and host score opens incidents only once an owner or admin turns it on; NULL = off.
 ALTER TABLE organization_detection_settings ADD COLUMN IF NOT EXISTS entity_risk_enabled_at TIMESTAMPTZ NULL;
+-- Last detection (time, id) the recovery job of the risk score has looked at. NULL = none yet.
+ALTER TABLE organization_detection_settings ADD COLUMN IF NOT EXISTS risk_swept_until TIMESTAMPTZ NULL;
+ALTER TABLE organization_detection_settings ADD COLUMN IF NOT EXISTS risk_swept_id UUID NULL;
 
 -- ----------------------------------------------------------------------------
 -- Receivers and incidents from external sources

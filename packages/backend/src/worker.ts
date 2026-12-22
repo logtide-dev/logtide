@@ -2,7 +2,8 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { context } from '@logtide/shared/context';
-import { createWorker, startQueueWorkers, shutdownQueueSystem, getQueueBackend } from './queue/connection.js';
+import { createWorker, startQueueWorkers, shutdownQueueSystem, getQueueBackend, queueWorks } from './queue/connection.js';
+import { startSignOfLife } from './queue/sign-of-life.js';
 import { loadExternalHooks } from './hooks/index.js';
 import { loadExtensionModules, startExtensionJobs, initExtensions } from './extensions/index.js';
 import { processAlertChecks } from './queue/jobs/alert-checks.js';
@@ -179,6 +180,7 @@ const extensionWorkers = await startExtensionJobs(extensions);
 
 // Start workers (required for graphile-worker backend, no-op for BullMQ)
 console.log(`[Worker] Using queue backend: ${getQueueBackend()}`);
+startSignOfLife(queueWorks);
 await startQueueWorkers();
 
 // Print startup banner

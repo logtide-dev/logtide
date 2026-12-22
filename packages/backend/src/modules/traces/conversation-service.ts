@@ -1,6 +1,7 @@
 import { spanConversation, type ConversationMessage, type ConversationSpan } from '@logtide/shared';
 import {
   SPAN_CONVERSATIONS_MAX_CANDIDATES,
+  SPAN_CONVERSATION_ATTRIBUTE,
   SPAN_AGGREGATE_MAX_LIMIT,
   SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS,
   QueryTimeoutError,
@@ -12,7 +13,8 @@ import {
   type SpanTokenUsage,
 } from '@logtide/reservoir';
 import { reservoir } from '../../database/reservoir.js';
-import { tracesService, type SpanRecord } from './service.js';
+import { tracesService, toSpanRecord, type SpanRecord } from './service.js';
+import { spansOfConversation } from './conversation-turn-spans.js';
 import { costOf, sampledCost, type Cost, type PriceLookup } from '../ai-prices/cost.js';
 import { priceLookupFor } from '../ai-prices/service.js';
 
@@ -259,16 +261,18 @@ const costFor = (usage: PricedUsage | null, of: (row: SpanTokenUsage) => boolean
 /** A turn as the page shows it, from the spans of its trace (at most TURN_TRACE_SPAN_CAP, in start order). */
 function describeTurn(conversationId: string, spans: SpanRecord[], turn: SpanConversationTurn, index: number, cost: Cost | null): ConversationTurnBody {
   const calls = spans.filter((s) => conversationIdOf(s.attributes) === conversationId && isModelCall(s.attributes)).sort(startOrder);
-  const start = spans.reduce((min, s) => Math.min(min, new Date(s.start_time).getTime()), Infinity);
-  const end = spans.reduce((max, s) => Math.max(max, new Date(s.end_time).getTime()), -Infinity);
-  const head = spans.find((s) => !s.parent_span_id) ?? spans[0];
+  // In a trace several conversations share, the turn is what is this one's: tools and time alike.
+  const { spans: mine } = spansOfConversation(conversationId, spans);
+  const start = mine.reduce((min, s) => Math.min(min, new Date(s.start_time).getTime()), Infinity);
+  const end = mine.reduce((max, s) => Math.max(max, new Date(s.end_time).getTime()), -Infinity);
+  const head = mine.find((s) => !s.parent_span_id) ?? mine[0];
 
   const models: string[] = [];
   for (const call of calls) {
     const model = text(call.attributes?.['gen_ai.response.model']) ?? text(call.attributes?.['gen_ai.request.model']);
     if (model && !models.includes(model)) models.push(model);
   }
-  const tools = spans
+  const tools = mine
     .filter((s) => s.attributes?.['gen_ai.operation.name'] === 'execute_tool')
     .slice(0, TURN_TOOLS_MAX)
     .map((s) => ({ name: toolName(s), durationMs: s.duration_ms, error: s.status_code === 'ERROR' }));
@@ -312,6 +316,27 @@ function describeTurn(conversationId: string, spans: SpanRecord[], turn: SpanCon
     sampled: turn.sampled,
     cost,
   };
+}
+
+/**
+ * The spans a turn is described from: the first of its trace, and, in a trace
+ * longer than that, those carrying the conversation too, which the spans of
+ * another conversation could otherwise push out of the read.
+ */
+async function turnSpans(query: ConversationTurnsQuery, turn: SpanConversationTurn): Promise<SpanRecord[]> {
+  const spans = await tracesService.getTraceSpans(turn.traceId, turn.projectId, { limit: TURN_TRACE_SPAN_CAP });
+  if (spans.length < TURN_TRACE_SPAN_CAP || query.id.length > 1000) return spans;
+  const own = await reservoir.querySpans({
+    projectId: turn.projectId,
+    traceId: turn.traceId,
+    from: query.from,
+    to: query.to,
+    attributeFilters: [{ key: SPAN_CONVERSATION_ATTRIBUTE, op: 'equals', value: query.id, include_missing: false }],
+    limit: TURN_TRACE_SPAN_CAP,
+  });
+  const read = new Set(spans.map((s) => s.span_id));
+  const missing = own.spans.filter((s) => !read.has(s.spanId)).map(toSpanRecord);
+  return [...spans, ...missing].sort(startOrder);
 }
 
 export class ConversationsService {
@@ -538,7 +563,7 @@ export class ConversationsService {
     const page = read.turns.slice(query.offset, query.offset + query.limit);
     const turns = await mapPool(page, TRACE_READ_CONCURRENCY, async (turn, i) => {
       // Each turn reads its own project's trace.
-      const spans = await tracesService.getTraceSpans(turn.traceId, turn.projectId, { limit: TURN_TRACE_SPAN_CAP });
+      const spans = await turnSpans(query, turn);
       const cost = sampledCost(costFor(usage, (row) => row.projectId === turn.projectId && row.traceId === turn.traceId), turn.sampled);
       return describeTurn(query.id, spans, turn, firstIndex + query.offset + i, cost);
     });

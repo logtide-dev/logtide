@@ -1058,9 +1058,16 @@ export class ClickHouseEngine extends StorageEngine {
 
   async getByIds(params: GetByIdsParams): Promise<StoredLogRecord[]> {
     if (params.ids.length === 0) return [];
+    const range =
+      (params.from ? ' AND time >= {p_from:DateTime64(3)}' : '') + (params.to ? ' AND time <= {p_to:DateTime64(3)}' : '');
     const resultSet = await this.runQuery({
-      query: `SELECT * FROM ${this.tableName} WHERE id IN {p_ids:Array(UUID)} AND project_id = {p_project_id:String} ORDER BY time DESC`,
-      query_params: { p_ids: params.ids, p_project_id: params.projectId },
+      query: `SELECT * FROM ${this.tableName} WHERE id IN {p_ids:Array(UUID)} AND project_id = {p_project_id:String}${range} ORDER BY time DESC`,
+      query_params: {
+        p_ids: params.ids,
+        p_project_id: params.projectId,
+        ...(params.from && { p_from: toDateTime64(params.from) }),
+        ...(params.to && { p_to: toDateTime64(params.to) }),
+      },
       format: 'JSONEachRow',
     });
     const rows = await resultSet.json() as Record<string, unknown>[];

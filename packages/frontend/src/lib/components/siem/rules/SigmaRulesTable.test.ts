@@ -178,4 +178,9 @@ describe('SigmaRulesTable, a count that is not applied', () => {
     await fireEvent.click(screen.getAllByRole('button', { name: 'Ignores the count: what it means for Suspicious login' })[0]);
     expect(await screen.findByText(/fires on every single one/)).toBeInTheDocument();
   });
+
+  it('marks a rule that could not be evaluated on some logs', () => {
+    render(SigmaRulesTable, { ...base, rules: [rule({ evaluationErrors: 1234 })] });
+    expect(screen.getAllByText(/Not evaluated on 1,234 logs/).length).toBeGreaterThan(0);
+  });
 });

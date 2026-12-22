@@ -16,6 +16,8 @@ const INSERT_BYTES = 4 * 2 ** 20;
 const INSERT_CHUNK = 500;
 const EXPORT_MAX = 20_000;
 const MESSAGE_MAX = 2000;
+/** Kept of one run. */
+const MAX_ENTRIES = 2000;
 
 export type SyncEntryStatus = 'error' | 'warning' | 'unsupported';
 
@@ -103,7 +105,11 @@ export async function saveSyncRun(input: SyncRunInput): Promise<string> {
   return run.id;
 }
 
-export async function saveEntries(organizationId: string, runId: string, entries: SyncEntry[]): Promise<void> {
+export async function saveEntries(organizationId: string, runId: string, all: SyncEntry[]): Promise<void> {
+  const more = all.length - MAX_ENTRIES;
+  const entries: SyncEntry[] = more > 0
+    ? [...all.slice(0, MAX_ENTRIES), { status: 'warning', rule: 'SYNC_PROCESS', message: `And ${more} more like these` }]
+    : all;
   for (let i = 0; i < entries.length; i += INSERT_CHUNK) {
     await db
       .insertInto('sigma_sync_entries')

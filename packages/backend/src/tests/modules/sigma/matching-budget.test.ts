@@ -20,7 +20,7 @@ import {
   RULE_BATCH_ALLOWANCE_MS,
   type RuleErrorSummary,
 } from '../../../modules/sigma/detection-engine.js';
-import { SigmaFieldMatcher, MAX_COMPARISONS } from '../../../modules/sigma/field-matcher.js';
+import { SigmaFieldMatcher, MIN_GIVE_UP_WORK, RULE_LOG_LIMIT_MS } from '../../../modules/sigma/field-matcher.js';
 import { SigmaParser } from '../../../modules/sigma/parser.js';
 
 const rule = (detection: Record<string, unknown>, id = 'r') =>
@@ -63,12 +63,12 @@ describe('many values against a long list', () => {
     expect(contains.errors).toEqual([expect.stringContaining('too many comparisons')]);
     expect(contains.ms).toBeLessThan(2000);
 
-    // the same under "not": an answer would have been a detection
+    // under "not" the detection is kept: a filter that cannot be checked hides nothing
     const negated = run({ a: { x: '1' }, f: { 'f|contains': values(19_000, (i) => `zz${i}`) }, condition: 'a and not f' }, {
       x: '1',
       f: list(10_000),
     });
-    expect(negated.matched).toBe(false);
+    expect(negated.matched).toBe(true);
     expect(negated.errors).toHaveLength(1);
   });
 
@@ -90,7 +90,9 @@ describe('many values against a long list', () => {
   });
 
   it('leaves room for the largest rules on ordinary logs', () => {
-    expect(MAX_COMPARISONS).toBeGreaterThan(4_500 * 200);
+    // the largest SigmaHQ rule on a list of 200 is far below what is ever given up on
+    expect(MIN_GIVE_UP_WORK).toBeGreaterThan(4_500 * 200 * 40);
+    expect(RULE_LOG_LIMIT_MS).toBe(250);
     const big = run(sel({ 'f|contains': values(4_500, (i) => `zz${i}`) }), { f: list(100) });
     expect(big.errors).toEqual([]);
   });

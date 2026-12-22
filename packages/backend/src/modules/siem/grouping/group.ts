@@ -60,8 +60,16 @@ import {
 /** Detections looked at together arrived at most this far apart: only the recovery job sees more. */
 const SLICE_MS = 10 * 60_000;
 const COUNTED_ROWS = 2_000;
+/**
+ * Detections stored this long after the ones being decided count too: with
+ * several workers the last to decide is not the one with the newest, and the
+ * others already decided without it.
+ */
+const COUNTED_AFTER_MS = 5 * 60_000;
 /** Detections already stored that join an incident in the transaction that opens it. */
 const LINKED_AT_ONCE = 1_000;
+/** Of the ones that do not fit, the loud ones go first: people are told the severity. */
+const LOUD_AT_ONCE = 100;
 const TRACES = 100;
 /** An open campaign this many times as large as when people were told is news. */
 const GROWTH = 10;
@@ -232,7 +240,7 @@ function transaction(run: (trx: Trx) => Promise<Step>): Promise<Step> {
 // Campaigns
 // ---------------------------------------------------------------------------
 
-/** Different keys each rule fired for in the hour before `to`, without the closed incidents. */
+/** Different keys each rule fired for around `to`, from an hour before, without the closed incidents. */
 async function entitiesPerRule(executor: Trx | typeof db, scope: Scope, ruleIds: string[], to: Date) {
   const rows = await executor
     .selectFrom('detection_events as d')
@@ -242,7 +250,7 @@ async function entitiesPerRule(executor: Trx | typeof db, scope: Scope, ruleIds:
     .where('d.project_id', scope.projectId === null ? 'is' : '=', scope.projectId)
     .where(sourceIdSql('d'), '=', sql<string>`ANY(${ruleIds}::uuid[])`)
     .where('d.time', '>', new Date(to.getTime() - HOUR_MS))
-    .where('d.time', '<', new Date(to.getTime() + 1))
+    .where('d.time', '<', new Date(to.getTime() + COUNTED_AFTER_MS))
     .where('d.severity', 'in', [...OPENING_SEVERITIES])
     .where(campaignable('d'))
     // One update on many machines is not a campaign.
@@ -378,11 +386,11 @@ function placeInCampaign(scope: Scope, group: DetectionRow[], lean: boolean): Pr
  * more.
  */
 async function waitingFor(trx: Trx, scope: Scope, key: string, first: Date): Promise<Waiting> {
-  const rows = await unplacedRows(trx, scope, key)
-    .where('time', '>', new Date(first.getTime() - DAY_MS))
-    .limit(LINKED_AT_ONCE + 1)
-    .execute();
-  return { rows: rows.slice(0, LINKED_AT_ONCE), more: rows.length > LINKED_AT_ONCE };
+  const waiting = unplacedRows(trx, scope, key).where('time', '>', new Date(first.getTime() - DAY_MS));
+  const rows = await waiting.limit(LINKED_AT_ONCE + 1).execute();
+  if (rows.length <= LINKED_AT_ONCE) return { rows, more: false };
+  const loud = await waiting.where('severity', 'in', ['critical', 'high']).limit(LOUD_AT_ONCE).execute();
+  return { rows: withOwn(rows.slice(0, LINKED_AT_ONCE), loud), more: true };
 }
 
 interface Waiting {
@@ -497,7 +505,7 @@ function placeByKey(scope: Scope, key: string, group: DetectionRow[], lean: bool
         byAnalyst: false,
       });
       const waiting = await waitingFor(trx, scope, key, first);
-      const backlog = waiting.more ? { scope, key, incidentId: linked.id } : undefined;
+      const backlog = waiting.more ? { scope, key, incidentId: linked.id, upTo: new Date().toISOString() } : undefined;
       if (backlog) await noteBacklog(trx, backlog);
       return { ...(await attach(trx, scope, linked, withOwn(rows, waiting.rows))), muted, backlog };
     }
@@ -542,7 +550,7 @@ function countedForKeys(trx: Trx, scope: Scope, keys: string[], first: Date, las
     .where('d.project_id', scope.projectId === null ? 'is' : '=', scope.projectId)
     .where('d.grouping_key', '=', sql<string>`ANY(${keys}::text[])`)
     .where('d.time', '>', new Date(first.getTime() - HOUR_MS))
-    .where('d.time', '<', new Date(last.getTime() + 1))
+    .where('d.time', '<', new Date(last.getTime() + COUNTED_AFTER_MS))
     .where((eb) => eb.or([eb('d.severity', 'in', [...OPENING_SEVERITIES]), eb('d.detector_id', 'is not', null)]))
     .where((eb) => eb.or([eb('d.incident_id', 'is', null), eb('i.status', 'in', ['open', 'investigating'])]))
     .orderBy('d.time', 'desc')
@@ -708,7 +716,7 @@ async function open(
   const taken = await claim(trx, scope, id, rows);
   if (taken.length !== rows.length) throw new RetryTransaction();
   await giveKey(trx, scope, key, id, { created: new Date(), lastDetection: facts.last_event_at, byAnalyst: false });
-  const backlog = !waiting || waiting.more ? { scope, key, incidentId: id } : undefined;
+  const backlog = !waiting || waiting.more ? { scope, key, incidentId: id, upTo: new Date().toISOString() } : undefined;
   if (backlog) await noteBacklog(trx, backlog);
   return { done: taken.map((r) => r.id), opened: id, addresses: publicAddresses(taken), backlog };
 }
@@ -722,7 +730,7 @@ export async function attach(
     key?: LiveKey;
     /** The database is slow: leave out what only makes the page nicer. */
     lean?: boolean;
-    /** Old detections catching up: nothing new to tell. */
+    /** Old detections catching up: nothing new to tell, unless they raise the severity people were told. */
     silent?: boolean;
   } = {}
 ): Promise<Step> {
@@ -750,8 +758,10 @@ export async function attach(
   // What catches up was there when people were told.
   if (opts.silent && incident.notified_count !== null) set.notified_count = incident.notified_count + taken.length;
   const loud = titlesByCount(newRules.filter((r) => isLoud(r.severity)));
-  if (!opts.silent && (set.severity || loud.length > 0 || grownFrom !== undefined) && isActive(incident.status)) {
-    set.pending_notice = JSON.stringify(mergedNotice(incident, set.severity ? incident.severity : undefined, loud, grownFrom));
+  const news = opts.silent ? { rules: [], grownFrom: undefined } : { rules: loud, grownFrom };
+  if ((set.severity || news.rules.length > 0 || news.grownFrom !== undefined) && isActive(incident.status)) {
+    const from = set.severity ? incident.severity : undefined;
+    set.pending_notice = JSON.stringify(mergedNotice(incident, from, news.rules, news.grownFrom));
   }
   await trx
     .updateTable('incidents')
@@ -807,7 +817,16 @@ async function refreshedDescription(trx: Trx, scope: Scope, incident: IncidentDb
     .selectFrom('incident_history')
     .select('id')
     .where('incident_id', '=', incident.id)
-    .where((eb) => eb.or([eb('action', '=', 'description_change'), eb.and([eb('action', '=', 'created'), eb('user_id', 'is not', null)])]))
+    .where((eb) =>
+      eb.or([
+        eb('action', '=', 'description_change'),
+        // Written by hand, or by the score, whose explanation stays.
+        eb.and([
+          eb('action', '=', 'created'),
+          eb.or([eb('user_id', 'is not', null), sql<boolean>`metadata ->> 'reason' = 'risk_score'`]),
+        ]),
+      ])
+    )
     .limit(1)
     .executeTakeFirst();
   if (edited) return null;
