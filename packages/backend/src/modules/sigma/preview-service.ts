@@ -137,13 +137,16 @@ export async function previewRule(
       const matched = SigmaDetectionEngine.matchRule(input.rule, entry, flattened, undefined, mapped);
       if (!matched) continue;
 
-      if (exceptions.length > 0) {
+      const reading = () => {
         let read = readers.get(record.projectId);
         if (!read) {
           const context = input.contexts?.get(record.projectId) ?? EMPTY_ENTITY_CONTEXT;
           readers.set(record.projectId, (read = createLogReader(context, resolver ?? null)));
         }
-        const { fields, scope } = exceptionInput(read(entry, matched.quiet ?? false), matched);
+        return read(entry, matched.quiet ?? false);
+      };
+      if (exceptions.length > 0) {
+        const { fields, scope } = exceptionInput(reading(), matched);
         if (exceptions.some((e) => matchesException(fields, e, scope))) {
           result.suppressed++;
           continue;
@@ -152,7 +155,10 @@ export async function previewRule(
 
       result.matches++;
       if (result.samples.length < PREVIEW_MAX_SAMPLES) {
-        result.samples.push(toSample(record, matched.matchedFields ?? {}));
+        result.samples.push({
+          ...toSample(record, matched.matchedFields ?? {}),
+          entities: reading().all.map(({ type, value }) => ({ type, value })),
+        });
       }
     }
 
@@ -207,7 +213,7 @@ async function servicesToScan(
   );
 }
 
-function toSample(record: StoredLogRecord, matchedFields: Record<string, unknown>): SigmaPreviewSample {
+function toSample(record: StoredLogRecord, matchedFields: Record<string, unknown>): Omit<SigmaPreviewSample, 'entities'> {
   return {
     id: record.id,
     time: new Date(record.time).toISOString(),
