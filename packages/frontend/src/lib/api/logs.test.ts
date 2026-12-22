@@ -215,3 +215,28 @@ describe('logsAPI.createLogsWebSocket', () => {
     expect(url.searchParams.has('q')).toBe(false);
   });
 });
+
+describe('errors of regex queries', () => {
+  const bad = { ok: false, status: 400, statusText: 'Bad Request' };
+
+  it('puts a regex the database refuses on the query', async () => {
+    respond({ statusCode: 400, error: 'This database cannot run that regex' }, bad);
+    const p = logsAPI.getLogs({ projectId: 'p1', q: 'a path:~("x")' });
+    await expect(p).rejects.toMatchObject({
+      name: 'LogQueryError',
+      message: 'This database cannot run that regex',
+      position: 7,
+    });
+  });
+
+  it('keeps validation errors apart', async () => {
+    respond({ statusCode: 400, error: 'querystring/limit', code: 'FST_ERR_VALIDATION' }, bad);
+    const err = await logsAPI.getLogs({ projectId: 'p1', q: '~("x")' }).catch((e: unknown) => e);
+    expect(err).not.toBeInstanceOf(LogQueryError);
+  });
+
+  it('shows the message of a query that ran too long', async () => {
+    respond({ error: 'The query took too long to run.' }, { ok: false, status: 503, statusText: 'Service Unavailable' });
+    await expect(logsAPI.getLogs({ projectId: 'p1' })).rejects.toThrow('The query took too long to run.');
+  });
+});

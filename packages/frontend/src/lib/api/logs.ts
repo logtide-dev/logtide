@@ -142,11 +142,13 @@ function appendScope(params: URLSearchParams, scope: LogScopeParams): void {
 
 /**
  * Turn a failed response into an error: a 400 whose JSON body carries a numeric
- * `position` is a query parse error (`LogQueryError`), anything else keeps the
- * historical `<fallback>: <statusText>` message.
+ * `position` is a query parse error (`LogQueryError`). So is a 400 without one
+ * for a query with a regex: the database refused it. A 503 keeps the server's
+ * message (a query that ran too long), anything else the historical
+ * `<fallback>: <statusText>` one.
  */
-async function throwForResponse(response: Response, fallback: string): Promise<never> {
-  if (response.status === 400) {
+async function throwForResponse(response: Response, fallback: string, q?: string | null): Promise<never> {
+  if (response.status === 400 || response.status === 503) {
     let body: unknown = null;
     try {
       body = await response.json();
@@ -154,9 +156,16 @@ async function throwForResponse(response: Response, fallback: string): Promise<n
       body = null;
     }
     if (body && typeof body === 'object') {
-      const { error, position } = body as { error?: unknown; position?: unknown };
-      if (typeof position === 'number') {
+      const { error, position, code } = body as { error?: unknown; position?: unknown; code?: unknown };
+      if (response.status === 503) {
+        if (typeof error === 'string' && error) throw new Error(error);
+      } else if (typeof position === 'number') {
         throw new LogQueryError(typeof error === 'string' ? error : 'Invalid query', position);
+      } else {
+        const regexAt = q?.search(/~i?\(/) ?? -1;
+        if (regexAt >= 0 && code === undefined && typeof error === 'string') {
+          throw new LogQueryError(error, regexAt);
+        }
       }
     }
   }
@@ -184,7 +193,7 @@ export class LogsAPI {
       method: 'GET',
       headers: this.getHeaders(),
     });
-    if (!response.ok) await throwForResponse(response, fallback);
+    if (!response.ok) await throwForResponse(response, fallback, params.get('q'));
     return response.json();
   }
 

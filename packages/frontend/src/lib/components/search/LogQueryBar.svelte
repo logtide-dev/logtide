@@ -7,6 +7,7 @@
   import QuerySyntaxHelp from "./QuerySyntaxHelp.svelte";
   import { errorRange, tokenSegments, type HighlightKind, type TokenSegment } from "./query-highlight";
   import { applySuggestion, getCompletionContext, suggest } from "./query-autocomplete";
+  import { queryReading } from "./query-describe";
 
   interface Props {
     value: string;
@@ -33,6 +34,7 @@
 
   const LISTBOX_ID = "log-query-suggestions";
   const ERROR_ID = "log-query-error";
+  const READING_ID = "log-query-reading";
 
   // Same text colours in both themes through the semantic tokens.
   const KIND_CLASS: Record<HighlightKind, string> = {
@@ -64,6 +66,9 @@
   const shownError = $derived(clientError ?? (serverError && !serverDismissed ? serverError : null));
   // A refused Enter and a server rejection both answer a submit: announce them at once.
   const assertive = $derived(refused || (clientError === null && shownError !== null));
+  const reading = $derived(
+    parsed.ok && !shownError ? queryReading(value, parsed.tokens, parsed.query) : null,
+  );
   const underline = $derived(shownError ? errorRange(value, parsed.tokens, shownError.position) : null);
   const segments = $derived(splitAtRange(tokenSegments(value, parsed.tokens), underline));
   const context = $derived(getCompletionContext(value, caret));
@@ -234,7 +239,7 @@
         aria-controls={LISTBOX_ID}
         aria-activedescendant={listOpen ? optionId(activeIndex) : undefined}
         aria-invalid={shownError ? "true" : undefined}
-        aria-describedby={shownError ? ERROR_ID : undefined}
+        aria-describedby={shownError ? ERROR_ID : reading ? READING_ID : undefined}
         autocomplete="off"
         autocapitalize="off"
         spellcheck="false"
@@ -292,6 +297,10 @@
     {#if shownError}
       <p id={ERROR_ID} role={assertive ? "alert" : undefined} class="mt-1 text-xs text-destructive-text">
         {shownError.message} (position {shownError.position + 1})
+      </p>
+    {:else if reading}
+      <p id={READING_ID} class="mt-1 break-words text-xs text-muted-foreground">
+        Read as: <code class="font-mono text-foreground">{reading}</code>
       </p>
     {/if}
   </div>

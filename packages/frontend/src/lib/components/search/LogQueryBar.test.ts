@@ -182,3 +182,26 @@ describe('LogQueryBar', () => {
     expect(screen.getByRole('button', { name: 'Run search' })).toBeDisabled();
   });
 });
+
+describe('LogQueryBar with groups and regex', () => {
+  it('shows how a query mixing AND and OR is read', async () => {
+    const { input } = setup();
+    await type(input, 'a OR b c');
+    const line = screen.getByText('c AND (a OR b)');
+    expect(line.closest('[aria-live="polite"]')).not.toBeNull();
+    expect(input.getAttribute('aria-describedby')).toBe(line.closest('p')?.id);
+    await type(input, 'a OR b');
+    expect(screen.queryByText(/Read as/)).toBeNull();
+  });
+
+  it('runs nothing while a group is half typed', async () => {
+    const { input, onSubmit } = setup();
+    for (const value of ['(', '(level:error OR ', '~("a', 'path:~(']) {
+      await type(input, value);
+      await key(input, 'Escape');
+      await key(input, 'Enter');
+    }
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toContain('position');
+  });
+});
