@@ -702,9 +702,8 @@ export async function evaluateInstances(
 
     // Breaches in a row are of minutes in a row: windows nobody evaluated end the count.
     const hole = windowsLost(readEvaluatedAt, now);
-    const instances = (await loadInstances(trx, rule)).map((instance) =>
-      hole && instance.state === 'ok' ? { ...instance, consecutive_breaches: 0 } : instance
-    );
+    if (hole) await forgetBreaches(trx, rule);
+    const instances = await loadInstances(trx, rule);
     const groups = selectAlertGroups(config, window.groups, instances);
     const plans = planMetricInstances(config, groups, instances, { snoozedUntil, renotifyMinutes }, now, {
       partial: window.partial === true,

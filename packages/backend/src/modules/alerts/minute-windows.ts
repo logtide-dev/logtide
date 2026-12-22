@@ -1,6 +1,6 @@
 import { sql, type Selectable } from 'kysely';
 import type { AlertRulesTable } from '../../database/types.js';
-import { minuteOf } from './rule-health.js';
+import { minuteOf } from './checks-state.js';
 
 /**
  * Metric and span rules read windows of whole minutes and count breaches in a row, so each

@@ -241,6 +241,31 @@ describe('metric rule evaluation (ungrouped)', () => {
     });
   });
 
+  it('a hole ends the count also when the first window after it has no data', async () => {
+    const { rule, organization } = await metricRule(config({ forEvaluations: 3 }));
+    values = { '': 0.95 };
+    await run(NOW);
+    await run(plus(NOW, 1));
+    values = {};
+    await run(plus(NOW, 60));
+    expect(await instances(rule.id, organization.id)).toEqual([]);
+    values = { '': 0.95 };
+    expect(await run(plus(NOW, 61))).toEqual([]);
+    expect(await instances(rule.id, organization.id)).toMatchObject([{ consecutive_breaches: 1 }]);
+  });
+
+  it.each([[0, 20], [0, 50], [1, 0], [2, 0]])('two workers whose clocks differ by %i min %i s count each minute once', async (minutes, seconds) => {
+    const { rule, organization } = await metricRule(config({ forEvaluations: 100 }));
+    values = { '': 0.95 };
+    for (let minute = 0; minute < 10; minute++) {
+      await run(plus(NOW, minute));
+      await run(new Date(plus(NOW, minute + minutes).getTime() + seconds * 1000));
+    }
+    const asked = runSpy.mock.calls.map(([req]) => (req as { to: string }).to);
+    expect(new Set(asked).size).toBe(asked.length);
+    expect(await instances(rule.id, organization.id)).toMatchObject([{ consecutive_breaches: asked.length }]);
+  });
+
   it('an edit of the definition starts the count again, saving the same one does not', async () => {
     values = { '': 0.95 };
     const cfg = config({ forEvaluations: 3 });

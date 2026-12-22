@@ -1,0 +1,118 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { QueryTimeoutError } from '@logtide/reservoir';
+import { db } from '../../../database/connection.js';
+import { reservoir } from '../../../database/reservoir.js';
+import { databaseStore } from '../../../modules/alerts/log-pass.js';
+import { alertsService } from '../../../modules/alerts/service.js';
+import { nextTry, roundOf } from '../../../modules/alerts/slow-rounds.js';
+import { createTestAlertRule, createTestContext, createTestProject } from '../../helpers/factories.js';
+import { getRuleRow } from './lifecycle-test-helpers.js';
+
+const T0 = new Date('2026-12-20T10:00:30.000Z');
+const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
+const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Rules of one organization that have timed out for hours. The first failed most recently. */
+async function slowRules(count: number, minute: number, o: Parameters<typeof createTestAlertRule>[0] = {}) {
+  const ctx = await createTestContext();
+  const ids: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const rule = await createTestAlertRule({
+      organizationId: ctx.organization.id, projectId: ctx.project.id, name: `slow ${i}`, threshold: 1, timeWindow: 5, level: ['error'], service: `s${i}`, ...o,
+    });
+    await db.updateTable('alert_rules')
+      .set({
+        consecutive_timeouts: 3, last_error: 'x', last_error_at: at(minute - 5),
+        metadata: { checks: { failingSince: at(minute - 500 - i * 10).toISOString() } },
+      })
+      .where('id', '=', rule.id).where('organization_id', '=', ctx.organization.id).execute();
+    ids.push(rule.id);
+  }
+  return { ...ctx, ids };
+}
+
+beforeEach(() => void vi.spyOn(console, 'error').mockImplementation(() => {}));
+afterEach(() => vi.restoreAllMocks());
+
+describe('who is next', () => {
+  const rule = (id: string, organization: string, round: number, workedAt = 0) => ({
+    id, organization_id: organization, metadata: { slowRound: round }, last_evaluated_at: new Date(T0.getTime() + workedAt),
+  });
+  const next = (rules: ReturnType<typeof rule>[], last: number, busy: string[] = [], used: Record<string, number> = {}) => {
+    const found = nextTry(rules, last, new Set(busy), new Map(Object.entries(used)));
+    return found && [found.rule.id, found.round];
+  };
+
+  it('a rule tried in this round waits for the next, however recently it worked', () => {
+    expect(next([rule('a', 'x', 4, 1000), rule('b', 'x', 3)], 4)).toEqual(['b', 4]);
+    expect(next([rule('a', 'x', 4, 1000), rule('b', 'x', 4)], 4)).toEqual(['a', 5]);
+  });
+
+  it('no round begins while a rule of a busy organization still has its try in this one', () => {
+    expect(next([rule('a', 'x', 4), rule('b', 'y', 3)], 4, ['y'])).toBeNull();
+  });
+
+  it('organizations take turns, and in one the rule that worked last goes first', () => {
+    const rules = [rule('a', 'x', 3, 9000), rule('b', 'x', 3, 1000), rule('c', 'y', 3, 0)];
+    expect(next(rules, 4)).toEqual(['a', 4]);
+    expect(next(rules, 4, [], { x: 29_000 })).toEqual(['a', 4]);
+    expect(next(rules, 4, [], { x: 30_000 })).toEqual(['c', 4]);
+  });
+});
+
+describe('the line in the database', () => {
+  it('of two workers one has the try, with the rule as it is now', async () => {
+    const { organization, ids } = await slowRules(1, 0);
+    const listed = await getRuleRow(ids[0]);
+    await alertsService.updateAlertRule(ids[0], organization.id, { name: 'renamed' });
+    const taken = await Promise.all([databaseStore.startTry(listed, 1), databaseStore.startTry(listed, 1)]);
+    expect(taken.filter(Boolean)).toMatchObject([{ id: ids[0], name: 'renamed' }]);
+    const row = await getRuleRow(ids[0]);
+    expect(roundOf(row)).toBe(1);
+    expect(row.metadata).toHaveProperty('checks');
+    // Switched off and on again it has still had its try.
+    await alertsService.updateAlertRule(ids[0], organization.id, { enabled: false });
+    expect(await databaseStore.startTry(listed, 2)).toBeUndefined();
+    await alertsService.updateAlertRule(ids[0], organization.id, { enabled: true });
+    expect(roundOf(await getRuleRow(ids[0]))).toBe(1);
+  });
+
+  it.each([0, 3])('eight slow rules of one organization all get their tries, with %i others like it', async (others) => {
+    // 150 times faster than real, and a day of its own.
+    const DAY = (others + 1) * 24 * 60;
+    const mine = await slowRules(8, DAY);
+    for (let i = 0; i < others; i++) await slowRules(8, DAY);
+    const tries = Array<number>(8).fill(0);
+    let end = false;
+    vi.spyOn(reservoir, 'count').mockImplementation(async ({ projectId, service }) => {
+      if (end) return { count: 0 };
+      if (projectId === mine.project.id) tries[Number(/s(\d)/.exec(JSON.stringify(service))![1])]++;
+      await tick(200);
+      throw new QueryTimeoutError(30_000);
+    });
+    const passes: Array<Promise<unknown>> = [];
+    for (let minute = 0; minute < 40; minute++) {
+      passes.push(alertsService.checkAlertRules({ now: at(DAY + minute) }));
+      await tick(400);
+    }
+    const seen = [...tries];
+    end = true;
+    await Promise.all(passes);
+    expect(Math.min(...seen)).toBeGreaterThanOrEqual(1);
+    expect(Math.max(...seen) - Math.min(...seen)).toBeLessThanOrEqual(1);
+  }, 60_000);
+
+  it('a slow rule for the whole organization reads the projects there are when it is tried', async () => {
+    const DAY = 10 * 24 * 60;
+    const { organization } = await slowRules(4, DAY, { projectId: null });
+    let added = '';
+    const read: boolean[] = [];
+    vi.spyOn(reservoir, 'count').mockImplementation(async ({ projectId }) => {
+      if (read.length === 0) added = (await createTestProject({ organizationId: organization.id })).id;
+      read.push([projectId].flat().includes(added));
+      throw new QueryTimeoutError(30_000);
+    });
+    await alertsService.checkAlertRules({ now: at(DAY) });
+    expect(read).toEqual([false, true, true, true]);
+  });
+});

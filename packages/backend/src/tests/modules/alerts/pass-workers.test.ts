@@ -8,7 +8,7 @@ import { baselineCalculator } from '../../../modules/alerts/baseline-calculator.
 import { takeLock } from '../../../modules/alerts/process-lock.js';
 import { allowEvaluations, stopEvaluations } from '../../../modules/alerts/query-limit.js';
 import { dueWindows } from '../../../modules/alerts/minute-windows.js';
-import { minuteIsOver } from '../../../modules/alerts/rule-health.js';
+import { minuteIsOver } from '../../../modules/alerts/checks-state.js';
 import { incidentsService } from '../../../modules/incidents/service.js';
 import type { AlertEvaluationResult } from '../../../modules/alerts/types.js';
 import { createTestAlertRule, createTestContext } from '../../helpers/factories.js';
@@ -96,6 +96,15 @@ describe('several workers', () => {
       const gaps = times.slice(1).map((t, i) => t - times[i]);
       expect(Math.max(...gaps)).toBeLessThanOrEqual(65);
     }
+  });
+
+  // Moved back by up to two and a half minutes it takes the last check for one that is still to come.
+  it.each([[-30, 2], [-90, 3], [-150, 4], [-600, 2], [-3600, 2], [600, 2]])('a clock moved by %i s costs at most %i minutes', async (jump, atMost) => {
+    const seen = await evaluationsAt(minutes.map((m) => (m < 300 ? m : m + jump)), 1, 0);
+    const times = [...seen.values()][0];
+    expect(times.slice(0, 5)).toEqual([0, 60, 120, 180, 240]);
+    const real = times.map((t, i) => (i < 5 ? t : t - jump));
+    expect(Math.max(...real.slice(1).map((t, i) => t - real[i]))).toBeLessThanOrEqual(atMost * 60);
   });
 
   it('the clocks of two workers may differ, a clock moved back stops nothing', () => {

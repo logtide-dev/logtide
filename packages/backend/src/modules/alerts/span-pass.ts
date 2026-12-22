@@ -9,20 +9,12 @@ import { whileRuleEnabled } from './metric-evaluator.js';
 import { dueWindows } from './minute-windows.js';
 import { takeLock } from './process-lock.js';
 import { evaluationsStopped, StoppedError, untilHandedOver } from './query-limit.js';
-import {
-  hasFailure,
-  hasOpenChecks,
-  lastAttempt,
-  minuteOf,
-  pauseIsOver,
-  recordRuleFailure,
-  recordRuleSuccess,
-  tellAboutChecks,
-} from './rule-health.js';
+import { hasFailure, hasOpenChecks, lastAttempt, minuteOf, pauseIsOver } from './checks-state.js';
+import { recordRuleFailure, recordRuleSuccess, tellAboutChecks } from './rule-health.js';
 import { evaluateSpanRule, isTrafficMeasure, lockLiveProject } from './span-evaluator.js';
 import type { AlertChecksNotificationData, AlertEvaluationResult } from './types.js';
 
-export { timeoutPauseMinutes } from './rule-health.js';
+export { timeoutPauseMinutes } from './checks-state.js';
 
 /**
  * The evaluation pass of span alert rules. Apart from the log and metric pass,
