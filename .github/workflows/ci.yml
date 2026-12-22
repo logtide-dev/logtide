@@ -351,6 +351,67 @@ jobs:
           fail_ci_if_error: false
           verbose: true
 
+  reservoir-lts-test:
+    # The storage engine against a ClickHouse LTS that still gets fixes, for who
+    # already runs one. What LogTide ships is the version of the jobs above.
+    # 26.8 is supported until 2027-08-27: a year after its release, and listed in
+    # https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md
+    name: Reservoir Tests (ClickHouse 26.8 LTS)
+    runs-on: ubuntu-latest
+
+    services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:26.8.72.6
+        env:
+          CLICKHOUSE_DB: logtide_test
+          # Since 24.10 the image keeps a default user without a password to
+          # connections from inside the container; the tests come from outside.
+          CLICKHOUSE_SKIP_USER_SETUP: 1
+        ports:
+          - 18123:8123
+        options: >-
+          --health-cmd "clickhouse-client --query 'SELECT 1'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build shared package
+        run: pnpm --filter '@logtide/shared' build
+
+      - name: Build reservoir package
+        run: pnpm --filter '@logtide/reservoir' build
+
+      - name: Run ClickHouse engine tests
+        working-directory: packages/reservoir
+        env:
+          RESERVOIR_CLICKHOUSE_URL: http://default:@localhost:18123/logtide_conformance
+          RESERVOIR_CONFORMANCE_ENGINES: clickhouse
+          RESERVOIR_CONFORMANCE_REQUIRED: '1'
+        run: npx vitest run src/engines/clickhouse src/conformance --exclude src/engines/clickhouse/repartition.test.ts --reporter=verbose
+
+      # On their own: beside the others they slow them past their time limit.
+      - name: Run ClickHouse table move tests
+        working-directory: packages/reservoir
+        run: npx vitest run src/engines/clickhouse/repartition.test.ts --reporter=verbose
+
   # ====================
   # Typecheck
   # ====================
