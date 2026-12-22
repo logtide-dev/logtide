@@ -47,10 +47,16 @@ import { runLogAlertPass } from './log-pass.js';
 import { withinReadLimit } from './query-limit.js';
 import { gapOf, NOT_EVALUATED_WHILE_OFF, type CheckGap } from './minute-windows.js';
 import { checksStopped, keepSustainedChecks, sustainedChecks, WITHOUT_EVALUATION_STATE, WITHOUT_SUSTAINED } from './rule-health.js';
-import { runSpanAlertPass, type DeliverAlertResults } from './span-pass.js';
+import { databaseNotices, handOver, type DeliverAlertResults } from './hand-over.js';
+import { dropFiringNotices, saveNotices, type AlertNotice } from './pending-notices.js';
+import { runSpanAlertPass } from './span-pass.js';
 import { spanAlertSource, spanInstanceContext } from './span-evaluator.js';
-import type { AlertEvaluationResult, AlertNotificationJobData, AlertNotificationKind } from './types.js';
-import { notificationChannelsService } from '../notification-channels/index.js';
+import type {
+  AlertEvaluationResult,
+  AlertNotificationJobData,
+  AlertNotificationKind,
+  AlertResolvedNotificationData,
+} from './types.js';
 import { reservoir } from '../../database/reservoir.js';
 import { hooks } from '../../hooks/index.js';
 
@@ -252,7 +258,8 @@ export interface StoppedAlertRule {
     Selectable<AlertRulesTable>,
     'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'threshold' | 'time_window' | 'state' | 'last_triggered_at' | 'last_notified_at' | 'metric_config' | 'span_config' | 'metadata'
   >;
-  firingInstances: MetricInstanceRow[];
+  /** Saved with the change, the queue does not have them yet. */
+  resolves: AlertResolvedNotificationData[];
   row: Selectable<AlertRulesTable>;
 }
 
@@ -559,66 +566,123 @@ export class AlertsService {
 
   /**
    * A user disabled or deleted a firing rule: resolve its incident as manual
-   * and, when the episode had notified anyone, queue the same `resolved` job
-   * the evaluator sends on recovery (webhook alert.resolved, PagerDuty
-   * resolve). The rule's channels are snapshotted into the job because a
-   * delete removes the links before the job runs. Queue failures are logged
-   * and never block the disable or delete.
+   * and hand the resolves saved with the change (`resolvesOf`) to the queue.
+   * Queue failures are logged and never block the disable or delete.
    */
   private async resolveFiringRule(
-    rule: Pick<
-      Selectable<AlertRulesTable>,
-      'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'threshold' | 'time_window' | 'last_triggered_at' | 'last_notified_at' | 'metric_config' | 'span_config'
-    >,
-    firingInstances: MetricInstanceRow[]
+    rule: StoppedAlertRule['previous'],
+    resolves: AlertResolvedNotificationData[]
   ): Promise<void> {
-    const now = new Date();
-    const incidentId = await resolveAlertIncident(rule, 'manual', now);
-    // A delete unlinks the incidents from the rule: remember which one spoke for it.
-    const latest = await db
-      .selectFrom('incidents')
-      .select('id')
-      .where('organization_id', '=', rule.organization_id)
-      .where('alert_rule_id', '=', rule.id)
-      .orderBy('created_at', 'desc')
-      .limit(1)
-      .executeTakeFirst();
-    const about = incidentId ?? latest?.id;
-    if (usesInstances(rule.alert_type)) {
-      await this.resolveFiringMetricInstances(rule, firingInstances, incidentId, now, about);
-      return;
-    }
-
-    const lastTriggeredAt = toDateOrNull(rule.last_triggered_at);
-    const lastNotifiedAt = toDateOrNull(rule.last_notified_at);
-    const notified =
-      lastNotifiedAt !== null && (lastTriggeredAt === null || lastNotifiedAt.getTime() >= lastTriggeredAt.getTime());
-    if (!notified) return;
-
+    const incidentId = await resolveAlertIncident(rule, 'manual', new Date());
+    if (resolves.length === 0) return;
     try {
-      const channels = await notificationChannelsService.getAlertRuleChannels(rule.id, rule.organization_id);
-      const result: AlertEvaluationResult = {
-        kind: 'resolved',
-        rule_id: rule.id,
-        rule_name: rule.name,
-        organization_id: rule.organization_id,
-        project_id: rule.project_id ?? null,
-        alert_type: rule.alert_type,
-        log_count: 0,
-        threshold: rule.threshold,
-        time_window: rule.time_window,
-        firing_since: (lastTriggeredAt ?? now).toISOString(),
-        resolved_at: now.toISOString(),
-        incident_id: incidentId,
-        ...(about && { about_incident_id: about }),
-        ...(channels.length > 0 ? { channel_ids: channels.map((c) => c.id) } : {}),
-      };
+      // A delete unlinks the incidents from the rule: remember which one spoke for it.
+      const latest = await db
+        .selectFrom('incidents')
+        .select('id')
+        .where('organization_id', '=', rule.organization_id)
+        .where('alert_rule_id', '=', rule.id)
+        .orderBy('created_at', 'desc')
+        .limit(1)
+        .executeTakeFirst();
+      const about = incidentId ?? latest?.id;
       const { createQueue } = await import('../../queue/connection.js');
       const { enqueueAlertNotifications } = await import('../../queue/jobs/alert-evaluation.js');
-      await enqueueAlertNotifications([result], createQueue<AlertNotificationJobData>('alert-notifications'));
+      const queue = createQueue<AlertNotificationJobData>('alert-notifications');
+      await handOver(
+        databaseNotices,
+        rule,
+        resolves.map((notice) => ({ ...notice, incident_id: incidentId, ...(about && { about_incident_id: about }) })),
+        async (results) => {
+          if ((await enqueueAlertNotifications(results, queue)) < results.length) throw new Error('the queue refused it');
+        }
+      );
     } catch (error) {
       console.error(`[Alerts] Failed to queue the resolve of rule ${rule.id}:`, error);
     }
+  }
+
+  /**
+   * What closes the alerts of a firing rule that is switched off: the same
+   * `resolved` job the evaluator sends on recovery (webhook alert.resolved,
+   * PagerDuty resolve), one per firing instance of a metric or span rule, and
+   * only for episodes that notified anyone. The rule's channels are part of it
+   * because a delete removes the links before the job runs.
+   */
+  private async resolvesOf(
+    trx: Transaction<Database>,
+    rule: StoppedAlertRule['previous'],
+    firing: MetricInstanceRow[],
+    now: Date
+  ): Promise<AlertResolvedNotificationData[]> {
+    const wasNotified = (episode: { last_triggered_at: Date | string | null; last_notified_at: Date | string | null }) => {
+      const triggered = toDateOrNull(episode.last_triggered_at);
+      const notified = toDateOrNull(episode.last_notified_at);
+      return notified !== null && (triggered === null || notified.getTime() >= triggered.getTime());
+    };
+    const byInstance = usesInstances(rule.alert_type);
+    const instances = firing.filter(wasNotified);
+    if (byInstance ? instances.length === 0 : !wasNotified(rule)) return [];
+
+    const channels = await trx
+      .selectFrom('alert_rule_channels')
+      .innerJoin('notification_channels', 'notification_channels.id', 'alert_rule_channels.channel_id')
+      .select('notification_channels.id')
+      .where('alert_rule_channels.alert_rule_id', '=', rule.id)
+      .where('notification_channels.organization_id', '=', rule.organization_id)
+      .where('notification_channels.enabled', '=', true)
+      .execute();
+    const common = {
+      kind: 'resolved' as const,
+      rule_id: rule.id,
+      rule_name: rule.name,
+      organization_id: rule.organization_id,
+      project_id: rule.project_id ?? null,
+      log_count: 0,
+      resolved_at: now.toISOString(),
+      incident_id: null,
+      ...(channels.length > 0 ? { channel_ids: channels.map((c) => c.id) } : {}),
+    };
+    if (!byInstance) {
+      return [
+        {
+          ...common,
+          alert_type: rule.alert_type,
+          threshold: rule.threshold,
+          time_window: rule.time_window,
+          firing_since: (toDateOrNull(rule.last_triggered_at) ?? now).toISOString(),
+        },
+      ];
+    }
+
+    const spanConfig = rule.alert_type === 'span' ? (rule.span_config as SpanAlertConfig | null) : null;
+    const metricConfig = rule.alert_type === 'span' ? null : (rule.metric_config as MetricAlertConfig | null);
+    const config = spanConfig ?? metricConfig;
+    if (!config) return [];
+    // A span rule has no query to describe: the watched item is its measure.
+    const window = spanConfig ? spanAlertSource(spanConfig) : metricWindowFromConfig(metricConfig!);
+    const spanContexts = spanConfig ? await this.lastSpanContexts(trx, rule, instances) : null;
+    return instances.map((i) => ({
+      ...common,
+      alert_type: spanConfig ? 'span' : 'metric',
+      threshold: config.threshold,
+      time_window: METRIC_ALERT_WINDOW_MINUTES[config.window],
+      firing_since: (i.last_triggered_at ?? now).toISOString(),
+      metric: {
+        ...metricInstancePayload(config, window, { groupKey: i.group_key, labels: i.labels, value: i.last_value }, 'recovered'),
+        ...(spanConfig && rule.project_id
+          ? {
+              span:
+                spanContexts?.get(i.group_key) ??
+                spanInstanceContext(spanConfig, rule.project_id, i.last_notified_at ?? now, {
+                  stored: 0,
+                  estimated: false,
+                  groupsCapped: false,
+                }),
+            }
+          : {}),
+      },
+    }));
   }
 
   /**
@@ -640,83 +704,15 @@ export class AlertsService {
   }
 
   /**
-   * Metric rule disabled or deleted while firing: one `resolved` job per
-   * firing instance whose episode notified anyone (same as a recovery). The
-   * instances were already forgotten by stopRule (a re-enabled rule starts
-   * from scratch).
-   */
-  private async resolveFiringMetricInstances(
-    rule: Pick<Selectable<AlertRulesTable>, 'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'metric_config' | 'span_config'>,
-    firing: MetricInstanceRow[],
-    incidentId: string | null,
-    now: Date,
-    about?: string
-  ): Promise<void> {
-    const alertType = rule.alert_type === 'span' ? 'span' : 'metric';
-    const spanConfig = alertType === 'span' ? (rule.span_config as SpanAlertConfig | null) : null;
-    const config: Pick<MetricAlertConfig, 'condition' | 'threshold' | 'window' | 'forEvaluations'> | null =
-      alertType === 'span' ? spanConfig : (rule.metric_config as MetricAlertConfig | null);
-    try {
-      const notified = firing.filter(
-        (i) =>
-          i.last_notified_at !== null &&
-          (i.last_triggered_at === null || i.last_notified_at.getTime() >= i.last_triggered_at.getTime())
-      );
-      if (config && notified.length > 0) {
-        const channels = await notificationChannelsService.getAlertRuleChannels(rule.id, rule.organization_id);
-        // A span rule has no query to describe: the watched item is its measure.
-        const window = spanConfig
-          ? spanAlertSource(spanConfig)
-          : metricWindowFromConfig(rule.metric_config as MetricAlertConfig);
-        const spanContexts = spanConfig ? await this.lastSpanContexts(rule, notified) : null;
-        const results: AlertEvaluationResult[] = notified.map((i) => ({
-          kind: 'resolved',
-          rule_id: rule.id,
-          rule_name: rule.name,
-          organization_id: rule.organization_id,
-          project_id: rule.project_id ?? null,
-          alert_type: alertType,
-          log_count: 0,
-          threshold: config.threshold,
-          time_window: METRIC_ALERT_WINDOW_MINUTES[config.window],
-          firing_since: (i.last_triggered_at ?? now).toISOString(),
-          resolved_at: now.toISOString(),
-          incident_id: incidentId,
-          ...(about && { about_incident_id: about }),
-          ...(channels.length > 0 ? { channel_ids: channels.map((c) => c.id) } : {}),
-          metric: {
-            ...metricInstancePayload(config, window, { groupKey: i.group_key, labels: i.labels, value: i.last_value }, 'recovered'),
-            ...(spanConfig && rule.project_id
-              ? {
-                  span:
-                    spanContexts?.get(i.group_key) ??
-                    spanInstanceContext(spanConfig, rule.project_id, i.last_notified_at ?? now, {
-                      stored: 0,
-                      estimated: false,
-                      groupsCapped: false,
-                    }),
-                }
-              : {}),
-          },
-        }));
-        const { createQueue } = await import('../../queue/connection.js');
-        const { enqueueAlertNotifications } = await import('../../queue/jobs/alert-evaluation.js');
-        await enqueueAlertNotifications(results, createQueue<AlertNotificationJobData>('alert-notifications'));
-      }
-    } catch (error) {
-      console.error(`[Alerts] Failed to queue the resolve of metric rule ${rule.id}:`, error);
-    }
-  }
-
-  /**
    * Span context of the last notification of every given instance (the window
    * that breached), from the rule's history. No query runs on disable or delete.
    */
   private async lastSpanContexts(
+    executor: Pick<typeof db, 'selectFrom'>,
     rule: { id: string; organization_id: string },
     instances: MetricInstanceRow[]
   ): Promise<Map<string, SpanAlertInstanceContext>> {
-    const rows = await db
+    const rows = await executor
       .selectFrom('alert_history')
       .innerJoin('alert_rules', 'alert_rules.id', 'alert_history.rule_id')
       .select('alert_history.metric_metadata')
@@ -741,7 +737,7 @@ export class AlertsService {
    * plus `set`, and the metric instances are forgotten in the same
    * transaction. An evaluation that already holds the lock finishes first; one
    * that comes later finds the rule disabled and applies nothing. Returns the
-   * lifecycle state before the change, the firing metric instances and the
+   * lifecycle state before the change, the resolves it saved for the queue and the
    * updated row, or null when the rule is not in the organization.
    */
   private async stopRule(
@@ -770,7 +766,11 @@ export class AlertsService {
         .where('organization_id', '=', organizationId)
         .returningAll()
         .executeTakeFirstOrThrow();
-      return { previous, firingInstances, row };
+
+      await dropFiringNotices(trx, previous);
+      const resolves = previous.state === 'firing' ? await this.resolvesOf(trx, previous, firingInstances, new Date()) : [];
+      await saveNotices(trx, previous, resolves);
+      return { previous, resolves, row };
     };
     return within ? stop(within) : db.transaction().execute(stop);
   }
@@ -800,7 +800,7 @@ export class AlertsService {
   /** Closes what a rule left open when it was switched off: its incident, and the messages about its checks failing. */
   async closeStopped(stopped: StoppedAlertRule): Promise<void> {
     if (stopped.previous.state === 'firing') {
-      await this.resolveFiringRule(stopped.previous, stopped.firingInstances);
+      await this.resolveFiringRule(stopped.previous, stopped.resolves);
     }
     await this.closeFailingChecks(stopped.previous);
   }
@@ -849,7 +849,7 @@ export class AlertsService {
     orgProjectIds: string[],
     now: Date,
     worked: () => void = () => {}
-  ): Promise<AlertEvaluationResult | null> {
+  ): Promise<AlertNotice | null> {
     // Dispatch to rate-of-change logic if applicable
     if (rule.alert_type === 'rate_of_change') {
       return this.checkRateOfChangeRule(rule, orgProjectIds, now, worked);
@@ -894,14 +894,14 @@ export class AlertsService {
    * matches when the rule is still enabled and its lifecycle columns are the
    * ones this evaluation read, so of two concurrent evaluators exactly one
    * wins a transition or a notification. The alert_history row (one per
-   * notification) is written in the same transaction. Only the winner fires
+   * notification) and the notice for the queue are written in the same transaction. Only the winner fires
    * the hook, syncs the incident and returns a result.
    */
   private async applyDecision(
     rule: Selectable<AlertRulesTable>,
     decision: LifecycleDecision,
     ctx: { now: Date; logCount: number; baselineMetadata: BaselineMetadata | null }
-  ): Promise<AlertEvaluationResult | null> {
+  ): Promise<AlertNotice | null> {
     if (decision.type === 'none') return null;
     const { now } = ctx;
 
@@ -921,6 +921,35 @@ export class AlertsService {
     const historyKind: AlertNotificationKind | null =
       decision.notification === 'triggered' || decision.notification === 'renotify' ? decision.notification : null;
 
+    // Start of the firing episode: this run for a transition, else the stored one.
+    const firingSince = (decision.type === 'fire' ? now : (toDateOrNull(rule.last_triggered_at) ?? now)).toISOString();
+    const common = {
+      rule_id: rule.id,
+      rule_name: rule.name,
+      organization_id: rule.organization_id,
+      project_id: rule.project_id ?? null,
+      log_count: ctx.logCount,
+      threshold: rule.threshold,
+      time_window: rule.time_window,
+      firing_since: firingSince,
+      // Opened or closed once this is saved.
+      incident_id: null,
+    };
+    const noticeOf = (historyId: string | null): AlertNotice | null => {
+      if (decision.notification === 'resolved') {
+        return { ...common, kind: 'resolved', alert_type: rule.alert_type, resolved_at: now.toISOString() };
+      }
+      if (!historyKind || !historyId) return null;
+      return {
+        ...common,
+        historyId,
+        kind: historyKind,
+        email_recipients: rule.email_recipients,
+        webhook_url: rule.webhook_url,
+        ...(ctx.baselineMetadata ? { baseline_metadata: ctx.baselineMetadata } : {}),
+      };
+    };
+
     const won = await db.transaction().execute(async (trx) => {
       const updated = await trx
         .updateTable('alert_rules')
@@ -935,23 +964,29 @@ export class AlertsService {
         .returning('id')
         .executeTakeFirst();
       if (!updated) return null;
-      if (!historyKind) return { historyId: null as string | null };
 
-      const history = await trx
-        .insertInto('alert_history')
-        .values({
-          rule_id: rule.id,
-          triggered_at: now,
-          log_count: ctx.logCount,
-          baseline_metadata: ctx.baselineMetadata,
-        })
-        .returning(['id'])
-        .executeTakeFirstOrThrow();
-      return { historyId: history.id as string | null };
+      let historyId: string | null = null;
+      if (historyKind) {
+        const history = await trx
+          .insertInto('alert_history')
+          .values({
+            rule_id: rule.id,
+            triggered_at: now,
+            log_count: ctx.logCount,
+            baseline_metadata: ctx.baselineMetadata,
+          })
+          .returning(['id'])
+          .executeTakeFirstOrThrow();
+        historyId = history.id;
+      }
+      const notice = noticeOf(historyId);
+      // With the state, or a crash before the hand over would lose it for good.
+      if (notice) await saveNotices(trx, rule, [notice]);
+      return { historyId, notice };
     });
     if (!won) return null;
 
-    const historyId = won.historyId;
+    const { historyId, notice } = won;
     if (historyId && hooks.hasHandlers('afterAlertTriggered')) {
       void hooks.runAfter('afterAlertTriggered', {
         organizationId: rule.organization_id,
@@ -964,26 +999,9 @@ export class AlertsService {
       });
     }
 
-    // Start of the firing episode: this run for a transition, else the stored one.
-    const firingSince = (decision.type === 'fire' ? now : (toDateOrNull(rule.last_triggered_at) ?? now)).toISOString();
-
     if (decision.type === 'resolve') {
       const incidentId = await resolveAlertIncident(rule, 'recovered', now);
-      if (decision.notification !== 'resolved') return null;
-      return {
-        kind: 'resolved',
-        rule_id: rule.id,
-        rule_name: rule.name,
-        organization_id: rule.organization_id,
-        project_id: rule.project_id ?? null,
-        alert_type: rule.alert_type,
-        log_count: ctx.logCount,
-        threshold: rule.threshold,
-        time_window: rule.time_window,
-        firing_since: firingSince,
-        resolved_at: now.toISOString(),
-        incident_id: incidentId,
-      };
+      return notice && { ...notice, incident_id: incidentId };
     }
 
     const incidentId = await openAlertIncident(rule, {
@@ -993,24 +1011,7 @@ export class AlertsService {
       notification: historyKind,
       baselineMetadata: ctx.baselineMetadata,
     });
-    if (!historyKind || !historyId) return null;
-
-    return {
-      historyId,
-      rule_id: rule.id,
-      rule_name: rule.name,
-      organization_id: rule.organization_id,
-      project_id: rule.project_id ?? null,
-      log_count: ctx.logCount,
-      threshold: rule.threshold,
-      time_window: rule.time_window,
-      email_recipients: rule.email_recipients,
-      webhook_url: rule.webhook_url,
-      ...(ctx.baselineMetadata ? { baseline_metadata: ctx.baselineMetadata } : {}),
-      kind: historyKind,
-      firing_since: firingSince,
-      incident_id: incidentId,
-    };
+    return notice && { ...notice, incident_id: incidentId };
   }
 
   /**
@@ -1024,7 +1025,7 @@ export class AlertsService {
     orgProjectIds: string[],
     now: Date,
     worked: () => void
-  ): Promise<AlertEvaluationResult | null> {
+  ): Promise<AlertNotice | null> {
     const projectIds = projectsOfRule(rule, orgProjectIds);
     const { signal, currentValue, baselineMetadata } = await withinReadLimit((signal) =>
       this.rateOfChangeSignal(rule, projectIds, now, signal, worked)

@@ -30,7 +30,9 @@ import {
   type ChangeChecks,
 } from './rule-health.js';
 import { nextTry, OutageWatch, roundOf } from './slow-rounds.js';
-import { deliverInTime, offerMessage, type DeliverAlertResults } from './span-pass.js';
+import { databaseNotices, handOver, offerLeftovers, type DeliverAlertResults, type NoticeStore } from './hand-over.js';
+import type { AlertNotice } from './pending-notices.js';
+import { offerMessage } from './span-pass.js';
 import type { AlertEvaluationResult } from './types.js';
 
 /**
@@ -46,6 +48,8 @@ import type { AlertEvaluationResult } from './types.js';
  *   ones share a place, or an organization would wait once for each of them.
  * - A lane and the line start no rule after 50 s; the next pass goes on.
  * - One worker process evaluates at a time, and one evaluation of a rule at a time in it.
+ * - Notifications go to the queue rule by rule (hand-over.ts); each pass also offers those an
+ *   earlier one, of any worker, could not bring there.
  * - Failures are recorded on the rule and told to people, see checks-state.ts.
  */
 
@@ -61,7 +65,7 @@ export type EvaluateLogRule = (
   now: Date,
   /** To be called when the storage answered: not every evaluation asks it. */
   worked: () => void
-) => Promise<AlertEvaluationResult[]>;
+) => Promise<AlertNotice[]>;
 
 export interface PassOptions {
   now?: Date;
@@ -94,6 +98,7 @@ export interface PassStore {
   gap(rule: Rule, gap: { from: string; to: string }): Promise<void>;
   evaluated(organizationId: string, done: Evaluated[]): Promise<void>;
   checks: ChangeChecks;
+  notices: NoticeStore;
 }
 
 /**
@@ -141,6 +146,8 @@ export class LogAlertPass {
   /** Time each organization had in the round `round`. It only gives the order inside it. */
   private used = { round: 0, ms: new Map<string, number>() };
 
+  private offeringLeftovers = false;
+
   /** Rules being evaluated: the line and a lane may both want one after an outage. */
   private readonly running = new Set<string>();
   private readonly outage = new OutageWatch();
@@ -183,9 +190,22 @@ export class LogAlertPass {
       const slowRules = rules.some((rule) => rule.consecutive_timeouts > 0);
       const line = Array.from({ length: slowRules ? this.slowPlaces - this.slowRunners : 0 }, () => this.runLine());
       const lanes = [...byOrganization].map(([id, own]) => this.runOrganization(id, own));
-      return (await Promise.all([...lanes, ...line])).flat();
+      const [evaluated] = await Promise.all([Promise.all([...lanes, ...line]), this.offerLeftBehind()]);
+      return evaluated.flat();
     });
     return results ?? [];
+  }
+
+  /** One at a time, also when a pass starts while the one before still goes on. */
+  private async offerLeftBehind(): Promise<void> {
+    const { deliver } = this.latest!;
+    if (!deliver || this.offeringLeftovers) return;
+    this.offeringLeftovers = true;
+    try {
+      await offerLeftovers(this.store.notices, false, deliver, (step) => this.places.run(step));
+    } finally {
+      this.offeringLeftovers = false;
+    }
   }
 
   /** The time of the latest pass in tests, which fix it; work of an earlier one goes on with it. */
@@ -426,7 +446,7 @@ export class LogAlertPass {
     if (gap) await this.store.gap(rule, gap);
     results.push(...found);
     if (!deliver || found.length === 0) return;
-    await deliverInTime(rule, found, deliver).catch((err) =>
+    await handOver(this.store.notices, rule, found, deliver).catch((err) =>
       console.error(`[Alerts] Failed to hand over the notifications of rule ${rule.id}:`, err)
     );
   }
@@ -501,6 +521,7 @@ export const databaseStore: PassStore = {
     }
   },
   checks: changeChecks,
+  notices: databaseNotices,
 };
 
 const pass = new LogAlertPass(databaseStore, logAlertConcurrency(config.LOG_ALERT_CONCURRENCY, pool.options?.max ?? 10));
