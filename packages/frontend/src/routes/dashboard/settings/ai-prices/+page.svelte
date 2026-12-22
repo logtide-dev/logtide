@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { organizationStore } from '$lib/stores/organization';
   import { toastStore } from '$lib/stores/toast';
   import { aiPricesAPI, type ModelPrice, type PriceTier } from '$lib/api/ai-prices';
@@ -101,39 +102,62 @@
     model = row?.model ?? '';
     validFrom = today();
     tiers = row?.price ? row.price.tiers.map(toForm) : [{ ...emptyTier(), minInput: '0' }];
+    attempted = false;
     dialogOpen = true;
   }
 
-  /** A number from the field, null when empty, NaN when it is not a price. */
+  /** A number from the field, null when empty, NaN when it is not a price. A comma works as in "1,5". */
   const amount = (value: string): number | null => {
-    if (String(value).trim() === '') return null;
-    const n = Number(value);
+    const text = String(value).trim();
+    if (text === '') return null;
+    // "1,500" could be fifteen hundred: a comma is a decimal sign only where it cannot group thousands.
+    const comma = /^(\d+),(\d+)$/.exec(text);
+    const n = comma ? (comma[1] === '0' || comma[2].length !== 3 ? Number(`${comma[1]}.${comma[2]}`) : Number.NaN) : Number(text);
     return Number.isFinite(n) && n >= 0 ? n : Number.NaN;
   };
 
-  function readTiers(): PriceTier[] | null {
-    const out: PriceTier[] = [];
+  const PRICE_HINT = 'Enter a price such as 1.5';
+  // Shows what is wrong once the user tried to save.
+  let attempted = $state(false);
+
+  /** What is wrong, by the id of the field, in the order of the form. */
+  const fieldErrors = $derived.by((): Record<string, string> => {
+    const errors: Record<string, string> = {};
+    if (adding && !model.trim()) errors['price-model'] = 'Enter the model name';
+    if (!validFrom) errors['price-from'] = 'Choose the day the price applies from';
     for (const [i, form] of tiers.entries()) {
-      const minInput = i === 0 ? 0 : amount(form.minInput);
-      const input = amount(form.input);
-      const output = amount(form.output);
-      const cacheRead = amount(form.cacheRead);
-      const cacheWrite = amount(form.cacheWrite);
-      if (minInput === null || !Number.isInteger(minInput) || (i > 0 && minInput === 0)) return null;
-      if (input === null || output === null || [input, output, cacheRead, cacheWrite].some((n) => Number.isNaN(n))) return null;
-      out.push({ minInput, input, output, cacheRead, cacheWrite });
+      if (i > 0 && !/^[1-9]\d*$/.test(String(form.minInput).trim())) {
+        errors[`price-${i}-min`] = 'Enter a whole number of tokens, without separators';
+      }
+      for (const [key] of COLUMNS) {
+        const n = amount(form[key]);
+        const required = key === 'input' || key === 'output';
+        if (Number.isNaN(n) || (required && n === null)) errors[`price-${i}-${key}`] = PRICE_HINT;
+      }
     }
-    return out;
-  }
+    return errors;
+  });
+
+  const readTiers = (): PriceTier[] =>
+    tiers.map((form, i) => ({
+      minInput: i === 0 ? 0 : Number(form.minInput),
+      input: amount(form.input) as number,
+      output: amount(form.output) as number,
+      cacheRead: amount(form.cacheRead),
+      cacheWrite: amount(form.cacheWrite),
+    }));
 
   async function save() {
     const id = orgId;
     if (!id) return;
-    const parsed = readTiers();
-    if (!model.trim() || !validFrom || !parsed) {
-      toastStore.error('Enter the model, the input and output prices and, for a context tier, its size');
+    const first = Object.keys(fieldErrors)[0];
+    if (first) {
+      attempted = true;
+      await tick();
+      document.getElementById(first)?.focus();
       return;
     }
+    const parsed = readTiers();
     saving = true;
     try {
       await aiPricesAPI.set({ organizationId: id, provider: provider.trim(), model: model.trim(), validFrom, tiers: parsed });
@@ -328,6 +352,12 @@
   </Card>
 </div>
 
+{#snippet fieldError(id: string)}
+  {#if attempted && fieldErrors[id]}
+    <p id="{id}-error" class="text-xs text-destructive-text">{fieldErrors[id]}</p>
+  {/if}
+{/snippet}
+
 <Dialog bind:open={dialogOpen}>
   <DialogContent class="max-h-[90vh] overflow-y-auto">
     <DialogHeader>
@@ -350,13 +380,15 @@
           </div>
           <div class="space-y-1.5">
             <Label for="price-model">Model</Label>
-            <Input id="price-model" bind:value={model} maxlength={200} />
+            <Input id="price-model" bind:value={model} maxlength={200} aria-invalid={attempted && !!fieldErrors['price-model']} aria-describedby={attempted && fieldErrors['price-model'] ? `${'price-model'}-error` : undefined} />
+                {@render fieldError('price-model')}
           </div>
         </div>
       {/if}
       <div class="space-y-1.5">
         <Label for="price-from">Applies from</Label>
-        <Input id="price-from" type="date" bind:value={validFrom} />
+        <Input id="price-from" type="date" bind:value={validFrom} aria-invalid={attempted && !!fieldErrors['price-from']} aria-describedby={attempted && fieldErrors['price-from'] ? `${'price-from'}-error` : undefined} />
+                {@render fieldError('price-from')}
       </div>
       {#each tiers as t, i (i)}
         <fieldset class="space-y-3 {i > 0 ? 'rounded-md border p-3' : ''}">
@@ -364,7 +396,8 @@
             <div class="flex items-end gap-2">
               <div class="flex-1 space-y-1.5">
                 <Label for="price-{i}-min">Above this many input tokens</Label>
-                <Input id="price-{i}-min" inputmode="numeric" bind:value={t.minInput} />
+                <Input id="price-{i}-min" inputmode="numeric" bind:value={t.minInput} aria-invalid={attempted && !!fieldErrors[`price-${i}-min`]} aria-describedby={attempted && fieldErrors[`price-${i}-min`] ? `${`price-${i}-min`}-error` : undefined} />
+                {@render fieldError(`price-${i}-min`)}
               </div>
               <Button variant="ghost" size="icon" aria-label="Remove context tier" onclick={() => (tiers = tiers.filter((_, j) => j !== i))}>
                 <Trash2 class="size-4" aria-hidden="true" />
@@ -375,7 +408,8 @@
             {#each COLUMNS as [key, label] (key)}
               <div class="space-y-1.5">
                 <Label for="price-{i}-{key}">{label}</Label>
-                <Input id="price-{i}-{key}" inputmode="decimal" bind:value={t[key]} />
+                <Input id="price-{i}-{key}" inputmode="decimal" bind:value={t[key]} aria-invalid={attempted && !!fieldErrors[`price-${i}-${key}`]} aria-describedby={attempted && fieldErrors[`price-${i}-${key}`] ? `${`price-${i}-${key}`}-error` : undefined} />
+                {@render fieldError(`price-${i}-${key}`)}
               </div>
             {/each}
           </div>
