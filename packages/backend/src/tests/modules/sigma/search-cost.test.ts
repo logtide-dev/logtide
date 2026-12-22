@@ -1,0 +1,180 @@
+/**
+ * One search of a long text can take seconds by itself: the deadline is looked
+ * at from inside, and searches with "?" or dashes read each character once.
+ */
+import { describe, it, expect, vi, afterEach } from 'vitest';
+
+const rows = vi.hoisted(() => ({ rules: [] as any[] }));
+vi.mock('../../../database/connection.js', () => {
+  const chain = (table: string): any => {
+    const query: any = {
+      selectAll: () => query,
+      select: () => query,
+      where: () => query,
+      execute: async () => (table === 'sigma_rules' ? rows.rules : []),
+    };
+    return query;
+  };
+  return { db: { selectFrom: chain } };
+});
+vi.mock('../../../modules/sigma/logsource/mapping-service.js', () => ({ loadLogsourceResolver: async () => null }));
+
+import {
+  SigmaDetectionEngine,
+  organizationLimit,
+  COSTLY_MARK_MS,
+  type RuleErrorSummary,
+} from '../../../modules/sigma/detection-engine.js';
+import { textMatcher } from '../../../modules/sigma/value-pattern.js';
+
+function run(detection: Record<string, unknown>, metadata: Record<string, unknown>, message = 'm') {
+  const errors: string[] = [];
+  const started = performance.now();
+  const match = SigmaDetectionEngine.matchRule(
+    { id: 'r', title: 't', level: 'high', status: 'stable', logsource: {}, detection } as any,
+    { message, metadata },
+    undefined,
+    (_id, m) => errors.push(m)
+  );
+  return { matched: match !== null, errors, ms: performance.now() - started };
+}
+
+const ten = (make: (i: number) => string) => Array.from({ length: 10 }, (_, i) => make(i));
+const marks = (n: number) => `aa${'?a'.repeat(n)}?b`;
+const dashes = (n: number) => `${'a-'.repeat(n)}b`;
+
+describe('searches that used to take seconds', () => {
+  it('wildcard keywords on a long message', () => {
+    const result = run({ kw: ten((i) => marks(450 - i)), condition: 'kw' }, {}, 'a'.repeat(300_000));
+    expect(result.matched).toBe(false);
+    expect(result.ms).toBeLessThan(3000);
+  });
+
+  it('|windash values on long list elements', () => {
+    const result = run(
+      { s: { 'c|windash|contains': ten((i) => dashes(450 - i)) }, condition: 's' },
+      { c: Array(4).fill('a-'.repeat(50_000)) }
+    );
+    expect(result.matched).toBe(false);
+    expect(result.ms).toBeLessThan(3000);
+  });
+
+  it('gives up inside one search, and says so', () => {
+    // 2000 different values whose literal parts are found everywhere in the text
+    const many = Array.from(
+      { length: 2000 },
+      (_, i) => `${[...i.toString(2).padStart(11, '0')].map((bit) => (bit === '1' ? '?a' : 'a?')).join('')}${'?a'.repeat(400)}?b`
+    );
+    const result = run({ kw: many, condition: 'kw' }, {}, 'a'.repeat(400_000));
+    expect(result.errors).toEqual([expect.stringContaining('too many comparisons')]);
+    expect(result.ms).toBeLessThan(3000);
+  });
+
+  it.each([
+    ['cidr', { 'f|cidr': Array.from({ length: 19_000 }, (_, i) => `10.${i >> 8}.${i & 255}.0/24`) }, Array(5000).fill('192.0.2.1')],
+    ['base64offset', { 'f|base64offset|contains': Array.from({ length: 19_000 }, (_, i) => `zz${i}`) }, 'A'.repeat(500_000)],
+    ['utf16', { 'f|wide|base64|contains': Array.from({ length: 19_000 }, (_, i) => `zz${i}`) }, 'A'.repeat(500_000)],
+    ['numbers', { 'f|gt': Array.from({ length: 19_000 }, (_, i) => 1e9 + i) }, Array(10_000).fill('5')],
+  ])('%s values against much text', (_name, selection, value) => {
+    const result = run({ s: selection, condition: 's' }, { f: value });
+    expect(result.ms).toBeLessThan(3000);
+  });
+
+  it('|exists through a huge list of objects, asked by many maps', () => {
+    const maps = Array.from({ length: 5000 }, (_, i) => ({ [`a.missing${i}|exists`]: true }));
+    const result = run({ s: maps, condition: 's' }, { a: Array(20_000).fill({ b: 1 }) });
+    expect(result.matched).toBe(false);
+    expect(result.ms).toBeLessThan(3000);
+  });
+});
+
+/** A reference that cannot backtrack: which lengths of the value fit up to each character. */
+function found(value: string, text: string, windash: boolean): boolean {
+  const dashes = '-/\u2013\u2014\u2015';
+  let states = new Array<boolean>(value.length + 1).fill(false);
+  const open = () => {
+    states[0] = true;
+    for (let i = 0; i < value.length; i++) if (states[i] && value[i] === '*') states[i + 1] = true;
+  };
+  open();
+  if (states[value.length]) return true;
+  for (const c of text) {
+    const next = new Array<boolean>(value.length + 1).fill(false);
+    for (let i = 0; i < value.length; i++) {
+      if (!states[i]) continue;
+      const v = value[i];
+      if (v === '*') next[i] = next[i + 1] = true;
+      else if (v === '?' || v === c || (windash && dashes.includes(v) && dashes.includes(c))) next[i + 1] = true;
+    }
+    states = next;
+    open();
+    if (states[value.length]) return true;
+  }
+  return false;
+}
+
+describe('searching bit by bit answers as searching place by place', () => {
+  it('on random values with "?", "*" and dashes', () => {
+    let seed = 11;
+    const random = (n: number) => (seed = (seed * 16807) % 2147483647) % n;
+    const alphabet = ['a', 'a', 'a', 'b', '-', '/', '?', '*'];
+    const word = (n: number, letters: number) => Array.from({ length: n }, () => alphabet[random(letters)]).join('');
+    const wrong: unknown[] = [];
+    for (let round = 0; round < 3000; round++) {
+      const value = word(1 + random(round % 10 === 0 ? 80 : 8), alphabet.length);
+      const text = word(random(400), 6);
+      const windash = random(2) === 1;
+      const expected = found(value, text, windash);
+      if (textMatcher(value, 'contains', false, windash)(text) !== expected) wrong.push({ value, windash, text });
+    }
+    expect(wrong.slice(0, 3)).toEqual([]);
+  });
+});
+
+describe('the share of an organization', () => {
+  const stored = (id: string, detection: unknown) => ({
+    id,
+    title: id,
+    logsource: {},
+    detection,
+    conversion_status: 'success',
+    support_version: 1,
+    state: 'production',
+  });
+  const limit = { ...organizationLimit };
+  afterEach(() => Object.assign(organizationLimit, limit));
+
+  const many = Array.from({ length: 19_000 }, (_, i) => `zz${i}`);
+  const attack = { message: 'm', metadata: { ua: 'zz7 attack' } };
+  const flood = { message: 'm', metadata: { ua: 'x'.repeat(4_000_000) } };
+
+  it('is not used up for ordinary logs by a flood of long ones', async () => {
+    organizationLimit.costlyMs = 500;
+    rows.rules = [stored('costly', { s: { 'ua|contains': many }, condition: 's' })];
+    const errors = new Map<string, RuleErrorSummary>();
+    await SigmaDetectionEngine.evaluateBatch(Array(8).fill(flood), 'flooded', undefined, errors);
+    expect(errors.get('costly')!.count).toBe(8);
+
+    const after = await SigmaDetectionEngine.evaluateBatch([attack], 'flooded');
+    expect(after.get(0)!.matched).toBe(true);
+    // and in the same batch as the flood
+    const mixed = await SigmaDetectionEngine.evaluateBatch([...Array(30).fill(flood), attack], 'flooded');
+    expect(mixed.get(30)!.matched).toBe(true);
+  }, 60_000);
+
+  it('forgets that a rule was costly after a while', async () => {
+    organizationLimit.costlyMs = 0;
+    rows.rules = [stored('once', { s: { 'ua|contains': many }, condition: 's' })];
+    await SigmaDetectionEngine.evaluateBatch([flood], 'fading');
+    const held = new Map<string, RuleErrorSummary>();
+    await SigmaDetectionEngine.evaluateBatch([flood], 'fading', undefined, held);
+    expect(held.get('once')!.message).toContain('used their share');
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + COSTLY_MARK_MS + 1000);
+    const tried = new Map<string, RuleErrorSummary>();
+    await SigmaDetectionEngine.evaluateBatch([flood], 'fading', undefined, tried);
+    vi.useRealTimers();
+    expect(tried.get('once')!.message).toContain('too many comparisons');
+  }, 60_000);
+});

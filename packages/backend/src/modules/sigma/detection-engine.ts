@@ -28,13 +28,36 @@ const TOOK_TOO_LONG = 'The rule took too long on a batch of logs and was not run
 const COSTLY_MS = 20;
 /** Time the costly rules of one organization may take within a window, over all its batches. */
 export const organizationLimit = { costlyMs: 10_000, windowMs: 60_000 };
+/** A log holding more text than this is a long one, with shares and allowances of its own. */
+const LONG_LOG = 16 * 1024;
+/** Part of an organization's share that short logs keep whatever long ones used. */
+const SHORT_PART = 0.4;
+/** A rule's mark as costly fades after this long without it being costly. */
+export const COSTLY_MARK_MS = 5 * 60_000;
 const ORG_HELD_BACK =
   'Not run: the costly rules of this organization used their share of the detection worker for now';
 
 interface Costly {
   since: number;
-  ms: number;
-  rules: Set<string>;
+  /** Time used on short and on long logs: a flood of long ones leaves the short share. */
+  ms: { short: number; long: number };
+  /** The costly rules, by when the mark fades. */
+  rules: Map<string, number>;
+}
+
+type LogSize = keyof Costly['ms'];
+
+/** Whether a log holds much text; stops counting as soon as it does. */
+function sizeOf(flat: Record<string, unknown>): LogSize {
+  let left = LONG_LOG;
+  const walk = (value: unknown, depth: number): boolean => {
+    if (typeof value === 'string') return (left -= value.length) < 0;
+    if (!value || typeof value !== 'object' || depth > MAX_FLATTEN_DEPTH) return (left -= 8) < 0;
+    for (const key in value) if (walk((value as Record<string, unknown>)[key], depth + 1)) return true;
+    return false;
+  };
+  // Metadata is there twice over, so this counts it twice; near enough.
+  return walk(flat, 0) ? 'long' : 'short';
 }
 
 const costlyByOrganization = new Map<string, Costly>();
@@ -44,11 +67,11 @@ function costlyOf(organizationId: string): Costly {
   let known = costlyByOrganization.get(organizationId);
   if (!known) {
     if (costlyByOrganization.size >= 10_000) costlyByOrganization.clear();
-    costlyByOrganization.set(organizationId, (known = { since: now, ms: 0, rules: new Set() }));
+    costlyByOrganization.set(organizationId, (known = { since: now, ms: { short: 0, long: 0 }, rules: new Map() }));
   } else if (now - known.since >= organizationLimit.windowMs) {
     // A new share of time; which rules are costly is still known.
     known.since = now;
-    known.ms = 0;
+    known.ms = { short: 0, long: 0 };
   }
   return known;
 }
@@ -454,8 +477,10 @@ export class SigmaDetectionEngine {
       try {
         const flattenedLog = this.flattenLogEntry(logEntry);
         const mapped = resolver ? mappedLog(resolver, logEntry) : undefined;
+        const size = sizeOf(flattenedLog);
         for (const rule of rules) {
-          const used = spent.get(rule.id) ?? 0;
+          const allowance = `${size} ${rule.id}`;
+          const used = spent.get(allowance) ?? 0;
           if (used > RULE_BATCH_ALLOWANCE_MS) {
             onError?.(rule.id, TOOK_TOO_LONG);
             continue;
@@ -463,7 +488,8 @@ export class SigmaDetectionEngine {
           // Cheap rules always run: only the costly ones are held back, so that
           // other organizations' batches get their turn.
           const costly = costlyOf(organizationId);
-          if (costly.ms > organizationLimit.costlyMs && costly.rules.has(rule.id)) {
+          const share = organizationLimit.costlyMs * (size === 'short' ? SHORT_PART : 1 - SHORT_PART);
+          if (costly.ms[size] > share && (costly.rules.get(rule.id) ?? 0) > Date.now()) {
             onError?.(rule.id, ORG_HELD_BACK);
             continue;
           }
@@ -472,10 +498,13 @@ export class SigmaDetectionEngine {
           if (matched) matchedRules.push(matched);
           const now = performance.now();
           // Only what is worth keeping: nearly every rule takes no time at all.
-          if (now - started > 1) spent.set(rule.id, used + now - started);
+          if (now - started > 1) spent.set(allowance, used + now - started);
           if (now - started > COSTLY_MS) {
-            costly.ms += now - started;
-            costly.rules.add(rule.id);
+            costly.ms[size] += now - started;
+            costly.rules.set(rule.id, Date.now() + COSTLY_MARK_MS);
+          } else if (size === 'long') {
+            // Quick even on a long log: whatever made it slow before is gone.
+            costly.rules.delete(rule.id);
           }
           if (now - yielded > YIELD_AFTER_MS) {
             await new Promise((resolve) => setImmediate(resolve));
@@ -512,7 +541,8 @@ export class SigmaDetectionEngine {
           if (typeof map !== 'object' || map === null) continue;
           for (const key of Object.keys(map)) {
             const { field } = parseFieldKey(key);
-            if (field === '') continue;
+            // A field many maps ask about is read once.
+            if (field === '' || Object.prototype.hasOwnProperty.call(matchedFields, field)) continue;
             const value = SigmaFieldMatcher.getNestedField(flattenedLog, field);
             if (value === undefined) continue;
             matchedFields[field] = storable(value);

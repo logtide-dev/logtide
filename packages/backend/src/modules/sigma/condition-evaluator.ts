@@ -159,7 +159,8 @@ export class SigmaConditionEvaluator {
 
     if (Array.isArray(selection)) {
       const isMap = (item: unknown) => typeof item === 'object' && item !== null;
-      const keywords = selection.filter((item) => !isMap(item));
+      // The list itself when it is all keywords, so that it is read once per rule.
+      const keywords = selection.some(isMap) ? selection.filter((item) => !isMap(item)) : selection;
       return anyOf([...selection.filter(isMap), ...(keywords.length > 0 ? [keywords] : [])], (item) =>
         item === keywords
           ? SigmaFieldMatcher.matchKeywords(logData, keywords, parseFieldKey(''), caseSensitive, issues, budget)
