@@ -162,6 +162,10 @@ CREATE INDEX IF NOT EXISTS idx_detection_events_detector
 CREATE INDEX IF NOT EXISTS idx_detection_events_external_rule
   ON detection_events (external_rule_id, time DESC) WHERE external_rule_id IS NOT NULL;
 
+-- Detections of one entity, whatever its position among the entities.
+CREATE INDEX IF NOT EXISTS idx_detection_events_entities
+  ON detection_events USING GIN (entities jsonb_path_ops) WHERE entities IS NOT NULL;
+
 -- ----------------------------------------------------------------------------
 -- Exceptions
 -- ----------------------------------------------------------------------------
@@ -219,6 +223,9 @@ CREATE TABLE IF NOT EXISTS organization_detection_settings (
   trusted_ips TEXT[] NOT NULL DEFAULT '{}',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- IP and host score opens incidents only once an owner or admin turns it on; NULL = off.
+ALTER TABLE organization_detection_settings ADD COLUMN IF NOT EXISTS entity_risk_enabled_at TIMESTAMPTZ NULL;
 
 -- ----------------------------------------------------------------------------
 -- Receivers and incidents from external sources

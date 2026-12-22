@@ -2034,6 +2034,8 @@ export interface OrganizationDetectionSettingsTable {
   user_risk_enabled_by: string | null;
   user_risk_enabled_at: Timestamp | null;
   trusted_ips: Generated<string[]>;
+  /** NULL: the score of addresses and hosts opens no incident. */
+  entity_risk_enabled_at: Generated<Timestamp | null>;
   updated_at: Generated<Timestamp>;
 }
 
