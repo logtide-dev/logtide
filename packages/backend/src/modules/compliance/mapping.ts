@@ -77,9 +77,7 @@ const control = (id: string, description: string, ...themes: Theme[]): ControlMa
 export const CONTROLS: Record<ComplianceFrameworkId, ControlMapping[]> = {
   nis2: [
     control('Art. 21(2)(b)', 'Notice security incidents and handle them', 'incident'),
-    control('Art. 21(2)(c)', 'Notice what threatens backups, recovery and service continuity', 'availability'),
     control('Art. 21(2)(e)', 'Notice attempts to exploit weaknesses of systems', 'vulnerability'),
-    control('Art. 21(2)(g)', 'Keep watch for malicious software as part of basic hygiene', 'malware'),
     control('Art. 21(2)(i)', 'Watch how accounts and access rights are used', 'authentication', 'privileged'),
     control('Reg. 2024/2690, 3.2', 'Record events and monitor them (digital providers)', 'monitoring', 'logging'),
   ],
@@ -107,7 +105,6 @@ export const CONTROLS: Record<ComplianceFrameworkId, ControlMapping[]> = {
       'availability'
     ),
     control('Art. 33(1)', 'Learn of a possible personal data breach in time to notify it', 'data', 'incident'),
-    control('Art. 33(5)', 'Keep a record of breaches and of what was done', 'incident'),
   ],
   soc2: [
     control('CC6.1', 'Watch logical access to systems', 'authentication'),
@@ -129,7 +126,6 @@ export const CONTROLS: Record<ComplianceFrameworkId, ControlMapping[]> = {
     control('10.3.4', 'Notice tampering with logs', 'logging'),
     control('10.4.1', 'Review security events and logs', 'monitoring'),
     control('10.7.2', 'Notice failures of security controls and respond', 'logging'),
-    control('11.5.1', 'Watch the network for intrusions and alert people', 'network'),
     control('11.5.2', 'Notice unexpected changes to critical files', 'integrity'),
     control('12.10.5', 'Respond to alerts from security monitoring', 'incident'),
   ],
