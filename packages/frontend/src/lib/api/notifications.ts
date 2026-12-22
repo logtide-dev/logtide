@@ -19,6 +19,9 @@ export interface Notification {
 export interface GetNotificationsResponse {
   notifications: Notification[];
   total: number;
+  /** Unread among those the organization and type filters match. */
+  matchingUnread: number;
+  /** Unread in all, as the bell shows. */
   unreadCount: number;
   /** When the newest notification matching the request arrived. */
   newest: string | null;
@@ -29,9 +32,23 @@ export interface NotificationFilters {
   type?: Notification['type'];
 }
 
-export interface NotificationDeletion extends NotificationFilters {
-  /** The `newest` of the list on screen: nothing that arrived later is deleted. */
+export interface NotificationsSeen extends NotificationFilters {
+  /** The `newest` of the list on screen: nothing that arrived later is touched. */
   before?: string;
+}
+
+export interface NotificationDeletion extends NotificationsSeen {
+  unreadOnly?: boolean;
+}
+
+function seenQuery(filters: NotificationDeletion): string {
+  const params = new URLSearchParams();
+  if (filters.organizationId) params.set('organizationId', filters.organizationId);
+  if (filters.type) params.set('type', filters.type);
+  if (filters.unreadOnly) params.set('unreadOnly', 'true');
+  if (filters.before) params.set('before', filters.before);
+  const query = params.toString();
+  return query ? `?${query}` : '';
 }
 
 /** A request that never answers must not hold back the next one. */
@@ -94,33 +111,29 @@ export class NotificationsAPI {
     return this.request(`/notifications${queryString ? `?${queryString}` : ''}`);
   }
 
-  async markAsRead(notificationId: string): Promise<void> {
-    await this.request(`/notifications/${notificationId}/read`, {
+  async mark(ids: string[], read: boolean): Promise<void> {
+    await this.request('/notifications/read', {
+      method: 'PUT',
+      body: JSON.stringify({ ids, read }),
+    });
+  }
+
+  async markAllAsRead(filters: NotificationsSeen = {}): Promise<void> {
+    await this.request(`/notifications/read-all${seenQuery(filters)}`, {
       method: 'PUT',
       body: JSON.stringify({}),
     });
   }
 
-  async markAllAsRead(): Promise<void> {
-    await this.request('/notifications/read-all', {
-      method: 'PUT',
-      body: JSON.stringify({}),
-    });
-  }
-
-  async deleteNotification(notificationId: string): Promise<void> {
-    await this.request(`/notifications/${notificationId}`, {
-      method: 'DELETE',
+  async deleteNotifications(ids: string[]): Promise<void> {
+    await this.request('/notifications/delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
     });
   }
 
   async deleteAllNotifications(filters: NotificationDeletion = {}): Promise<void> {
-    const params = new URLSearchParams();
-    if (filters.organizationId) params.set('organizationId', filters.organizationId);
-    if (filters.type) params.set('type', filters.type);
-    if (filters.before) params.set('before', filters.before);
-    const queryString = params.toString();
-    await this.request(`/notifications/all${queryString ? `?${queryString}` : ''}`, {
+    await this.request(`/notifications/all${seenQuery(filters)}`, {
       method: 'DELETE',
     });
   }
