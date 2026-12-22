@@ -112,8 +112,9 @@ describe('impossible travel detector', () => {
   it('compares a late log with the sign-ins stored before', async () => {
     const s = await setup();
     await detector(s);
-    await run(s, login('mario', MILAN, 600), login('mario', MILAN, 5));
-    await run(s, login('mario', SINGAPORE, 590));
+    await run(s, login('mario', MILAN, 2000), login('mario', MILAN, 5));
+    expect(await detectionsOf(s.orgId)).toHaveLength(0);
+    await run(s, login('mario', SINGAPORE, 1990));
     expect(await detectionsOf(s.orgId)).toHaveLength(1);
   });
 
@@ -264,6 +265,15 @@ describe('detectors API', () => {
     ).toBe(404);
     expect((await other('POST', `${BASE}/${id}/erase-user`, { organizationId: stranger.orgId, userKey: 'x' })).status).toBe(404);
     expect((await owner('GET', `${BASE}/definitions?${own}`)).body.definitions).toHaveLength(2);
+
+    // What every kind of detector shares.
+    const trial = { organizationId: s.orgId, type: 'impossible_travel', config: { signIns: [source] } };
+    expect((await plain('POST', `${BASE}/preview`, trial)).status).toBe(403);
+    expect((await owner('POST', `${BASE}/preview`, trial)).body).toMatchObject({ logs: 0, alerts: [] });
+    expect((await owner('POST', `${BASE}/preview`, { ...trial, config: {} })).status).toBe(400);
+    expect((await owner('POST', BASE, { ...body, emailRecipients: ['a@example.com'] })).status).toBe(400);
+    const [listed] = (await owner('GET', `${BASE}?${own}`)).body.detectors;
+    expect(listed.summary).toEqual({ proposedAddresses: 0, proposedPlaces: 0 });
   });
 
   it('confirms places, decides addresses and erases a person, all in the audit log', async () => {
