@@ -472,7 +472,8 @@
                                     </span>
                                 </div>
                                 <p class="text-xs text-muted-foreground">
-                                    Refresh every {agg.refreshInterval}, {formatCount(agg.totalRows)} rows
+                                    <!-- A negative count means the database has no estimate yet. -->
+                                    Refresh every {agg.refreshInterval}, {agg.totalRows < 0 ? 'size not known' : `${formatCount(agg.totalRows)} rows`}
                                 </p>
                             </div>
                         {/each}
@@ -538,7 +539,7 @@
                     <div class="rounded-md border p-3">
                         <dt class="text-xs text-muted-foreground">{c.label}</dt>
                         <dd class="text-lg font-bold tabular-nums {value > 0 ? TEXT.warn : ''}">{formatCount(value)}</dd>
-                        <p class="mt-1 text-xs text-muted-foreground">{c.help}</p>
+                        <dd class="mt-1 text-xs text-muted-foreground">{c.help}</dd>
                     </div>
                 {/each}
             </dl>
