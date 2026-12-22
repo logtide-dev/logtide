@@ -8,6 +8,7 @@
   import Checkbox from '$lib/components/ui/checkbox/checkbox.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Pagination from '$lib/components/app/Pagination.svelte';
+  import { keyed } from '$lib/utils/keyed';
   import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import { Button } from '$lib/components/ui/button';
@@ -268,7 +269,7 @@
         {@render emptyRows()}
       {:else}
         <ul data-testid="trace-list" class="overflow-hidden rounded-lg border bg-card">
-          {#each traces as t (t.trace_id)}
+          {#each keyed(traces, (t) => [t.trace_id, t.project_id]) as { key, item: t } (key)}
             <li class="border-b last:border-b-0">
               <a
                 href={traceDetailUrl(t.trace_id, t.project_id ?? projectId)}
@@ -333,7 +334,7 @@
               {/each}
             {:else}
               {#if win.padTop > 0}<div aria-hidden="true" style="height: {win.padTop}px"></div>{/if}
-              {#each visible as t (t.trace_id)}
+              {#each keyed(visible, (t) => [t.trace_id, t.project_id]) as { key, item: t } (key)}
                 {@const start = startLabel(t.start_time)}
                 {@const color = t.error ? null : serviceColorVar(rootService(t), serviceOrder)}
                 <!-- Keyboard stepping (J, K, arrows, Enter) is handled by the page scope; the row is the table's one tab stop. -->
