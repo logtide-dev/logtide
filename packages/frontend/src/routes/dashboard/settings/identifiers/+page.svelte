@@ -263,13 +263,19 @@
     }
 
     testing = true;
+    // The dialog can be reopened on another input while this one runs: a late answer is dropped.
+    const pattern = testPattern;
+    const text = testText;
+    const stale = () => pattern !== testPattern || text !== testText;
     try {
-      const result = await patternsAPI.testPattern(testPattern, testText);
+      const result = await patternsAPI.testPattern(pattern, text);
+      if (stale()) return;
       testResults = result.matches;
       if (result.count === 0) {
         toastStore.info('No matches found');
       }
     } catch (e) {
+      if (stale()) return;
       const errorMsg = e instanceof Error ? e.message : 'Invalid regex pattern';
       toastStore.error(errorMsg);
       testResults = null;
