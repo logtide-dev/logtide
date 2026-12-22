@@ -326,6 +326,8 @@ Manage notifications: ${frontendUrl}/dashboard/settings/notifications/destinatio
 // ============================================================================
 
 export interface IncidentEmailData {
+  /** Opened by a receiver: not a security incident. */
+  external?: boolean;
   /** Null on a summary of several incidents. */
   incidentId: string | null;
   kind?: 'updated' | 'summary';
@@ -351,7 +353,9 @@ export function generateIncidentEmail(data: IncidentEmailData): { html: string; 
   const incidentUrl = `${frontendUrl}/dashboard/incidents${data.incidentId ? `/${data.incidentId}` : ''}`;
   const severityLabel = severityLabels[data.severity] || data.severity;
   const heading =
-    data.kind === 'summary' ? data.title : `Security incident${data.kind === 'updated' ? ' updated' : ''}: ${data.title}`;
+    data.kind === 'summary'
+      ? data.title
+      : `${data.external ? 'Incident' : 'Security incident'}${data.kind === 'updated' ? ' updated' : ''}: ${data.title}`;
   const listed = data.incidents ?? [];
 
   const html = renderEmail({

@@ -1,7 +1,49 @@
 import { getApiBaseUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
 
-export type ReceiverAdapterType = 'github' | 'uptime' | 'odoo' | 'generic';
+export type ReceiverAdapterType = 'github' | 'uptime' | 'odoo' | 'generic' | 'grafana' | 'alertmanager';
+export type ReceiverOutput = 'logs' | 'incidents' | 'both';
+
+export interface ReceiverIncidentMapping {
+  title: string;
+  key: string;
+  severity?: string;
+  status?: string;
+  entity?: string;
+  entityType?: 'ip' | 'user' | 'host' | 'service';
+  link?: string;
+  description?: string;
+}
+
+export interface ReceiverIncidentSettings {
+  output: ReceiverOutput;
+  notify?: boolean;
+  mapping?: ReceiverIncidentMapping;
+}
+
+export interface ReceiverTestInput {
+  name?: string;
+  adapterType: ReceiverAdapterType;
+  fieldMapping?: ReceiverFieldMapping | null;
+  incidentSettings?: ReceiverIncidentSettings | null;
+  payload: Record<string, unknown>;
+}
+
+export interface ReceiverTestResult {
+  /** Why nothing would happen, else null. */
+  skipped: string | null;
+  logCount: number;
+  logs: { service: string; level: string; message: string }[];
+  incidents: {
+    key: string;
+    status: 'open' | 'resolved';
+    severity: string;
+    title: string;
+    description?: string;
+    entity?: { type: string; value: string };
+    link?: string;
+  }[];
+}
 export type ReceiverEventStatus = 'pending' | 'processed' | 'skipped' | 'failed';
 
 export interface ReceiverFieldMapping {
@@ -19,6 +61,7 @@ export interface Receiver {
   name: string;
   adapterType: ReceiverAdapterType;
   fieldMapping: ReceiverFieldMapping | null;
+  incidentSettings?: ReceiverIncidentSettings | null;
   enabled: boolean;
   createdAt: string;
   lastReceivedAt: string | null;
@@ -38,6 +81,7 @@ export interface CreateReceiverInput {
   name: string;
   adapterType: ReceiverAdapterType;
   fieldMapping?: ReceiverFieldMapping | null;
+  incidentSettings?: ReceiverIncidentSettings | null;
 }
 
 export interface CreateReceiverResponse {
@@ -82,6 +126,19 @@ export class ReceiversAPI {
     if (!response.ok) {
       const error = await response.json();
       throw new Error(error.error || 'Failed to create receiver');
+    }
+    return response.json();
+  }
+
+  /** What a pasted message would do. Saves nothing. */
+  async test(projectId: string, input: ReceiverTestInput): Promise<ReceiverTestResult> {
+    const response = await this.request(`/projects/${projectId}/receivers/test`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.error || 'Could not try the message');
     }
     return response.json();
   }

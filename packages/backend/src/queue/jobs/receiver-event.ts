@@ -18,6 +18,7 @@ import { receiversService, ReceiversService, type EventWithReceiver } from '../.
 import { getAdapter, type AdapterResult } from '../../modules/receivers/adapters/index.js';
 import { ingestionService, type IngestResult } from '../../modules/ingestion/service.js';
 import { StorageUnavailableError } from '../../modules/ingestion/storage-write.js';
+import { deliverIncidents } from '../../modules/receivers/event-incidents.js';
 
 export const RECEIVER_EVENTS_QUEUE = 'receiver-events';
 
@@ -128,6 +129,7 @@ async function runAttempt(event: EventWithReceiver, attempt: number): Promise<Ou
       name: event.name,
       adapterType: event.adapterType,
       fieldMapping: event.fieldMapping,
+      incidentSettings: event.incidentSettings,
       receivedAt: event.receivedAt,
     });
   } catch (err) {
@@ -136,6 +138,14 @@ async function runAttempt(event: EventWithReceiver, attempt: number): Promise<Ou
   }
 
   if (result.kind === 'skipped') return { status: 'skipped', error: result.reason };
+
+  // Before the logs: an alert about a storage that is down still opens its incident.
+  if (result.incidents) {
+    const delivered = await deliverIncidents(event, result.incidents);
+    if (delivered === 'again') return null;
+    if (delivered) return { status: 'failed', error: delivered.error };
+    if (result.logs.length === 0) return { status: 'processed' };
+  }
 
   const valid: LogInput[] = [];
   const invalid: string[] = [];

@@ -11,18 +11,30 @@
   import { copyToClipboard } from '$lib/utils/clipboard';
   import { BrandIcon } from '$lib/components/brand';
   import { getApiUrl } from '$lib/config';
-  import type { CreateReceiverResponse, ReceiverAdapterType, ReceiverFieldMapping } from '$lib/api/receivers';
+  import { Checkbox } from '$lib/components/ui/checkbox';
+  import { Textarea } from '$lib/components/ui/textarea';
+  import type {
+    CreateReceiverResponse,
+    ReceiverAdapterType,
+    ReceiverFieldMapping,
+    ReceiverIncidentSettings,
+    ReceiverOutput,
+    ReceiverTestInput,
+    ReceiverTestResult,
+  } from '$lib/api/receivers';
 
   interface Props {
     onSubmit: (data: {
       name: string;
       adapterType: ReceiverAdapterType;
       fieldMapping?: ReceiverFieldMapping | null;
+      incidentSettings?: ReceiverIncidentSettings | null;
     }) => Promise<CreateReceiverResponse>;
+    onTest?: (input: ReceiverTestInput) => Promise<ReceiverTestResult>;
     open?: boolean;
   }
 
-  let { onSubmit, open = $bindable(false) }: Props = $props();
+  let { onSubmit, onTest, open = $bindable(false) }: Props = $props();
 
   const ADAPTER_OPTIONS: { value: ReceiverAdapterType; label: string; description: string }[] = [
     {
@@ -41,6 +53,16 @@
       description: 'Record changes from Odoo 17+ Automated Actions (Send Webhook Notification).'
     },
     {
+      value: 'grafana',
+      label: 'Grafana',
+      description: 'Alerts from a webhook contact point.'
+    },
+    {
+      value: 'alertmanager',
+      label: 'Alertmanager',
+      description: 'Alerts from a Prometheus Alertmanager webhook.'
+    },
+    {
       value: 'generic',
       label: 'Generic JSON',
       description: 'Any JSON payload, with optional field mapping to log fields.'
@@ -53,6 +75,80 @@
   let mapLevel = $state('');
   let mapService = $state('');
   let mapTimestamp = $state('');
+  const OUTPUT_OPTIONS: { value: ReceiverOutput; label: string }[] = [
+    { value: 'logs', label: 'Logs' },
+    { value: 'incidents', label: 'Incidents' },
+    { value: 'both', label: 'Logs and incidents' }
+  ];
+  const INCIDENT_FIELDS = [
+    { name: 'title', label: 'Title path', placeholder: 'alert.name' },
+    { name: 'key', label: 'Key path', placeholder: 'alert.id' },
+    { name: 'status', label: 'Status path', placeholder: 'alert.status' },
+    { name: 'severity', label: 'Severity path', placeholder: 'alert.severity' },
+    { name: 'entity', label: 'Host path', placeholder: 'alert.host' },
+    { name: 'link', label: 'Link path', placeholder: 'alert.url' }
+  ] as const;
+
+  let chosenOutput = $state<ReceiverOutput | null>(null);
+  let notify = $state(false);
+  let paths = $state({ title: '', key: '', status: '', severity: '', entity: '', link: '' });
+  let sample = $state('');
+  let testing = $state(false);
+  let testError = $state('');
+  let testResult = $state<ReceiverTestResult | null>(null);
+
+  let canOpenIncidents = $derived(['grafana', 'alertmanager', 'generic'].includes(adapterType));
+  // Monitoring tools are there for incidents; a generic receiver keeps producing logs.
+  let output = $derived<ReceiverOutput>(chosenOutput ?? (adapterType === 'generic' ? 'logs' : 'incidents'));
+  let opensIncidents = $derived(canOpenIncidents && output !== 'logs');
+  let missingPaths = $derived(
+    opensIncidents && adapterType === 'generic' && (!paths.title.trim() || !paths.key.trim())
+  );
+
+  function buildIncidentSettings(): ReceiverIncidentSettings | null {
+    if (!canOpenIncidents) return null;
+    if (!opensIncidents) return { output: 'logs' };
+    const settings: ReceiverIncidentSettings = { output, notify };
+    if (adapterType === 'generic') {
+      const mapping = Object.fromEntries(
+        Object.entries(paths).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v)
+      );
+      settings.mapping = mapping as unknown as ReceiverIncidentSettings['mapping'];
+    }
+    return settings;
+  }
+
+  async function handleTest() {
+    if (!onTest) return;
+    testError = '';
+    testResult = null;
+    let payload: unknown;
+    try {
+      payload = JSON.parse(sample);
+    } catch {
+      testError = 'The message is not valid JSON.';
+      return;
+    }
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+      testError = 'The message must be a JSON object.';
+      return;
+    }
+    testing = true;
+    try {
+      testResult = await onTest({
+        name: name.trim(),
+        adapterType,
+        fieldMapping: buildFieldMapping(),
+        incidentSettings: buildIncidentSettings(),
+        payload: payload as Record<string, unknown>
+      });
+    } catch (e) {
+      testError = e instanceof Error ? e.message : 'Could not try the message';
+    } finally {
+      testing = false;
+    }
+  }
+
   let submitting = $state(false);
   let error = $state('');
   let created = $state<CreateReceiverResponse | null>(null);
@@ -84,7 +180,8 @@
       created = await onSubmit({
         name: name.trim(),
         adapterType,
-        fieldMapping: buildFieldMapping()
+        fieldMapping: buildFieldMapping(),
+        incidentSettings: buildIncidentSettings()
       });
     } catch (e) {
       error = e instanceof Error ? e.message : 'Could not create the receiver';
@@ -115,6 +212,12 @@
     mapLevel = '';
     mapService = '';
     mapTimestamp = '';
+    chosenOutput = null;
+    notify = false;
+    paths = { title: '', key: '', status: '', severity: '', entity: '', link: '' };
+    sample = '';
+    testError = '';
+    testResult = null;
     error = '';
     created = null;
     copied = false;
@@ -138,7 +241,7 @@
       <DialogHeader>
         <DialogTitle>Create receiver</DialogTitle>
         <DialogDescription>
-          Receivers receive events from other tools (GitHub, uptime checkers, generic JSON) and store them as logs.
+          Receivers receive events from other tools (GitHub, uptime checkers, Grafana, generic JSON) and store them as logs or open incidents.
         </DialogDescription>
       </DialogHeader>
 
@@ -210,6 +313,87 @@
           </div>
         {/if}
 
+        {#if canOpenIncidents}
+          <div class="space-y-2">
+            <Label>What it creates</Label>
+            <div class="flex flex-wrap gap-2">
+              {#each OUTPUT_OPTIONS as option (option.value)}
+                <button
+                  type="button"
+                  class="rounded-md border px-3 py-1.5 text-sm transition-colors {output === option.value
+                    ? 'border-primary bg-primary/5'
+                    : 'border-input hover:border-primary/50'}"
+                  aria-pressed={output === option.value}
+                  onclick={() => (chosenOutput = option.value)}
+                >
+                  {option.label}
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+
+        {#if opensIncidents}
+          {#if adapterType === 'generic'}
+            <div class="space-y-2">
+              <Label>Incident fields <span class="text-muted-foreground font-normal">(title and key are required)</span></Label>
+              <div class="grid grid-cols-2 gap-3">
+                {#each INCIDENT_FIELDS as field (field.name)}
+                  <div class="space-y-1">
+                    <Label for="incident-{field.name}" class="text-xs font-normal text-muted-foreground">{field.label}</Label>
+                    <Input id="incident-{field.name}" type="text" placeholder={field.placeholder} bind:value={paths[field.name]} disabled={submitting} />
+                  </div>
+                {/each}
+              </div>
+              <p class="text-xs text-muted-foreground">Messages with the same key update the same incident.</p>
+            </div>
+          {/if}
+          <div class="flex items-start gap-2">
+            <Checkbox id="receiver-notify" checked={notify} onCheckedChange={(v) => (notify = v === true)} />
+            <div>
+              <Label for="receiver-notify" class="font-normal">Notify when an incident opens</Label>
+              <p class="text-xs text-muted-foreground">Off by default: the source usually tells people already.</p>
+            </div>
+          </div>
+        {/if}
+
+        {#if onTest && canOpenIncidents}
+          <div class="space-y-2">
+            <Label for="receiver-sample">Try a message <span class="text-muted-foreground font-normal">(optional, nothing is saved)</span></Label>
+            <Textarea id="receiver-sample" rows={4} class="font-mono text-xs" placeholder={'Paste the JSON the tool sends'} bind:value={sample} />
+            <Button type="button" variant="outline" onclick={handleTest} disabled={testing || !sample.trim() || missingPaths}>
+              {testing ? 'Trying...' : 'Try it'}
+            </Button>
+            {#if testError}
+              <p class="text-sm text-destructive-text">{testError}</p>
+            {/if}
+            {#if testResult}
+              <div class="rounded-md border border-border p-3 text-sm space-y-2" role="status">
+                {#if testResult.skipped}
+                  <p>Nothing would happen: {testResult.skipped}</p>
+                {:else}
+                  <p>{testResult.logCount} {testResult.logCount === 1 ? 'log' : 'logs'}, {testResult.incidents.length} {testResult.incidents.length === 1 ? 'incident' : 'incidents'}</p>
+                  {#each testResult.incidents as incident (incident.key)}
+                    <div class="space-y-1 break-words">
+                      <p class="font-medium">{incident.title}</p>
+                      <p class="text-xs text-muted-foreground">
+                        {incident.status === 'resolved' ? 'Resolves' : 'Opens or updates'}, severity {incident.severity}{incident.entity ? `, ${incident.entity.type} ${incident.entity.value}` : ''}
+                      </p>
+                      <p class="text-xs text-muted-foreground">Key: {incident.key}</p>
+                      {#if incident.link}
+                        <p class="text-xs text-muted-foreground">Link: {incident.link}</p>
+                      {/if}
+                    </div>
+                  {/each}
+                  {#each testResult.logs as log, i (i)}
+                    <p class="font-mono text-xs break-words">{log.level} {log.service}: {log.message}</p>
+                  {/each}
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {/if}
+
         {#if error}
           <div class="text-sm text-destructive-text bg-destructive/10 p-3 rounded-md">
             {error}
@@ -220,7 +404,7 @@
           <Button type="button" variant="outline" onclick={handleClose} disabled={submitting}>
             Cancel
           </Button>
-          <Button type="submit" disabled={submitting || !name.trim()} class="gap-2">
+          <Button type="submit" disabled={submitting || !name.trim() || missingPaths} class="gap-2">
             {#if submitting}
               <Spinner size="sm" />
               Creating...

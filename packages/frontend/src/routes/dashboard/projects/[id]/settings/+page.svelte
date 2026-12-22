@@ -35,7 +35,9 @@
     type Receiver,
     type ReceiverAdapterType,
     type ReceiverFieldMapping,
+    type ReceiverIncidentSettings,
   } from '$lib/api/receivers';
+  import type { ReceiverTestInput } from '$lib/api/receivers';
   import { PROJECT_TRASH_DIALOG_TEXT, PROJECT_TRASH_TOAST } from '$lib/utils/project-trash';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Plus from '@lucide/svelte/icons/plus';
@@ -284,6 +286,7 @@
     name: string;
     adapterType: ReceiverAdapterType;
     fieldMapping?: ReceiverFieldMapping | null;
+    incidentSettings?: ReceiverIncidentSettings | null;
   }) {
     if (!projectId) throw new Error('No project ID');
 
@@ -329,6 +332,9 @@
   function adapterLabel(type: ReceiverAdapterType): string {
     if (type === 'github') return 'GitHub';
     if (type === 'uptime') return 'Uptime';
+    if (type === 'odoo') return 'Odoo';
+    if (type === 'grafana') return 'Grafana';
+    if (type === 'alertmanager') return 'Alertmanager';
     return 'Generic JSON';
   }
 
@@ -695,7 +701,9 @@
 
 <CreateApiKeyDialog bind:open={showCreateApiKeyDialog} onSubmit={handleCreateApiKey} />
 
-<CreateReceiverDialog bind:open={showCreateReceiverDialog} onSubmit={handleCreateReceiver} />
+<CreateReceiverDialog
+  onTest={(input: ReceiverTestInput) => receiversAPI.test(projectId!, input)}
+  bind:open={showCreateReceiverDialog} onSubmit={handleCreateReceiver} />
 
 <ReceiverEventsDialog bind:open={showEventsDialog} projectId={projectId ?? ''} receiver={eventsReceiver} />
 
