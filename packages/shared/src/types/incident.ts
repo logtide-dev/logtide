@@ -51,7 +51,7 @@ export interface IncidentProjectRef {
 }
 
 export interface IncidentSourceRef {
-  kind: 'alert' | 'monitor' | 'hardware';
+  kind: 'alert' | 'monitor' | 'hardware' | 'receiver';
   id: string;
   name: string;
 }
@@ -76,7 +76,7 @@ export interface IncidentListResponse {
  */
 export interface IncidentSourceEvent {
   id: string;
-  kind: 'alert_trigger' | 'monitor_check' | 'hardware_check';
+  kind: 'alert_trigger' | 'monitor_check' | 'hardware_check' | 'external_message';
   time: string;
   summary: string;
   detail?: Record<string, unknown>;
@@ -178,7 +178,7 @@ export interface IncidentBulkResult {
 
 /** Metadata of the `created` and `source_event` history rows of alert, monitor and hardware incidents. */
 export interface IncidentSourceEventMetadata {
-  source: 'alert' | 'monitor' | 'hardware';
+  source: 'alert' | 'monitor' | 'hardware' | 'external';
   sourceId: string;
   occurredAt: string;
   data: Record<string, unknown> | null;
