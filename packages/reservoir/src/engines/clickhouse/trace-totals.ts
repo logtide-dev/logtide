@@ -215,8 +215,10 @@ export interface TraceTotalsOptions {
   keepMs?: number;
   /** Pause after a run, as a multiple of what it took: a project that sends late traces all the time must not keep the server busy with recounts. */
   rest?: number;
+  /** Hours of the first statement that counts hours for the first time; the next ones adapt to what it takes. */
+  firstChunk?: number;
 }
-const DEFAULTS = { minHours: 2, closeMs: 5 * 60_000, quietMs: 60_000, keepMs: 15_000, rest: 5 };
+const DEFAULTS = { minHours: 2, closeMs: 5 * 60_000, quietMs: 60_000, keepMs: 15_000, rest: 5, firstChunk: 24 };
 /** A run starts no further statement after this long. */
 const RUN_MS = 10_000;
 /** The totals go back this far. Ranges that start earlier count the traces before it. */
@@ -249,7 +251,7 @@ export class TraceTotals {
   private readonly o: Required<TraceTotalsOptions>;
   private present = false;
   private notBefore = 0;
-  private chunk = 24;
+  private chunk: number;
   private seenFloors = new Map<string, number>();
   /** Projects whose count failed, until when they are left out. */
   private failing = new Map<string, number>();
@@ -257,6 +259,7 @@ export class TraceTotals {
 
   constructor(private readonly run: RepartitionRunner, private readonly long: RepartitionRunner, options: TraceTotalsOptions = {}) {
     this.o = { ...DEFAULTS, ...options };
+    this.chunk = this.o.firstChunk;
   }
 
   get quietMs(): number {
