@@ -11,7 +11,7 @@ import * as shared from '../index.js';
 
 describe('incident types', () => {
   it('lists alert as an incident source', () => {
-    expect(INCIDENT_SOURCES).toEqual(['sigma', 'alert', 'monitor', 'manual', 'hardware']);
+    expect(INCIDENT_SOURCES).toEqual(['sigma', 'alert', 'monitor', 'manual', 'hardware', 'external']);
   });
 
   it('treats open and investigating as active', () => {
@@ -27,8 +27,8 @@ describe('incident types', () => {
 
   it('labels sources', () => {
     expect(
-      ['sigma', 'alert', 'monitor', 'manual', 'hardware'].map((s) => getIncidentSourceLabel(s as IncidentSource))
-    ).toEqual(['Security', 'Alert', 'Uptime', 'Manual', 'Hardware']);
+      ['sigma', 'alert', 'monitor', 'manual', 'hardware', 'external'].map((s) => getIncidentSourceLabel(s as IncidentSource))
+    ).toEqual(['Security', 'Alert', 'Uptime', 'Manual', 'Hardware', 'External']);
   });
 
   it('caps bulk at 100 ids', () => expect(INCIDENT_BULK_MAX_IDS).toBe(100));
