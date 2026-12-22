@@ -23,6 +23,9 @@ export const errorGroupStatusSchema = z.enum(ERROR_GROUP_STATUSES);
 export const exceptionLanguageSchema = z.enum(EXCEPTION_LANGUAGES);
 export const apiKeyTypeSchema = z.enum(API_KEY_TYPES);
 
+/** Some clients (our Kotlin SDK up to 0.10) send null for what a log does not have: the same as leaving it out. */
+const absentIfNull = <T extends z.ZodType>(schema: T) => schema.nullish().transform((value) => value ?? undefined);
+
 export const logSchema = z.object({
   time: z
     .string()
@@ -32,15 +35,12 @@ export const logSchema = z.object({
   service: z.string().min(1).max(100),
   level: logLevelSchema,
   message: z.string().min(1),
-  metadata: z.record(z.string(), z.unknown()).optional(),
-  trace_id: z.string().optional(),
-  span_id: z
-    .string()
-    .regex(/^[a-f0-9]{16}$/i)
-    .optional(),
-  session_id: z.string().guid().optional(),
+  metadata: absentIfNull(z.record(z.string(), z.unknown())),
+  trace_id: absentIfNull(z.string()),
+  span_id: absentIfNull(z.string().regex(/^[a-f0-9]{16}$/i)),
+  session_id: absentIfNull(z.string().guid()),
   // top-level host name as sent by the SDKs; the ingestion service folds it into metadata.hostname
-  hostname: z.string().min(1).max(255).optional(),
+  hostname: absentIfNull(z.string().min(1).max(255)),
 });
 
 export const ingestRequestSchema = z.object({
