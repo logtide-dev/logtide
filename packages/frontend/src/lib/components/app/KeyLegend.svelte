@@ -9,7 +9,6 @@
   let { items }: Props = $props();
 </script>
 
-<!-- Keeps its height while empty, so the list does not move when its rows arrive. -->
 {#if $shortcutsStore.singleKeys}
   <p
     data-testid="list-keys"
