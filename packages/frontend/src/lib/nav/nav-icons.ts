@@ -15,6 +15,7 @@ import Shield from '@lucide/svelte/icons/shield';
 import Grid3x3 from '@lucide/svelte/icons/grid-3x3';
 import ClipboardCheck from '@lucide/svelte/icons/clipboard-check';
 import ShieldCheck from '@lucide/svelte/icons/shield-check';
+import FolderSync from '@lucide/svelte/icons/folder-sync';
 import Cable from '@lucide/svelte/icons/cable';
 import ShieldOff from '@lucide/svelte/icons/shield-off';
 import ShieldAlert from '@lucide/svelte/icons/shield-alert';
@@ -46,6 +47,7 @@ const ICONS: Record<string, Component<any>> = {
   'security-detections': ShieldAlert as unknown as Component<any>,
   'security-rules': ShieldCheck as unknown as Component<any>,
   'security-log-sources': Cable as unknown as Component<any>,
+  'security-sources': FolderSync as unknown as Component<any>,
   'security-exceptions': ShieldOff as unknown as Component<any>,
   'security-coverage': Grid3x3 as unknown as Component<any>,
   'security-compliance': ClipboardCheck as unknown as Component<any>,

@@ -180,6 +180,22 @@ describe('default palette providers', () => {
     expect(nav.items.find((i) => i.id === 'nav:security-rules')!.shortcut).toBe('g n');
   });
 
+  it('finds the pages behind the tabs by the names they had in the menu', async () => {
+    const byLabel = Object.fromEntries((await group('navigation')).items.map((i) => [i.label, i.href]));
+    expect(byLabel).toMatchObject({
+      'Security overview': '/dashboard/security',
+      Detections: '/dashboard/security/detections',
+      'Detection rules': '/dashboard/security/rules',
+      'Log sources': '/dashboard/security/log-sources',
+      'Rule exceptions': '/dashboard/security/exceptions',
+      'ATT&CK coverage': '/dashboard/security/coverage',
+      'Compliance tags': '/dashboard/security/compliance',
+      Detectors: '/dashboard/security/detectors',
+      'Entity risk scores': '/dashboard/security/entities',
+      'Rule sources': '/dashboard/security/rules/sources',
+    });
+  });
+
   it('navigation does not offer external links', async () => {
     const nav = await group('navigation');
     expect(nav.items.every((i) => !i.href!.startsWith('http'))).toBe(true);
