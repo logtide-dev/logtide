@@ -135,7 +135,7 @@ describe('editing a receiver and trying its field mapping', () => {
       payload: { name: 'renamed', expected: opened },
     });
 
-    expect(res.statusCode).toBe(409);
+    expect(res.statusCode, res.body).toBe(409);
     expect(res.json().error).toContain('build.severity');
     expect(await row()).toMatchObject({ name: 'ci', field_mapping: mapping });
     const fresh = await app.inject({

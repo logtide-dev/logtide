@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 import yaml from 'js-yaml';
 import { isReservedPackSigmaId, SigmaParser } from '../parser.js';
+import { loadedBytes, MAX_RULE_BYTES, MAX_SOURCE_BYTES, writtenOutBytes } from '../rule-size.js';
 import { isTooLarge } from '../support-check.js';
 import type { SigmaRule } from '../types.js';
 
@@ -25,6 +26,8 @@ export interface SourceRule {
   level: string | null;
   tags: string[];
   description: string | null;
+  /** What the engine loads of it, written out. */
+  bytes: number;
 }
 
 /** A rule, or a whole file (position null), that cannot be used. */
@@ -38,7 +41,12 @@ export interface InvalidRule {
 
 export interface SourceRules {
   rules: SourceRule[];
+  /** The first ones: a file can hold tens of thousands. */
   invalid: InvalidRule[];
+  /** How many are not listed. */
+  invalidMore: number;
+  /** Every file with something that cannot be used, listed above or not. Their rules are never taken for removed. */
+  unreadable: string[];
   /** Files with YAML that is not a Sigma rule. */
   otherFiles: string[];
 }
@@ -46,43 +54,68 @@ export interface SourceRules {
 /** The path is part of an index, which has a limit on what it stores. */
 const MAX_PATH_BYTES = 1000;
 const MAX_MESSAGE = 500;
-/** Aliases can make a few lines stand for gigabytes: this is what a rule may take once written out. */
-const MAX_WRITTEN_OUT = 4 * 2 ** 20;
-const MAX_DEPTH = 64;
+/** Documents of one file, rules or not. */
+const MAX_DOCUMENTS = 1000;
+const LISTED_PER_FILE = 20;
+const LISTED_IN_ALL = 300;
 
 export function textHash(text: string): string {
   const bytes = Buffer.from(text, 'utf8');
   return createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 }
 
-export function readRuleFiles(files: RawFile[], maxRules: number = Infinity): SourceRules & { tooMany: boolean } {
-  const result = { rules: [] as SourceRule[], invalid: [] as InvalidRule[], otherFiles: [] as string[], tooMany: false };
+export function readRuleFiles(
+  files: RawFile[],
+  maxRules: number = Infinity
+): SourceRules & { tooMuch: 'rules' | 'bytes' | null } {
+  const result: SourceRules & { tooMuch: 'rules' | 'bytes' | null } = {
+    rules: [], invalid: [], invalidMore: 0, unreadable: [], otherFiles: [], tooMuch: null,
+  };
   const seen = new Set<string>();
+  let bytes = 0;
   for (const file of files) {
-    const refuse = (message: string) =>
-      result.invalid.push({ path: file.path.slice(0, MAX_PATH_BYTES), position: null, sigmaId: null, title: null, message });
-    if (Buffer.byteLength(file.path) > MAX_PATH_BYTES || /[\0\uFFFD]/.test(file.path)) {
-      refuse('The name of the file is too long or not valid text');
-      continue;
+    const path = file.path.slice(0, MAX_PATH_BYTES);
+    if (seen.has(path)) continue;
+    seen.add(path);
+    const found = readFile(path, file);
+    if (found.invalid > 0) {
+      result.unreadable.push(path);
+      const listed = found.listed.slice(0, Math.max(0, LISTED_IN_ALL - result.invalid.length));
+      result.invalid.push(...listed);
+      result.invalidMore += found.invalid - listed.length;
+    } else if (found.rules.length === 0) {
+      result.otherFiles.push(path);
     }
-    if (seen.has(file.path)) continue;
-    seen.add(file.path);
-    if ('problem' in file) {
-      refuse(file.problem);
-      continue;
+    for (const rule of found.rules) {
+      result.rules.push(rule);
+      bytes += rule.bytes;
     }
-    const text = decodeText(file.content);
-    if (text === null) {
-      refuse('It is not UTF-8 or UTF-16 text');
-      continue;
-    }
-    const found = readDocuments(file.path, text);
-    if (found.rules.length === 0 && found.invalid.length === 0) result.otherFiles.push(file.path);
-    result.rules.push(...found.rules);
-    result.invalid.push(...found.invalid);
-    if (result.rules.length > maxRules) return { ...result, tooMany: true };
+    if (result.rules.length > maxRules) return { ...result, tooMuch: 'rules' };
+    if (bytes > MAX_SOURCE_BYTES) return { ...result, tooMuch: 'bytes' };
   }
   return result;
+}
+
+interface FileContent {
+  rules: SourceRule[];
+  /** How many of its documents cannot be used; the first of them are listed. */
+  invalid: number;
+  listed: InvalidRule[];
+}
+
+function readFile(path: string, file: RawFile): FileContent {
+  const refused = (message: string): FileContent => ({
+    rules: [], invalid: 1, listed: [{ path, position: null, sigmaId: null, title: null, message }],
+  });
+  if (Buffer.byteLength(file.path) > MAX_PATH_BYTES || /[\0\uFFFD]/.test(file.path)) {
+    return refused('The name of the file is too long or not valid text');
+  }
+  if ('problem' in file) return refused(file.problem);
+  const text = decodeText(file.content);
+  if (text === null) return refused('It is not UTF-8 or UTF-16 text');
+  const documents = splitDocuments(text);
+  if (documents.length > MAX_DOCUMENTS) return refused(`It holds more than ${MAX_DOCUMENTS.toLocaleString('en')} documents`);
+  return readDocuments(path, documents);
 }
 
 /** UTF-8, or UTF-16 with its mark. Null for anything else, NUL characters included. */
@@ -106,6 +139,7 @@ export function splitDocuments(text: string): string[] {
   let current = '';
   let separatorAfterContent = false;
   const close = () => {
+    if (documents.length > MAX_DOCUMENTS) return;
     const meaningful = current.split('\n').some((line) => line.trim() !== '' && !/^(\s*#|%)/.test(line));
     if (meaningful) documents.push(current);
     current = '';
@@ -125,26 +159,31 @@ export function splitDocuments(text: string): string[] {
   return documents.length === 1 && !separatorAfterContent ? [text] : documents;
 }
 
-function readDocuments(path: string, text: string): Pick<SourceRules, 'rules' | 'invalid'> {
-  const rules: SourceRule[] = [];
-  const invalid: InvalidRule[] = [];
-  for (const [position, document] of splitDocuments(text).entries()) {
+function readDocuments(path: string, documents: string[]): FileContent {
+  const found: FileContent = { rules: [], invalid: 0, listed: [] };
+  const refuse = (position: number, sigmaId: string | null, title: string | null, message: string) => {
+    found.invalid++;
+    if (found.listed.length < LISTED_PER_FILE) {
+      found.listed.push({ path, position, sigmaId, title, message: message.slice(0, MAX_MESSAGE) });
+    }
+  };
+  for (const [position, document] of documents.entries()) {
     let raw: unknown;
     try {
       raw = yaml.load(document);
     } catch (error) {
-      invalid.push({ path, position, sigmaId: null, title: null, message: yamlMessage(error) });
+      refuse(position, null, null, yamlMessage(error));
       continue;
     }
     if (!looksLikeRule(raw)) continue;
-    const sigmaId = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : null;
+    const sigmaId = idOf(raw.id);
     const title = typeof raw.title === 'string' ? raw.title.slice(0, 300) : null;
     const message = problemOf(raw, sigmaId);
     if (message) {
-      invalid.push({ path, position, sigmaId, title, message: message.slice(0, MAX_MESSAGE) });
+      refuse(position, sigmaId, title, message);
       continue;
     }
-    rules.push({
+    found.rules.push({
       path,
       position,
       sigmaId,
@@ -154,9 +193,16 @@ function readDocuments(path: string, text: string): Pick<SourceRules, 'rules' | 
       level: raw.level ?? null,
       tags: Array.isArray(raw.tags) ? raw.tags.filter((t): t is string => typeof t === 'string') : [],
       description: typeof raw.description === 'string' ? raw.description.slice(0, 1000) : null,
+      bytes: loadedBytes(raw),
     });
   }
-  return { rules, invalid };
+  return found;
+}
+
+/** Some repositories number their rules, and YAML reads those ids as numbers. */
+function idOf(id: unknown): string | null {
+  const text = typeof id === 'string' || Number.isSafeInteger(id) ? String(id).trim() : '';
+  return text || null;
 }
 
 /** Repositories hold other YAML too: pipelines, compose files, settings. */
@@ -167,8 +213,11 @@ function looksLikeRule(value: unknown): value is SigmaRule & Record<string, unkn
 }
 
 function problemOf(raw: SigmaRule & Record<string, unknown>, sigmaId: string | null): string | null {
-  const unsafe = unsafeValue(raw);
-  if (unsafe) return unsafe;
+  // The same limit as for a rule written in the editor or sent to the API.
+  if (writtenOutBytes(raw) > MAX_RULE_BYTES) {
+    return `It is too large once its YAML aliases are written out: more than ${MAX_RULE_BYTES / 1024} KB, or nested too deeply`;
+  }
+  if (holdsUnstorableText(raw)) return 'It holds characters that cannot be stored';
   if (isTooLarge(raw.detection)) return 'It has too many selections, values or regular expressions';
   if ('action' in raw) return 'Sigma rule collections (action: global) are not supported';
   const { errors } = SigmaParser.validate(raw);
@@ -181,34 +230,11 @@ function problemOf(raw: SigmaRule & Record<string, unknown>, sigmaId: string | n
   return null;
 }
 
-/**
- * What the database cannot store. How much a rule may hold to be checked and run
- * is decided by the support check, for every rule alike.
- */
-function unsafeValue(root: unknown): string | null {
-  let size = 0;
-  let problem: string | null = null;
-  const text = (value: string) => {
-    size += value.length;
-    if (value.includes('\0') || /[\uD800-\uDFFF]/u.test(value)) problem = 'It holds characters that cannot be stored';
-  };
-  const visit = (value: unknown, depth: number): void => {
-    if (problem) return;
-    if (++size > MAX_WRITTEN_OUT || depth > MAX_DEPTH) {
-      problem = 'It is too large or too deeply nested';
-      return;
-    }
-    if (typeof value === 'string') text(value);
-    else if (Array.isArray(value)) for (const item of value) visit(item, depth + 1);
-    else if (typeof value === 'object' && value !== null && !(value instanceof Date)) {
-      for (const [key, item] of Object.entries(value)) {
-        text(key);
-        visit(item, depth + 1);
-      }
-    }
-  };
-  visit(root, 0);
-  return problem;
+/** What the database cannot store. Looked for once the size is known to be small. */
+function holdsUnstorableText(value: unknown): boolean {
+  if (typeof value === 'string') return value.includes('\0') || /[\uD800-\uDFFF]/u.test(value);
+  if (typeof value !== 'object' || value === null || value instanceof Date) return false;
+  return Object.entries(value).some(([key, item]) => holdsUnstorableText(key) || holdsUnstorableText(item));
 }
 
 function yamlMessage(error: unknown): string {

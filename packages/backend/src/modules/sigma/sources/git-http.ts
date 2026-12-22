@@ -4,9 +4,10 @@
  * token. Addresses are checked by safeFetch, redirects are refused.
  */
 
-import { safeFetch, SsrfBlockedError } from '../../../utils/ssrf-guard.js';
+import { safeFetch } from '../../../utils/ssrf-guard.js';
 import { SourceError, type SourceErrorCode } from './errors.js';
 import type { SourceLimits } from './limits.js';
+import { memoryToDownload } from './memory.js';
 import { filterPackets } from './packets.js';
 
 export interface SourceCredentials {
@@ -99,8 +100,8 @@ export class GitHttp {
     let response: Response;
     try {
       response = await send(url, init);
-    } catch (error) {
-      throw this.failed(error instanceof SsrfBlockedError ? blockedCode(error) : 'NETWORK');
+    } catch {
+      throw this.failed('NETWORK');
     }
     if (response.status !== 200) {
       void response.body?.cancel().catch(() => {});
@@ -138,6 +139,7 @@ export class GitHttp {
       here += chunk.length;
       this.received += chunk.length;
       this.windowBytes += chunk.length;
+      if (memoryToDownload(this.received) > this.options.limits.memoryBytes) throw new SourceError('NOT_ENOUGH_MEMORY');
       if (here > limit) throw new SourceError(tooLarge);
       if (this.received > this.options.limits.downloadBytes) throw new SourceError('DOWNLOAD_TOO_LARGE');
       yield chunk;
@@ -154,10 +156,6 @@ export class GitHttp {
       this.transferring = false;
     }
   }
-}
-
-function blockedCode(error: SsrfBlockedError): SourceErrorCode {
-  return /resolve/i.test(error.message) && !/blocked address/i.test(error.message) ? 'NETWORK' : 'BLOCKED';
 }
 
 function codeOfStatus(status: number, withCredentials: boolean): SourceErrorCode {

@@ -76,6 +76,66 @@ describe('one address with a noisy past', () => {
     expect(await invariants(s.orgId, 3_001)).toEqual([]);
   }, 60_000);
 
+  it('never swallows a new detection: the attacker who came back opens a new incident', async () => {
+    const s = await setup();
+    const [crit, high] = [await s.rule('critical'), await s.rule('high')];
+    await noise(s, await s.rule('low'), 3_000);
+    await groupDetections(await record(s, [{ rule: crit, ip: IP }]), s.orgId);
+    const [{ id }] = await incidentsOf(s.orgId);
+    await incidentsService.update(id, s.orgId, { status: 'resolved' }, s.user.id);
+    // Two set apart, still short of the third, and one stored but not decided yet.
+    for (let i = 0; i < 2; i++) await groupDetections(await record(s, [{ rule: high, ip: IP }]), s.orgId);
+    const last = await record(s, [{ rule: high, ip: IP }]);
+    await recoverPending();
+    expect((await incidentsOf(s.orgId)).map((i) => i.detection_count)).toEqual([3_001]);
+    await afterGrouping(s.orgId, await groupDetections(last, s.orgId));
+    expect((await incidentsOf(s.orgId)).map((i) => [i.status, i.detection_count])).toEqual([['resolved', 3_001], ['open', 3]]);
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(await invariants(s.orgId, 3_004)).toEqual([]);
+  }, 60_000);
+
+  it('a critical stored meanwhile is told, not linked in silence', async () => {
+    const s = await setup();
+    const medium = await s.rule('medium');
+    await noise(s, await s.rule('low'), 3_000);
+    const first = await groupDetections(await record(s, times(5, () => ({ rule: medium, ip: IP }))), s.orgId);
+    await afterGrouping(s.orgId, { ...first, backlog: [] });
+    add.mockClear();
+    const worse = await record(s, [{ rule: await s.rule('critical'), ip: IP }]);
+    await linkBacklog(first.backlog[0], Date.now() + 30_000);
+    expect((await incidentsOf(s.orgId)).map((i) => [i.severity, i.detection_count])).toEqual([['medium', 3_005]]);
+    await afterGrouping(s.orgId, await groupDetections(worse, s.orgId));
+    expect(add.mock.calls.map(([job, data]) => [job, data.severity])).toEqual([['updated-incident', 'critical']]);
+    expect(await invariants(s.orgId, 3_006)).toEqual([]);
+  }, 60_000);
+
+  it('is announced with the severity of the old ones, however many are newer', async () => {
+    const s = await setup();
+    const [high, medium, low] = [await s.rule('high'), await s.rule('medium'), await s.rule('low')];
+    await groupDetections(await record(s, times(2, () => ({ rule: high, ip: IP })), { ago: 4 * 3_600_000 }), s.orgId);
+    await noise(s, low, 3_000);
+    await afterGrouping(s.orgId, await groupDetections(await record(s, times(5, () => ({ rule: medium, ip: IP }))), s.orgId));
+    expect((await incidentsOf(s.orgId)).map((i) => [i.severity, i.detection_count])).toEqual([['high', 3_007]]);
+    expect(add.mock.calls.map(([job, data]) => [job, data.severity])).toEqual([['new-incident', 'high']]);
+  }, 60_000);
+
+  it('tells when old ones raise the severity after all, as when the database was too slow to look back', async () => {
+    const s = await setup();
+    const [high, medium] = [await s.rule('high'), await s.rule('medium')];
+    await groupDetections(await record(s, times(2, () => ({ rule: high, ip: IP })), { ago: 4 * 3_600_000 }), s.orgId);
+    await noise(s, await s.rule('low'), 2_000);
+    const ids = await record(s, times(5, () => ({ rule: medium, ip: IP })));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    slow.on = true;
+    await statementLimit(400);
+    const outcome = await groupDetections(ids, s.orgId);
+    slow.on = false;
+    await statementLimit(60_000);
+    await afterGrouping(s.orgId, outcome);
+    expect(add.mock.calls.map(([job, data]) => [job, data.severity])).toEqual([['new-incident', 'medium'], ['updated-incident', 'high']]);
+    expect(await invariants(s.orgId, 2_007)).toEqual([]);
+  }, 60_000);
+
   it('new detections and two workers linking the same rest count everything once', async () => {
     const s = await setup();
     await noise(s, await s.rule('low'), 6_000);

@@ -76,6 +76,24 @@ describe('incidents from external sources', () => {
     expect((await incidentsOf(s.orgId))[0].status).toBe('open');
   });
 
+  it.each([
+    ['title', { title: 'Mine' }],
+    ['priority', { priority: 'P2' }],
+    ['severity', { severity: 'low' as const }],
+  ])('only flags the resolution after an organization token changed the %s', async (_what, patch) => {
+    const s = await setup();
+    const opened = await openOrUpdateExternal(message(s.receiverId, 'k'));
+    await incidentsService.update((opened as { incidentId: string }).incidentId, s.orgId, patch as never, null);
+    expect(await openOrUpdateExternal(resolved(s.receiverId, 'k'))).toMatchObject({ action: 'flagged' });
+  });
+
+  it('still closes one only the source has changed', async () => {
+    const s = await setup();
+    await openOrUpdateExternal(message(s.receiverId, 'k'));
+    await openOrUpdateExternal(message(s.receiverId, 'k', { severity: 'critical', title: 'Worse' }));
+    expect(await openOrUpdateExternal(resolved(s.receiverId, 'k'))).toMatchObject({ action: 'resolved' });
+  });
+
   it('keeps the title and description an analyst gave the flood incident', async () => {
     const s = await setup();
     let last: { incidentId: string } | undefined;

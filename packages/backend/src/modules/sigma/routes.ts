@@ -7,7 +7,7 @@ import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
 import { notificationChannelsService } from '../notification-channels/index.js';
 import { auditLogService } from '../audit-log/service.js';
-import { SIGMA_RULE_STATES, type SigmaRuleState } from '@logtide/shared';
+import { MAX_NOTICE_COOLDOWN_SECONDS, SIGMA_RULE_STATES, type SigmaRuleState } from '@logtide/shared';
 import { withLimitLock } from '../../capabilities/index.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 import { setSigmaRuleStateChecked } from './rule-commands.js';
@@ -15,12 +15,13 @@ import { assertRoomForRules, auditActionFor, stateForEnabled } from './rule-stat
 import { trySamples } from './rule-samples.js';
 import { ruleTestingRoutes } from './rule-testing-routes.js';
 import { isRunning } from './types.js';
+import { RulesTooLargeError } from './organization-size.js';
 import { sigmaRuleRoutes } from './rule-routes.js';
 import { ruleSourceRoutes } from './sources/routes.js';
 import { SourceRequestError } from './sources/request-error.js';
 import { logsourceRoutes } from './logsource/routes.js';
 import { overrideRoutes } from './override-routes.js';
-import { OverrideError, setOverrideChannels } from './override-service.js';
+import { OverrideError, setNoticeCooldown, setOverrideChannels } from './override-service.js';
 import { ignoredWebhookWarnings } from './webhook-address.js';
 import { ruleManagementService } from './rule-management-service.js';
 import { ruleListQuerySchema } from './rule-query.js';
@@ -156,7 +157,7 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
 
         return reply.send(result);
       } catch (error) {
-        if (error instanceof CapabilityError) {
+        if (error instanceof CapabilityError || error instanceof RulesTooLargeError) {
           throw error;
         }
         if (error instanceof z.ZodError) {
@@ -313,6 +314,8 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
             state: { type: 'string', enum: [...SIGMA_RULE_STATES] },
             channelIds: { type: 'array', items: { type: 'string', format: 'uuid' } },
             yaml: { type: 'string' },
+            // Checked below: null means the default.
+            noticeCooldownSeconds: {},
           },
         },
       },
@@ -328,6 +331,8 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
         state: z.enum(SIGMA_RULE_STATES).optional(),
         channelIds: z.array(z.string().guid()).optional(),
         yaml: z.string().min(1).optional(),
+        // Minimum time between two notices, null for the default.
+        noticeCooldownSeconds: z.number().int().min(0).max(MAX_NOTICE_COOLDOWN_SECONDS).nullable().optional(),
       });
 
       const params = paramsSchema.parse(request.params);
@@ -414,7 +419,7 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
       }
 
       // Update channels if provided
-      let tuned = false;
+      const tuned: string[] = [];
       if (body.channelIds !== undefined) {
         // Verify the rule exists if we haven't already fetched it
         if (!rule) {
@@ -426,17 +431,37 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
         // On a synced rule they belong to the override: writing the source's
         // would change nothing of what is notified.
         try {
-          tuned = await setOverrideChannels(params.id, body.organizationId, body.channelIds, request.user.id);
+          if (await setOverrideChannels(params.id, body.organizationId, body.channelIds, request.user.id)) {
+            tuned.push('channelIds');
+          }
         } catch (error) {
           if (error instanceof OverrideError) return reply.code(error.statusCode).send({ error: error.message });
           throw error;
         }
-        if (!tuned) {
+        if (tuned.length === 0) {
           await notificationChannelsService.setSigmaRuleChannels(params.id, body.channelIds, body.organizationId);
         }
       }
 
-      if (state === undefined && body.channelIds === undefined && body.yaml === undefined) {
+      if (body.noticeCooldownSeconds !== undefined) {
+        try {
+          const onOverride = await setNoticeCooldown(
+            params.id,
+            body.organizationId,
+            body.noticeCooldownSeconds,
+            request.user.id
+          );
+          if (onOverride) tuned.push('noticeCooldownSeconds');
+        } catch (error) {
+          if (error instanceof OverrideError) return reply.code(error.statusCode).send({ error: error.message });
+          throw error;
+        }
+      }
+
+      if (
+        state === undefined && body.channelIds === undefined && body.yaml === undefined &&
+        body.noticeCooldownSeconds === undefined
+      ) {
         return reply.code(400).send({ error: 'No update fields provided' });
       }
 
@@ -451,7 +476,8 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
         metadata: {
           ...(state !== undefined ? { enabled: state === 'production', state, from } : {}),
           channelIds: body.channelIds,
-          ...(tuned ? { override: ['channelIds'] } : {}),
+          ...(body.noticeCooldownSeconds !== undefined ? { noticeCooldownSeconds: body.noticeCooldownSeconds } : {}),
+          ...(tuned.length > 0 ? { override: tuned } : {}),
           ...(body.yaml !== undefined ? { yaml: true } : {}),
         },
       });

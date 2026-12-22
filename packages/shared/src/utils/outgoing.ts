@@ -92,13 +92,19 @@ function patternFor(name: string): string {
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(name)) return `(?<![\\p{L}\\p{N}]|\\d\\.)${literal}(?![\\p{L}\\p{N}]|\\.\\d)`;
   if (/^[0-9a-f:.]*:[0-9a-f:.]*$/i.test(name)) return `(?<![\\p{L}\\p{N}:])${literal}(?![\\p{L}\\p{N}]|:[0-9a-f:])`;
   // A host with its domain, or a user with theirs, goes as a whole: no piece of it stays.
-  return `(?<!${WORD}|${WORD}[.@])${literal}(?:[.@]${WORD}+)*(?!${WORD})`;
+  return `(?<!${WORD}|${WORD}[.@])${literal}(?:(?:[.@]|%40)${WORD}+)*(?!${WORD})`;
 }
 
-/** The text without these names, wherever they stand whole, in any case. */
+/** The name as it stands in the query of a link. */
+const inLink = (name: string) =>
+  encodeURIComponent(name)
+    .replace(/%20/g, '+')
+    .replace(/[!'()~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+
+/** The text without these names, wherever they stand whole, in any case, links included. */
 export function withoutNames(text: string, names: readonly string[]): string {
   const lower = text.toLowerCase();
-  return names
+  return [...new Set(names.flatMap((name) => [name, inLink(name)]))]
     .filter((name) => name.length > 1 && lower.includes(name.toLowerCase()))
     // The longest first: one name can be a part of another.
     .sort((a, b) => b.length - a.length)

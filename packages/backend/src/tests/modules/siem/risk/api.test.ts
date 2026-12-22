@@ -63,7 +63,7 @@ describe('risk score API', () => {
     await hits(s, 20, { user: 'Mario' });
     expect((await admin('GET', entityUrl(s, 'user', 'mario'))).body.entity.score).toBe(120);
     expect((await member('GET', entityUrl(s, 'user', 'mario'))).status).toBe(403);
-    expect((await member('GET', `${base}/entities?${q(s, { type: 'user' })}`)).body).toEqual({ entities: [], total: 0, truncated: false });
+    expect((await member('GET', `${base}/entities?${q(s, { type: 'user' })}`)).body).toEqual({ entities: [], total: 0, truncated: false, readFrom: null });
     expect((await owner('GET', `${base}/entities?${q(s, { type: 'user' })}`)).body.total).toBe(1);
     expect((await admin('POST', `${base}/reset`, { organizationId: s.orgId, projectId: s.projectId, type: 'user', value: 'mario', reason: 'checked' })).status).toBe(200);
 

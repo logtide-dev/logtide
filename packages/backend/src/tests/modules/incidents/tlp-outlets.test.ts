@@ -815,6 +815,28 @@ describe('first notice of an incident that goes on from a labelled one', () => {
     await expectNobody();
   });
 
+  it('nor does the notice of the incident it is merged into', async () => {
+    const [older] = (await detect('critical', { client_ip: '203.0.113.78' }, 'probe')).opened;
+    await firstNotice(older);
+    await saveRiskSettings(orgId, { users: true }, ctx.user.id);
+    const found: string[] = [];
+    for (let i = 0; i < 20; i++) found.push(...(await detect('low', { user: 'mario.rossi' }, 'probe')).opened);
+    expect((await row(found[0])).title).toBe('High risk user: mario.rossi');
+    // Nobody was told about it yet, so the one that stays says it.
+    expect(await mergeIncidents(orgId, [found[0], older], { userId: ctx.user.id })).toMatchObject({ targetId: older });
+    net.requests.length = 0;
+    net.mails.length = 0;
+    const add = vi.mocked(incidentNotificationQueue.add);
+    add.mockClear();
+    await flushNotices(orgId, new Date(Date.now() + 10 * 60_000));
+    const notice = add.mock.calls.map((c) => c[1]).find((d) => d.incidentId === older)!;
+    await processIncidentNotification(job(notice));
+    await deliver();
+    expect(net.requests.length).toBeGreaterThan(0);
+    expect(sent()).toContain('High risk user');
+    expect(sent()).not.toMatch(/mario/i);
+  });
+
   it('a host of the labelled one joins another incident: nobody outside reads its name', async () => {
     const host = `${CANARY}-host`;
     const other = '203.0.113.78';

@@ -27,6 +27,8 @@ export interface Backlog {
   key: string;
   /** Whose history says it; the detections go to the incident that has the key. */
   incidentId: string;
+  /** When it was written. What arrives later is news, and never linked from here. */
+  upTo: string;
 }
 
 const BATCH = 2_000;
@@ -35,11 +37,12 @@ const SMALLEST_BATCH = 100;
 interface Entry {
   projectId: string | null;
   key: string;
+  upTo: string;
 }
 
 /** The caller holds the lock of the incident, or just created it. */
-export async function noteBacklog(trx: Trx, { scope, key, incidentId }: Backlog): Promise<void> {
-  const entry: Entry = { projectId: scope.projectId, key };
+export async function noteBacklog(trx: Trx, { scope, key, incidentId, upTo }: Backlog): Promise<void> {
+  const entry: Entry = { projectId: scope.projectId, key, upTo };
   await sql`
     UPDATE incident_history
     SET metadata = jsonb_set(coalesce(metadata, '{}'::jsonb), '{backlog}',
@@ -47,8 +50,8 @@ export async function noteBacklog(trx: Trx, { scope, key, incidentId }: Backlog)
     WHERE incident_id = ${incidentId} AND action = 'created'`.execute(trx);
 }
 
-async function clearBacklog(trx: Trx, { scope, key, incidentId }: Backlog): Promise<void> {
-  const entry: Entry = { projectId: scope.projectId, key };
+async function clearBacklog(trx: Trx, { scope, key, incidentId, upTo }: Backlog): Promise<void> {
+  const entry: Entry = { projectId: scope.projectId, key, upTo };
   await sql`
     UPDATE incident_history h
     SET metadata = CASE WHEN rest.entries IS NULL THEN h.metadata - 'backlog' ELSE jsonb_set(h.metadata, '{backlog}', rest.entries) END
@@ -62,7 +65,8 @@ async function clearBacklog(trx: Trx, { scope, key, incidentId }: Backlog): Prom
 /**
  * Links what is left for a key, newest first, until `until`. True when nothing
  * is left. The incident may have been closed or merged since: the detections
- * still belong where the key points.
+ * still belong where the key points. Only detections set apart before it
+ * opened: a pending one still has to be decided, and may open the next one.
  */
 export async function linkBacklog(backlog: Backlog, until: number): Promise<boolean> {
   const { scope, key } = backlog;
@@ -95,7 +99,10 @@ function linkBatch(backlog: Backlog, before: Date | null, size: number): Promise
     if (live?.incident_id && (await liveKeys(trx, scope, [key])).get(key)?.incident_id !== live.incident_id) {
       throw new RetryTransaction();
     }
-    let query = unplacedRows(trx, scope, key).limit(size);
+    let query = unplacedRows(trx, scope, key)
+      .where('grouping_state', '=', 'apart')
+      .where('time', '<', new Date(backlog.upTo))
+      .limit(size);
     if (incident) query = query.where('time', '>', new Date(new Date(incident.created_at).getTime() - DAY_MS));
     // The page before ended here; several detections can have this very time.
     if (before) query = query.where('time', '<', new Date(before.getTime() + 1));
@@ -122,10 +129,11 @@ export async function leftBacklogs(since: Date): Promise<Backlog[]> {
     WHERE h.action = 'created' AND h.created_at > ${since} AND h.metadata ? 'backlog'
     ORDER BY h.created_at`.execute(db);
   return rows.flatMap((r) =>
-    r.entries.map(({ projectId, key }) => ({
+    r.entries.map(({ projectId, key, upTo }) => ({
       scope: { organizationId: r.organization_id, projectId },
       key,
       incidentId: r.incident_id,
+      upTo,
     }))
   );
 }

@@ -58,3 +58,5 @@ https://github.com/SigmaHQ/sigma/blob/f76bd016a2a63de3c87ac88324b4a875ae137435/r
 https://github.com/SigmaHQ/sigma/blob/f76bd016a2a63de3c87ac88324b4a875ae137435/rules/cloud/aws/cloudtrail/aws_new_lambda_layer_attached.yml
 https://github.com/SigmaHQ/sigma/blob/f76bd016a2a63de3c87ac88324b4a875ae137435/rules/cloud/gcp/audit/gcp_access_policy_deleted.yml
 https://github.com/SigmaHQ/sigma/blob/f76bd016a2a63de3c87ac88324b4a875ae137435/rules/application/kubernetes/audit/kubernetes_audit_privileged_pod_creation.yml
+https://github.com/SigmaHQ/sigma/blob/f76bd016a2a63de3c87ac88324b4a875ae137435/rules-emerging-threats/2025/Malware/Shai-Hulud/proc_creation_lnx_mal_shai_hulud_malicious_npm_package_installation.yml
+https://github.com/SigmaHQ/sigma/blob/f76bd016a2a63de3c87ac88324b4a875ae137435/rules-emerging-threats/2025/Malware/Shai-Hulud/proc_creation_win_mal_shai_hulud_malicious_npm_package_installation.yml

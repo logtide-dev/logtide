@@ -39,6 +39,10 @@ export interface EntityDetail {
   multiplier: number;
   tactics: string[];
   countingFrom: string;
+  /** Only the newest detections could be read: the score is not exact. */
+  partial?: boolean;
+  /** Points that sit in open incidents about somebody else. */
+  pointsElsewhere?: number;
   contributions: Array<{
     detectionId: string;
     ruleId: string;
@@ -96,7 +100,7 @@ export const riskAPI = {
     return securityRequest('PUT', 'risk/settings', { body: { organizationId, ...change } });
   },
   /** `truncated`: the busiest organizations are scored on their newest detections only. */
-  entities(query: EntityQuery): Promise<{ entities: EntitySummary[]; total: number; truncated: boolean }> {
+  entities(query: EntityQuery): Promise<{ entities: EntitySummary[]; total: number; truncated: boolean; readFrom?: string | null }> {
     const { includeExcluded, ...rest } = query;
     return securityRequest('GET', 'risk/entities', {
       query: { ...rest, includeExcluded: includeExcluded ? 'true' : undefined },

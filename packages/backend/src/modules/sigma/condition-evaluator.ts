@@ -1,4 +1,11 @@
-import { SigmaFieldMatcher, newBudget, type Budget, type MatchIssues } from './field-matcher.js';
+import {
+  SigmaFieldMatcher,
+  ComparisonBudgetError,
+  GRACE_WORK,
+  newBudget,
+  type Budget,
+  type MatchIssues,
+} from './field-matcher.js';
 import {
   parseCondition,
   resolveSelectionName,
@@ -38,7 +45,49 @@ function namesFor(pattern: string, block: Record<string, unknown>): string[] {
   return names;
 }
 
+export const UNCHECKED_FILTER_NOTE =
+  'A "not" filter could not be checked in time on this log, so the detection was kept';
+
 const parsed = new Map<string, ConditionNode>();
+
+/**
+ * "or" over things of which some may be impossible to evaluate: one that holds
+ * answers it; otherwise the failure is told, never taken for "no".
+ */
+function anyOf<T>(items: T[], holds: (item: T) => boolean): boolean {
+  let failed: ComparisonBudgetError | undefined;
+  for (const item of items) {
+    try {
+      if (holds(item)) return true;
+    } catch (error) {
+      if (!(error instanceof ComparisonBudgetError)) throw error;
+      failed = error;
+    }
+  }
+  if (failed) throw failed;
+  return false;
+}
+
+/** At least `count` of the items: stops as soon as that is settled either way. */
+function atLeast<T>(items: T[], count: number, holds: (item: T) => boolean): boolean {
+  let hits = 0;
+  let misses = 0;
+  let failed: ComparisonBudgetError | undefined;
+  for (const item of items) {
+    try {
+      if (holds(item)) {
+        if (++hits >= count) return true;
+      } else if (++misses > items.length - count) {
+        return false;
+      }
+    } catch (error) {
+      if (!(error instanceof ComparisonBudgetError)) throw error;
+      failed = error;
+    }
+  }
+  if (failed) throw failed;
+  return hits >= count;
+}
 
 function cachedCondition(condition: string): ConditionNode {
   let node = parsed.get(condition);
@@ -69,20 +118,24 @@ export class SigmaConditionEvaluator {
         return name !== null && this.named(name, context);
       }
       case 'not':
-        return !this.evaluateNode(node.node, context);
+        try {
+          return !this.evaluateNode(node.node, context);
+        } catch (error) {
+          if (!(error instanceof ComparisonBudgetError)) throw error;
+          // A filter that cannot be checked must not hide what it filters.
+          context.budget!.unchecked = true;
+          context.issues?.push(UNCHECKED_FILTER_NOTE);
+          return true;
+        }
       case 'and':
-        return node.nodes.every((n) => this.evaluateNode(n, context));
+        return atLeast(node.nodes, node.nodes.length, (n) => this.evaluateNode(n, context));
       case 'or':
-        return node.nodes.some((n) => this.evaluateNode(n, context));
+        return anyOf(node.nodes, (n) => this.evaluateNode(n, context));
       case 'of': {
         const matching = namesFor(node.pattern, context.detectionBlock);
-        if (matching.length === 0) return false;
-        let missing = matching.length - (node.count ?? matching.length);
-        if (missing < 0) return false;
-        for (const name of matching) {
-          if (!this.named(name, context) && missing-- === 0) return false;
-        }
-        return true;
+        const needed = node.count ?? matching.length;
+        if (matching.length === 0 || needed > matching.length) return false;
+        return atLeast(matching, needed, (name) => this.named(name, context));
       }
     }
   }
@@ -91,6 +144,7 @@ export class SigmaConditionEvaluator {
     const results = (context.results ??= new Map());
     let result = results.get(name);
     if (result === undefined) {
+      if (context.budget?.exhausted) context.budget.grace = GRACE_WORK;
       result = this.evaluateSelection(context.detectionBlock[name], context);
       results.set(name, result);
     }
@@ -105,11 +159,11 @@ export class SigmaConditionEvaluator {
 
     if (Array.isArray(selection)) {
       const isMap = (item: unknown) => typeof item === 'object' && item !== null;
-      if (selection.filter(isMap).some(map)) return true;
       const keywords = selection.filter((item) => !isMap(item));
-      return (
-        keywords.length > 0 &&
-        SigmaFieldMatcher.matchKeywords(logData, keywords, parseFieldKey(''), caseSensitive, issues, budget)
+      return anyOf([...selection.filter(isMap), ...(keywords.length > 0 ? [keywords] : [])], (item) =>
+        item === keywords
+          ? SigmaFieldMatcher.matchKeywords(logData, keywords, parseFieldKey(''), caseSensitive, issues, budget)
+          : map(item)
       );
     }
 
@@ -135,7 +189,8 @@ export class SigmaConditionEvaluator {
       budget,
       results: new Map(),
     };
-    return conditions.some(
+    return anyOf(
+      conditions,
       (condition) => typeof condition === 'string' && condition !== '' && this.evaluate(condition, context)
     );
   }

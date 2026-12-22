@@ -1,4 +1,4 @@
-import { sql, type Expression, type ExpressionBuilder, type SqlBool, type Selectable } from 'kysely';
+import { sql, type Expression, type ExpressionBuilder, type SqlBool, type Selectable, type Transaction } from 'kysely';
 import { db } from '../../database/connection.js';
 import { writeCompressed } from '../../database/compressed-writes.js';
 import type {
@@ -242,6 +242,16 @@ function logThreshold(row: { alert_type?: string | null; threshold: number }): n
   return row.alert_type === 'span' ? 0 : row.threshold;
 }
 
+/** What a rule was when it was switched off, to close what it left open. */
+export interface StoppedAlertRule {
+  previous: Pick<
+    Selectable<AlertRulesTable>,
+    'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'threshold' | 'time_window' | 'state' | 'last_triggered_at' | 'last_notified_at' | 'metric_config' | 'span_config' | 'metadata'
+  >;
+  firingInstances: MetricInstanceRow[];
+  row: Selectable<AlertRulesTable>;
+}
+
 export class AlertsService {
   // In-memory state for sustained check tracking (resets on worker restart - acceptable)
   private sustainedState = new Map<string, { count: number; lastCheck: number }>();
@@ -471,10 +481,7 @@ export class AlertsService {
       // resolved as manual and the resolve notifications are queued.
       const stopped = await this.stopRule(id, organizationId, updateData);
       if (!stopped) return null;
-      if (stopped.previous.state === 'firing') {
-        await this.resolveFiringRule(stopped.previous, stopped.firingInstances);
-      }
-      await this.closeFailingChecks(stopped.previous);
+      await this.closeStopped(stopped);
       return this.mapAlertRule(stopped.row);
     }
 
@@ -500,10 +507,7 @@ export class AlertsService {
     // resolved while the rule still exists, then the row goes.
     const stopped = await this.stopRule(id, organizationId, { updated_at: new Date() });
     if (!stopped) return false;
-    if (stopped.previous.state === 'firing') {
-      await this.resolveFiringRule(stopped.previous, stopped.firingInstances);
-    }
-    await this.closeFailingChecks(stopped.previous);
+    await this.closeStopped(stopped);
 
     const result = await db
       .deleteFrom('alert_rules')
@@ -720,16 +724,10 @@ export class AlertsService {
   private async stopRule(
     id: string,
     organizationId: string,
-    set: Record<string, unknown>
-  ): Promise<{
-    previous: Pick<
-      Selectable<AlertRulesTable>,
-      'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'threshold' | 'time_window' | 'state' | 'last_triggered_at' | 'last_notified_at' | 'metric_config' | 'span_config' | 'metadata'
-    >;
-    firingInstances: MetricInstanceRow[];
-    row: Selectable<AlertRulesTable>;
-  } | null> {
-    return db.transaction().execute(async (trx) => {
+    set: Record<string, unknown>,
+    within?: Transaction<Database>
+  ): Promise<StoppedAlertRule | null> {
+    const stop = async (trx: Transaction<Database>): Promise<StoppedAlertRule | null> => {
       const previous = await trx
         .selectFrom('alert_rules')
         .select(['id', 'organization_id', 'project_id', 'name', 'alert_type', 'threshold', 'time_window', 'state', 'last_triggered_at', 'last_notified_at', 'metric_config', 'span_config', 'metadata'])
@@ -750,7 +748,38 @@ export class AlertsService {
         .returningAll()
         .executeTakeFirstOrThrow();
       return { previous, firingInstances, row };
-    });
+    };
+    return within ? stop(within) : db.transaction().execute(stop);
+  }
+
+  /**
+   * Switch a rule on or off inside the transaction of the caller, for what must
+   * change together with it. What comes back after switching off a rule goes to
+   * `closeStopped` once the transaction has committed.
+   */
+  async switchWithin(
+    trx: Transaction<Database>,
+    id: string,
+    organizationId: string,
+    enabled: boolean
+  ): Promise<StoppedAlertRule | null> {
+    const set = { updated_at: new Date(), last_error: null, last_error_at: null, consecutive_timeouts: 0 };
+    if (!enabled) return this.stopRule(id, organizationId, set, trx);
+    await trx
+      .updateTable('alert_rules')
+      .set({ ...set, enabled: true })
+      .where('id', '=', id)
+      .where('organization_id', '=', organizationId)
+      .execute();
+    return null;
+  }
+
+  /** Closes what a rule left open when it was switched off: its incident, and the messages about its checks failing. */
+  async closeStopped(stopped: StoppedAlertRule): Promise<void> {
+    if (stopped.previous.state === 'firing') {
+      await this.resolveFiringRule(stopped.previous, stopped.firingInstances);
+    }
+    await this.closeFailingChecks(stopped.previous);
   }
 
   /**

@@ -44,6 +44,8 @@ export interface AlertNotificationData {
   service?: string;
   /** Sigma jobs only: author of the rule, when it has one. */
   rule_author?: string;
+  /** Sigma jobs only: notices of the rule its cooldown held back since the last one. */
+  held_notices?: number;
   /** ISO start of the firing episode (the rule's last_triggered_at). */
   firing_since?: string;
   incident_id?: string | null;

@@ -607,6 +607,8 @@ export interface SigmaRuleOverridesTable {
   notes: Generated<string | null>;
   email_recipients: Generated<string[] | null>;
   channel_ids: Generated<string[] | null>;
+  /** Migration 108. */
+  notice_cooldown_seconds: Generated<number | null>;
   updated_by: Generated<string | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
@@ -2256,6 +2258,9 @@ export interface OrganizationDetectionSettingsTable {
   trusted_ips: Generated<string[]>;
   /** NULL: the score of addresses and hosts opens no incident. */
   entity_risk_enabled_at: Generated<Timestamp | null>;
+  /** Last detection the recovery job of the risk score has looked at. */
+  risk_swept_until: Generated<Timestamp | null>;
+  risk_swept_id: Generated<string | null>;
   updated_at: Generated<Timestamp>;
 }
 

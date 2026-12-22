@@ -63,6 +63,12 @@
 	let detections = $state<DetectionEvent[]>([]);
 	let comments = $state<IncidentComment[]>([]);
 	let history = $state<IncidentHistoryEntry[]>([]);
+	/** Of an incident the risk score opened: the page of the entity it is about. */
+	const byScore = $derived(history.find((h) => h.action === 'created' && h.metadata?.reason === 'risk_score')?.metadata);
+	const scorePath = $derived.by(() => {
+		const path = byScore?.entityPath;
+		return typeof path === 'string' && path.startsWith('/dashboard/security/entities/') ? path : null;
+	});
 	let sourceEvents = $state<IncidentSourceEvent[]>([]);
 	let metricAlert = $state<IncidentMetricAlertDetail | null>(null);
 	let withheldNames = $state<string[]>([]);
@@ -319,7 +325,7 @@
 	}
 
 	function publish() {
-		if (incident) void goto(buildPublishToStatusPageUrl(incident, withheldNames));
+		if (incident) void goto(buildPublishToStatusPageUrl(incident, withheldNames, byScore ? String(byScore.entityType) : null));
 	}
 
 	async function exportPdf() {
@@ -395,6 +401,11 @@
 			{/snippet}
 		</EmptyState>
 	{:else if incident}
+		{#if scorePath}
+			<p class="mb-3 text-sm">
+				Opened by the risk score. <a class="underline" href={scorePath}>See what made the score</a>
+			</p>
+		{/if}
 		<PageHeader
 			title={incident.title}
 			description={incident.description ?? undefined}

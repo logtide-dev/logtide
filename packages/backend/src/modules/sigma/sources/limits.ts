@@ -7,6 +7,8 @@
 const MB = 2 ** 20;
 
 export interface SourceLimits {
+  /** Memory it may take (memory.ts). Infinity: not known, not checked. */
+  memoryBytes: number;
   /** Bytes received, answers of every request together. */
   downloadBytes: number;
   /** The list of branches and tags. */
@@ -34,6 +36,7 @@ export interface SourceLimits {
 }
 
 export const SOURCE_LIMITS: SourceLimits = {
+  memoryBytes: Infinity,
   downloadBytes: 50 * MB,
   refsBytes: 16 * MB,
   objectBytes: 16 * MB,
@@ -51,5 +54,9 @@ export const SOURCE_LIMITS: SourceLimits = {
   slowBytes: 64 * 1024,
 };
 
-/** Heap of the thread that reads a source. */
-export const WORKER_HEAP_MB = 512;
+/**
+ * Heap of the thread that reads a source. Small on purpose: with more, it only
+ * collects garbage later and takes a third more memory from the worker.
+ */
+export const WORKER_HEAP_MB = 256;
+export const WORKER_YOUNG_HEAP_MB = 16;

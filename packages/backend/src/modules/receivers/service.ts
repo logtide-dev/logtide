@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { LogInput, ReceiverAdapterType, ReceiverFieldMapping, ReceiverIncidentSettings } from '@logtide/shared';
+import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
 
 export interface Receiver {
@@ -357,6 +358,30 @@ export class ReceiversService {
       .limit(limit)
       .execute();
     return rows.map((r) => ({ id: r.id, receiverId: r.receiver_id, error: r.error, receivedAt: new Date(r.received_at) }));
+  }
+
+  /**
+   * Whether a pending event that arrived before this one, and is not among
+   * `together`, is the same Wazuh alert (manager, id and timestamp).
+   */
+  async hasEarlierCopy(event: EventWithReceiver, together: string[]): Promise<boolean> {
+    const { id, timestamp, manager } = event.rawPayload as { id?: unknown; timestamp?: unknown; manager?: { name?: unknown } };
+    const own = db.selectFrom('receiver_events').select('received_at').where('id', '=', event.eventId);
+    const earlier = await db
+      .selectFrom('receiver_events')
+      .select('id')
+      .where('receiver_id', '=', event.id)
+      .where('status', '=', 'pending')
+      .where('id', 'not in', together)
+      .where((eb) =>
+        eb.or([eb('received_at', '<', own), eb.and([eb('received_at', '=', own), eb('id', '<', event.eventId)])])
+      )
+      .where(sql<boolean>`raw_payload->>'id' = ${String(id)}`)
+      .where(sql<boolean>`raw_payload->>'timestamp' = ${String(timestamp)}`)
+      .where(sql<boolean>`coalesce(raw_payload->'manager'->>'name', '') = ${typeof manager?.name === 'string' ? manager.name : ''}`)
+      .limit(1)
+      .executeTakeFirst();
+    return earlier !== undefined;
   }
 
   /**

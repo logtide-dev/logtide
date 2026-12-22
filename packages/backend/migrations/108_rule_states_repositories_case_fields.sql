@@ -111,9 +111,13 @@ ALTER TABLE sigma_rules
   ADD COLUMN IF NOT EXISTS source_removed_at TIMESTAMPTZ NULL,
   -- Minimum time between two notices of the rule; NULL = the default.
   ADD COLUMN IF NOT EXISTS notice_cooldown_seconds INTEGER NULL CHECK (notice_cooldown_seconds >= 0),
-  -- Notices the cooldown held back.
+  -- Notices the cooldown held back since the last one that went out.
   ADD COLUMN IF NOT EXISTS notices_held BIGINT NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS last_notice_held_at TIMESTAMPTZ NULL;
+
+-- The cooldown of a synced or pack rule, like the rest of its tuning.
+ALTER TABLE sigma_rule_overrides
+  ADD COLUMN IF NOT EXISTS notice_cooldown_seconds INTEGER NULL CHECK (notice_cooldown_seconds >= 0);
 
 UPDATE sigma_rules SET state = 'off' WHERE enabled = FALSE AND state = 'production';
 

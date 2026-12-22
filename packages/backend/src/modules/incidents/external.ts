@@ -358,11 +358,21 @@ async function someoneIsOnIt(trx: Trx, incident: IncidentDbRow): Promise<boolean
     .limit(1)
     .executeTakeFirst();
   if (comment) return true;
+  // A token of the organization names no user. What it changed is told apart
+  // from what the source and the system did by the reason those write.
   const change = await trx
     .selectFrom('incident_history')
     .select('id')
     .where('incident_id', '=', incident.id)
-    .where('user_id', 'is not', null)
+    .where((eb) =>
+      eb.or([
+        eb('user_id', 'is not', null),
+        eb.and([
+          eb('action', 'not in', ['created', 'source_event']),
+          sql<boolean>`coalesce(metadata->>'reason', '') NOT IN ('source_event', 'inherited')`,
+        ]),
+      ])
+    )
     .limit(1)
     .executeTakeFirst();
   return change !== undefined;

@@ -7,12 +7,13 @@
  * in production.
  */
 
-import { sql } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import type { SigmaRuleState } from '@logtide/shared';
 import { context } from '@logtide/shared/context';
 import { db } from '../../database/connection.js';
 import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
-import { alertsService } from '../alerts/service.js';
+import type { Database } from '../../database/types.js';
+import { alertsService, type StoppedAlertRule } from '../alerts/service.js';
 import type { SupportResult } from './support-check.js';
 import { canRun, storedRuleSupport } from './support-state.js';
 import { isRunning, RUNNING_STATES } from './types.js';
@@ -70,19 +71,22 @@ export async function assertRoomForRules(organizationId: string, adding: number)
 /**
  * Move rules to a state. Ids of other organizations are ignored. All or
  * nothing against the plan limit: CapabilityError propagates and nothing has
- * changed.
+ * changed. A rule that is `unless` when it is written stays as it is.
  */
 export async function setRuleState(
   ids: string[],
   state: SigmaRuleState,
-  actor: RuleActor
+  actor: RuleActor,
+  unless?: SigmaRuleState
 ): Promise<SetRuleStateResult> {
   if (ids.length === 0) return { found: [], changed: [], unsupported: [] };
-  if (!isRunning(state)) return change([...new Set(ids)], state, actor);
-  return withLimitLock(actor.organizationId, 'sigma.max_active_rules', () => change([...new Set(ids)], state, actor));
+  if (!isRunning(state)) return change([...new Set(ids)], state, actor, unless);
+  return withLimitLock(actor.organizationId, 'sigma.max_active_rules', () => change([...new Set(ids)], state, actor, unless));
 }
 
-async function change(ids: string[], state: SigmaRuleState, actor: RuleActor): Promise<SetRuleStateResult> {
+async function change(
+  ids: string[], state: SigmaRuleState, actor: RuleActor, unless?: SigmaRuleState
+): Promise<SetRuleStateResult> {
   const { organizationId, userId } = actor;
   const rows = await db
     .selectFrom('sigma_rules')
@@ -95,85 +99,105 @@ async function change(ids: string[], state: SigmaRuleState, actor: RuleActor): P
     .execute();
 
   const unsupported: SetRuleStateResult['unsupported'] = [];
-  const movable = rows.filter((row) => {
-    if (!isRunning(state) || row.state === state) return row.state !== state;
+  // A rule already in the state is looked at too: its linked alert may not be.
+  const allowed = rows.filter((row) => {
+    if (!isRunning(state) || row.state === state) return true;
     const support = storedRuleSupport(row);
     const runs = canRun(support);
     if (!runs) unsupported.push({ id: row.id, problems: support.problems });
     return runs;
   });
   const found = rows.map((r) => r.id);
-  if (movable.length === 0) return { found, changed: [], unsupported };
+  if (allowed.length === 0) return { found, changed: [], unsupported };
   if (isRunning(state)) {
-    await assertRoomForRules(organizationId, movable.filter((r) => !isRunning(r.state)).length);
+    await assertRoomForRules(organizationId, allowed.filter((r) => !isRunning(r.state)).length);
   }
 
-  const { changed, pause, resume } = await db.transaction().execute(async (trx) => {
+  const { changed, stopped } = await db.transaction().execute(async (trx) => {
     const locked = await trx
       .selectFrom('sigma_rules')
       .select(['id', 'title', 'state', 'alert_rule_id', 'linked_alert_paused'])
       .where('organization_id', '=', organizationId)
-      .where('id', '=', sql<string>`ANY(${movable.map((r) => r.id)}::uuid[])`)
-      .where('state', '!=', state)
+      .where('id', '=', sql<string>`ANY(${allowed.map((r) => r.id)}::uuid[])`)
+      // Not those already in the state: their linked alert may have to be put right.
+      .$if(unless !== undefined, (qb) => qb.where('state', '!=', unless!))
       .orderBy('id')
       .forUpdate()
       .execute();
-    if (locked.length === 0) return { changed: [], pause: [], resume: [] };
-
-    await trx
-      .updateTable('sigma_rules')
-      .set({
-        state,
-        state_changed_at: new Date(),
-        state_changed_by: userId,
-        state_before_pack_off: null,
-        updated_at: new Date(),
-      })
-      .where('organization_id', '=', organizationId)
-      .where('id', '=', sql<string>`ANY(${locked.map((r) => r.id)}::uuid[])`)
-      .execute();
-
-    // The linked alert rule: paused when it was active and the rule leaves
-    // production, resumed only if this is what paused it.
-    const leaving = locked.filter((r) => r.state === 'production' && r.alert_rule_id).map((r) => r.alert_rule_id!);
-    const pause = leaving.length === 0 ? [] : (
-      await trx
-        .selectFrom('alert_rules')
-        .select('id')
-        .where('organization_id', '=', organizationId)
-        .where('id', 'in', leaving)
-        .where('enabled', '=', true)
-        .execute()
-    ).map((r) => r.id);
-    if (pause.length > 0) {
+    const moving = locked.filter((r) => r.state !== state);
+    if (moving.length > 0) {
       await trx
         .updateTable('sigma_rules')
-        .set({ linked_alert_paused: true })
+        .set({
+          state,
+          state_changed_at: new Date(),
+          state_changed_by: userId,
+          state_before_pack_off: null,
+          updated_at: new Date(),
+        })
         .where('organization_id', '=', organizationId)
-        .where('alert_rule_id', 'in', pause)
-        .where('id', '=', sql<string>`ANY(${locked.map((r) => r.id)}::uuid[])`)
-        .execute();
-    }
-    const resume = state !== 'production' ? [] : locked.filter((r) => r.linked_alert_paused && r.alert_rule_id);
-    if (resume.length > 0) {
-      await trx
-        .updateTable('sigma_rules')
-        .set({ linked_alert_paused: false })
-        .where('organization_id', '=', organizationId)
-        .where('id', 'in', resume.map((r) => r.id))
+        .where('id', '=', sql<string>`ANY(${moving.map((r) => r.id)}::uuid[])`)
         .execute();
     }
     return {
-      changed: locked.map((r) => ({ id: r.id, title: r.title, from: r.state, to: state })),
-      pause,
-      resume: resume.map((r) => r.alert_rule_id!),
+      changed: moving.map((r) => ({ id: r.id, title: r.title, from: r.state, to: state })),
+      stopped: await followState(trx, locked, state, organizationId),
     };
   });
 
-  // Through the alerts service: pausing a firing alert also closes its incident.
-  for (const id of pause) await alertsService.updateAlertRule(id, organizationId, { enabled: false });
-  for (const id of resume) await alertsService.updateAlertRule(id, organizationId, { enabled: true });
+  // Everything above is saved, all of it or nothing. What is left is closing
+  // the incidents of alerts that were firing: one that fails stops no other.
+  for (const alert of stopped) {
+    try {
+      await alertsService.closeStopped(alert);
+    } catch (error) {
+      console.error(`[Sigma] Could not close the incident of alert rule ${alert.previous.id}:`, error);
+    }
+  }
   return { found, changed, unsupported };
+}
+
+/**
+ * The linked alert rules, in the transaction of the state: paused when they are
+ * active and the rule leaves production, resumed only if this is what paused
+ * them. A rule already in its state is put right too, so asking again repairs.
+ * An alert that was active beside a rule that was off at the upgrade is left
+ * alone: it was never paused.
+ */
+async function followState(
+  trx: Transaction<Database>,
+  rules: { id: string; state: SigmaRuleState; alert_rule_id: string | null; linked_alert_paused: boolean }[],
+  state: SigmaRuleState,
+  organizationId: string
+): Promise<StoppedAlertRule[]> {
+  const linked = rules.filter((r) => r.alert_rule_id && (r.linked_alert_paused || r.state === 'production'));
+  if (linked.length === 0) return [];
+  const alerts = await trx
+    .selectFrom('alert_rules')
+    .select(['id', 'enabled'])
+    .where('organization_id', '=', organizationId)
+    .where('id', 'in', linked.map((r) => r.alert_rule_id!))
+    .orderBy('id')
+    .forUpdate()
+    .execute();
+
+  const stopped: StoppedAlertRule[] = [];
+  for (const { id: alertId, enabled } of alerts) {
+    for (const rule of linked.filter((r) => r.alert_rule_id === alertId)) {
+      const pause = state !== 'production' && enabled;
+      const resume = state === 'production' && rule.linked_alert_paused;
+      if (!pause && !resume) continue;
+      const before = await alertsService.switchWithin(trx, alertId, organizationId, resume);
+      if (before) stopped.push(before);
+      await trx
+        .updateTable('sigma_rules')
+        .set({ linked_alert_paused: pause })
+        .where('organization_id', '=', organizationId)
+        .where('id', '=', rule.id)
+        .execute();
+    }
+  }
+  return stopped;
 }
 
 /** Audit action of a change of state: what matters is whether the rule notifies. */

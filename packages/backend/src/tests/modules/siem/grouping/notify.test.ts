@@ -17,6 +17,7 @@ import { SigmaDetectionEngine } from '../../../../modules/sigma/detection-engine
 import { incidentsService } from '../../../../modules/incidents/service.js';
 import { flushNotices } from '../../../../modules/siem/grouping/notify.js';
 import { recoverPending } from '../../../../modules/siem/grouping/recover.js';
+import { mergeIncidents } from '../../../../modules/siem/incident-actions.js';
 import { processSigmaDetection } from '../../../../queue/jobs/sigma-detection.js';
 import { detectionsOf, HOUR, incidentsOf, invariants, MINUTE, quietConsole, setup, times, type Rule, type Setup } from './helpers.js';
 
@@ -213,6 +214,80 @@ describe('notices', () => {
     expect(updates()).toHaveLength(2);
     expect(await invariants(s.orgId, 412)).toEqual([]);
   });
+
+  it('a merge keeps the notice that was still waiting', async () => {
+    const waiting = { id: crypto.randomUUID(), kind: 'opened' as const };
+    const two = async (firstTold: boolean) => {
+      const s = await setup();
+      const [medium, critical] = [await s.rule('medium'), await s.rule('critical')];
+      await run(s, times(5, () => ({ rule: medium, ip: IP })));
+      await run(s, [{ rule: critical, ip: '93.184.216.34' }]);
+      const [older, newer] = await incidentsOf(s.orgId);
+      await db.updateTable('incidents').set({ pending_notice: JSON.stringify(waiting), notified_at: null }).where('id', '=', newer.id).execute();
+      if (!firstTold) await db.updateTable('incidents').set({ notified_at: null }).where('id', '=', older.id).execute();
+      add.mockClear();
+      await mergeIncidents(s.orgId, [older.id, newer.id], { userId: s.user.id });
+      await flushNotices(s.orgId);
+      return { older, newer };
+    };
+    const told = await two(true);
+    expect(incidentNotices()).toEqual([
+      expect.objectContaining({
+        job: 'updated-incident', incidentId: told.older.id, severity: 'critical',
+        description: `Severity rose from medium to critical. New in this incident: ${told.newer.title}.`,
+      }),
+    ]);
+    const untold = await two(false);
+    expect(incidentNotices()).toEqual([expect.objectContaining({ job: 'new-incident', incidentId: untold.older.id, severity: 'critical' })]);
+  });
+
+  it('a merge with only the growth of a campaign waiting tells it, and silences nobody', async () => {
+    const s = await setup();
+    const [one, many] = [await s.rule('critical'), await s.rule('critical')];
+    await run(s, [{ rule: one, ip: IP }]);
+    await run(s, times(6, (i) => ({ rule: many, ip: `93.184.216.${i}` })));
+    await run(s, times(100, (i) => ({ rule: many, ip: `93.184.7.${i}` })));
+    const [older, campaign] = await incidentsOf(s.orgId);
+    expect(campaign.pending_notice).toMatchObject({ rules: [], grownFrom: 6 });
+    await mergeIncidents(s.orgId, [older.id, campaign.id], { userId: s.user.id });
+    expect((await incidentsOf(s.orgId))[0].pending_notice).toMatchObject({ kind: 'updated', grownFrom: 1 });
+    add.mockClear();
+    await run(s, [{ rule: await s.rule('critical'), ip: '93.184.8.1' }]);
+    expect(incidentNotices()).toEqual([expect.objectContaining({ job: 'new-incident' })]);
+    await flushNotices(s.orgId, new Date(Date.now() + 10 * MINUTE));
+    expect(incidentNotices()[1]).toMatchObject({ job: 'updated-incident', description: 'It grew from 1 to 107 detections.' });
+  });
+
+  it('a merge without news leaves no notice', async () => {
+    const s = await setup();
+    const rule = await s.rule('critical');
+    await run(s, [{ rule, ip: IP }]);
+    await run(s, [{ rule, ip: '93.184.216.34' }]);
+    const [older, newer] = await incidentsOf(s.orgId);
+    await db.updateTable('incidents').set({ pending_notice: JSON.stringify({ id: crypto.randomUUID(), kind: 'updated', rules: [] }) })
+      .where('id', '=', newer.id).execute();
+    await mergeIncidents(s.orgId, [older.id, newer.id], { userId: s.user.id });
+    const left = await sql<{ n: number }>`SELECT count(*)::int AS n FROM incidents WHERE organization_id = ${s.orgId} AND pending_notice IS NOT NULL`.execute(db);
+    expect(left.rows[0].n).toBe(0);
+  });
+
+  it.each(['null', '"text"', '[]', '{}', '{"id":"x","kind":"other"}', '{"id":"x","kind":"updated","rules":"no"}', '{"id":"x","kind":"updated","grownFrom":null}'])(
+    'a broken notice (%s) is dropped and the others go out',
+    async (broken) => {
+      const s = await setup();
+      const rule = await s.rule('critical');
+      await run(s, [{ rule, ip: IP }]);
+      const [{ id }] = await incidentsOf(s.orgId);
+      await sql`UPDATE incidents SET pending_notice = ${broken}::jsonb WHERE id = ${id}`.execute(db);
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      add.mockClear();
+      await run(s, [{ rule, ip: '93.184.216.34' }]);
+      expect(incidentNotices()).toEqual([expect.objectContaining({ job: 'new-incident' })]);
+      expect(log.mock.calls.map(([text]) => text)).toEqual([expect.stringContaining(id)]);
+      const left = await sql<{ n: number }>`SELECT count(*)::int AS n FROM incidents WHERE organization_id = ${s.orgId} AND pending_notice IS NOT NULL`.execute(db);
+      expect(left.rows[0].n).toBe(0);
+    }
+  );
 
   it('a notice that cannot be queued is sent later, once', async () => {
     const s = await setup();

@@ -58,6 +58,8 @@ const HOST_FIELDS = [
 ];
 
 const KNOWN_FIELDS = new Set([...IP_FIELDS, ...USER_FIELDS, ...HOST_FIELDS]);
+/** Fields that say who did it. A host does not: ingestion writes it on every log that names one. */
+const WHO_FIELDS = [...IP_FIELDS, ...USER_FIELDS];
 
 // Prefixes that only say where the fields were put.
 const CONTAINER = /^(?:metadata|attributes|fields|data|extra|context|labels|eventdata|event|resource)\./;
@@ -145,6 +147,31 @@ function addressOf(values: unknown[], proxies: AddressMatcher): { value: string;
   return inner === null ? null : { value: inner, isPublic: false };
 }
 
+// Lines whose writer puts the address it saw in a fixed place: access logs at
+// the start, sshd at the end. Anything else in them is what the client sent.
+const ACCESS_LINE = /^\s*(\S+) \S+ \S+ ["[]/;
+const SSHD_LINE = /\bfrom (\S+) port \d{1,5}(?: ssh2)?(?: \[preauth\])?\s*$/;
+// The usual nginx format ends with X-Forwarded-For, after referer and agent. A quote a client sends is escaped.
+const FORWARDED_AT_END = /\] "[^"]*" \d{3} (?:\d+|-) "[^"]*" "[^"]*" "([^"]*)"\s*$/;
+
+/**
+ * The address a message is about. In a line with a place for the address its
+ * writer saw only that one counts, also when it is private or a proxy: any
+ * other was sent by the client. In other texts, the only public one.
+ */
+function addressOfMessage(message: string, proxies: AddressMatcher): { value: string; isPublic: boolean } | null {
+  for (const line of [ACCESS_LINE, SSHD_LINE]) {
+    const seen = line.exec(message)?.[1];
+    if (!seen || !parseAddress(seen)) continue;
+    const own = addressOf([seen], proxies);
+    if (own?.isPublic || line !== ACCESS_LINE) return own;
+    const forwarded = FORWARDED_AT_END.exec(message)?.[1];
+    return (forwarded ? addressOf([forwarded], proxies) : null) ?? own;
+  }
+  const written = addressesInText(message).filter((a) => addressKind(a) === 'public' && !proxies.has(a));
+  return written.length === 1 ? { value: written[0], isPublic: true } : null;
+}
+
 function cleanName(raw: unknown): string | null {
   // eslint-disable-next-line no-control-regex
   const value = String(raw).replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
@@ -181,14 +208,12 @@ export function entitiesOf(
     if (address) add({ type: 'ip', value: address.value, isPublicIp: address.isPublic });
   }
   // A message quotes what clients send. It only names somebody when no field does.
-  const named = [...KNOWN_FIELDS].some((name) =>
+  const named = WHO_FIELDS.some((name) =>
     fields.get(name)?.some((v) => !NO_VALUE.has(String(v).trim().toLowerCase()))
   );
   if (!named) {
-    const written = addressesInText(log.message ?? '').filter(
-      (a) => addressKind(a) === 'public' && !proxies.has(a)
-    );
-    if (written.length === 1) add({ type: 'ip', value: written[0], isPublicIp: true });
+    const address = addressOfMessage(log.message ?? '', proxies);
+    if (address) add({ type: 'ip', value: address.value, isPublicIp: address.isPublic });
   }
   for (const [type, names] of [['user', USER_FIELDS], ['host', HOST_FIELDS]] as const) {
     for (const field of inOrder(names)) {

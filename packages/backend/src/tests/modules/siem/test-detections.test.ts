@@ -93,7 +93,8 @@ describe('detections of rules in test', () => {
     });
     expect(rows[0].grouping_key).toMatch(/^ip:203\.0\.113\./);
     const rule = await db.selectFrom('sigma_rules').select('last_fired_at').where('id', '=', id).executeTakeFirstOrThrow();
-    expect(rule.last_fired_at).not.toBeNull();
+    // Not a firing: "last fired" and "never fired" are about production.
+    expect(rule.last_fired_at).toBeNull();
   });
 
   it('never join the incident of a rule in production on the same log', async () => {

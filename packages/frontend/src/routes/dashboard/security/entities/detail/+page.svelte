@@ -156,6 +156,17 @@
           <span class="text-3xl font-semibold tabular-nums">{n(entity.score)}</span>
           <span class="text-muted-foreground">points. An incident opens at {n(entity.threshold)}. {changeText(entity.score, entity.previousScore)}.</span>
         </p>
+        {#if entity.partial}
+          <p class="text-sm font-medium">
+            Partial: this entity has too many detections to read them all, so only the newest 20,000 are counted here. The
+            number is not exact, and only a critical detection opens an incident.
+          </p>
+        {/if}
+        {#if entity.pointsElsewhere}
+          <p class="text-sm text-muted-foreground">
+            {n(entity.pointsElsewhere)} of these points are in open incidents about something else. They do not open another one.
+          </p>
+        {/if}
         {#if entity.excluded}
           <p class="text-sm">This entity is excluded: its score opens no incident.</p>
         {/if}
@@ -179,7 +190,8 @@
             Here the points are multiplied by {entity.multiplier}, because different rules point at different attack stages
             ({entity.tactics.map(tacticName).join(', ')}). This is already in the points below.
           {/if}
-          A detection marked false positive on its incident counts nothing.
+          File changes reported by Wazuh below high count as one rule. A detection marked false positive on its incident
+          counts nothing.
         </p>
         {#if entity.contributions.length === 0}
           <p role="status" class="text-sm">Nothing counts at the moment.</p>
