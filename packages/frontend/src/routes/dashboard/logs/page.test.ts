@@ -1226,3 +1226,21 @@ describe('logs page: terminal paging', () => {
     expect(document.querySelectorAll('.terminal-line')).toHaveLength(60);
   });
 });
+
+describe('logs page: refused queries', () => {
+  it('keeps the error position in step with the text in the bar', async () => {
+    await renderPage();
+    await waitFor(() => expect(h.getLogs).toHaveBeenCalledTimes(1));
+    h.getLogs.mockRejectedValueOnce(new LogQueryError('Unknown key', 0));
+    await submitQuery('   foo:bar  ');
+    expect(queryInput().value).toBe('foo:bar');
+  });
+
+  it('does not say No logs match when a linked query is refused', async () => {
+    h.getLogs.mockRejectedValue(new LogQueryError('Regex refused', 0));
+    await renderPage('/dashboard/logs?project=p1&q=~(%22a%22)');
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Regex refused'));
+    expect(screen.queryByText(/No logs match/)).toBeNull();
+    expect(screen.getByText('Could not run this query')).toBeInTheDocument();
+  });
+});

@@ -240,3 +240,11 @@ describe('errors of regex queries', () => {
     await expect(logsAPI.getLogs({ projectId: 'p1' })).rejects.toThrow('The query took too long to run.');
   });
 });
+
+describe('a refused regex among several', () => {
+  it('points at none of them', async () => {
+    respond({ statusCode: 400, error: 'Cannot run that regex' }, { ok: false, status: 400, statusText: 'Bad Request' });
+    const p = logsAPI.getLogs({ projectId: 'p1', q: '~("a") path:~("b")' });
+    await expect(p).rejects.toMatchObject({ name: 'LogQueryError', message: 'Cannot run that regex', position: -1 });
+  });
+});
