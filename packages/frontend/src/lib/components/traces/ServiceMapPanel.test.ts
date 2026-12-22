@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('$app/environment', () => ({ browser: true }));
+const api = vi.hoisted(() => ({ aggregateSpans: vi.fn(async () => ({ groups: [] as unknown[] })) }));
+vi.mock('$lib/api/traces', () => ({ tracesAPI: api }));
 
 vi.stubGlobal(
   'ResizeObserver',
@@ -44,6 +46,24 @@ async function clickNode(name: string) {
 }
 
 describe('ServiceMapPanel', () => {
+  it('names the databases and queues the selected service talks to, with their marks', async () => {
+    api.aggregateSpans.mockImplementation(async (p: { groupBy: string[] }) => ({
+      groups: p.groupBy[0] === 'attr:messaging.system'
+        ? [{ values: ['kafka'], count: 2 }, { values: [null], count: 9 }]
+        : [{ values: ['postgresql', null], count: 4 }, { values: [null, 'redis'], count: 3 }, { values: [null, null], count: 9 }],
+    }));
+    render(ServiceMapPanel, props());
+    await clickNode('checkout api');
+    for (const name of ['PostgreSQL', 'Redis', 'Apache Kafka']) expect(await screen.findByText(name)).toBeInTheDocument();
+    expect(api.aggregateSpans).toHaveBeenCalledWith(expect.objectContaining({ service: ['checkout api'], projectId: 'p1' }));
+  });
+
+  it('marks a node named after a system, and no other', async () => {
+    render(ServiceMapPanel, props({ data: data('redis') }));
+    expect(document.querySelector('[data-map-node="redis"] [data-testid="node-mark"]')).not.toBeNull();
+    expect(document.querySelector('[data-map-node="db"] [data-testid="node-mark"]')).toBeNull();
+  });
+
   it('node click shows View logs, View errors and View operations', async () => {
     const onViewTraces = vi.fn();
     render(ServiceMapPanel, props({ onViewTraces }));

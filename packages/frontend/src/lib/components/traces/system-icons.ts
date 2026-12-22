@@ -563,6 +563,19 @@ export function systemIcon(system: string): SystemIcon | null {
   return has(ICONS, key) ? ICONS[key] : null;
 }
 
+// Service names that can only mean the system itself. Aliases and names like
+// `cosmos`, `progress` or `hive` are left out: a service of yours may be called that.
+const SERVICE_NAMES = new Set([
+  'postgresql', 'postgres', 'mysql', 'mariadb', 'mongodb', 'redis', 'memcached', 'elasticsearch',
+  'opensearch', 'clickhouse', 'cassandra', 'kafka', 'rabbitmq',
+]);
+
+/** The brand mark of a service of the map that is named exactly after a well-known system, or null. */
+export function serviceIcon(name: string): SystemIcon | null {
+  const id = name.trim().toLowerCase();
+  return SERVICE_NAMES.has(id) ? systemIcon(id) : null;
+}
+
 /** Every icon in the lookup, for tests. */
 export const SYSTEM_ICONS: Readonly<Record<string, SystemIcon>> = ICONS;
 
