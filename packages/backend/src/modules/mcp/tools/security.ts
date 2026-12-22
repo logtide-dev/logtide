@@ -5,9 +5,11 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { incidentsService } from '../../incidents/service.js';
 import { db } from '../../../database/connection.js';
 import { SiemService } from '../../siem/service.js';
+import { listDetections } from '../../siem/detections-query.js';
 import { SiemDashboardService } from '../../siem/dashboard-service.js';
 import { IncidentError } from '../../incidents/types.js';
 import { setSigmaRuleEnabledChecked } from '../../sigma/rule-commands.js';
+import { SigmaRuleUnsupportedError } from '../../sigma/support-state.js';
 import { getPackById } from '../../detection-packs/pack-definitions.js';
 import { CapabilityError } from '../../../capabilities/errors.js';
 import { ruleManagementService } from '../../sigma/rule-management-service.js';
@@ -123,7 +125,7 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
         organizationId: organizationIdArg,
         status: z.enum(['open', 'investigating', 'resolved', 'false_positive']).optional().describe('Only this status.'),
         severity: severityArg.optional().describe('Only this severity.'),
-        source: z.enum(['sigma', 'alert', 'monitor', 'manual', 'hardware']).optional().describe('Only this source.'),
+        source: z.enum(['sigma', 'alert', 'monitor', 'manual', 'hardware', 'external']).optional().describe('Only this source.'),
         limit: limitArg,
         offset: offsetArg,
       },
@@ -188,18 +190,25 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
           Promise.all([
             args.comments > 0 ? incidentsService.listComments(incident.id, organizationId) : Promise.resolve([]),
             args.history > 0 ? incidentsService.listHistory(incident.id, organizationId) : Promise.resolve([]),
-            siemService.getIncidentDetections(incident.id, organizationId),
+            listDetections(
+              {
+                organizationId,
+                incidentId: incident.id,
+                projectIds: ctx.fullOrganizations.has(organizationId)
+                  ? undefined
+                  : [...reachableProjectIds(ctx, organizationId)],
+              },
+              { limit: 20, offset: 0 },
+            ),
           ]),
         );
         const crossProject = (await crossProjectIncidents(ctx, base, organizationId, [incident.id])).has(incident.id);
-        const reachable = detections.filter((d) => isRowReachable(ctx, d));
-        const shown = reachable.slice(0, 20);
         return {
           incident: viewIncidentDetail(incident, crossProject),
           comments: (comments ?? []).slice(-args.comments).map(viewIncidentComment),
           history: (history ?? []).slice(0, args.history).map(viewIncidentHistory),
-          detections: shown.map(viewDetection),
-          detectionsTotal: reachable.length,
+          detections: detections.detections.filter((d) => isRowReachable(ctx, d)).map(viewDetection),
+          detectionsTotal: detections.total,
         };
       }),
   );
@@ -376,7 +385,7 @@ const updateIncidentInput = z
   .object({
     incidentId: incidentIdArg,
     organizationId: organizationIdArg,
-    status: z.enum(['open', 'investigating', 'resolved', 'false_positive']).optional().describe('New status. false_positive applies to security incidents only.'),
+    status: z.enum(['open', 'investigating', 'resolved', 'false_positive']).optional().describe('New status. false_positive applies to security incidents only and keeps their rules silent for the same attacker for 24 hours.'),
     severity: severityArg.optional(),
     assigneeId: z.string().uuid({ message: 'assigneeId must be a UUID' }).nullable().optional().describe('User id from list_members, or null to unassign.'),
     title: z.string().min(1).max(500).optional().describe('Needs a credential that reaches every project when the incident links detections of other projects.'),
@@ -421,7 +430,7 @@ async function asSecurityToolError<T>(body: () => Promise<T>): Promise<T> {
   try {
     return await body();
   } catch (err) {
-    if (err instanceof IncidentError || err instanceof CapabilityError) throw new McpToolError(err.message);
+    if (err instanceof IncidentError || err instanceof CapabilityError || err instanceof SigmaRuleUnsupportedError) throw new McpToolError(err.message);
     throw err;
   }
 }
@@ -556,6 +565,13 @@ function registerSecurityWriteTools(server: McpServer, ctx: McpAccessContext, ba
         const organizationId = rule.organizationId;
         const actor = await resolveActor(ctx, organizationId);
         requireAdmin(actor, 'Enabling or disabling a Sigma rule');
+        // An override can make a rule run in projects this credential does not reach.
+        const reachable = reachableProjectIds(ctx, organizationId);
+        // For a credential of the whole organization the others are deleted projects.
+        const everywhere = ctx.fullOrganizations.has(organizationId);
+        if (!everywhere && rule.override?.projectIds?.some((id) => !reachable.has(id))) {
+          throw new McpToolError('This rule also runs in projects this credential does not reach');
+        }
         checkWriteRate(ctx);
 
         const toggled = await asSecurityToolError(() =>

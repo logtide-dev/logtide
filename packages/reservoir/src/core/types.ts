@@ -936,8 +936,8 @@ export type TraceQueryResultWithoutTotal = Omit<TraceQueryResult, 'total'> & { t
 export interface IngestSpansResult extends IngestResult {
   /**
    * Positions of the spans counted in `ingested` that were there already, for
-   * an engine that keeps one of each (TimescaleDB). The others store the span
-   * again and read it once.
+   * an engine that keeps one of each (TimescaleDB): empty when all are new.
+   * Left out by the others, which store the span again and read it once.
    */
   repeated?: number[];
 }
@@ -1474,10 +1474,17 @@ export interface DiscoverMetadataKeysParams {
   to: Date;
   /** Default DISCOVER_DEFAULT_SAMPLE_SIZE, clamped to 1..DISCOVER_MAX_SAMPLE_SIZE. */
   sampleSize?: number;
+  /**
+   * Only logs of these services. Applied before the sample is taken, so a
+   * quiet service is not lost next to a busy one.
+   */
+  service?: string | string[];
+  /** Levels of nested objects spelled out in a key. Default 2, clamped to 1..DISCOVER_MAX_DEPTH. */
+  depth?: number;
 }
 
 export interface MetadataKeyOccurrence {
-  /** Top-level key, or `parent.child` for one nested level (the child name may contain dots). */
+  /** Top-level key, or a dotted path through nested objects up to `depth` (names may contain dots). */
   key: string;
   /** Number of sampled logs that have the key. */
   occurrences: number;

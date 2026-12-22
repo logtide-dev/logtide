@@ -19,6 +19,11 @@ export const TENANT_TABLES = new Set<string>([
   'project_health_issues', 'project_notification_settings', 'project_health_state',
   'hardware_hosts', 'metric_catalog', 'metric_sources', 'access_tokens', 'ai_price_overrides',
   'issue_integrations', 'project_issue_destinations', 'error_group_issues',
+  'incident_grouping_keys', 'sigma_logsource_mappings', 'sigma_field_aliases',
+  'sigma_rule_overrides', 'sigma_sync_runs', 'sigma_sync_entries', 'sigma_rule_readiness',
+  'detectors', 'detector_logins', 'detector_known_places', 'service_volume_windows', 'external_rules',
+  'entity_groups', 'entity_risk_resets', 'organization_detection_settings', 'external_incidents',
+  'sigma_readiness_state',
 ]);
 
 /**

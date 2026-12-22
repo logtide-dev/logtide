@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { findRefused, isWriteFailed, MAX_ROW_CHECKS } from './ingest-outcome.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { findRefused, isWriteFailed, MAX_ROW_CHECKS, RefusedRows, ROW_CHECKS_MS } from './ingest-outcome.js';
 
 const result = (over: object) => ({ ingested: 0, failed: 0, durationMs: 1, ...over });
 
@@ -71,9 +71,76 @@ describe('findRefused', () => {
     expect(await run(1000, [], 100)).toMatchObject({ refused: [], unsearched: [] });
   });
 
+  it('takes the suspects apart: the others go in with one check, each suspect with one', async () => {
+    let checks = 0;
+    const accepted: Array<[number, number]> = [];
+    const found = await findRefused(8192, async (start, end) => {
+      checks++;
+      if (end > 8110 && !(end - start === 1 && start === 8191)) return false;
+      accepted.push([start, end]);
+      return true;
+    }, { suspectsFrom: 8110 });
+    expect(checks).toBe(84);
+    expect(accepted).toEqual([[8191, 8192], [0, 8110]].reverse());
+    expect(found).toHaveLength(81);
+    expect(found.every((row) => row.refused)).toBe(true);
+  });
+
+  describe('when time runs out', () => {
+    afterEach(() => vi.useRealTimers());
+
+    /** A database that takes `ms` per check, and refuses the rows in `bad`. */
+    const slow = (ms: number, bad: number[], onRefused?: (i: number) => void, suspectsFrom?: number) => {
+      vi.useFakeTimers({ now: 0 });
+      return findRefused(8192, async (start, end) => {
+        vi.setSystemTime(Date.now() + ms);
+        return !bad.some((b) => b >= start && b < end);
+      }, { onRefused, suspectsFrom });
+    };
+
+    it('rejects, and reports no row as refused or unsearched', async () => {
+      await expect(slow(100, spread(80, 8192))).rejects.toMatchObject({ code: 'row_search_timeout' });
+    });
+
+    it.each([20, 100, 250])('has found at least one row by then, with %i ms per check', async (ms) => {
+      const found: number[] = [];
+      await expect(slow(ms, spread(80, 8192), (i) => found.push(i))).rejects.toMatchObject({ code: 'row_search_timeout' });
+      expect(found.length).toBeGreaterThan(0);
+      expect(found.every((i) => spread(80, 8192).includes(i))).toBe(true);
+    });
+
+    it('ends after some tries when the rows found are left out of the next', async () => {
+      let bad = spread(80, 8192);
+      let tries = 0;
+      for (; tries < 100; tries++) {
+        const found: number[] = [];
+        const done = await slow(100, bad, (i) => found.push(i)).then(() => true, () => false);
+        if (done) break;
+        bad = bad.filter((i) => !found.includes(i));
+      }
+      expect(tries).toBeLessThan(80);
+    });
+
+    it('a last row that is known is no reason to run out of it', async () => {
+      const { index } = (await slow(ROW_CHECKS_MS - 1, [8191], undefined, 8191))[0];
+      expect(index).toBe(8191);
+    });
+  });
+
   it('stops at the first error that is not about a row', async () => {
     let checks = 0;
     await expect(findRefused(8, async () => { checks++; throw new Error('connection lost'); })).rejects.toThrow('connection lost');
     expect(checks).toBe(1);
+  });
+});
+
+describe('RefusedRows', () => {
+  it('knows a row again by its content, not by the time and id the server gave it', () => {
+    const rows = new RefusedRows();
+    const row = { id: 'a', time: new Date(1), message: 'm', metadata: { a: 1 } };
+    expect(rows.has(row)).toBe(false);
+    rows.add(row);
+    expect(rows.has({ ...row, id: 'b', time: new Date(2) })).toBe(true);
+    expect(rows.has({ ...row, metadata: { a: 2 } })).toBe(false);
   });
 });

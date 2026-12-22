@@ -3,12 +3,19 @@ import type { PackCategory } from '../constants/sigma-constants.js';
 import type { IncidentSource } from '../constants/monitoring-constants.js';
 import type { PanelTimeRange } from './dashboard.js';
 
+/** What a detection comes from: a Sigma rule, a detector or a rule of an external tool. */
+export type DetectionSourceKind = 'sigma' | 'detector' | 'external';
+
 export interface DetectionEvent {
   id: string;
   time: Date | string;
   organizationId: string;
   projectId: string | null;
-  sigmaRuleId: string;
+  /** Null for a detection of a detector or of an external tool. */
+  sigmaRuleId: string | null;
+  sourceKind: DetectionSourceKind;
+  /** Id of the rule, the detector or the external rule: what filters and exceptions take. */
+  ruleId: string;
   logId: string;
   severity: Severity;
   ruleTitle: string;
@@ -22,12 +29,65 @@ export interface DetectionEvent {
   matchedFields: Record<string, unknown> | null;
   incidentId: string | null;
   category: PackCategory;
+  /** Time of the log; `time` is when the detection was stored. Null before 1.10. */
+  logTime?: Date | string | null;
+  /** Addresses, users and hosts found in the log. Null before 1.10. */
+  entities?: DetectionEntity[] | null;
+  /** The entity the detection is grouped by (the service when there is no other). */
+  primaryEntity?: DetectionEntityRef | null;
+}
+
+export type DetectionEntityType = 'ip' | 'user' | 'host' | 'service';
+
+export interface DetectionEntityRef {
+  type: DetectionEntityType;
+  value: string;
+}
+
+export interface DetectionEntity extends DetectionEntityRef {
+  isPublicIp: boolean;
+}
+
+/** Identifies one row of the grouped list; send it back to act on all its detections. */
+export interface DetectionGroupRef {
+  /** One of the two is required: `ruleId` is the id of any source, `sigmaRuleId` only of a Sigma rule. */
+  ruleId?: string;
+  sigmaRuleId?: string | null;
+  projectId: string | null;
+  service: string;
+  severity: Severity;
+  entity: DetectionEntityRef | null;
+  incidentId: string | null;
+  from: string;
+  to: string;
+}
+
+export interface DetectionGroup extends DetectionGroupRef {
+  ruleId: string;
+  sigmaRuleId: string | null;
+  sourceKind: DetectionSourceKind;
+  ruleTitle: string;
+  category: PackCategory;
+  count: number;
+  /** Id of the newest detection. */
+  latestDetectionId: string;
+}
+
+/** What an incident holds, counted over all its detections. */
+export interface IncidentDetectionSummary {
+  total: number;
+  rules: { ruleId: string; sourceKind: DetectionSourceKind; title: string; severity: Severity; count: number; lastTime: string; deleted: boolean }[];
+  services: { name: string; count: number }[];
+  entities: (DetectionEntityRef & { count: number })[];
 }
 
 export interface CreateDetectionEventInput {
   organizationId: string;
   projectId?: string | null;
-  sigmaRuleId: string;
+  /** Exactly one of the three. */
+  sigmaRuleId?: string;
+  detectorId?: string;
+  externalRuleId?: string;
   logId: string;
   severity: Severity;
   ruleTitle: string;
@@ -40,6 +100,8 @@ export interface CreateDetectionEventInput {
   traceId?: string | null;
   matchedFields?: Record<string, unknown> | null;
   category?: PackCategory;
+  /** 'apart' keeps the detection out of incidents (rules in their quiet period). */
+  groupingState?: 'apart';
 }
 
 export interface Incident {
@@ -64,8 +126,18 @@ export interface Incident {
   monitorId: string | null;
   /** Alert rule behind an `alert` incident; null for every other source or after the rule was deleted. */
   alertRuleId: string | null;
+  /** Receiver behind an `external` incident; null after it was deleted. */
+  receiverId?: string | null;
+  /** The source's own page about an `external` incident, http or https. */
+  externalUrl?: string | null;
   /** Host behind a `hardware` incident; null for every other source or after the host was deleted. Optional for pre-1.7 payloads. */
   hardwareHostId?: string | null;
+  /** Incident of the same attacker that was closed or too old when this one opened. */
+  previousIncidentId?: string | null;
+  /** Where this incident went when it was merged. */
+  mergedIntoIncidentId?: string | null;
+  /** New detections no longer raise the severity. */
+  severitySetByHand?: boolean;
   acknowledgedAt: Date | string | null;
   acknowledgedBy: string | null;
   resolvedBy: string | null;
@@ -149,6 +221,7 @@ export interface IncidentHistoryEntry {
 
 export interface TopThreat {
   ruleId: string;
+  sourceKind: DetectionSourceKind;
   ruleTitle: string;
   count: number;
   severity: Severity;

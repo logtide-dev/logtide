@@ -5,7 +5,7 @@
  */
 import type { Severity, IncidentStatus } from '../constants/siem-constants.js';
 import type { IncidentSource } from '../constants/monitoring-constants.js';
-import type { DetectionEvent, Incident, IncidentComment, IncidentHistoryEntry } from './siem.js';
+import type { DetectionEvent, Incident, IncidentDetectionSummary, IncidentComment, IncidentHistoryEntry } from './siem.js';
 import type { MetricAlertCondition, MetricAlertConfig, MetricAlertWindow } from './metric-alert.js';
 
 /** Statuses that count as an active incident ("investigating" is shown as Acknowledged). */
@@ -26,6 +26,16 @@ export type IncidentHistoryAction =
   | 'status_change'
   | 'assignment_change'
   | 'severity_change'
+  | 'title_change'
+  | 'description_change'
+  /** metadata.count */
+  | 'detections_added'
+  /** metadata.count, metadata.toIncidentId */
+  | 'detections_moved'
+  /** On the incident that stays: metadata.absorbedIncidentId, title, count */
+  | 'merged'
+  /** On the absorbed one: metadata.incidentId, title, count */
+  | 'merged_into'
   | 'created'
   | 'source_event';
 
@@ -41,7 +51,7 @@ export interface IncidentProjectRef {
 }
 
 export interface IncidentSourceRef {
-  kind: 'alert' | 'monitor' | 'hardware';
+  kind: 'alert' | 'monitor' | 'hardware' | 'receiver';
   id: string;
   name: string;
 }
@@ -66,7 +76,7 @@ export interface IncidentListResponse {
  */
 export interface IncidentSourceEvent {
   id: string;
-  kind: 'alert_trigger' | 'monitor_check' | 'hardware_check';
+  kind: 'alert_trigger' | 'monitor_check' | 'hardware_check' | 'external_message';
   time: string;
   summary: string;
   detail?: Record<string, unknown>;
@@ -109,7 +119,10 @@ export interface IncidentMetricAlertDetail {
 
 export interface IncidentDetailResponse {
   incident: IncidentListItem;
+  /** The newest 50; the others come from `/incidents/:id/detections`. */
   detections: DetectionEvent[];
+  /** Counted over all of them. */
+  detectionSummary?: IncidentDetectionSummary;
   comments: IncidentComment[];
   history: IncidentHistoryEntry[];
   /** Always present, newest first; merged into the detail timeline by the UI. */
@@ -165,7 +178,7 @@ export interface IncidentBulkResult {
 
 /** Metadata of the `created` and `source_event` history rows of alert, monitor and hardware incidents. */
 export interface IncidentSourceEventMetadata {
-  source: 'alert' | 'monitor' | 'hardware';
+  source: 'alert' | 'monitor' | 'hardware' | 'external';
   sourceId: string;
   occurredAt: string;
   data: Record<string, unknown> | null;

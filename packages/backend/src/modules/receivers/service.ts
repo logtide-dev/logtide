@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import type { LogInput, ReceiverAdapterType, ReceiverFieldMapping } from '@logtide/shared';
+import type { LogInput, ReceiverAdapterType, ReceiverFieldMapping, ReceiverIncidentSettings } from '@logtide/shared';
 import { db } from '../../database/connection.js';
 
 export interface Receiver {
@@ -8,6 +8,8 @@ export interface Receiver {
   name: string;
   adapterType: ReceiverAdapterType;
   fieldMapping: ReceiverFieldMapping | null;
+  incidentSettings: ReceiverIncidentSettings | null;
+  minLevel: number | null;
   enabled: boolean;
   createdAt: Date;
   lastReceivedAt: Date | null;
@@ -20,6 +22,8 @@ export interface IngestReceiver {
   name: string;
   adapterType: ReceiverAdapterType;
   fieldMapping: ReceiverFieldMapping | null;
+  incidentSettings: ReceiverIncidentSettings | null;
+  minLevel: number | null;
   enabled: boolean;
   tokenHash: string;
 }
@@ -47,6 +51,7 @@ export interface EventWithReceiver extends IngestReceiver {
 
 export interface PendingEvent {
   id: string;
+  receiverId: string;
   error: string | null;
   receivedAt: Date;
 }
@@ -56,6 +61,8 @@ export interface CreateReceiverInput {
   name: string;
   adapterType: ReceiverAdapterType;
   fieldMapping?: ReceiverFieldMapping | null;
+  incidentSettings?: ReceiverIncidentSettings | null;
+  minLevel?: number | null;
 }
 
 export class ReceiversService {
@@ -89,6 +96,8 @@ export class ReceiversService {
         adapter_type: input.adapterType,
         token_hash: this.hashToken(token),
         field_mapping: input.fieldMapping ?? null,
+        incident_settings: input.incidentSettings ? JSON.stringify(input.incidentSettings) : null,
+        min_level: input.minLevel ?? null,
       })
       .returning(['id'])
       .executeTakeFirstOrThrow();
@@ -104,6 +113,8 @@ export class ReceiversService {
         'name',
         'adapter_type',
         'field_mapping',
+        'incident_settings',
+        'min_level',
         'enabled',
         'created_at',
         'last_received_at',
@@ -117,6 +128,8 @@ export class ReceiversService {
       name: r.name,
       adapterType: r.adapter_type as ReceiverAdapterType,
       fieldMapping: (r.field_mapping as ReceiverFieldMapping | null) ?? null,
+      incidentSettings: (r.incident_settings as ReceiverIncidentSettings | null) ?? null,
+      minLevel: r.min_level,
       enabled: r.enabled,
       createdAt: new Date(r.created_at),
       lastReceivedAt: r.last_received_at ? new Date(r.last_received_at) : null,
@@ -126,12 +139,22 @@ export class ReceiversService {
   async updateReceiver(
     id: string,
     projectId: string,
-    patch: { name?: string; enabled?: boolean; fieldMapping?: ReceiverFieldMapping | null }
+    patch: {
+      name?: string;
+      enabled?: boolean;
+      fieldMapping?: ReceiverFieldMapping | null;
+      incidentSettings?: ReceiverIncidentSettings | null;
+      minLevel?: number | null;
+    }
   ): Promise<boolean> {
     const values: Record<string, unknown> = {};
+    if (patch.minLevel !== undefined) values.min_level = patch.minLevel;
     if (patch.name !== undefined) values.name = patch.name;
     if (patch.enabled !== undefined) values.enabled = patch.enabled;
     if (patch.fieldMapping !== undefined) values.field_mapping = patch.fieldMapping;
+    if (patch.incidentSettings !== undefined) {
+      values.incident_settings = patch.incidentSettings ? JSON.stringify(patch.incidentSettings) : null;
+    }
     if (Object.keys(values).length === 0) return false;
     const result = await db
       .updateTable('receivers')
@@ -173,6 +196,8 @@ export class ReceiversService {
         'receivers.name',
         'receivers.adapter_type',
         'receivers.field_mapping',
+        'receivers.incident_settings',
+        'receivers.min_level',
         'receivers.enabled',
         'receivers.token_hash',
         'projects.organization_id',
@@ -188,6 +213,8 @@ export class ReceiversService {
       name: row.name,
       adapterType: row.adapter_type as ReceiverAdapterType,
       fieldMapping: (row.field_mapping as ReceiverFieldMapping | null) ?? null,
+      incidentSettings: (row.incident_settings as ReceiverIncidentSettings | null) ?? null,
+      minLevel: row.min_level,
       enabled: row.enabled,
       tokenHash: row.token_hash,
     };
@@ -218,12 +245,12 @@ export class ReceiversService {
   async listPendingEvents(limit: number): Promise<PendingEvent[]> {
     const rows = await db
       .selectFrom('receiver_events')
-      .select(['id', 'error', 'received_at'])
+      .select(['id', 'receiver_id', 'error', 'received_at'])
       .where('status', '=', 'pending')
       .orderBy('received_at', 'asc')
       .limit(limit)
       .execute();
-    return rows.map((r) => ({ id: r.id, error: r.error, receivedAt: new Date(r.received_at) }));
+    return rows.map((r) => ({ id: r.id, receiverId: r.receiver_id, error: r.error, receivedAt: new Date(r.received_at) }));
   }
 
   /**
@@ -257,6 +284,8 @@ export class ReceiversService {
         'receivers.name',
         'receivers.adapter_type',
         'receivers.field_mapping',
+        'receivers.incident_settings',
+        'receivers.min_level',
         'receivers.enabled',
         'receivers.token_hash',
         'projects.organization_id',
@@ -277,6 +306,8 @@ export class ReceiversService {
       name: row.name,
       adapterType: row.adapter_type as ReceiverAdapterType,
       fieldMapping: (row.field_mapping as ReceiverFieldMapping | null) ?? null,
+      incidentSettings: (row.incident_settings as ReceiverIncidentSettings | null) ?? null,
+      minLevel: row.min_level,
       enabled: row.enabled,
       tokenHash: row.token_hash,
     };

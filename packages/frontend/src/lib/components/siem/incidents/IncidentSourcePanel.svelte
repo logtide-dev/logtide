@@ -12,6 +12,7 @@
 	import { buildMatchedLogsUrl, summarizeRule } from '$lib/components/alerts/alert-model';
 	import MetricIncidentSource from '$lib/components/alerts/metric/MetricIncidentSource.svelte';
 	import AssigneePicker from './AssigneePicker.svelte';
+	import ExternalSourceCard from './ExternalSourceCard.svelte';
 	import { buildTraceUrl, formatIncidentDuration } from './incident-model';
 
 	interface Props {
@@ -214,6 +215,8 @@
 				{/if}
 			</CardContent>
 		</Card>
+	{:else if incident.source === 'external'}
+		<ExternalSourceCard name={incident.sourceRef?.name} url={incident.externalUrl} />
 	{:else if incident.source === 'hardware'}
 		<Card>
 			<CardHeader class="pb-3">

@@ -17,7 +17,15 @@ import { webhookDispatcher, buildEnvelope } from '../../modules/webhooks/index.j
 import type { Severity } from '../../database/types.js';
 
 export interface IncidentNotificationJob {
-  incidentId: string;
+  /** Absent on a new incident. A summary stands for many incidents and has no incidentId. */
+  kind?: 'updated' | 'summary';
+  /** Opened by a receiver: not a security incident. */
+  external?: boolean;
+  /** Tells apart the updates of one incident. */
+  noticeId?: string;
+  /** Summary only: the incidents to list, most severe first. */
+  incidents?: { id: string; title: string; severity: Severity }[];
+  incidentId: string | null;
   organizationId: string;
   title: string;
   description: string | null;
@@ -27,6 +35,22 @@ export interface IncidentNotificationJob {
 
 // Create the queue
 export const incidentNotificationQueue = createQueue<IncidentNotificationJob>('incident-notifications');
+
+function linkPath(job: IncidentNotificationJob): string {
+  return job.incidentId ? `/dashboard/incidents/${job.incidentId}` : '/dashboard/incidents';
+}
+
+const WEBHOOK_TYPE = {
+  new: 'incident.created',
+  updated: 'incident.updated',
+  summary: 'channel.notification',
+} as const;
+
+const SUBJECT = {
+  new: 'Security Incident: ',
+  updated: 'Security Incident updated: ',
+  summary: '',
+} as const;
 
 // Severity labels for display
 const severityLabels: Record<Severity, string> = {
@@ -69,26 +93,26 @@ function hostOf(url: string): string {
  * Send webhook notification for incident
  */
 async function sendIncidentWebhook(target: DeliveryTargets['webhooks'][number], job: IncidentNotificationJob, orgName: string): Promise<void> {
-  const frontendUrl = getFrontendUrl();
+  const type = WEBHOOK_TYPE[job.kind ?? 'new'];
 
   // Wrap in the unified envelope (WS3). organization{id,name} object stays in
   // data. event_type/timestamp superseded by envelope.type/occurredAt.
   // No project on incidents, so projectId is null.
   const envelope = buildEnvelope({
-    type: 'incident.created',
+    type,
     organizationId: job.organizationId,
     projectId: null,
     data: {
       title: job.title,
-      message: job.description || `Security incident: ${job.title}`,
+      message: job.description || `${job.external ? 'Incident' : 'Security incident'}: ${job.title}`,
       severity: job.severity,
       organization: {
         id: job.organizationId,
         name: orgName,
       },
-      incident_id: job.incidentId,
-      affected_services: job.affectedServices,
-      link: `${frontendUrl}/dashboard/incidents/${job.incidentId}`,
+      ...(job.incidentId ? { incident_id: job.incidentId, affected_services: job.affectedServices } : {}),
+      ...(job.incidents ? { incidents: job.incidents } : {}),
+      link: `${getFrontendUrl()}${linkPath(job)}`,
     },
   });
 
@@ -100,8 +124,9 @@ async function sendIncidentWebhook(target: DeliveryTargets['webhooks'][number], 
     method: target.method,
     headers: target.headers,
     organizationId: job.organizationId,
-    eventType: 'incident.created',
-    eventId: `${job.incidentId}:${target.url}`,
+    eventType: type,
+    // Without the notice id an update would be folded into one still in flight.
+    eventId: [job.incidentId, job.noticeId, target.url].filter(Boolean).join(':'),
     payload: envelope,
   });
 }
@@ -111,7 +136,7 @@ async function sendIncidentWebhook(target: DeliveryTargets['webhooks'][number], 
  */
 export async function processIncidentNotification(job: IJob<IncidentNotificationJob>): Promise<void> {
   const data = job.data;
-  console.log(`[IncidentNotification] Processing notification for incident ${data.incidentId}`);
+  console.log(`[IncidentNotification] Processing notification for ${data.incidentId ? `incident ${data.incidentId}` : 'a summary'}`);
 
   // Get organization details
   const org = await db
@@ -132,7 +157,7 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
   const routing = await resolveChannelsForEvent({
     organizationId: data.organizationId,
     eventType: 'incident',
-    explicitChannels: await notificationChannelsService.getIncidentChannels(data.incidentId),
+    explicitChannels: data.incidentId ? await notificationChannelsService.getIncidentChannels(data.incidentId) : [],
   });
   const targets = toDeliveryTargets(routing.channels);
 
@@ -161,13 +186,18 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
       notificationsService.createNotification({
         userId: member.id,
         title: data.title,
-        message: `Security Incident [${severityLabels[data.severity]}]`,
+        message:
+          data.external
+            ? `Incident [${severityLabels[data.severity]}]`
+            : data.kind === undefined
+            ? `Security Incident [${severityLabels[data.severity]}]`
+            : (data.description ?? `Security Incident [${severityLabels[data.severity]}]`),
         type: 'alert',
         organizationId: data.organizationId,
         metadata: {
           incidentId: data.incidentId,
           severity: data.severity,
-          link: `/dashboard/incidents/${data.incidentId}`,
+          link: linkPath(data),
         },
       }).catch((err) => console.error(`[IncidentNotification] Failed to create notification for ${member.id}:`, err))
     );
@@ -191,13 +221,16 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
       severity: data.severity,
       affectedServices: data.affectedServices,
       organizationName: org.name,
+      external: data.external,
+      kind: data.kind,
+      incidents: data.incidents,
     });
 
     const emailPromises = emailRecipients.map((email) =>
       transporter.sendMail({
         from: config.SMTP_FROM,
         to: email,
-        subject: `[${severityLabels[data.severity]}] Security Incident: ${data.title}`,
+        subject: `[${severityLabels[data.severity]}] ${data.external ? 'Incident: ' : SUBJECT[data.kind ?? 'new']}${data.title}`,
         html,
         text,
       }).catch((err) => console.error(`[IncidentNotification] Failed to send email to ${email}:`, err))
@@ -228,7 +261,7 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
     eventKey: data.incidentId,
     message: {
       title: data.title,
-      body: data.description || `Security incident: ${data.title}`,
+      body: data.description || `${data.external ? 'Incident' : 'Security incident'}: ${data.title}`,
       severity: data.severity,
       link: `${getFrontendUrl()}/dashboard/incidents/${data.incidentId}`,
       action: 'trigger',
@@ -241,11 +274,12 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
     await notifyOnCallTargets(targets.onCall, {
       organizationId: data.organizationId,
       action: 'trigger',
-      dedupKey: `incident:${data.incidentId}`,
-      eventType: 'incident.created',
+      // An update refreshes the page that is already open.
+      dedupKey: data.incidentId ? `incident:${data.incidentId}` : `incidents:${data.organizationId}:${data.noticeId}`,
+      eventType: WEBHOOK_TYPE[data.kind ?? 'new'],
       summary: data.title,
       severity: data.severity,
-      link: `${getFrontendUrl()}/dashboard/incidents/${data.incidentId}`,
+      link: `${getFrontendUrl()}${linkPath(data)}`,
       details: {
         description: data.description,
         affected_services: data.affectedServices,

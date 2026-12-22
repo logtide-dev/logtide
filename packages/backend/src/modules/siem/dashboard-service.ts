@@ -1,6 +1,7 @@
 import { Kysely, sql } from 'kysely';
 import { MITRE_TECHNIQUES, panelTimeRangeToMs } from '@logtide/shared';
 import type { Database } from '../../database/types';
+import { SOURCE_COLUMNS, sourceIdOf, sourceOf } from './detection-source.js';
 import type {
   DashboardStats,
   DashboardFilters,
@@ -55,7 +56,7 @@ export class SiemDashboardService {
   }
 
   /**
-   * Get top threats (Sigma rules with most detections)
+   * Get top threats (rules of any source with most detections)
    */
   private async getTopThreats(
     filters: DashboardFilters,
@@ -65,7 +66,7 @@ export class SiemDashboardService {
     let query = this.db
       .selectFrom('detection_events')
       .select([
-        'sigma_rule_id as ruleId',
+        ...SOURCE_COLUMNS,
         'rule_title as ruleTitle',
         'severity',
         'mitre_tactics as mitreTactics',
@@ -87,7 +88,7 @@ export class SiemDashboardService {
 
     const results = await query
       .groupBy([
-        'sigma_rule_id',
+        ...SOURCE_COLUMNS,
         'rule_title',
         'severity',
         'mitre_tactics',
@@ -98,7 +99,8 @@ export class SiemDashboardService {
       .execute();
 
     return results.map((row) => ({
-      ruleId: row.ruleId,
+      ruleId: sourceIdOf(row),
+      sourceKind: sourceOf(row).kind,
       ruleTitle: row.ruleTitle,
       count: row.count,
       severity: row.severity,

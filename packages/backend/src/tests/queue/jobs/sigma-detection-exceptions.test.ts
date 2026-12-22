@@ -92,6 +92,26 @@ describe('sigma detection job with exceptions', () => {
     expect(queueAdd).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['an entity, whatever field it comes from', [{ field: 'entity.ip', operator: 'equals', values: ['81.2.69.160'] }]],
+    ['a range of addresses', [{ field: 'entity.ip', operator: 'cidr', values: ['81.2.69.0/24', '2001:db8::/32'] }]],
+    ['a range on one field', [{ field: 'remote_addr', operator: 'cidr', values: ['81.2.69.160'] }]],
+    ['entity and service', [{ field: 'entity.user', operator: 'in', values: ['BOB'] }, ...COND_API]],
+  ])('suppresses by %s', async (_name, conditions) => {
+    const s = await setup();
+    await addException(s.orgId, s.rule.id, { conditions });
+    const metadata = { remote_addr: '::ffff:81.2.69.160', user: 'bob' };
+    await run(s, [{ ...logEntry('api'), metadata }, { ...logEntry('api'), metadata: { remote_addr: '81.2.70.1', user: 'eve' } }]);
+    expect((await events(s.orgId)).map((e) => e.primary_entity_value)).toEqual(['81.2.70.1']);
+  });
+
+  it('an address the client adds to X-Forwarded-For does not hide it', async () => {
+    const s = await setup();
+    await addException(s.orgId, s.rule.id, { conditions: [{ field: 'entity.ip', operator: 'cidr', values: ['5.5.5.0/24'] }] });
+    await run(s, [{ ...logEntry('api'), metadata: { 'x-forwarded-for': '5.5.5.5, 81.2.69.160' } }]);
+    expect(await events(s.orgId)).toHaveLength(1);
+  });
+
   it('expired exception does not suppress', async () => {
     const s = await setup();
     const ex = await addException(s.orgId, s.rule.id, { expiresAt: new Date(Date.now() - 3600_000) });
