@@ -220,7 +220,11 @@ describe('OTLP over gRPC', () => {
     const over = await send('logs', p.key);
     expect(over.code).toBe(grpc.status.RESOURCE_EXHAUSTED);
     expect(over.retrySeconds).toBeGreaterThan(0);
-    expect((await post('logs', p.key)).statusCode).toBe(429);
+    // And the real error handler answers the protobuf client with a Status.
+    const limited = await post('logs', p.key);
+    expect(limited.statusCode).toBe(429);
+    expect(limited.headers['content-type']).toBe('application/x-protobuf');
+    expect(limited.rawPayload.toString('latin1')).toContain('Rate limit exceeded');
     // Each signal has its own limit, as over HTTP.
     expect((await send('traces', p.key)).code).toBe(grpc.status.OK);
   });
