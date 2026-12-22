@@ -17,8 +17,8 @@ export interface BuiltInContentRule {
   maskFormatter: (match: string) => string;
   /** Text every match holds: without it there is nothing to look for. */
   needs?: string;
-  /** Longest text the pattern may read on the event loop, where its own bound says too little. */
-  mainUpTo?: number;
+  /** Longest text the pattern may read on the event loop: a few milliseconds, whatever the text. */
+  mainUpTo: number;
 }
 
 export interface BuiltInFieldRule {
@@ -54,6 +54,7 @@ export const BUILTIN_CONTENT_RULES: BuiltInContentRule[] = [
     description: 'Detects credit card numbers with separators (4111-1111-1111-1111) or known prefixes (Visa/MC/Amex/Discover)',
     // Matches 4 groups of 4 digits separated by dashes/spaces, or known issuer prefixes followed by 12-15 digits
     pattern: /\b\d{4}[- ]\d{4}[- ]\d{4}[- ]\d{4}\b|\b(?:4\d{3}|5[1-5]\d{2}|3[47]\d{2}|6(?:011|5\d{2}))\d{8,12}\b/g,
+    mainUpTo: 20_000,
     defaultAction: 'redact',
     redactLabel: '[REDACTED_CC]',
     maskFormatter: (match: string) => {
@@ -66,6 +67,7 @@ export const BUILTIN_CONTENT_RULES: BuiltInContentRule[] = [
     displayName: 'Phone Number (US)',
     description: 'Detects US phone numbers in common formats',
     pattern: /(?:\+?1[-.\s]?)?\(?[2-9]\d{2}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/g,
+    mainUpTo: 20_000,
     defaultAction: 'mask',
     redactLabel: '[REDACTED_PHONE]',
     maskFormatter: (match: string) => {
@@ -78,6 +80,7 @@ export const BUILTIN_CONTENT_RULES: BuiltInContentRule[] = [
     displayName: 'Social Security Number',
     description: 'Detects US SSN patterns (XXX-XX-XXXX)',
     pattern: /\b\d{3}-\d{2}-\d{4}\b/g,
+    mainUpTo: 20_000,
     defaultAction: 'redact',
     redactLabel: '[REDACTED_SSN]',
     maskFormatter: (match: string) => {

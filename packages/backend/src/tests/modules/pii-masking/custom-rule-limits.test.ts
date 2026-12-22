@@ -170,7 +170,7 @@ describe('built-in rules', () => {
       'a.', 'a', 'a@a.', 'a.a@', '1', '1.', '255.', '1-', '4111 ', '4', '(555', '+1 ', '123-45-', 'api_key', 'api_key ', 'api_key=', 'api_key= =',
       'access_token::', '= ', ' ', 'a@', '.a', '-', '%@a',
     ];
-    for (const { name, pattern, needs, mainUpTo = 20_000 } of BUILTIN_CONTENT_RULES) {
+    for (const { name, pattern, needs, mainUpTo } of BUILTIN_CONTENT_RULES) {
       for (const piece of near) {
         for (const lead of ['', '@', 'a@a', 'api_key']) {
           const text = (lead + piece.repeat(mainUpTo)).slice(0, mainUpTo);
