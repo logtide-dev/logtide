@@ -171,6 +171,43 @@ describe('logsource mappings', () => {
     expect(removed.statusCode).toBe(204);
   });
 
+  it('deleting an alias row brings the built-in names back quietly', async () => {
+    const s = await setup();
+    await createMapping(s, { quietHours: 0 });
+    const url = (id: string, extra = '') => `${BASE}/aliases/${id}?organizationId=${s.orgId}${extra}`;
+    const put = async (aliases: string[], quietHours = 0) =>
+      (await app.inject({
+        method: 'PUT', url: `${BASE}/aliases`, headers: s.headers,
+        payload: { organizationId: s.orgId, field: 'cs-user-agent', aliases, quietHours },
+      })).json().alias;
+    const remove = (id: string, extra?: string) => app.inject({ method: 'DELETE', url: url(id, extra), headers: s.headers });
+    const stored = () => db.selectFrom('sigma_field_aliases').selectAll().where('organization_id', '=', s.orgId).execute();
+
+    const off = await put([]);
+    await runJob(s);
+    expect(await events(s)).toHaveLength(0);
+
+    expect((await remove(off.id)).statusCode).toBe(204);
+    const listed = (await app.inject({ method: 'GET', url: `${BASE}/aliases?organizationId=${s.orgId}`, headers: s.headers })).json();
+    expect(listed.aliases).toEqual([]);
+    expect((await remove(off.id)).statusCode).toBe(404);
+    await runJob(s);
+    expect(await events(s)).toMatchObject([{ grouping_state: 'apart', grouping_key: null }]);
+    expect(queueAdd).not.toHaveBeenCalled();
+
+    // Once the period is over they count, and the row goes with the next change.
+    await db.updateTable('sigma_field_aliases').set({ quiet_until: minutesAgo(1) }).where('organization_id', '=', s.orgId).execute();
+    await runJob(s);
+    expect((await events(s))[1].grouping_key).not.toBeNull();
+    const same = await put(['user_agent', 'http_user_agent', 'user_agent.original', 'http.user_agent', 'userAgent'], 24);
+    expect(same.quietUntil).toBeNull();
+    // Nothing comes back that was not in use: gone at once. So is one deleted without a quiet period.
+    await remove(same.id);
+    expect(await stored()).toEqual([]);
+    await remove((await put([])).id, '&quietHours=0');
+    expect(await stored()).toEqual([]);
+  });
+
   it('lets members read and only owners and admins change, inside their organization', async () => {
     const s = await setup();
     const other = await setup();

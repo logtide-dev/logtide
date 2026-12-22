@@ -54,6 +54,7 @@ const aliasBody = z.object({
   aliases: z.array(fieldName).max(30),
   quietHours: quietHours.optional(),
 });
+const deleteAliasQuery = orgQuery.extend({ quietHours: z.coerce.number().pipe(quietHours).optional() });
 const readinessQuery = orgQuery.extend({
   ruleIds: z.preprocess((v) => (typeof v === 'string' ? v.split(',') : v), z.array(z.string().guid()).max(500).optional()),
 });
@@ -195,9 +196,9 @@ export async function logsourceRoutes(fastify: FastifyInstance) {
 
   fastify.delete('/api/v1/sigma/logsource/aliases/:id', handled(async (request, reply) => {
     const { id } = idParams.parse(request.params);
-    const query = orgQuery.parse(request.query);
+    const query = deleteAliasQuery.parse(request.query);
     if (!(await authorize(request, reply, query.organizationId, 'admin'))) return reply;
-    const alias = await deleteAlias(id, query.organizationId);
+    const alias = await deleteAlias(id, query.organizationId, query.quietHours);
     await auditLogService.record({
       action: 'mapping.deleted',
       target: { type: 'field_alias', id },

@@ -20,7 +20,9 @@ import {
   selectionsMatching,
   UNDEFINED_SELECTION,
 } from './condition-parser.js';
-import { splitInlineFlags } from './regex-source.js';
+import isSafeRegex from 'safe-regex2';
+import { MAX_REGEX_PATTERN_LENGTH, pcreOnlyConstruct, splitInlineFlags } from './regex-source.js';
+import { SigmaFieldMatcher } from './field-matcher.js';
 import { hasWildcard, tokenize } from './value-pattern.js';
 import { isReservedPackSigmaId } from './parser.js';
 import type { ParsedSigmaRule } from './types.js';
@@ -84,15 +86,34 @@ export function ignoresCount(problems: ReadonlyArray<{ code: string }> | null | 
   return !!problems?.length && problems.every((p) => p.code === IGNORES_COUNT);
 }
 
+/** A condition with an aggregation: "| count() > 5" or "near". */
+const isCounting = (c: unknown) => typeof c === 'string' && (c.includes('|') || /(^|[\s(])near([\s(]|$)/i.test(c));
+
+function readable(condition: string): boolean {
+  try {
+    parseCondition(condition);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * A detection as it ran before the check existed: the condition stops at the
- * aggregation and there is no time window.
+ * A detection as it ran before the check existed: what the old engine read of
+ * the condition, and no time window.
  */
 export function withoutCount(detection: Record<string, any>): Record<string, any> {
   const { timeframe: _timeframe, ...block } = detection;
-  const cut = (c: unknown) => (typeof c === 'string' ? c.replace(/\s\|[\s\S]*$/, '') : c);
-  const condition = Array.isArray(block.condition) ? block.condition.map(cut) : cut(block.condition);
-  return { ...block, condition };
+  const names = selectionNames(block);
+  let usesUndefined = false;
+  const read = (c: unknown) => {
+    if (typeof c !== 'string' || readable(c)) return c;
+    const old = oldCondition(c, names);
+    usesUndefined ||= old.includes(UNDEFINED_SELECTION);
+    return old;
+  };
+  const condition = Array.isArray(block.condition) ? block.condition.map(read) : read(block.condition);
+  return { ...block, condition, ...(usesUndefined ? { [UNDEFINED_SELECTION]: NEVER } : {}) };
 }
 
 const isObject = (v: unknown): v is Record<string, any> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -126,7 +147,11 @@ export function planRuleUpgrade(row: StoredRuleRow): RuleUpgradePlan {
     !support.supported &&
     fresh &&
     evaluatedBefore &&
-    support.problems.every((p) => p.code === 'aggregation' || p.code === 'timeframe') &&
+    isObject(detection) &&
+    !isTooLarge(detection) &&
+    (detection.timeframe !== undefined || ([] as unknown[]).concat(detection.condition).some(isCounting)) &&
+    canFire(withoutCount(detection)) &&
+    !threwBefore(withoutCount(original)) &&
     checked(row, withoutCount(detection)).supported
   ) {
     keptCounting = true;
@@ -193,8 +218,9 @@ export function mayAlertLess(detection: unknown): string | null {
   for (const condition of ([] as unknown[]).concat(detection.condition ?? [])) {
     if (typeof condition !== 'string') continue;
     try {
-      // What follows "|" is not evaluated.
-      if (negates(parseCondition(condition.replace(/\s\|[\s\S]*$/, '')))) return condition.slice(0, CONDITION_SHOWN);
+      // Of a count, only what the old engine read is evaluated.
+      const read = readable(condition) ? condition : oldCondition(condition, names);
+      if (negates(parseCondition(read))) return condition.slice(0, CONDITION_SHOWN);
     } catch {
       // A condition that cannot be read excludes nothing.
     }
@@ -230,7 +256,45 @@ function neverMatched(selection: unknown): boolean {
   );
 }
 
-function translateMap(map: Record<string, unknown>): Record<string, unknown> {
+/** A value the old engine could not match. */
+const NO_MATCH = Symbol('no match');
+
+/** An expression JavaScript ran although PCRE reads it differently, spelt the way it ran. */
+function asJavaScript(pattern: string): string {
+  return pattern
+    .replace(/\\(x(?![0-9a-fA-F]{2})|u(?![0-9a-fA-F]{4})|[a-wyzA-Z]|.)/g, (escape, next: string) =>
+      /^[a-zA-Z]/.test(next) && !/^[bBdDsSwWnrtfvcxu0k]$/.test(next) ? next : escape
+    )
+    .replace(/\[\[:/g, '[\\[:')
+    .replace(/\{,(\d+)\}/g, '\\{,$1}');
+}
+
+/** One value as the old engine compared it. */
+function oldValue(value: unknown, comparator: string | undefined, encoded: boolean): unknown {
+  if (value !== null && typeof value === 'object' && !(value instanceof Date)) value = String(value);
+  if (value === null) {
+    // Compared as the word "null", except alone and plain: now a missing field.
+    if (!comparator) return null;
+    value = 'null';
+  }
+  if (comparator === 're') {
+    const { pattern, flags } = splitInlineFlags(String(value));
+    // It did not run these at all.
+    if (pattern.length > MAX_REGEX_PATTERN_LENGTH || !isSafeRegex(pattern)) return NO_MATCH;
+    const inline = flags ? `(?${flags})` : '';
+    return pcreOnlyConstruct(pattern) ? `${inline}${asJavaScript(pattern)}` : value;
+  }
+  if (comparator === 'cidr') return SigmaFieldMatcher.cidrList(String(value)) ? value : NO_MATCH;
+  if (comparator && !['contains', 'startswith', 'endswith'].includes(comparator)) {
+    if (String(value).trim() === '') return 0;
+    return Number.isNaN(Number(value)) ? NO_MATCH : value;
+  }
+  if (typeof value !== 'string') return value;
+  return comparator || encoded ? asText(value) : asPlain(value);
+}
+
+/** Null when the map could never match. */
+function translateMap(map: Record<string, unknown>): Record<string, unknown> | null {
   const result: Record<string, unknown> = {};
   const taken = (key: string) => key in result;
 
@@ -283,18 +347,24 @@ function translateMap(map: Record<string, unknown>): Record<string, unknown> {
       }
     }
 
-    let translated = value;
-    if (!comparator || ['contains', 'startswith', 'endswith'].includes(comparator)) {
-      const escape = comparator || encodings.length > 0 ? asText : asPlain;
+    const encodedValue = encodings.length > 0;
+    let translated: unknown;
+    // "every value of an empty list" held for any log: the key asks nothing.
+    if (Array.isArray(value) && value.length === 0 && modifiers.includes('all')) continue;
+    if (Array.isArray(value)) {
       // In a list, null was compared as the word "null".
-      translated = Array.isArray(value)
-        ? value.map((v) => (v === null ? 'null' : typeof v === 'string' ? escape(v) : v))
-        : typeof value === 'string'
-          ? escape(value)
-          : value;
+      const values = value.map((v) => oldValue(v === null ? 'null' : v, comparator, encodedValue));
+      const matching = values.filter((v) => v !== NO_MATCH);
+      if (matching.length === 0 || (modifiers.includes('all') && matching.length < values.length)) return null;
+      translated = matching;
+    } else {
+      translated = oldValue(value, comparator, encodedValue);
+      if (translated === NO_MATCH) return null;
     }
     result[next] = translated;
   }
+  // Nothing left to ask: a null test on a field no log has holds for every log.
+  if (Object.keys(result).length === 0 && Object.keys(map).length > 0) return { [UNDEFINED_SELECTION]: null };
   return result;
 }
 
@@ -303,9 +373,7 @@ function translateMap(map: Record<string, unknown>): Record<string, unknown> {
  * and "them" includes the names starting with an underscore.
  */
 function translateCondition(condition: string, names: string[]): { condition: string; usesUndefined: boolean } {
-  const aggregation = /\s\|[\s\S]*$/.exec(condition)?.[0] ?? '';
   const tokens = condition
-    .slice(0, condition.length - aggregation.length)
     .replace(/[()]/g, ' $& ')
     .split(/\s+/)
     .filter(Boolean);
@@ -336,9 +404,122 @@ function translateCondition(condition: string, names: string[]): { condition: st
   }
 
   return {
-    condition: changed ? `${tokens.join(' ').replace(/\( /g, '(').replace(/ \)/g, ')')}${aggregation}` : condition,
+    condition: changed ? tokens.join(' ').replace(/\( /g, '(').replace(/ \)/g, ')') : condition,
     usesUndefined,
   };
+}
+
+/**
+ * What the old engine evaluated of a condition it could not read whole: it
+ * stopped at the first thing it did not expect, and took anything it did not
+ * know for a selection that is not there. Written as a condition.
+ */
+function oldCondition(condition: string, names: string[]): string {
+  const tokens = condition
+    .toLowerCase()
+    .replace(/(\d+)\s+of/g, '$1_OF')
+    .replace(/[()]/g, ' $& ')
+    .replace(/\b(and|or|not|of|all)\b/g, (word) => ` ${word.toUpperCase()} `)
+    .split(/\s+/)
+    .filter(Boolean);
+  const underscored = names.some((n) => n.startsWith('_'));
+  let i = 0;
+  let depth = 0;
+
+  const or = (): string => {
+    const parts = [and()];
+    while (tokens[i] === 'OR') {
+      i++;
+      parts.push(and());
+    }
+    return parts.join(' or ');
+  };
+  const and = (): string => {
+    const parts = [term()];
+    while (tokens[i] === 'AND') {
+      i++;
+      parts.push(term());
+    }
+    return parts.join(' and ');
+  };
+  const term = (): string => {
+    const token = tokens[i];
+    if (token === undefined || ++depth > 64) return UNDEFINED_SELECTION;
+    i++;
+    let node: string;
+    if (token === 'NOT') node = `not ${term()}`;
+    else if (token === '(') {
+      node = `(${or()})`;
+      if (tokens[i] === ')') i++;
+    } else if (token === 'ALL' || /^\d+_of$/i.test(token)) {
+      if (token === 'ALL' && tokens[i] === 'OF') i++;
+      const pattern = tokens[i++] ?? '';
+      const them = pattern === 'them';
+      const count = token === 'ALL' ? 'all' : String(parseInt(token, 10));
+      if (!them && selectionsMatching(pattern, names).length === 0) node = UNDEFINED_SELECTION;
+      else if (count === '0') node = `not ${UNDEFINED_SELECTION}`;
+      else node = `${count} of ${them && underscored ? '*' : pattern}`;
+    } else {
+      node = resolveSelectionName(token, names) ?? UNDEFINED_SELECTION;
+    }
+    depth--;
+    return node;
+  };
+  return or();
+}
+
+/**
+ * The old engine threw, and matched nothing, when a selection it evaluated was
+ * a list holding anything but text. It evaluated every selection the condition
+ * named.
+ */
+function threwBefore(detection: Record<string, any>): boolean {
+  const names = selectionNames(detection);
+  return ([] as unknown[])
+    .concat(detection.condition ?? [])
+    .some(
+      (c) =>
+        typeof c === 'string' &&
+        readable(c) &&
+        referencedSelections(parseCondition(c), names).some(
+          (name) => Array.isArray(detection[name]) && detection[name].some((item: unknown) => typeof item !== 'string')
+        )
+    );
+}
+
+/** Whether any log at all could satisfy a detection that has been translated. */
+function canFire(detection: Record<string, any>): boolean {
+  const names = selectionNames(detection);
+  type Answer = 'never' | 'maybe' | 'always';
+  const selection = (name: string): Answer =>
+    name === UNDEFINED_SELECTION || neverMatched(detection[name]) || detection[name] === NEVER ? 'never' : 'maybe';
+  const walk = (node: ConditionNode): Answer => {
+    switch (node.type) {
+      case 'selection': {
+        const name = resolveSelectionName(node.name, names);
+        return name === null ? 'never' : selection(name);
+      }
+      case 'of':
+        return selectionsMatching(node.pattern, names).some((n) => selection(n) !== 'never') ? 'maybe' : 'never';
+      case 'not': {
+        const inner = walk(node.node);
+        return inner === 'never' ? 'always' : inner === 'always' ? 'never' : 'maybe';
+      }
+      case 'and': {
+        const answers = node.nodes.map(walk);
+        if (answers.includes('never')) return 'never';
+        return answers.every((a) => a === 'always') ? 'always' : 'maybe';
+      }
+      case 'or': {
+        const answers = node.nodes.map(walk);
+        if (answers.includes('always')) return 'always';
+        return answers.every((a) => a === 'never') ? 'never' : 'maybe';
+      }
+    }
+  };
+  return ([] as unknown[])
+    .concat(detection.condition ?? [])
+    .some((c) => typeof c === 'string' && readable(c) && walk(parseCondition(c)) !== 'never');
 }
 
 function keepOldBehaviour(detection: Record<string, any>): Record<string, any> {
@@ -350,14 +531,21 @@ function keepOldBehaviour(detection: Record<string, any>): Record<string, any> {
     else if (neverMatched(value)) result[name] = NEVER;
     else if (Array.isArray(value)) {
       result[name] = value.map((item) =>
-        isObject(item) ? translateMap(item) : typeof item === 'string' ? asText(item) : item
+        isObject(item) ? (translateMap(item) ?? NEVER) : typeof item === 'string' ? asText(item) : item
       );
-    } else result[name] = translateMap(value);
+    } else result[name] = translateMap(value) ?? NEVER;
   }
 
   let usesUndefined = false;
   const translate = (c: unknown) => {
     if (typeof c !== 'string') return c;
+    // A count stays as its author wrote it: withoutCount reads it when the rule runs.
+    if (isCounting(c)) return c;
+    if (!readable(c)) {
+      const old = oldCondition(c, names);
+      usesUndefined ||= old.includes(UNDEFINED_SELECTION);
+      return old;
+    }
     const next = translateCondition(c, names);
     usesUndefined ||= next.usesUndefined;
     return next.condition;
@@ -369,7 +557,10 @@ function keepOldBehaviour(detection: Record<string, any>): Record<string, any> {
   }
   if (usesUndefined) result[UNDEFINED_SELECTION] = NEVER;
 
-  return JSON.stringify(result) === JSON.stringify(detection) ? detection : result;
+  if (JSON.stringify(result) === JSON.stringify(detection)) return detection;
+  // A rule that could never fire is left as written, to be refused with its reason.
+  const counting = ([] as unknown[]).concat(result.condition).some(isCounting);
+  return counting || canFire(result) ? result : detection;
 }
 
 // ---------------------------------------------------------------------------

@@ -18,6 +18,7 @@ import { isRunning } from './types.js';
 import { sigmaRuleRoutes } from './rule-routes.js';
 import { logsourceRoutes } from './logsource/routes.js';
 import { overrideRoutes } from './override-routes.js';
+import { OverrideError, setOverrideChannels } from './override-service.js';
 import { ruleManagementService } from './rule-management-service.js';
 import { ruleListQuerySchema } from './rule-query.js';
 import { SigmaParser } from './parser.js';
@@ -407,6 +408,7 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
       }
 
       // Update channels if provided
+      let tuned = false;
       if (body.channelIds !== undefined) {
         // Verify the rule exists if we haven't already fetched it
         if (!rule) {
@@ -415,7 +417,17 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
             return reply.code(404).send({ error: 'Sigma rule not found' });
           }
         }
-        await notificationChannelsService.setSigmaRuleChannels(params.id, body.channelIds, body.organizationId);
+        // On a synced rule they belong to the override: writing the source's
+        // would change nothing of what is notified.
+        try {
+          tuned = await setOverrideChannels(params.id, body.organizationId, body.channelIds, request.user.id);
+        } catch (error) {
+          if (error instanceof OverrideError) return reply.code(error.statusCode).send({ error: error.message });
+          throw error;
+        }
+        if (!tuned) {
+          await notificationChannelsService.setSigmaRuleChannels(params.id, body.channelIds, body.organizationId);
+        }
       }
 
       if (state === undefined && body.channelIds === undefined && body.yaml === undefined) {
@@ -433,6 +445,7 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
         metadata: {
           ...(state !== undefined ? { enabled: state === 'production', state, from } : {}),
           channelIds: body.channelIds,
+          ...(tuned ? { override: ['channelIds'] } : {}),
           ...(body.yaml !== undefined ? { yaml: true } : {}),
         },
       });

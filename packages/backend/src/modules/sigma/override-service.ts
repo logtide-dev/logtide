@@ -133,6 +133,33 @@ export async function setOverride(
   return toOverride(row as OverrideRow, rule.level);
 }
 
+/**
+ * The channels of a synced rule, changed the way pages and clients did before
+ * there were overrides: they go into the override, which is what is notified and
+ * shown, and leave the rest of it alone. False for a custom rule, which has
+ * channels of its own.
+ */
+export async function setOverrideChannels(
+  ruleId: string,
+  organizationId: string,
+  channels: string[],
+  userId: string
+): Promise<boolean> {
+  const rule = await ownRule(ruleId, organizationId);
+  if (classifySource(rule) === 'custom') return false;
+  const channelIds = [...new Set(channels)];
+  if (channelIds.length > 0 && !(await notificationChannelsService.channelsBelongToOrg(channelIds, organizationId))) {
+    throw new OverrideError('Notification channel not found', 404);
+  }
+  const stored = { channel_ids: channelIds, updated_by: userId, updated_at: new Date() };
+  await db
+    .insertInto('sigma_rule_overrides')
+    .values({ sigma_rule_id: ruleId, organization_id: organizationId, ...stored })
+    .onConflict((oc) => oc.column('sigma_rule_id').doUpdateSet(stored).where('sigma_rule_overrides.organization_id', '=', organizationId))
+    .execute();
+  return true;
+}
+
 /** Back to the source's values. */
 export async function resetOverride(ruleId: string, organizationId: string): Promise<boolean> {
   await ownRule(ruleId, organizationId);
