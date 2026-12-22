@@ -28,7 +28,9 @@ const createSchema = z.object({
   integrationId: uuid,
   destinationId: z.string().min(1).max(300),
   labels: z.array(z.string().max(50)).max(10),
-  retry: z.boolean().default(false),
+  issueTypeId: z.string().max(40).nullable(),
+  isPublic: z.boolean().nullable(),
+  attempt: uuid.optional(),
 });
 const linkSchema = z.object({ organizationId: uuid, url: z.string().trim().min(1).max(500) });
 
@@ -90,6 +92,7 @@ export async function errorIssueRoutes(fastify: FastifyInstance) {
       const input = createSchema.parse(request.body);
       const outcome = await errorIssuesService.create(organizationId, request.user.id, groupId, input);
       if (outcome.kind === 'rejected') return reply.status(422).send({ error: outcome.error });
+      if (outcome.kind === 'unsaved') return reply.status(202).send({ issue: outcome.issue, error: outcome.error });
       if (outcome.kind === 'unknown') return reply.status(202).send({ issue: outcome.issue, error: outcome.error });
       return reply.status(201).send({ issue: outcome.issue });
     })

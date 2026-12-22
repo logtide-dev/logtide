@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS issue_integrations (
   config JSONB NOT NULL DEFAULT '{}'::jsonb,
   secret TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'ok' CHECK (status IN ('ok', 'reconnect')),
+  -- Set when the tracker limits requests: states are not read again before it.
+  paused_until TIMESTAMPTZ,
   created_by UUID REFERENCES users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -57,6 +59,8 @@ CREATE TABLE IF NOT EXISTS error_group_issues (
   issue_key TEXT,
   issue_url TEXT,
   issue_scope TEXT,
+  -- Linear: the id that stays when an issue moves and its key changes.
+  issue_external_id TEXT,
   issue_state TEXT CHECK (issue_state IN ('open', 'closed')),
   state_checked_at TIMESTAMPTZ,
   created_by UUID REFERENCES users(id) ON DELETE SET NULL,

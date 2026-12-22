@@ -137,10 +137,14 @@ const input = (over: object = {}) => ({
   integrationId,
   destinationId: 'acme/shop',
   labels: ['bug'],
+  issueTypeId: null,
+  isPublic: true,
   ...over,
 });
 const create = (over: object = {}) => call('POST', 'issue', input(over));
 const current = async () => (await call('GET', 'issue')).json().issue;
+/** As a dialog opened on the unclear outcome would send it. */
+const retry = async () => create({ attempt: (await current()).attempt });
 const link = (url: string) => call('POST', 'issue', { url });
 
 describe('issue draft', () => {
@@ -170,7 +174,7 @@ describe('creating an issue', () => {
     expect(res.json().issue).toMatchObject({ state: 'linked', key: '#7', issueState: 'open', destinationName: 'acme/shop' });
     expect(creations()[0].body).toEqual({ title: 'Boom', body: 'what the person saw', labels: ['bug'] });
     expect((await create()).statusCode).toBe(409);
-    expect((await create({ retry: true })).statusCode).toBe(409);
+    expect((await create({ attempt: randomUUID() })).statusCode).toBe(409);
     expect(creations()).toHaveLength(1);
 
     const list = await new ExceptionService(db).getErrorGroups({ organizationId: ctx.organization.id, limit: 10 });
@@ -186,7 +190,7 @@ describe('creating an issue', () => {
     };
     const first = create();
     const second = create();
-    const third = create({ retry: true });
+    const third = create({ attempt: randomUUID() });
     setTimeout(() => answer(), 300);
     const results = await Promise.all([first, second, third]);
     expect(results.map((r) => r.statusCode).sort()).toEqual([201, 409, 409]);
@@ -223,10 +227,10 @@ describe('creating an issue', () => {
 
     // A refused retry keeps the doubt about the first attempt.
     onCreate = () => json(422, {});
-    expect((await create({ retry: true })).statusCode).toBe(422);
+    expect((await retry()).statusCode).toBe(422);
     expect((await current()).state).toBe('needs_check');
     onCreate = created(8);
-    expect((await create({ retry: true })).json().issue.key).toBe('#8');
+    expect((await retry()).json().issue.key).toBe('#8');
     expect(creations()).toHaveLength(3);
     expect(res.body + logged.join() + (await databaseDump())).not.toContain('SEGRETO');
   });
@@ -252,7 +256,64 @@ describe('creating an issue', () => {
       .execute();
     expect((await current()).state).toBe('needs_check');
     expect((await create()).statusCode).toBe(409);
-    expect((await create({ retry: true })).statusCode).toBe(201);
+    expect((await retry()).statusCode).toBe(201);
+  });
+
+  it('lets only one of two people who saw the same unclear outcome try again', async () => {
+    onCreate = () => Promise.reject(new Error('timeout'));
+    const first = (await create()).json().issue.attempt;
+    // Ann tries again and gets no answer either: Bob's dialog is out of date.
+    expect((await create({ attempt: first })).statusCode).toBe(202);
+    const bob = await create({ attempt: first });
+    expect(bob.statusCode).toBe(409);
+    expect(bob.json().issue.state).toBe('needs_check');
+    expect(creations()).toHaveLength(2);
+  });
+
+  it('does not create from a retry whose attempt was discarded', async () => {
+    onCreate = () => Promise.reject(new Error('timeout'));
+    const attempt = (await create()).json().issue.attempt;
+    await call('DELETE', 'issue');
+    expect((await create({ attempt })).statusCode).toBe(409);
+    expect(creations()).toHaveLength(1);
+  });
+
+  it('keeps the key and the link when saving them fails', async () => {
+    onCreate = () => {
+      vi.spyOn(db, 'updateTable').mockImplementation(() => {
+        throw new Error('connection terminated');
+      });
+      return created()();
+    };
+    const res = await create();
+    expect(res.statusCode, res.body).toBe(202);
+    expect(res.json().issue).toMatchObject({ key: '#7', url: 'https://github.com/acme/shop/issues/7' });
+    expect(res.json().error).toContain('https://github.com/acme/shop/issues/7');
+    expect(creations()).toHaveLength(1);
+  });
+
+  it('stops if the issue type or the visibility is not the one that was shown', async () => {
+    for (const change of [{ issueTypeId: '9' }, { isPublic: false }, { isPublic: null }]) {
+      const res = await create(change);
+      expect(res.statusCode).toBe(409);
+      expect(res.json().destinationChanged).toBe(true);
+    }
+    expect(creations()).toHaveLength(0);
+    expect(await current()).toBeNull();
+  });
+
+  it('leaves the tracker alone for as long as it asked', async () => {
+    await create();
+    const limited = fakeNetwork(() => json(429, {}, { 'retry-after': '600' }));
+    for (let i = 0; i < 3; i++) {
+      expect((await current()).issueState).toBe('open');
+      await db
+        .updateTable('error_group_issues')
+        .set({ state_checked_at: null })
+        .where('organization_id', '=', ctx.organization.id)
+        .execute();
+    }
+    expect(limited).toHaveLength(1);
   });
 
   it('marks the integration when the token is rejected, and leaves no row behind', async () => {
@@ -347,6 +408,111 @@ describe('merge and isolation', () => {
     const target = await errorGroup(ctx.organization.id, ctx.project.id);
     await new ExceptionService(db).mergeErrorGroups(target, [groupId], ctx.organization.id);
     expect((await call('GET', 'issue', undefined, target)).json().issue).toMatchObject({ key: '#7' });
+  });
+
+  it('replaces an unclear issue of the surviving group with a linked one of a merged group', async () => {
+    const target = await errorGroup(ctx.organization.id, ctx.project.id);
+    onCreate = () => Promise.reject(new Error('timeout'));
+    await call('POST', 'issue', input(), target);
+    onCreate = created();
+    await create();
+    await new ExceptionService(db).mergeErrorGroups(target, [groupId], ctx.organization.id);
+    expect((await call('GET', 'issue', undefined, target)).json().issue).toMatchObject({ state: 'linked', key: '#7' });
+  });
+
+  const merge = (target: string) =>
+    app.inject({
+      method: 'POST',
+      url: `/api/v1/error-groups/${target}/merge`,
+      headers: { authorization: `Bearer ${member.token}` },
+      payload: { organizationId: ctx.organization.id, sourceIds: [groupId] },
+    });
+
+  it('does not merge while an issue is being created', async () => {
+    const target = await errorGroup(ctx.organization.id, ctx.project.id);
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    let started!: () => void;
+    const calling = new Promise<void>((resolve) => (started = resolve));
+    onCreate = async () => {
+      started();
+      await held;
+      return created()();
+    };
+    const creating = create();
+    await calling;
+    const merged = await merge(target);
+    expect(merged.statusCode, merged.body).toBe(409);
+    answer();
+    expect((await creating).json().issue.key).toBe('#7');
+    expect((await merge(target)).statusCode).toBe(200);
+    expect((await call('GET', 'issue', undefined, target)).json().issue).toMatchObject({ key: '#7' });
+  });
+
+  it('waits for a merge that holds the group, and creates nothing for a group it removed', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const isLocked = new Promise<void>((resolve) => (locked = resolve));
+    // What a merge does: lock the group, then delete it.
+    const merging = db.transaction().execute(async (trx) => {
+      await trx
+        .selectFrom('error_groups')
+        .select('id')
+        .where('id', '=', groupId)
+        .where('organization_id', '=', ctx.organization.id)
+        .forUpdate()
+        .execute();
+      locked();
+      await held;
+      await trx.deleteFrom('error_groups').where('id', '=', groupId).where('organization_id', '=', ctx.organization.id).execute();
+    });
+    await isLocked;
+    const creating = create();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(creations()).toHaveLength(0);
+    release();
+    await merging;
+    expect((await creating).statusCode).toBe(404);
+    expect(creations()).toHaveLength(0);
+  });
+
+  it('looks Linear labels up before taking the error, and follows a moved issue', async () => {
+    const linear = fakeNetwork((r) => {
+      const query = String(r.body?.query);
+      if (query.includes('viewer')) {
+        return json(200, { data: { viewer: { name: 'Jo' }, organization: { name: 'A' }, teams: { nodes: [{ id: 't' }] } } });
+      }
+      if (query.includes('teams(')) return json(200, { data: { teams: { nodes: [{ id: 'team-1', key: 'ENG', name: 'E' }] } } });
+      if (query.includes('issueLabels')) {
+        return onLabels();
+      }
+      const issue = (key: string) => ({ id: 'uuid-1', identifier: key, url: `https://linear.app/w/issue/${key}/x` });
+      if (query.startsWith('mutation')) return json(200, { data: { issueCreate: { success: true, issue: issue('ENG-1') } } });
+      return json(200, { data: { issue: { ...issue('OPS-9'), title: 'T', state: { type: 'completed' } } } });
+    });
+    let rowsDuringLookup = -1;
+    const onLabels = async () => {
+      const rows = await db.selectFrom('error_group_issues').select('id').where('organization_id', '=', ctx.organization.id).execute();
+      rowsDuringLookup = rows.length;
+      return json(200, { data: { issueLabels: { nodes: [{ id: 'l1', name: 'bug', team: null }] } } });
+    };
+    const id = (
+      await integrationsService.create(ctx.organization.id, ctx.user.id, {
+        name: 'Linear',
+        credentials: { provider: 'linear', apiKey: 'lin_api_x' },
+      })
+    ).id;
+    await integrationsService.setProjectDestination(ctx.organization.id, ctx.project.id, {
+      integrationId: id,
+      destinationId: 'team-1',
+      labels: ['bug'],
+    });
+    const res = await create({ integrationId: id, destinationId: 'team-1', isPublic: null });
+    expect(res.statusCode, res.body).toBe(201);
+    expect(rowsDuringLookup).toBe(0);
+    expect(await current()).toMatchObject({ key: 'OPS-9', url: 'https://linear.app/w/issue/OPS-9/x', issueState: 'closed' });
+    expect(linear.at(-1)!.body.variables).toEqual({ id: 'uuid-1' });
   });
 
   it('answers 404 for an error of another organization', async () => {
