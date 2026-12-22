@@ -20,7 +20,10 @@
   import MitreTacticBadge from '$lib/components/siem/shared/MitreTacticBadge.svelte';
   import MitreTechniqueBadge from '$lib/components/siem/shared/MitreTechniqueBadge.svelte';
   import RuleYamlPanel from '$lib/components/siem/rules/RuleYamlPanel.svelte';
-  import RulePreviewPanel from '$lib/components/siem/rules/RulePreviewPanel.svelte';
+  import RuleTryPanel from '$lib/components/siem/rules/RuleTryPanel.svelte';
+  import RuleTestSection from '$lib/components/siem/rules/RuleTestSection.svelte';
+  import RuleVersionsPanel from '$lib/components/siem/rules/RuleVersionsPanel.svelte';
+  import PromoteRulesDialog from '$lib/components/siem/rules/PromoteRulesDialog.svelte';
   import RuleTuningPanel from '$lib/components/siem/rules/RuleTuningPanel.svelte';
   import ReadinessDetails from '$lib/components/siem/rules/ReadinessDetails.svelte';
   import { ignoresCount, IGNORES_COUNT_TEXT } from '$lib/components/siem/rules/readiness';
@@ -57,6 +60,9 @@
   let toggling = $state(false);
   let showDelete = $state(false);
   let showChannels = $state(false);
+  let showPromote = $state(false);
+  let tryPanel = $state<ReturnType<typeof RuleTryPanel> | null>(null);
+  let exceptionsVersion = $state(0);
   let channelIds = $state<string[]>([]);
 
   let maxWidthClass = $state('max-w-7xl');
@@ -170,6 +176,25 @@
     disabled: () => !rule || yamlEditing,
   });
 
+  // Out of test only after its figures were on screen.
+  function chooseState(state: SigmaRuleState) {
+    if (state !== 'production' || rule?.state !== 'test') return moveTo(state);
+    // The field already shows the choice; say so, or cancelling could not put it back.
+    rule = { ...rule, state };
+    showPromote = true;
+  }
+
+  function backToTest() {
+    if (rule) rule = { ...rule, state: 'test' };
+  }
+
+  async function promote() {
+    backToTest();
+    await moveTo('production');
+    // The state tells whether it went through; a refusal was already shown.
+    if (rule?.state !== 'production') throw new Error('The rule was not moved');
+  }
+
   async function moveTo(state: SigmaRuleState) {
     const org = $currentOrganization;
     if (!org || !rule) return;
@@ -202,6 +227,11 @@
   function openYamlEditor() {
     yamlEditing = true;
     document.getElementById('rule-yaml')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  }
+
+  function restored(next: SigmaRuleDetail) {
+    rule = next;
+    yamlEditing = false;
   }
 
   function cooldownSaved(cooldownSeconds: number | null) {
@@ -260,7 +290,7 @@
         {#if rule!.status}
           <span class="text-sm text-muted-foreground">{rule!.status}</span>
         {/if}
-        <RuleStateField rule={rule!} disabled={toggling || !canManage} onChange={moveTo} />
+        <RuleStateField rule={rule!} disabled={toggling || !canManage} onChange={chooseState} />
       {/snippet}
       {#snippet actions()}
         <RefreshControl refresh={autoRefresh} busy={loading || matchesLoading} />
@@ -295,6 +325,21 @@
           <h2 id="rule-count" class="font-semibold">Ignores the count</h2>
           <p>{IGNORES_COUNT_TEXT.what}</p>
           <p><span class="font-medium">What you can do:</span> {IGNORES_COUNT_TEXT.fix}</p>
+        </section>
+      {/if}
+
+      {#if rule.state === 'test' || showPromote}
+        <section aria-labelledby="rule-test" class="space-y-3">
+          <h2 id="rule-test" class="text-lg font-semibold">What it did in test</h2>
+          <div class="max-w-3xl">
+            <RuleTestSection
+              organizationId={loadedRuleOrgId!}
+              ruleId={loadedRuleId!}
+              {canManage}
+              version={rule}
+              onPromote={() => chooseState('production')}
+            />
+          </div>
         </section>
       {/if}
 
@@ -423,24 +468,46 @@
           loading={matchesLoading}
           pageSize={MATCH_PAGE_SIZE}
           onPage={(offset) => $currentOrganization && loadMatches(rule!.id, $currentOrganization.id, offset)}
+          onSample={canManage ? (m, shouldMatch) => tryPanel?.saveSample(m.logId, m.projectId!, shouldMatch) : undefined}
         />
       </section>
+
       <section aria-labelledby="rule-preview" class="space-y-3">
-        <h2 id="rule-preview" class="text-lg font-semibold">Preview on history</h2>
-        <p class="text-sm text-muted-foreground">
-          Run this rule against recent logs to see what it would have matched.
-          {#if draftYaml}Unsaved YAML edits are used for the preview.{/if}
-        </p>
-        <RulePreviewPanel
+        <h2 id="rule-preview" class="text-lg font-semibold">Try the rule</h2>
+        <RuleTryPanel
+          bind:this={tryPanel}
           organizationId={loadedRuleOrgId!}
           ruleId={loadedRuleId!}
-          getDraftYaml={() => draftYaml}
+          ruleTitle={rule.title}
+          {canManage}
+          {draftYaml}
+          version={String(rule.updatedAt)}
+          onExceptionAdded={() => exceptionsVersion++}
         />
       </section>
 
       <section aria-labelledby="rule-exceptions" class="space-y-3">
         <h2 id="rule-exceptions" class="text-lg font-semibold">Exceptions</h2>
-        <RuleExceptionsPanel organizationId={loadedRuleOrgId!} ruleId={loadedRuleId!} ruleTitle={rule.title} {canManage} />
+        <RuleExceptionsPanel
+          organizationId={loadedRuleOrgId!}
+          ruleId={loadedRuleId!}
+          ruleTitle={rule.title}
+          {canManage}
+          version={exceptionsVersion}
+        />
+      </section>
+
+      <section aria-labelledby="rule-versions" class="space-y-3">
+        <h2 id="rule-versions" class="text-lg font-semibold">Versions</h2>
+        <RuleVersionsPanel
+          organizationId={loadedRuleOrgId!}
+          ruleId={loadedRuleId!}
+          {canManage}
+          editable={rule.editable}
+          source={rule.source}
+          version={String(rule.updatedAt)}
+          onRestored={restored}
+        />
       </section>
 
       <section aria-labelledby="rule-destinations" class="space-y-3">
@@ -473,6 +540,16 @@
     bind:open={showChannels}
     rule={rule as unknown as SigmaRule}
     onSuccess={() => rule && loadChannels(rule.id)}
+  />
+{/if}
+
+{#if rule && canManage}
+  <PromoteRulesDialog
+    bind:open={showPromote}
+    organizationId={rule.organizationId}
+    ids={[rule.id]}
+    onConfirm={promote}
+    onCancel={backToTest}
   />
 {/if}
 

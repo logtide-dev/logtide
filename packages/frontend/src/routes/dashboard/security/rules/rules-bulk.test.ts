@@ -8,7 +8,9 @@ const h = vi.hoisted(() => ({
   success: vi.fn(),
   successWithAction: vi.fn(),
   error: vi.fn(),
+  testSummaries: vi.fn(),
 }));
+vi.mock('$lib/api/sigma-testing', () => ({ sigmaTestingAPI: { testSummaries: h.testSummaries } }));
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$lib/api/sigma', () => ({
@@ -54,6 +56,15 @@ beforeEach(() => {
     total: 4,
   });
   h.bulk.mockResolvedValue({ affected: 2, unsupported: ['c'] });
+  h.testSummaries.mockResolvedValue({
+    summaries: [
+      {
+        ruleId: 't', title: 'Rule t', state: 'test', since: '2026-12-01T00:00:00.000Z',
+        countedFrom: '2026-12-01T00:00:00.000Z', detections: 0, services: [], lastDetectionAt: null,
+        incidents: 0, incidentsAtLeast: false,
+      },
+    ],
+  });
   organizationStore.setCurrentOrganization({
     id: 'org-1', name: 'Acme', slug: 'acme', ownerId: 'u', role: 'owner',
     retentionDays: 90, createdAt: new Date(), updatedAt: new Date(),
@@ -73,6 +84,13 @@ describe('rules page', () => {
     render(ListPage);
     await fireEvent.click((await screen.findAllByRole('checkbox', { name: 'Select all rows' }))[0]);
     await fireEvent.click(screen.getByRole('button', { name: 'To production' }));
+
+    // One of the four is in test: its figures come first, and nothing moves yet.
+    expect(await screen.findByText('It never matched in test')).toBeInTheDocument();
+    expect(screen.getByText('3 rules were not in test, so there is nothing to show for them.')).toBeInTheDocument();
+    expect(h.testSummaries).toHaveBeenCalledWith('org-1', ['t']);
+    expect(h.bulk).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole('button', { name: 'Move to production' }));
 
     await waitFor(() => expect(h.successWithAction).toHaveBeenCalled());
     expect(h.bulk).toHaveBeenCalledWith('org-1', ['a', 't', 'b', 'c'], 'set_state', 'production');

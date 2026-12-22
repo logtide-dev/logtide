@@ -22,6 +22,7 @@
   import SigmaRulesTable from '$lib/components/siem/rules/SigmaRulesTable.svelte';
   import RuleFilters from '$lib/components/siem/rules/RuleFilters.svelte';
   import ImportRuleDialog from '$lib/components/siem/rules/ImportRuleDialog.svelte';
+  import PromoteRulesDialog from '$lib/components/siem/rules/PromoteRulesDialog.svelte';
   import { EMPTY_RULE_FILTERS, type RuleFilterValue } from '$lib/components/siem/rules/rule-filters';
   import RuleViews from '$lib/components/siem/rules/RuleViews.svelte';
   import { hiddenColumns, storeHiddenColumns } from '$lib/components/siem/rules/rule-views';
@@ -59,6 +60,13 @@
   let showBulkDelete = $state(false);
   let showChannels = $state(false);
   let channelsRule = $state<SigmaRuleListItem | null>(null);
+  // A promotion waiting for its figures to be read.
+  let showPromote = $state(false);
+  let promotion = $state<{ ids: string[]; others: number; rule: SigmaRuleListItem | null }>({
+    ids: [],
+    others: 0,
+    rule: null,
+  });
 
   // Rule changes are for owners and admins; members read the rules.
   const canManage = $derived(
@@ -331,17 +339,45 @@
     }
   }
 
+  function show(rule: SigmaRuleListItem, to: SigmaRuleState) {
+    rules = rules.map((r) => (r.id === rule.id ? { ...r, state: to, enabled: to === 'production' } : r));
+  }
+
+  // Out of test only after its figures were on screen.
+  function chooseState(rule: SigmaRuleListItem, state: SigmaRuleState) {
+    if (state !== 'production' || rule.state !== 'test') return moveOne(rule, state);
+    // The field already shows the choice; say so, or cancelling could not put it back.
+    show(rule, state);
+    promotion = { ids: [rule.id], others: 0, rule };
+    showPromote = true;
+  }
+
+  function cancelPromotion() {
+    if (promotion.rule) show(promotion.rule, 'test');
+  }
+
+  async function promote() {
+    if (promotion.rule) await moveOne(promotion.rule, 'production');
+    else await bulk('production');
+  }
+
+  function bulkProduction() {
+    const known = allMatching ? allMatching.rules : rules.filter((r) => selected.includes(r.id));
+    const ids = known.filter((r) => r.state === 'test').map((r) => r.id);
+    if (ids.length === 0) return bulk('production').catch(() => {});
+    promotion = { ids, others: selectedCount - ids.length, rule: null };
+    showPromote = true;
+  }
+
   async function moveOne(rule: SigmaRuleListItem, state: SigmaRuleState) {
     const org = $currentOrganization;
     if (!org) return;
-    const show = (to: SigmaRuleState) =>
-      (rules = rules.map((r) => (r.id === rule.id ? { ...r, state: to, enabled: to === 'production' } : r)));
-    show(state);
+    show(rule, state);
     movingId = rule.id;
     try {
       await sigmaAPI.updateRule(rule.id, { organizationId: org.id, state });
     } catch (e) {
-      show(rule.state);
+      show(rule, rule.state);
       toastStore.error(e instanceof Error ? e.message : 'Failed to update rule');
     } finally {
       movingId = null;
@@ -527,7 +563,7 @@
               Select all {total.toLocaleString('en-US')} matching rules
             </Button>
           {/if}
-          <Button size="sm" variant="outline" class="max-md:h-11 max-md:flex-1" onclick={() => bulk('production').catch(() => {})}>To production</Button>
+          <Button size="sm" variant="outline" class="max-md:h-11 max-md:flex-1" onclick={bulkProduction}>To production</Button>
           <Button size="sm" variant="outline" class="max-md:h-11 max-md:flex-1" onclick={() => bulk('test').catch(() => {})}>To test</Button>
           <Button size="sm" variant="outline" class="max-md:h-11 max-md:flex-1" onclick={() => bulk('off').catch(() => {})}>Turn off</Button>
           <Button size="sm" variant="destructive" class="max-md:h-11 max-md:flex-1" onclick={() => (showBulkDelete = true)}>Delete</Button>
@@ -555,7 +591,7 @@
           {movingId}
           {packNames}
           {canManage}
-          onState={moveOne}
+          onState={chooseState}
           onEditDestinations={canManage
             ? (rule) => {
                 channelsRule = rule;
@@ -595,6 +631,17 @@
     bind:open={showChannels}
     rule={channelsRule as unknown as SigmaRule | null}
     onSuccess={() => load()}
+  />
+{/if}
+
+{#if $currentOrganization && canManage}
+  <PromoteRulesDialog
+    bind:open={showPromote}
+    organizationId={$currentOrganization.id}
+    ids={promotion.ids}
+    others={promotion.others}
+    onConfirm={promote}
+    onCancel={cancelPromotion}
   />
 {/if}
 

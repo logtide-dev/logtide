@@ -4,6 +4,12 @@ import { render, screen } from '@testing-library/svelte';
 const h = vi.hoisted(() => ({ getRuleDetail: vi.fn() }));
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$lib/api/sigma-testing', () => ({
+  sigmaTestingAPI: {
+    listSamples: async () => ({ samples: [], max: 20 }),
+    listVersions: async () => ({ versions: [] }),
+  },
+}));
 vi.mock('$lib/api/sigma', () => ({
   sigmaAPI: {
     getRuleDetail: h.getRuleDetail,
@@ -52,6 +58,17 @@ describe('rule detail', () => {
       'https://github.com/SigmaHQ/sigma/blob/abc/rules/web/a.yml'
     );
     expect(screen.getByRole('link', { name: 'Detection Rule License 1.1' })).toBeInTheDocument();
+  });
+
+  it('gives a member the panels without any button the server refuses', async () => {
+    render(DetailPage);
+    expect(await screen.findByText('No sample logs yet.')).toBeInTheDocument();
+    expect(await screen.findByText(/No changes recorded yet/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Run preview' })).toBeInTheDocument();
+    for (const name of ['Paste a log', 'Add exception', 'Restore', 'Move to production', 'Edit YAML']) {
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    }
+    expect(screen.queryByText(/cannot be restored/)).toBeNull();
   });
 
   it('says why a rule is not supported and keeps it off', async () => {
