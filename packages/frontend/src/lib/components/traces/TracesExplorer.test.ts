@@ -84,6 +84,8 @@ vi.mock('$lib/api/traces', () => ({
     getTraceFacets: vi.fn(),
     getTraceVolume: vi.fn(),
     getStats: vi.fn(),
+    getFilteredStats: vi.fn(),
+    aggregateSpans: vi.fn(),
     getOperations: vi.fn(),
     getLatencyHistogram: vi.fn(),
     getServices: vi.fn(),
@@ -277,6 +279,8 @@ beforeEach(() => {
   api.getTraceFacets.mockResolvedValue(facets);
   api.getTraceVolume.mockResolvedValue(volume);
   api.getStats.mockResolvedValue(stats);
+  api.getFilteredStats.mockResolvedValue({ ...stats, p95_duration_ms: 321 });
+  api.aggregateSpans.mockResolvedValue({ groups: [{ values: ['db-client'] }] });
   api.getOperations.mockResolvedValue(operations);
   api.getLatencyHistogram.mockResolvedValue(histogram);
   api.getServices.mockResolvedValue(['api', 'web']);
@@ -417,10 +421,13 @@ describe('TracesExplorer requests', () => {
     await settle();
     expect(api.getTraces).toHaveBeenCalledTimes(1);
     expect(api.getTraceFacets).toHaveBeenCalledTimes(1);
-    expect(api.getStats).toHaveBeenCalledTimes(1);
+    // Under a filter of the list the totals are those of its traces.
+    expect(api.getFilteredStats).toHaveBeenCalledTimes(1);
+    expect(api.getStats).not.toHaveBeenCalled();
     expect(api.getLatencyHistogram).toHaveBeenCalledTimes(1);
     expect(api.getOperations).not.toHaveBeenCalled();
-    expect(api.getStats).toHaveBeenCalledWith('p1', expect.any(String), expect.any(String), expect.objectContaining({ service: 'web' }));
+    expect(api.getFilteredStats).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'p1', rootService: ['web'] }));
+    expect(await screen.findByText(/p95 trace duration 321ms/)).toBeInTheDocument();
   });
 
   it('opening and stepping the peek does not refetch anything', async () => {
@@ -906,15 +913,28 @@ describe('TracesExplorer live tail', () => {
     expect(screen.getByRole('button', { name: 'Auto-refresh options' })).toBeDisabled();
   });
 
-  it.each([
-    ['an operation', '&operation=slow'],
-    ['an attribute filter', '&attr=a%3Ab'],
-    ['a non default sort', '&sortBy=duration'],
-  ])('is disabled under %s', async (_name, query) => {
-    setPageUrl(`?project=p1&range=24h${query}`);
+  it('streams under the filters of the list', async () => {
+    api.createTracesEventSource.mockResolvedValue(fakeSource());
+    setPageUrl('?project=p1&range=24h&operation=slow&attr=a%3Ab&touches=db-client');
     render(TracesExplorer);
     await loaded();
-    expect(screen.getByRole('switch', { name: /Live tail/ })).toBeDisabled();
+    await fireEvent.click(screen.getByRole('switch', { name: /Live tail/ }));
+    await waitFor(() =>
+      expect(api.createTracesEventSource).toHaveBeenCalledWith(
+        expect.objectContaining({ operation: 'slow', attr: 'a:b', touches: ['db-client'] }),
+      ),
+    );
+  });
+
+  it('says in words why it is off under another order, and offers the way back', async () => {
+    setPageUrl('?project=p1&range=24h&sortBy=duration');
+    render(TracesExplorer);
+    await loaded();
+    const live = screen.getByRole('switch', { name: /Live tail/ });
+    expect(live).toBeDisabled();
+    expect(live).toHaveAccessibleDescription('Live tail needs the newest first order.');
+    await fireEvent.click(screen.getByRole('button', { name: 'Sort newest first' }));
+    await waitFor(() => expect(screen.getByRole('switch', { name: /Live tail/ })).toBeEnabled());
   });
 });
 
