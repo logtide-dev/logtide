@@ -1,7 +1,7 @@
 import { markPartialDay } from '../../utils/date-range.js';
 import { db } from '../../database/index.js';
 import { reservoir } from '../../database/reservoir.js';
-import type { LogFilterParams, TimeBucket, StoredLogRecord, IReservoir, CountResult, TotalAccuracy } from '@logtide/reservoir';
+import type { TimeBucket, StoredLogRecord, IReservoir, CountResult, TotalAccuracy } from '@logtide/reservoir';
 import { CacheManager, CACHE_TTL } from '../../utils/cache.js';
 import { resolveFieldKey } from '@logtide/shared';
 import type { LogLevel, LogSearchQuery, MetadataFilter } from '@logtide/shared';
