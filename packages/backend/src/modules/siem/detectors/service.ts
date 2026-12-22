@@ -44,15 +44,14 @@ export async function listDetectors(organizationId: string): Promise<DetectorLis
   return rows.map((r) => ({ ...view(r), summary: summaries.get(r.id) ?? null }));
 }
 
-/** The detector, of a given type when the caller only deals with one. */
-export async function getDetector(organizationId: string, id: string, type?: DetectorType): Promise<DetectorView> {
+export async function getDetector(organizationId: string, id: string): Promise<DetectorView> {
   const row = await db
     .selectFrom('detectors')
     .selectAll()
     .where('organization_id', '=', organizationId)
     .where('id', '=', id)
     .executeTakeFirst();
-  if (!row || (type && row.type !== type)) throw new DetectorError('Detector not found', 404);
+  if (!row) throw new DetectorError('Detector not found', 404);
   return view(row);
 }
 

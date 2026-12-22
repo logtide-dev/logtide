@@ -3,7 +3,6 @@ import { sql } from 'kysely';
 import { db } from '../../../../database/connection.js';
 import { reservoir } from '../../../../database/reservoir.js';
 import { buildLogFilter } from '../../../query/build-log-filter.js';
-import { getDetector } from '../service.js';
 import { DetectorError } from '../types.js';
 import { travelConfigSchema, type AddressView, type KnownPlaceView, type PreviewResult, type TravelConfig } from './config.js';
 import { CONFIRMATION_DAYS, evaluateTravel } from './evaluate.js';
@@ -20,7 +19,16 @@ const LIST_LIMIT = 500;
 const iso = (value: Date | string | null) => (value ? new Date(value).toISOString() : null);
 
 /** Known places and addresses belong to travel detectors only. */
-const travelDetector = (organizationId: string, id: string) => getDetector(organizationId, id, 'impossible_travel');
+async function travelDetector(organizationId: string, id: string): Promise<void> {
+  const found = await db
+    .selectFrom('detectors')
+    .select('id')
+    .where('organization_id', '=', organizationId)
+    .where('id', '=', id)
+    .where('type', '=', 'impossible_travel')
+    .executeTakeFirst();
+  if (!found) throw new DetectorError('Detector not found', 404);
+}
 
 // ---------------------------------------------------------------------------
 // Known places
