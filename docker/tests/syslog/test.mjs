@@ -60,8 +60,9 @@ add('3339 ESXi', 'k13', '<166>2026-12-22T18:49:37.953Z esxi01 Hostd: info hostd[
   iso('2026-12-22T18:49:37.953Z'), rec('info', 'Hostd', 'info hostd[210] [Originator@6876] k13', 'esxi01'));
 
 // RFC 3164 and what devices send in its place
-const bsdCase = (name, key, pri, rest, level, service, message, hostname, procid, time = t) =>
-  add(name, key, `<${pri}>${rest}`, time, rec(level, service, message, hostname, procid && { procid }));
+const bsdCase = (name, key, pri, rest, level, service, message, hostname, procid, time = t, tag) =>
+  add(name, key, `<${pri}>${rest}`, time,
+    rec(level, service, message, hostname, procid || tag ? { ...(tag && { tag }), ...(procid && { procid }) } : undefined));
 bsdCase('3164 program[pid]:', 'k14', 38, `${T} node0 sshd[812]: Failed password k14`, 'info', 'sshd', 'Failed password k14', 'node0', '812');
 bsdCase('3164 no colon', 'k15', 30, `${T} node0 systemd Acquired UNIX socket https://e.org/k15`, 'info', 'systemd', 'Acquired UNIX socket https://e.org/k15', 'node0');
 bsdCase('3164 [pid] no colon', 'k16', 30, `${T} node0 dockerd[9] pulled image: alpine k16`, 'info', 'dockerd', 'pulled image: alpine k16', 'node0', '9');
@@ -69,12 +70,12 @@ bsdCase('3164 colon later', 'k17', 4, `${T} node0 kernel Out of memory: killed k
 bsdCase('3164 systemd-logind', 'k18', 38, `${T} node0 systemd-logind[1]: New session k18`, 'info', 'systemd-logind', 'New session k18', 'node0', '1');
 bsdCase('3164 postfix/smtpd', 'k19', 22, `${T} mx postfix/smtpd[44]: connect from unknown k19`, 'info', 'postfix/smtpd', 'connect from unknown k19', 'mx', '44');
 bsdCase('3164 CRON', 'k20', 78, `${T} node0 CRON[5]: (root) CMD (true) k20`, 'info', 'CRON', '(root) CMD (true) k20', 'node0', '5');
-bsdCase('3164 app(name)', 'k21', 14, `${T} node0 app(worker): ready k21`, 'info', 'app(worker)', 'ready k21', 'node0');
+bsdCase('3164 app(name)', 'k21', 14, `${T} node0 app(worker): ready k21`, 'info', 'app', 'ready k21', 'node0', undefined, t, 'app(worker)');
 bsdCase('3164 kernel:', 'k22', 6, `${T} node0 kernel: [12345.6] eth0: link up k22`, 'info', 'kernel', '[12345.6] eth0: link up k22', 'node0');
 bsdCase('3164 day with a space', 'k23', 14, 'Dec  5 01:02:03 node0 cron: padded k23', 'info', 'cron', 'padded k23', 'node0', undefined, bsd(12, 5, '01:02:03'));
 bsdCase('pfSense, no host', 'k24', 134, `${T} filterlog[123]: 5,,,1000,em0,match,block k24`, 'info', 'filterlog', '5,,,1000,em0,match,block k24', undefined, '123');
 bsdCase('no host, no pid', 'k25', 6, `${T} kernel: device up k25`, 'info', 'kernel', 'device up k25');
-bsdCase('MikroTik BSD', 'k26', 30, `${T} MikroTik system,info,account user admin logged in k26`, 'info', 'system,info,account', 'user admin logged in k26', 'MikroTik');
+bsdCase('MikroTik BSD', 'k26', 30, `${T} MikroTik system,info,account user admin logged in k26`, 'info', 'system', 'user admin logged in k26', 'MikroTik', undefined, t, 'system,info,account');
 bsdCase('Synology', 'k27', 14, `${T} DiskStation Connection: User [admin] from [10.0.0.2] k27`, 'info', 'Connection', 'User [admin] from [10.0.0.2] k27', 'DiskStation');
 bsdCase('Ubiquiti', 'k28', 4, `${T} U6-Pro,f492bfd11111,U6-Pro-6.6.55: kernel: [1.0] ath0 up k28`, 'warning', 'kernel', '[1.0] ath0 up k28', 'U6-Pro,f492bfd11111,U6-Pro-6.6.55:');
 bsdCase('OpenWrt', 'k29', 30, `${T} OpenWrt dnsmasq-dhcp[1]: DHCPACK(br-lan) 10.0.0.5 k29`, 'info', 'dnsmasq-dhcp', 'DHCPACK(br-lan) 10.0.0.5 k29', 'OpenWrt', '1');
@@ -83,8 +84,13 @@ bsdCase('Cisco sequence, ms', 'k30', 189, '45: *Dec 22 18:49:37.123: %SYS-5-CONF
 bsdCase('Cisco sequence, origin, zone', 'k31', 189, '000046: sw9: Dec 22 18:49:37 CET: %LINK-3-UPDOWN: up k31', 'notice', 'sw9', '%LINK-3-UPDOWN: up k31', 'sw9');
 bsdCase('Cisco host, no sequence', 'k32', 187, `${T} sw1 %LINK-3-UPDOWN: Interface Gi0/1 k32`, 'error', 'sw1', '%LINK-3-UPDOWN: Interface Gi0/1 k32', 'sw1');
 bsdCase('Cisco ASA with year', 'k33', 166, 'Dec 22 2026 18:49:37 fw1 : %ASA-6-302013: Built connection k33', 'info', 'fw1', '%ASA-6-302013: Built connection k33', 'fw1', undefined, bsd(12, 22, '18:49:37', 2026));
+bsdCase('3164 text right after [pid]', 'k41', 30, `${T} node0 prog[7]text k41`, 'info', 'prog', 'text k41', 'node0', '7');
+bsdCase('3164 unclosed bracket', 'k42', 30, `${T} node0 prog[oops k42`, 'info', 'prog', '[oops k42', 'node0');
+bsdCase('3164 month in capitals', 'k43', 30, 'DECEMBER 22 18:49:37 node0 prog: capitals k43', 'info', 'prog', 'capitals k43', 'node0');
+add('5424 keeps the whole APP-NAME', 'k44', `<14>1 ${Z} node0 app(worker) - - - full k44`, iso(Z),
+  rec('info', 'app(worker)', 'full k44', 'node0'));
 add('3164 very long program name', 'k34', `<14>${T} node0 ${'p'.repeat(150)}: long name k34`, t,
-  rec('info', 'p'.repeat(100), 'long name k34', 'node0'));
+  rec('info', 'p'.repeat(100), 'long name k34', 'node0', { tag: 'p'.repeat(150) }));
 
 // Unrecognized: whole, with the severity of <pri>
 whole('nc test line', 'k35', '<14>Test syslog message from terminal k35', 'info');

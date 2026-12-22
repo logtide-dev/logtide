@@ -47,7 +47,10 @@ local function read_time(text)
         return at - offset
     end
 
-    local name, day, rest = text:match("^(%a%a%a) +(%d+) +(.+)$")
+    local name, day, rest = text:match("^(%a+) +(%d+) +(.+)$")
+    if not name then return nil end
+    -- "DEC" and "December" too
+    name = name:sub(1, 1):upper() .. name:sub(2, 3):lower()
     if not months[name] then return nil end
     local year, clock = rest:match("^(%d%d%d%d) (.+)$")
     h, mi, s, frac = (clock or rest):match("^(%d%d):(%d%d):(%d%d)(%.?%d*)$")
@@ -94,7 +97,20 @@ function map_syslog_level(tag, timestamp, record)
         end
     end
 
+    -- An RFC 3164 line names its service as it did up to 1.9, so that alerts and
+    -- filters keep matching: "app(worker)" is "app", "system,info" is "system".
+    -- The whole tag goes to the metadata. RFC 5424 and 3339 keep the whole name.
+    local service = ident
+    if ident and type(record["time"]) == "string" and record["time"]:match("^%a") then
+        service = value(ident:match("^[A-Za-z0-9_/.-]*"))
+    end
+    -- LogTide refuses a service longer than 100 characters
+    service = (service or host or "syslog"):sub(1, 100)
+
     local metadata = {}
+    if ident and ident ~= service then
+        metadata["tag"] = ident
+    end
     metadata["procid"] = value(record["pid"])
     metadata["msgid"] = value(record["msgid"])
     metadata["structured_data"] = structured_data
@@ -112,8 +128,7 @@ function map_syslog_level(tag, timestamp, record)
     record["message"] = message
     record["level"] = pri and levels[pri % 8] or "info"
     record["hostname"] = host
-    -- LogTide refuses a service longer than 100 characters
-    record["service"] = (ident or host or "syslog"):sub(1, 100)
+    record["service"] = service
     if next(metadata) then
         record["metadata"] = metadata
     end
