@@ -32,6 +32,9 @@
   // Keys made by an earlier visit of this step and never used: their value is
   // gone, so a new one takes their place instead of adding to them.
   let unusedIds = $state<string[]>([]);
+  // One made moments ago may be on screen elsewhere, about to be copied.
+  let unusedIsRecent = $state(false);
+  const RECENT_MS = 10 * 60_000;
   let sending = $state(false);
   let sent = $state(false);
   let sendError = $state('');
@@ -59,7 +62,9 @@
       const { apiKeys } = await apiKeysAPI.list(id);
       const active = apiKeys.filter((k) => !k.revoked);
       hasExistingKeys = active.length > 0;
-      unusedIds = active.filter(isUnusedOnboardingKey).map((k) => k.id);
+      const unused = active.filter(isUnusedOnboardingKey);
+      unusedIds = unused.map((k) => k.id);
+      unusedIsRecent = unused.some((k) => Date.now() - Date.parse(k.createdAt) < RECENT_MS);
       loadingKeys = false;
       if (active.length === 0 && !apiKey) {
         await createKey();
@@ -180,6 +185,12 @@
         The key created for this setup earlier cannot be shown again. If you already copied it into your
         app, keep using it. If not, replace it: the old key, which has never been used, is deleted.
       </p>
+      {#if unusedIsRecent}
+        <p class="text-sm text-warning-text">
+          It was created only a few minutes ago: another tab may be showing it right now. Replacing it
+          makes that copy stop working.
+        </p>
+      {/if}
       <Button variant="outline" onclick={createKey}>Replace it with a new key</Button>
     </div>
   {:else if hasExistingKeys}

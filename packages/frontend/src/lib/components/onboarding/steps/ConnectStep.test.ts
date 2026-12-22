@@ -173,4 +173,18 @@ describe('ConnectStep after a reload, and the test log', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Send a test log' }));
     expect(await screen.findByText('Daily quota reached')).toBeInTheDocument();
   });
+
+  it('says that another tab may be showing a key made a few minutes ago', async () => {
+    list.mockResolvedValue({ apiKeys: [{ ...unused, createdAt: new Date().toISOString() }] });
+    render(ConnectStep);
+    expect(await screen.findByText(/another tab may be showing it/i)).toBeInTheDocument();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('says nothing of the kind about an old one', async () => {
+    list.mockResolvedValue({ apiKeys: [{ ...unused, createdAt: '2026-01-01T00:00:00.000Z' }] });
+    render(ConnectStep);
+    await screen.findByRole('button', { name: 'Replace it with a new key' });
+    expect(screen.queryByText(/another tab/i)).toBeNull();
+  });
 });
