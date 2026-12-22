@@ -33,6 +33,12 @@ function rule(over: Partial<SigmaRuleListItem> = {}): SigmaRuleListItem {
     hits7d: 1234,
     lastFiredAt: '2026-10-20T10:00:00.000Z',
     exceptionCount: 0,
+    evaluationErrors: 0,
+    lastEvaluationError: null,
+    lastEvaluationErrorAt: null,
+    supported: true,
+    supportProblems: [],
+    quietUntil: null,
     ...over,
   };
 }
