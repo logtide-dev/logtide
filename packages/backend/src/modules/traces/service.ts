@@ -6,7 +6,7 @@ import { reservoir } from '../../database/reservoir.js';
 import { projectsService } from '../projects/service.js';
 import { recordSpanIngestion, recordSpansSampledOut, metering } from '../metering/index.js';
 import { piiMaskingService } from '../pii-masking/service.js';
-import { createSkewTracker, type SkewSummary } from '../ingestion/skew.js';
+import { createSkewTracker } from '../ingestion/skew.js';
 import { afterWrite, asIngestError, recordNotStored, writeToStorage } from '../ingestion/storage-write.js';
 import { storableBatch } from '../ingestion/storable.js';
 import { aggregateTraces, type TransformedSpan, type AggregatedTrace } from '../otlp/trace-transformer.js';
@@ -374,11 +374,24 @@ export class TracesService {
       scope,
       () => reservoir.ingestSpans(written)
     );
-    if (result.unstored.length > 0) {
+    const missing = new Set(result.unstored.map((row) => row.index));
+    if (missing.size > 0) {
       // The summaries and the bill are about the spans that are there.
-      const missing = new Set(result.unstored.map((row) => row.index));
       sourceSpans = sourceSpans.filter((_, i) => !missing.has(i));
       keptTraces = aggregateTraces(sourceSpans);
+    }
+
+    // Fire-and-forget; feeds tracing.max_spans_monthly and telemetry.max_bytes_monthly.
+    const bill = (stored: ReservoirSpanRecord[]) => {
+      if (!organizationId) return;
+      afterWrite('Metering', () => recordSpanIngestion({ spanCount: stored.length, organizationId, projectId, spans: stored }));
+    };
+    if (result.repeated) {
+      // The engine stores a span once and tells which ones are new: they are
+      // billed now, whatever becomes of the summaries. When the batch comes
+      // again they are not new any more, so no span is left out or billed twice.
+      const there = new Set(result.repeated);
+      bill(written.filter((_, i) => !missing.has(i) && !there.has(i)));
     }
 
     // Spans that were there before: this is a batch sent again. Whether its
@@ -390,8 +403,7 @@ export class TracesService {
     // engines merge partial summaries, so this is correct whichever request
     // carries the root span and whether or not the spans above are still in
     // the async buffer. A failure asks for the batch again: without a summary
-    // the trace is in no list, while a span stored twice reads once. Before
-    // the metering, so that the spans are not billed twice for it.
+    // the trace is in no list, while a span stored twice reads once.
     const summaries = await reservoir.upsertTraces(
       [...keptTraces.values()].map((trace) => ({
         traceId: trace.trace_id,
@@ -411,11 +423,20 @@ export class TracesService {
     // The spans are stored: a summary that can never be is no reason to ask for them again.
     recordNotStored({ ...scope, signal: 'traces' }, summaries?.refused ?? 0, 'refused');
 
+    // An engine that cannot tell stores the spans of a batch sent again a
+    // second time: they are billed when the whole request went through.
+    if (!result.repeated) bill(missing.size > 0 ? written.filter((_, i) => !missing.has(i)) : written);
     afterWrite('Metering', () => {
-      // Spans that were there already were billed when they came the first time.
-      const unbilled = new Set([...result.unstored.map((row) => row.index), ...(result.repeated ?? [])]);
-      const billed = unbilled.size > 0 ? written.filter((_, i) => !unbilled.has(i)) : written;
-      this.meterSpans({ billed, sampledOut, spanSkew, organizationId, projectId });
+      if (spanSkew && organizationId) {
+        metering.record({
+          type: 'ingestion.span_timestamp_skew',
+          quantity: spanSkew.count,
+          organizationId,
+          projectId,
+          metadata: { maxPastMs: spanSkew.maxPastMs, maxFutureMs: spanSkew.maxFutureMs },
+        });
+      }
+      recordSpansSampledOut({ spanCount: sampledOut, organizationId, projectId });
     });
 
     // Mark the project as having traces (debounced, fire-and-forget)
@@ -428,31 +449,6 @@ export class TracesService {
       idTaken: result.unstored.filter((row) => row.reason === 'id_taken').length,
       sampledOut,
     };
-  }
-
-  private meterSpans({ billed, sampledOut, spanSkew, organizationId, projectId }: {
-    billed: ReservoirSpanRecord[];
-    sampledOut: number;
-    spanSkew: SkewSummary | null;
-    organizationId: string;
-    projectId: string;
-  }): void {
-    if (spanSkew && organizationId) {
-      metering.record({
-        type: 'ingestion.span_timestamp_skew',
-        quantity: spanSkew.count,
-        organizationId,
-        projectId,
-        metadata: { maxPastMs: spanSkew.maxPastMs, maxFutureMs: spanSkew.maxFutureMs },
-      });
-    }
-
-    // Metering: record ingested span count and bytes of the spans as stored
-    // (fire-and-forget; feeds tracing.max_spans_monthly and telemetry.max_bytes_monthly).
-    if (organizationId) {
-      recordSpanIngestion({ spanCount: billed.length, organizationId, projectId, spans: billed });
-    }
-    recordSpansSampledOut({ spanCount: sampledOut, organizationId, projectId });
   }
 
   listTraces(query: TraceListQuery & { skipTotal: true }): Promise<TraceListResultWithoutTotal>;

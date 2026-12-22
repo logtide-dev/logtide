@@ -40,6 +40,15 @@ export function parseAttrFilters(
   }
 
   const parsed = parseLogQuery(attr, { durationKeys: surface === 'generic' ? [] : ['duration'] });
+  // Attributes are flat filters: groups and regex are for log search only.
+  const advanced = parsed.tokens.find(
+    (t) => t.kind === 'paren' || t.kind === 'regex' || (t.kind === 'field' && /^-?[^:]+:~i?\(/.test(attr.slice(t.start, t.end))),
+  );
+  if (advanced || (!parsed.ok && parsed.error.message.startsWith('OR between'))) {
+    return advanced
+      ? { ok: false, error: 'Groups and regex are not supported here, use key:value clauses', position: advanced.start }
+      : { ok: false, error: 'OR can only join values of one field, use key:(a OR b)', position: parsed.ok ? 0 : parsed.error.position };
+  }
   if (!parsed.ok) {
     // The clause-count error is about the whole input, not one clause.
     const tooMany = parsed.error.message.startsWith('Too many field filters');

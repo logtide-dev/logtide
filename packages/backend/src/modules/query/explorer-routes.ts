@@ -7,6 +7,7 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { requireFullAccess } from '../auth/guards.js';
 import { auditLogService } from '../audit-log/service.js';
 import { LogQueryError } from './build-log-filter.js';
+import { QueryTimeoutError, RegexNotSupportedError } from '@logtide/reservoir';
 import {
   DISCOVER_DEFAULT_SAMPLE_SIZE,
   DISCOVER_MAX_SAMPLE_SIZE,
@@ -40,6 +41,7 @@ export const EXPLORER_MAX_RANGE_MS = 31 * 24 * 60 * 60 * 1000;
 /** True for an engine time limit error: Mongo 50, ClickHouse 159, Postgres 57014. */
 export function isEngineTimeout(err: unknown, depth = 0): boolean {
   if (!err || typeof err !== 'object' || depth > 3) return false;
+  if (err instanceof QueryTimeoutError) return true;
   const e = err as { code?: unknown; codeName?: unknown; type?: unknown; cause?: unknown };
   if (e.code === 50 || e.code === '50' || e.codeName === 'MaxTimeMSExpired') return true;
   if (e.code === 159 || e.code === '159' || e.type === 'TIMEOUT_EXCEEDED') return true;
@@ -53,7 +55,7 @@ interface LogReadRequest {
 }
 
 /** Access checks plus the shared filter params; null when a reply was sent. */
-async function readLogRead(request: FastifyRequest, reply: FastifyReply): Promise<LogReadRequest | null> {
+export async function readLogRead(request: FastifyRequest, reply: FastifyReply): Promise<LogReadRequest | null> {
   if (!(await requireFullAccess(request, reply))) return null;
   const query = request.query as Record<string, unknown>;
   const read = readLogFilterRequest(query);
@@ -78,11 +80,11 @@ async function readLogRead(request: FastifyRequest, reply: FastifyReply): Promis
  * explorer param (`{ error }`); rethrows anything else (hook rejections,
  * capability errors, server errors reach the global error handler).
  */
-function handleQueryError(reply: FastifyReply, err: unknown): FastifyReply {
+export function handleQueryError(reply: FastifyReply, err: unknown): FastifyReply {
   if (err instanceof LogQueryError) {
     return reply.code(400).send({ error: err.message, position: err.position });
   }
-  if (err instanceof ExplorerParamError) {
+  if (err instanceof ExplorerParamError || err instanceof RegexNotSupportedError) {
     return reply.code(400).send({ error: err.message });
   }
   if (isEngineTimeout(err)) {
@@ -93,7 +95,7 @@ function handleQueryError(reply: FastifyReply, err: unknown): FastifyReply {
   throw err;
 }
 
-function recordStatsViewed(projectId: string | string[], metadata: Record<string, unknown>): void {
+export function recordStatsViewed(projectId: string | string[], metadata: Record<string, unknown>): void {
   void auditLogService.record({
     action: 'data.stats_viewed',
     target: { type: 'project', id: Array.isArray(projectId) ? projectId.join(',') : projectId },

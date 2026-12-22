@@ -1,7 +1,7 @@
 import { markPartialDay } from '../../utils/date-range.js';
 import { db } from '../../database/index.js';
 import { reservoir } from '../../database/reservoir.js';
-import type { TimeBucket, StoredLogRecord, IReservoir } from '@logtide/reservoir';
+import type { TimeBucket, StoredLogRecord, IReservoir, CountResult, TotalAccuracy } from '@logtide/reservoir';
 import { CacheManager, CACHE_TTL } from '../../utils/cache.js';
 import { resolveFieldKey } from '@logtide/shared';
 import type { LogLevel, LogSearchQuery, MetadataFilter } from '@logtide/shared';
@@ -107,6 +107,25 @@ export class LogNotFoundError extends Error {
 }
 
 const DEFAULT_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The total of a search, from the engine's count and the page. A count that is
+ * not exact goes out marked (`totalAccuracy`), raised to the rows the page
+ * proves; a page that reaches the end from a known offset gives the exact total.
+ * `offset` is null for a cursor page: how many came before it is unknown.
+ */
+function searchTotal(
+  counted: CountResult,
+  page: { logs: unknown[]; hasMore: boolean },
+  offset: number | null,
+): { total: number; totalAccuracy?: TotalAccuracy } {
+  if (!counted.accuracy) return { total: counted.count };
+  const rows = page.logs.length;
+  // An empty page past the end says nothing about what is before it.
+  const seen = offset === null || rows === 0 ? rows : offset + rows;
+  if (offset !== null && !page.hasMore && (rows > 0 || offset === 0)) return { total: seen };
+  return { total: Math.max(counted.count, seen + (page.hasMore ? 1 : 0)), totalAccuracy: counted.accuracy };
+}
 
 const orUndefined = (value: string | null | undefined): string | undefined =>
   value === null || value === undefined || value === '' ? undefined : value;
@@ -218,7 +237,7 @@ export class QueryService {
 
     const result = {
       logs: queryResult.logs.map(mapApiLog),
-      total: countResult.count,
+      ...searchTotal(countResult, queryResult, cursor ? null : offset),
       hasMore: queryResult.hasMore,
       limit: queryResult.limit,
       offset: queryResult.offset,

@@ -55,6 +55,7 @@ export { describeFilterConformance, FILTER_CASES } from './suites/filters.js';
 export { describeFieldClauseConformance, FIELD_CLAUSE_CASES } from './suites/field-clauses.js';
 export { describeHistogramConformance } from './suites/histogram.js';
 export { describeFacetsConformance } from './suites/facets.js';
+export { describeLogSampleConformance } from './suites/log-sample.js';
 export { describeMetadataKeysConformance } from './suites/metadata-keys.js';
 export { describeOperationStatsConformance } from './suites/operation-stats.js';
 export { describeLatencyHistogramConformance } from './suites/latency-histogram.js';

@@ -8,8 +8,9 @@
 // the client contract: `matchNothing` and the span `operation` alias never
 // reach an engine.
 
-import { matchesLogSearch, metadataValueText, resolveMetadataPath } from '@logtide/shared';
-import type { FieldClause, LogSearchQuery } from '@logtide/shared';
+import { matchesLogSearch, metadataValueText, regexSubject, resolveMetadataPath } from '@logtide/shared';
+import { toJs } from '../core/regex-dialect.js';
+import type { BuiltinField, FieldClause, LogSearchQuery } from '@logtide/shared';
 import { Reservoir } from '../client.js';
 import {
   DEFAULT_OPERATION_KINDS,
@@ -27,9 +28,11 @@ import {
   SPAN_CONVERSATIONS_DEFAULT_LIMIT,
 
   TRACE_FACETS_DEFAULT_LIMIT,
+  LOG_SAMPLE_MESSAGE_CHARS,
 } from '../core/constants.js';
 import { billedTokens, callTokens, conversationIdOf, isBilledCall, isModelCall, modelOf, providerOf } from '../core/conversation.js';
 import { traceFacetScopes } from '../core/normalize.js';
+import { runLogSample, sampleScope, type SampleWindow } from '../core/log-sample.js';
 import {
   buildFacet,
   attachSpanSeries,
@@ -53,6 +56,7 @@ import {
 import {
   GLOBAL_SCOPE,
   metricAttrLabel,
+  type CompiledNode,
   type MetricAttrFilter,
   type MetricAttrRef,
   type MetricSourcesParams,
@@ -154,6 +158,8 @@ import {
   type TraceRecord,
   DeleteResult,
   DeleteSpansByTimeRangeParams,
+  LogSampleParams,
+  LogSampleResult,
 } from '../core/types.js';
 
 const NAME = 'ReferenceEngine';
@@ -445,7 +451,42 @@ function logMatches(log: StoredLogRecord, p: LogFilterParams): boolean {
   if (ex?.level && ex.level.includes(log.level)) return false;
   // A hostname exclusion keeps logs without a hostname.
   if (ex?.hostname && host !== undefined && ex.hostname.includes(host)) return false;
+  if (p.expression && !expressionMatches(log, p.expression)) return false;
   return filtersMatch(log.metadata, p.metadataFilters, p.textQuery ?? EMPTY_TEXT, log.message);
+}
+
+function expressionMatches(log: StoredLogRecord, node: CompiledNode): boolean {
+  switch (node.kind) {
+    case 'and':
+      return node.nodes.every((child) => expressionMatches(log, child));
+    case 'or':
+      return node.nodes.some((child) => expressionMatches(log, child));
+    case 'not':
+      return !expressionMatches(log, node.node);
+    case 'text':
+      return matchesLogSearch(
+        { message: log.message, level: '', service: '' },
+        { text: { all: [node.term], anyOf: [], none: [] }, fields: [] },
+      );
+    case 'builtin': {
+      const value = typedValue(log, node.field);
+      return value !== undefined && node.values.includes(value);
+    }
+    case 'metadata':
+      return filtersMatch(log.metadata, [node.filter]);
+    case 'regex': {
+      const { field } = node;
+      const subject =
+        field !== 'message' && 'builtin' in field
+          ? typedValue(log, field.builtin)
+          : regexSubject({ message: log.message, level: '', service: '', metadata: log.metadata }, field);
+      return subject !== undefined && new RegExp(toJs(node.regex)).test(subject);
+    }
+  }
+}
+
+function typedValue(log: StoredLogRecord, field: BuiltinField): string | undefined {
+  return field === 'hostname' ? hostnameOf(log) : (log[field] ?? undefined);
 }
 
 /** The text form a facet counts for one log; undefined when the log has none. */
@@ -696,6 +737,38 @@ export class ReferenceEngine {
       return buildFacet(field, [...counts].map(([value, count]) => ({ value, count })), present, limit);
     });
     return { facets, sampleSize: rows.length };
+  }
+
+  async sampleLogs(params: LogSampleParams): Promise<LogSampleResult> {
+    this.matchLogs(params, 'sampleLogs');
+    const matching = (windows: SampleWindow[] | undefined): StoredLogRecord[] =>
+      this.logs.filter((log) => {
+        const at = log.time.getTime();
+        return (!windows || windows.some((w) => at >= w.from && at < w.to)) && logMatches(log, params);
+      });
+    // FNV-1a over the seed and the id.
+    const hash = (id: string, seed: number): number => {
+      let h = 0x811c9dc5;
+      for (const ch of `${seed}:${id}`) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193) >>> 0;
+      h = Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> 0;
+      return (h ^ (h >>> 13)) >>> 0;
+    };
+    return runLogSample(params, {
+      volume: async () => ({ rows: this.logs.filter((log) => logMatches(log, sampleScope(params))).length, exact: true }),
+      count: async (windows) => matching(windows).length,
+      rows: async (windows, size, seed) =>
+        matching(windows)
+          .map((log) => ({ log, h: hash(log.id, seed) }))
+          .sort((a, b) => a.h - b.h)
+          .slice(0, size)
+          .map(({ log }) => ({
+            id: log.id,
+            time: new Date(log.time),
+            service: log.service,
+            level: log.level,
+            message: Array.from(log.message).slice(0, LOG_SAMPLE_MESSAGE_CHARS).join(''),
+          })),
+    });
   }
 
   async discoverMetadataKeys(params: DiscoverMetadataKeysParams): Promise<MetadataKeyOccurrence[]> {

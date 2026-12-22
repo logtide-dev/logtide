@@ -63,3 +63,19 @@ describe('validateAttr comparisons', () => {
     expect(validateAttr('-duration:>5')).toMatchObject({ ok: false, error: expect.stringContaining('duration:<=5') });
   });
 });
+
+describe('validateAttr with groups and regex', () => {
+  it.each(['(a:1) OR (b:2)', '-(a:1)', 'a:~("x")', '~("x")', 'a:1 (b:2)'])('refuses %j', (attr) => {
+    const res = validateAttr(attr);
+    expect(res.ok).toBe(false);
+    expect(res.error).toBe('Groups and regex are not supported here, use key:value clauses');
+  });
+
+  it('says how OR can be used', () => {
+    expect(validateAttr('a:1 OR b:2')).toMatchObject({
+      ok: false,
+      error: 'OR can only join values of one field, use key:(a OR b)',
+      position: 4,
+    });
+  });
+});

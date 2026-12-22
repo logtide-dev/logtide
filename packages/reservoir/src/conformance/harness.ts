@@ -16,10 +16,12 @@ import { CORPUS_LOGS, CORPUS_METRICS, CORPUS_SPANS, CORPUS_TRACES, PROJECT_A, WI
 import { createConformanceReservoir, isConformanceRequired, resolveSubject } from './targets.js';
 import { describeBaselineConformance } from './suites/baseline.js';
 import { describeTextQueryConformance } from './suites/text-query.js';
+import { describeBooleanRegexConformance } from './suites/boolean-regex.js';
 import { describeFilterConformance } from './suites/filters.js';
 import { describeFieldClauseConformance } from './suites/field-clauses.js';
 import { describeHistogramConformance } from './suites/histogram.js';
 import { describeFacetsConformance } from './suites/facets.js';
+import { describeLogSampleConformance } from './suites/log-sample.js';
 import { describeMetadataKeysConformance } from './suites/metadata-keys.js';
 import { describeOperationStatsConformance } from './suites/operation-stats.js';
 import { describeLatencyHistogramConformance } from './suites/latency-histogram.js';
@@ -59,6 +61,7 @@ export type ConformanceSubject = Pick<
   | 'count'
   | 'histogram'
   | 'facets'
+  | 'sampleLogs'
   | 'discoverMetadataKeys'
   | 'topValues'
   | 'distinct'
@@ -294,10 +297,12 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
 
     describeBaselineConformance(ctx);
     describeTextQueryConformance(ctx);
+    describeBooleanRegexConformance(ctx);
     describeFilterConformance(ctx);
     describeFieldClauseConformance(ctx);
     describeHistogramConformance(ctx);
     describeFacetsConformance(ctx);
+    describeLogSampleConformance(ctx);
     describeMetadataKeysConformance(ctx);
     describeOperationStatsConformance(ctx);
     describeLatencyHistogramConformance(ctx);

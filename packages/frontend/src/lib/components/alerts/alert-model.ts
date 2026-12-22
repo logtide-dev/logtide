@@ -1,4 +1,5 @@
 import { isValidFieldKey, parseLogQuery, quoteFieldValue } from '@logtide/shared';
+import { STORED_QUERY_MAX, storedQueryProblem } from '$lib/components/search/query-edit';
 import type { MetadataFilter } from '@logtide/shared';
 import { summarizeMetricRule } from './metric/metric-alert-model';
 import { summarizeSpanRule } from './span/span-alert-model';
@@ -188,6 +189,8 @@ export function composeAlertQuery(c: ComposeCriteria): { q: string; skipped: str
 export type QueryValidation = { ok: true } | { ok: false; message: string; position: number };
 
 export function validateAlertQuery(q: string): QueryValidation {
+  const tooLong = storedQueryProblem(q, 'alert rules', 'save the rule');
+  if (tooLong) return { ok: false, message: tooLong, position: STORED_QUERY_MAX };
   const result = parseLogQuery(q);
   if (result.ok) return { ok: true };
   const { error } = result as { error: { message: string; position: number } };

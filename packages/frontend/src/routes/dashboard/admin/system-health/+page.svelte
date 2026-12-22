@@ -9,6 +9,7 @@
     import Timestamp from "$lib/components/app/Timestamp.svelte";
     import type { DataTableColumn, DataTableSort } from "$lib/components/app/data-table";
     import SystemHealthBanner from "$lib/components/admin/SystemHealthBanner.svelte";
+    import OtlpGrpcNotice from "$lib/components/admin/OtlpGrpcNotice.svelte";
     import SystemHealthCard from "$lib/components/admin/SystemHealthCard.svelte";
     import SystemHealthQueryCell from "$lib/components/admin/SystemHealthQueryCell.svelte";
     import {
@@ -288,6 +289,8 @@
     </PageHeader>
 
     <SystemHealthBanner overall={health.data?.overall ?? null} loading={health.loading} error={health.error} />
+
+    <OtlpGrpcNotice grpc={health.data?.otlpGrpc} />
 
     <!-- Connections -->
     <div class="grid gap-4 md:grid-cols-2 {isTimescale ? 'lg:grid-cols-3' : 'lg:grid-cols-4'}">

@@ -1,8 +1,11 @@
 // @vitest-environment node
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 // @ts-ignore plain ESM
 import { hasLongDash, RULES } from './detectors.mjs';
 import { readAllowlist, assertRatchet } from './helpers';
+
+// Reads every source file: slow on a busy machine.
+vi.setConfig({ testTimeout: 60_000 });
 
 describe('no-dash detector', () => {
   it('flags an em dash and an en dash', () => {

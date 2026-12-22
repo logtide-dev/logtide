@@ -197,6 +197,14 @@ export async function parseOtlpProtobuf(buffer: Buffer): Promise<OtlpExportLogsR
     // Not JSON, continue to protobuf parsing
   }
 
+  return decodeOtlpLogsProtobuf(buffer);
+}
+
+/**
+ * The protobuf decoding alone: no gzip or JSON detection, for a transport that
+ * has already decompressed the message and takes protobuf only.
+ */
+export function decodeOtlpLogsProtobuf(buffer: Buffer): OtlpExportLogsRequest {
   // Verify ExportLogsServiceRequest is available
   if (!ExportLogsServiceRequest) {
     throw new Error(

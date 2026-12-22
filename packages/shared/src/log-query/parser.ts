@@ -10,11 +10,13 @@ import { isNumericFilterOp, parseDecimalNumber, type NumericFilterOp } from '../
 import { isDurationUnit, parseDurationMs, splitNumberUnit } from './duration.js';
 import { builtinForKey } from './keys.js';
 import { lexLogQuery, LOG_QUERY_MESSAGES, type LexItem, type LexValue } from './lexer.js';
+import { LOG_REGEX_LIMITS, parseLogRegex } from './regex.js';
 import {
   LOG_QUERY_LIMITS,
   type BuiltinField,
   type FieldClause,
   type FieldRef,
+  type LogQueryNode,
   type LogSearchQuery,
   type ParseLogQueryResult,
   type QueryToken,
@@ -213,13 +215,19 @@ export function parseLogQuery(input: string, options: ParseLogQueryOptions = {})
     failed.add(index);
   };
 
+  if (items.some((item) => item.type === 'open' || item.type === 'regex')) {
+    return parseTree(input, items, errors, lex.structural, options);
+  }
+  // Without groups or regex: the flat form, exactly as it has always been.
+  const flat = items as Exclude<LexItem, { type: 'open' | 'close' | 'regex' }>[];
+
   // Operators: both sides must be terms; OR joins positive free text, or
   // positive equals / in clauses of the same field.
   const joined = new Set<number>();
-  items.forEach((item, k) => {
+  flat.forEach((item, k) => {
     if (item.type !== 'or' && item.type !== 'and') return;
-    const left = items[k - 1];
-    const right = items[k + 1];
+    const left = flat[k - 1];
+    const right = flat[k + 1];
     if (!left || isOperator(left) || !right || isOperator(right)) {
       fail(item.type === 'or' ? LOG_QUERY_MESSAGES.OR_SIDES : LOG_QUERY_MESSAGES.AND_SIDES, item.start, k);
       return;
@@ -242,13 +250,13 @@ export function parseLogQuery(input: string, options: ParseLogQueryOptions = {})
     ) {
       joined.add(k);
     } else {
-      fail(LOG_QUERY_MESSAGES.OR_MIXED, item.start, k);
+      fail(LOG_QUERY_MESSAGES.OR_MIXED(orSuggestion(input, flat, k)), item.start, k);
     }
   });
 
   // Group terms into units: a single clause or a chain joined by OR.
   const units: { items: TermItem[]; indexes: number[] }[] = [];
-  items.forEach((item, k) => {
+  flat.forEach((item, k) => {
     if (isOperator(item)) return;
     const term = item as TermItem;
     if (k >= 2 && joined.has(k - 1)) {
@@ -306,6 +314,294 @@ export function parseLogQuery(input: string, options: ParseLogQueryOptions = {})
   return { ok: true, query, tokens };
 }
 
+/** `(a) OR (b)` for the OR chain around the operator at `k`, as the user would write it. */
+function orSuggestion(input: string, items: LexItem[], k: number): string {
+  const isOr = (n: number): boolean => items[n]?.type === 'or';
+  // The whole operand ending or starting at `n`, parentheses included.
+  const span = (n: number, step: 1 | -1): number => {
+    const [into, out] = step === 1 ? ['open', 'close'] : ['close', 'open'];
+    if (items[n]?.type !== into) return n;
+    let depth = 0;
+    for (let m = n; m >= 0 && m < items.length; m += step) {
+      if (items[m].type === into) depth++;
+      else if (items[m].type === out && --depth === 0) return m;
+    }
+    return n;
+  };
+  const operands: [number, number][] = [];
+  for (let op = k; isOr(op); ) {
+    const first = span(op - 1, -1);
+    operands.unshift([first, op - 1]);
+    op = first - 1;
+  }
+  for (let op = k; isOr(op); ) {
+    const last = span(op + 1, 1);
+    operands.push([op + 1, last]);
+    op = last + 1;
+  }
+  return operands
+    .filter(([a, b]) => items[a] && items[b])
+    .map(([a, b]) => {
+      const text = input.slice(items[a].start, items[b].end);
+      return a !== b && items[a].type === 'open' ? text : `(${text})`;
+    })
+    .join(' OR ');
+}
+
+// ----------------------------------------------------------------------------
+// Queries with groups or regex
+// ----------------------------------------------------------------------------
+
+type RegexItem = Extract<LexItem, { type: 'regex' }>;
+type LeafItem = TextItem | FieldItem | RegexItem | Extract<LexItem, { type: 'error' }>;
+
+/** One operand of a sequence: a term, or a group with its own sequence. */
+type Element =
+  | { type: 'leaf'; item: LeafItem; index: number }
+  | { type: 'operator'; op: 'or' | 'and'; index: number; start: number }
+  | { type: 'group'; negated: boolean; start: number; index: number; body: Element[] };
+
+type Operand = Exclude<Element, { type: 'operator' }>;
+
+function toElements(items: LexItem[]): Element[] {
+  const root: Element[] = [];
+  const stack: Element[][] = [root];
+  items.forEach((item, index) => {
+    const current = stack[stack.length - 1];
+    if (item.type === 'open') {
+      const body: Element[] = [];
+      current.push({ type: 'group', negated: item.negated, start: item.start, index, body });
+      stack.push(body);
+    } else if (item.type === 'close') {
+      if (stack.length > 1) stack.pop();
+    } else if (item.type === 'or' || item.type === 'and') {
+      current.push({ type: 'operator', op: item.type, index, start: item.start });
+    } else {
+      current.push({ type: 'leaf', item, index });
+    }
+  });
+  return root;
+}
+
+const negatedOperand = (e: Operand): boolean =>
+  e.type === 'group' ? e.negated : e.item.type !== 'error' && e.item.negated;
+
+const messageLevel = (item: LeafItem): boolean =>
+  item.type === 'text' || (item.type === 'regex' && item.key === undefined);
+
+/** Why OR cannot join two operands; null when it can. */
+function orProblem(l: Operand, r: Operand): 'negated' | 'comparison' | 'mixed' | null {
+  if (negatedOperand(l) || negatedOperand(r)) return 'negated';
+  if (l.type === 'group' || r.type === 'group') return l.type === r.type ? null : 'mixed';
+  const a = l.item;
+  const b = r.item;
+  if (a.type === 'error' || b.type === 'error') return null;
+  if ((a.type === 'field' && isComparison(a)) || (b.type === 'field' && isComparison(b))) return 'comparison';
+  if (messageLevel(a) || messageLevel(b)) return messageLevel(a) && messageLevel(b) ? null : 'mixed';
+  const keyed = (x: typeof a): string => fieldIdentity((x as FieldItem).key);
+  const mergeable = (x: typeof a): boolean => x.type === 'regex' || isMergeable(x as FieldItem);
+  return keyed(a) === keyed(b) && mergeable(a) && mergeable(b) ? null : 'mixed';
+}
+
+const join = (kind: 'and' | 'or', nodes: LogQueryNode[]): LogQueryNode | null => {
+  const flat = nodes.flatMap((n) => (n.kind === kind ? n.nodes : [n]));
+  if (flat.length === 0) return null;
+  return flat.length === 1 ? flat[0] : { kind, nodes: flat };
+};
+
+function parseTree(
+  input: string,
+  items: LexItem[],
+  errors: ParseError[],
+  unfinished: boolean,
+  options: ParseLogQueryOptions
+): ParseLogQueryResult {
+  // An open quote or parenthesis is what the user is typing: say that, not what follows from it.
+  const structural = unfinished ? errors[0] : undefined;
+  const failed = new Set<number>();
+  const fail = (message: string, position: number, index: number): void => {
+    errors.push({ message, position });
+    failed.add(index);
+  };
+  const query = emptyQuery();
+  const expression: LogQueryNode[] = [];
+  const positiveBuiltins = new Set<BuiltinField>();
+  let metadataClauses = 0;
+  let conditions = 0;
+  let regexes = 0;
+
+  const count = (leaf: Extract<Operand, { type: 'leaf' }>): void => {
+    const { start } = leaf.item;
+    if (++conditions === LOG_QUERY_LIMITS.maxConditions + 1) {
+      fail(LOG_QUERY_MESSAGES.TOO_MANY_CONDITIONS, start, leaf.index);
+    }
+    if (leaf.item.type === 'regex' && ++regexes === LOG_REGEX_LIMITS.maxPerQuery + 1) {
+      fail(LOG_QUERY_MESSAGES.TOO_MANY_REGEXES, start, leaf.index);
+    }
+  };
+
+  const regexNode = (leaf: Extract<Operand, { type: 'leaf' }>): LogQueryNode | null => {
+    const item = leaf.item as RegexItem;
+    let field: FieldRef | 'message' = 'message';
+    if (item.key !== undefined) {
+      if (item.key.length > LOG_QUERY_LIMITS.maxKeyLength) {
+        fail(LOG_QUERY_MESSAGES.KEY_TOO_LONG, item.start, leaf.index);
+        return null;
+      }
+      const builtin = builtinForKey(item.key);
+      field = builtin ? { builtin } : { metadata: item.key };
+    }
+    const parsed = parseLogRegex(item.source, item.ignoreCase);
+    if (!parsed.ok) {
+      fail(parsed.message, item.at[Math.min(parsed.offset, item.at.length - 1)], leaf.index);
+      return null;
+    }
+    return { kind: 'regex', field, regex: parsed.regex };
+  };
+
+  const negate = (negated: boolean, node: LogQueryNode | null): LogQueryNode | null =>
+    negated && node ? { kind: 'not', node } : node;
+
+  /** The clause of an OR chain of one field (or a single clause). */
+  const fieldClause = (leaves: Extract<Operand, { type: 'leaf' }>[]): FieldClause | null => {
+    const built = buildField(
+      leaves.map((l) => l.item as FieldItem),
+      leaves.map((l) => l.index),
+      options
+    );
+    if ('error' in built) {
+      fail(built.error.message, built.error.position, built.index);
+      return null;
+    }
+    return built.clause;
+  };
+
+  /** The node of one unit: a single operand or a chain joined by OR. */
+  const unitNode = (unit: Operand[], depth: number): LogQueryNode | null => {
+    const first = unit[0];
+    if (first.type === 'group') {
+      return join(
+        'or',
+        (unit as Extract<Operand, { type: 'group' }>[])
+          .map((g) => negate(g.negated, groupNode(g, depth + 1)))
+          .filter((n): n is LogQueryNode => n !== null)
+      );
+    }
+    const leaves = unit as Extract<Operand, { type: 'leaf' }>[];
+    leaves.forEach(count);
+    const nodes: (LogQueryNode | null)[] = [];
+    const plain = leaves.filter((l) => l.item.type === 'field');
+    if (plain.length > 0) {
+      const clause = fieldClause(plain);
+      if (clause) nodes.push({ kind: 'field', clause });
+    }
+    for (const leaf of leaves) {
+      if (leaf.item.type === 'regex') nodes.push(negate(leaf.item.negated, regexNode(leaf)));
+      else if (leaf.item.type === 'text') {
+        const term = textTerm(leaf.item);
+        if (term) nodes.push(negate(leaf.item.negated, { kind: 'text', term }));
+      }
+    }
+    return join(
+      'or',
+      nodes.filter((n): n is LogQueryNode => n !== null)
+    );
+  };
+
+  const groupNode = (group: Extract<Operand, { type: 'group' }>, depth: number): LogQueryNode | null => {
+    if (depth > LOG_QUERY_LIMITS.maxDepth) {
+      fail(LOG_QUERY_MESSAGES.TOO_DEEP, group.start, group.index);
+      return null;
+    }
+    const nodes = units(group.body)
+      .map((unit) => unitNode(unit, depth))
+      .filter((n): n is LogQueryNode => n !== null);
+    const node = join('and', nodes);
+    const broken = group.body.some((e) => e.type === 'leaf' && e.item.type === 'error');
+    if (!node && !broken && errors.length === 0) fail(LOG_QUERY_MESSAGES.EMPTY_GROUP, group.start, group.index);
+    return node;
+  };
+
+  /** Checks the operators of one sequence and groups its operands by OR. */
+  const units = (elements: Element[]): Operand[][] => {
+    const joined = new Set<number>();
+    elements.forEach((e, k) => {
+      if (e.type !== 'operator') return;
+      const left = elements[k - 1];
+      const right = elements[k + 1];
+      if (!left || left.type === 'operator' || !right || right.type === 'operator') {
+        fail(e.op === 'or' ? LOG_QUERY_MESSAGES.OR_SIDES : LOG_QUERY_MESSAGES.AND_SIDES, e.start, e.index);
+        return;
+      }
+      if (e.op === 'and') return;
+      const problem = orProblem(left, right);
+      if (problem === 'negated') fail(LOG_QUERY_MESSAGES.OR_NEGATED, e.start, e.index);
+      else if (problem === 'comparison') fail(LOG_QUERY_MESSAGES.COMPARISON_OR, e.start, e.index);
+      else if (problem === 'mixed') fail(LOG_QUERY_MESSAGES.OR_MIXED(orSuggestion(input, items, e.index)), e.start, e.index);
+      else joined.add(k);
+    });
+    const out: Operand[][] = [];
+    elements.forEach((e, k) => {
+      if (e.type === 'operator' || (e.type === 'leaf' && e.item.type === 'error')) return;
+      if (joined.has(k - 1)) out[out.length - 1]?.push(e);
+      else out.push([e]);
+    });
+    return out;
+  };
+
+  for (const unit of units(toElements(items))) {
+    const first = unit[0];
+    const types = new Set(unit.map((e) => (e.type === 'leaf' ? e.item.type : 'group')));
+    if (types.size === 1 && types.has('text')) {
+      // Plain text stays in the flat form, where engines know it best.
+      const leaves = unit as Extract<Operand, { type: 'leaf' }>[];
+      leaves.forEach(count);
+      const terms = leaves.map((l) => textTerm(l.item as TextItem)).filter((t): t is TextTerm => t !== null);
+      if (unit.length === 1) {
+        if (terms.length === 1) ((leaves[0].item as TextItem).negated ? query.text.none : query.text.all).push(terms[0]);
+      } else if (terms.length >= 2) {
+        query.text.anyOf.push(terms);
+      } else if (terms.length === 1) {
+        query.text.all.push(terms[0]);
+      }
+      continue;
+    }
+    if (types.size === 1 && types.has('field')) {
+      const leaves = unit as Extract<Operand, { type: 'leaf' }>[];
+      leaves.forEach(count);
+      const item = (first as Extract<Operand, { type: 'leaf' }>).item as FieldItem;
+      const index = (first as Extract<Operand, { type: 'leaf' }>).index;
+      const builtin = builtinForKey(item.key);
+      if (!builtin && ++metadataClauses > LOG_QUERY_LIMITS.maxMetadataClauses) {
+        fail(LOG_QUERY_MESSAGES.TOO_MANY_FIELDS, item.start, index);
+        continue;
+      }
+      const clause = fieldClause(leaves);
+      if (!clause) continue;
+      if (builtin && (clause.op === 'equals' || clause.op === 'in')) {
+        if (positiveBuiltins.has(builtin)) {
+          fail(LOG_QUERY_MESSAGES.DUPLICATE_BUILTIN(item.key), item.start, index);
+          continue;
+        }
+        positiveBuiltins.add(builtin);
+      }
+      query.fields.push(clause);
+      continue;
+    }
+    const node = unitNode(unit, 0);
+    if (node) expression.push(node);
+  }
+
+  const tokens = buildTokens(items, failed);
+  if (errors.length > 0) {
+    const error = structural ?? errors.reduce((a, b) => (b.position < a.position ? b : a));
+    return { ok: false, error: { message: error.message, position: error.position }, tokens };
+  }
+  const node = join('and', expression);
+  if (node) query.expression = node;
+  return { ok: true, query, tokens };
+}
+
 function buildTokens(items: LexItem[], failed: Set<number>): QueryToken[] {
   const tokens: QueryToken[] = [];
   items.forEach((item, k) => {
@@ -313,8 +609,12 @@ function buildTokens(items: LexItem[], failed: Set<number>): QueryToken[] {
       tokens.push({ kind: 'error', start: item.start, end: item.end });
       return;
     }
-    if (item.type !== 'text' && item.type !== 'field') {
+    if (item.type === 'or' || item.type === 'and') {
       tokens.push({ kind: 'operator', start: item.start, end: item.end });
+      return;
+    }
+    if (item.type === 'close') {
+      tokens.push({ kind: 'paren', start: item.start, end: item.end });
       return;
     }
     let start = item.start;
@@ -322,8 +622,10 @@ function buildTokens(items: LexItem[], failed: Set<number>): QueryToken[] {
       tokens.push({ kind: 'negation', start, end: start + 1 });
       start += 1;
     }
-    if (item.type === 'field') {
+    if (item.type === 'field' || (item.type === 'regex' && item.key !== undefined)) {
       tokens.push({ kind: 'field', start, end: item.end });
+    } else if (item.type === 'regex' || item.type === 'open') {
+      tokens.push({ kind: item.type === 'open' ? 'paren' : 'regex', start, end: item.end });
     } else {
       const kind = item.quoted || !WORD_ONLY.test(item.value) ? 'phrase' : 'word';
       tokens.push({ kind, start, end: item.end });
