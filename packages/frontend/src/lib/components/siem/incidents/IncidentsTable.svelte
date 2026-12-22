@@ -93,9 +93,9 @@
 	const asCell = (s: unknown) => s as Snippet<[IncidentListItem]>;
 
 	const columns: DataTableColumn<IncidentListItem>[] = [
-		{ key: 'title', header: 'Title', sortable: true, main: true, cell: asCell(titleCell) },
-		{ key: 'status', header: 'Status', priority: 2, fold: 'plain', cell: asCell(statusCell) },
-		{ key: 'severity', header: 'Severity', sortable: true, priority: 1, fold: 'plain', cell: asCell(severityCell) },
+		{ key: 'title', header: 'Title', sortable: true, main: true, class: 'min-w-[19rem]', cell: asCell(titleCell) },
+		{ key: 'status', header: 'Status', priority: 2, class: 'w-px', fold: 'plain', cell: asCell(statusCell) },
+		{ key: 'severity', header: 'Severity', sortable: true, priority: 1, class: 'w-px', fold: 'plain', cell: asCell(severityCell) },
 		{ key: 'priority', header: 'Priority', sortable: true, priority: 4, fold: priorityOf, cell: asCell(priorityCell) },
 		{ key: 'tlp', header: 'TLP', sortable: true, priority: 6, fold: (i) => (i.tlp ? `TLP ${i.tlp}` : null), cell: asCell(tlpCell) },
 		{ key: 'assignee', header: 'Assignee', priority: 5, fold: (i) => assigneeOf(i)?.name, cell: asCell(assigneeCell) },
@@ -154,7 +154,7 @@
 		class="block truncate rounded-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
 	>{i.title}</a>
 	<p class="truncate text-xs text-muted-foreground">
-		<span>{sourceOf(i)}</span><span aria-hidden="true"> · </span><span>{projectLabel(i)}</span>
+		<span>{sourceOf(i)}</span><span aria-hidden="true">{' · '}</span><span>{projectLabel(i)}</span>
 	</p>
 {/snippet}
 
