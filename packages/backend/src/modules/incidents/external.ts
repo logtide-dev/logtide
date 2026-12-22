@@ -23,6 +23,13 @@ export const NEW_INCIDENTS_PER_HOUR = 60;
 export const REOPEN_WITHIN_MS = 60 * 60_000;
 /** After this long a key closed by hand can open again, for sources that do not say when they started. */
 export const CLOSED_BY_HAND_HOLDS_MS = 24 * 60 * 60_000;
+/**
+ * A "resolved" for a key nothing is open for is remembered this long: an "open"
+ * of the same episode that arrives within it was only late, and closes at once.
+ */
+export const RESOLVED_REMEMBERED_MS = 10 * 60_000;
+/** Forgotten rows of this age are removed. */
+const FORGOTTEN_AFTER_MS = 24 * 60 * 60_000;
 /** Row that points to the incident collecting a flood; keys of messages never look like it. */
 const FLOOD_KEY = 'flood';
 const HOUR_MS = 60 * 60_000;
@@ -107,14 +114,20 @@ export async function openOrUpdateExternal(input: ExternalInput): Promise<Extern
 async function apply(trx: Trx, source: Source, input: ExternalInput): Promise<ExternalOutcome> {
   const receivedAt = input.receivedAt ?? new Date();
   const key = `k:${input.key}`;
-  const row = await rowOf(trx, source, key);
+  let row = await rowOf(trx, source, key);
+  // A resolution nothing was open for. Its opening may be older than it.
+  const early = row && row.incident_id === null ? row : undefined;
+  if (early) row = undefined;
   if (row && receivedAt < new Date(row.last_received_at)) return { action: 'ignored', reason: 'stale' };
-  const incident = row ? await lockIncident(trx, source, row.incident_id) : undefined;
+  const incident = row?.incident_id ? await lockIncident(trx, source, row.incident_id) : undefined;
   const active = !!incident && isActive(incident.status);
 
   if (input.status === 'resolved') {
     // Nothing was ever opened for it (or what was is gone).
-    if (!row || !incident) return { action: 'ignored', reason: 'unknown' };
+    if (!row || !incident) {
+      await remember(trx, source, key, input, receivedAt);
+      return { action: 'ignored', reason: 'unknown' };
+    }
     const known = row.source_status === 'resolved';
     await trx
       .updateTable('external_incidents')
@@ -205,6 +218,19 @@ async function apply(trx: Trx, source: Source, input: ExternalInput): Promise<Ex
     }
   }
 
+  // Late: of the episode already reported as over, and close to that report.
+  const late =
+    !!early &&
+    Math.abs(receivedAt.getTime() - new Date(early.last_received_at).getTime()) <= RESOLVED_REMEMBERED_MS &&
+    (!input.startedAt || input.startedAt.getTime() <= new Date(early.resolved_at!).getTime());
+  if (early) {
+    await trx
+      .deleteFrom('external_incidents')
+      .where('id', '=', early.id)
+      .where('organization_id', '=', source.organizationId)
+      .execute();
+  }
+
   const recent = await trx
     .selectFrom('incidents')
     .select(sql<number>`count(*)::int`.as('n'))
@@ -218,8 +244,8 @@ async function apply(trx: Trx, source: Source, input: ExternalInput): Promise<Ex
 
   const values = {
     incident_id: incidentId,
-    source_status: 'open' as const,
-    resolved_at: null,
+    source_status: late ? ('resolved' as const) : ('open' as const),
+    resolved_at: late ? receivedAt : null,
     last_received_at: receivedAt,
     episode_started_at: input.startedAt ?? null,
     collected,
@@ -245,7 +271,36 @@ async function apply(trx: Trx, source: Source, input: ExternalInput): Promise<Ex
       .execute();
   }
   if (flood) await describeFlood(trx, source, flood.id, input);
+  if (late && !flood) {
+    await note(trx, source, incidentId, input, 'The source had already reported it resolved');
+    await touch(trx, source, incidentId, { status: 'resolved', resolved_at: new Date() });
+    return { action: 'resolved', incidentId, collected };
+  }
   return { action: flood && !flood.created ? 'updated' : 'opened', incidentId, collected };
+}
+
+/** A resolution with nothing to close. `resolved_at` is when the source says it ended. */
+async function remember(trx: Trx, source: Source, key: string, input: ExternalInput, receivedAt: Date): Promise<void> {
+  await trx
+    .deleteFrom('external_incidents')
+    .where('organization_id', '=', source.organizationId)
+    .where('receiver_id', '=', source.id)
+    .where('incident_id', 'is', null)
+    .where('created_at', '<', new Date(Date.now() - FORGOTTEN_AFTER_MS))
+    .execute();
+  const values = { source_status: 'resolved' as const, resolved_at: input.occurredAt, last_received_at: receivedAt };
+  await trx
+    .insertInto('external_incidents')
+    .values({
+      organization_id: source.organizationId,
+      project_id: source.projectId,
+      receiver_id: source.id,
+      external_key: key,
+      incident_id: null,
+      ...values,
+    })
+    .onConflict((oc) => oc.columns(['receiver_id', 'external_key']).doUpdateSet(values))
+    .execute();
 }
 
 function rowOf(trx: Trx, source: Source, key: string) {
@@ -409,7 +464,7 @@ async function floodIncident(
   receivedAt: Date
 ): Promise<{ id: string; created: boolean }> {
   const row = await rowOf(trx, source, FLOOD_KEY);
-  const current = row ? await lockIncident(trx, source, row.incident_id) : undefined;
+  const current = row?.incident_id ? await lockIncident(trx, source, row.incident_id) : undefined;
   if (current && isActive(current.status)) return { id: current.id, created: false };
 
   const id = await create(

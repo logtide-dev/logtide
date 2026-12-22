@@ -151,7 +151,13 @@ export class ReceiversAPI {
   async update(
     projectId: string,
     id: string,
-    patch: { name?: string; enabled?: boolean; fieldMapping?: ReceiverFieldMapping | null }
+    patch: {
+      name?: string;
+      enabled?: boolean;
+      fieldMapping?: ReceiverFieldMapping | null;
+      incidentSettings?: ReceiverIncidentSettings | null;
+      minLevel?: number | null;
+    }
   ): Promise<void> {
     const response = await this.request(`/projects/${projectId}/receivers/${id}`, {
       method: 'PATCH',

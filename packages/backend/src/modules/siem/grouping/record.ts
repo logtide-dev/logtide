@@ -86,6 +86,13 @@ interface SourceInfo {
   mitre_techniques: string[] | null;
   category: PackCategory;
   quiet: boolean;
+  /**
+   * A detector in test. This is the one place that says so: rules in test are
+   * stored apart (migration 108), and a test detector has to go the same way.
+   */
+  test?: boolean;
+  /** Impossible travel: one user, one incident, whatever the address. */
+  perUser?: boolean;
   /** False for a detector that opens no incident: it only tells its channels. */
   opens: boolean;
 }
@@ -131,6 +138,8 @@ async function loadSources(organizationId: string, sources: DetectionSource[], n
         // Volume anomalies are about reliability: no security incidents.
         category: detector.type === 'log_volume' ? 'reliability' : 'security',
         quiet: detector.state === 'test',
+        test: detector.state === 'test',
+        perUser: detector.type === 'impossible_travel',
         opens: detector.opens_incident,
       });
     }
@@ -197,7 +206,11 @@ export async function recordDetections(input: RecordInput): Promise<RecordOutcom
     const rule = sources.get(sourceId(source));
     if (!rule || skipped.has(i)) return null;
     const log = logs[match.logIndex];
-    const found = input.entities(match);
+    const seen = input.entities(match);
+    // Grouped by user, the key holds the detector too: no address joins two users and no
+    // campaign (made of addresses) takes it.
+    const user = rule.perUser ? seen.all.find((e) => e.type === 'user') : undefined;
+    const found = user ? { primary: user, all: seen.all } : seen;
     const category = rule.category;
     const counts = category === 'security' && !silent[i] && rule.opens;
     return {

@@ -317,6 +317,21 @@ describe('detections of every source', () => {
     expect(await incidentsOf(s.orgId)).toHaveLength(1);
   });
 
+  it('of impossible travel make one incident per user, never a campaign', async () => {
+    const s = await setup();
+    const d = await detector(s);
+    const source = { kind: 'detector', detectorId: d.id } as const;
+    const hit = (user: string, ip: string) => ({ source, title: 'Travel', user, ip });
+    // One user from many addresses, many users, and two users behind one address.
+    await recordAndGroup(s, Array.from({ length: 6 }, (_, i) => hit('mario', `81.2.71.${i + 1}`)));
+    await recordAndGroup(s, Array.from({ length: 6 }, (_, i) => hit(`user${i}`, `81.2.72.${i + 1}`)));
+    await recordAndGroup(s, [hit('anna', IP), hit('luca', IP)]);
+    const incidents = await incidentsOf(s.orgId);
+    expect(incidents).toHaveLength(9);
+    expect(incidents.filter((i) => i.title.includes('many addresses'))).toEqual([]);
+    expect(incidents.find((i) => i.title === 'Travel: user mario')?.detection_count).toBe(6);
+  });
+
   it('of a volume detector are about reliability and open nothing', async () => {
     const s = await setup();
     const d = await detector(s, { type: 'log_volume', name: 'Volume' });

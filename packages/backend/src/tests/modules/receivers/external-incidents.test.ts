@@ -75,6 +75,27 @@ describe('incidents from external sources', () => {
     expect(await incidentsOf(s.orgId)).toEqual([]);
   });
 
+  it('a late open closes at once after its resolved', async () => {
+    const s = await setup();
+    const open = message(s.receiverId, 'late');
+    await openOrUpdateExternal(resolved(s.receiverId, 'late'));
+    expect(await openOrUpdateExternal(open)).toMatchObject({ action: 'resolved' });
+    expect(await incidentsOf(s.orgId)).toMatchObject([{ status: 'resolved', title: 'Alert late' }]);
+    // The next firing is a new one.
+    const next = message(s.receiverId, 'late', { startedAt: new Date(Date.now() + MINUTE) });
+    expect(await openOrUpdateExternal(next)).toMatchObject({ action: 'reopened' });
+  });
+
+  it.each([
+    ['started after the resolution', { startedAt: new Date(Date.now() + MINUTE) }],
+    ['arrives long after it', { receivedAt: new Date(Date.now() + 30 * MINUTE) }],
+  ])('a remembered resolution does not close an open that %s', async (_what, extra) => {
+    const s = await setup();
+    await openOrUpdateExternal(resolved(s.receiverId, 'k'));
+    expect(await openOrUpdateExternal(message(s.receiverId, 'k', extra))).toMatchObject({ action: 'opened' });
+    expect((await incidentsOf(s.orgId))[0].status).toBe('open');
+  });
+
   it('two receivers never share a key', async () => {
     const s = await setup();
     const other = await s.receiver('Second');

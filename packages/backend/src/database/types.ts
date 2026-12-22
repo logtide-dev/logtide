@@ -2026,7 +2026,8 @@ export interface ExternalIncidentsTable {
   project_id: string;
   receiver_id: string;
   external_key: string;
-  incident_id: string;
+  /** NULL: a resolution that came before its opening. */
+  incident_id: string | null;
   source_status: 'open' | 'resolved';
   episode_started_at: Timestamp | null;
   collected: Generated<boolean>;

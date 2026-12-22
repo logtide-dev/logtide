@@ -227,7 +227,8 @@ CREATE TABLE IF NOT EXISTS external_incidents (
   project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   receiver_id UUID NOT NULL REFERENCES receivers(id) ON DELETE CASCADE,
   external_key TEXT NOT NULL,
-  incident_id UUID NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+  -- NULL remembers a "resolved" that came before its "open", for a few minutes.
+  incident_id UUID NULL REFERENCES incidents(id) ON DELETE CASCADE,
   source_status TEXT NOT NULL CHECK (source_status IN ('open', 'resolved')),
   -- Newest start the source reported, to tell a repeat from something new.
   episode_started_at TIMESTAMPTZ NULL,
