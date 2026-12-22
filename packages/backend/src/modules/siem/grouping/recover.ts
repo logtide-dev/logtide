@@ -21,26 +21,10 @@ export async function recoverPending(now = new Date()): Promise<number> {
 
   let recovered = 0;
   for (const { organization_id: organizationId } of orgs.rows) {
-    const failed: string[] = [];
-    for (;;) {
-      const page = await db
-        .selectFrom('detection_events')
-        .select('id')
-        .where('organization_id', '=', organizationId)
-        .where('grouping_state', '=', 'pending')
-        .where('time', '<', before)
-        .where('id', '!=', sql<string>`ALL(${failed}::uuid[])`)
-        .orderBy('time')
-        .limit(PAGE)
-        .execute();
-      if (page.length === 0) break;
-      const ids = page.map((r) => r.id);
-      const outcome = await groupDetections(ids, organizationId);
-      await afterGrouping(organizationId, outcome);
-      failed.push(...outcome.failed);
-      recovered += ids.length - outcome.failed.length;
-      // Nothing moves (database trouble): the next run tries again.
-      if (outcome.failed.length === ids.length) break;
+    try {
+      recovered += await recoverOrganization(organizationId, before);
+    } catch (error) {
+      console.error(`[SiemGrouping] Detections of organization ${organizationId} left for the next run:`, error);
     }
   }
 
@@ -55,4 +39,29 @@ export async function recoverPending(now = new Date()): Promise<number> {
     }
   }
   return recovered;
+}
+
+async function recoverOrganization(organizationId: string, before: Date): Promise<number> {
+  let recovered = 0;
+  const failed: string[] = [];
+  for (;;) {
+    const page = await db
+      .selectFrom('detection_events')
+      .select('id')
+      .where('organization_id', '=', organizationId)
+      .where('grouping_state', '=', 'pending')
+      .where('time', '<', before)
+      .where('id', '!=', sql<string>`ALL(${failed}::uuid[])`)
+      .orderBy('time')
+      .limit(PAGE)
+      .execute();
+    if (page.length === 0) return recovered;
+    const ids = page.map((r) => r.id);
+    const outcome = await groupDetections(ids, organizationId);
+    await afterGrouping(organizationId, outcome);
+    failed.push(...outcome.failed);
+    recovered += ids.length - outcome.failed.length;
+    // Nothing moves (database trouble): the next run tries again.
+    if (outcome.failed.length === ids.length) return recovered;
+  }
 }

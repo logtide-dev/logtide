@@ -100,7 +100,15 @@ export async function groupDetections(ids: string[], organizationId: string): Pr
     };
 
     const done = new Set<string>();
-    for (const group of await campaignCandidates(scope, slice)) {
+    let campaigns: DetectionRow[][];
+    try {
+      campaigns = await campaignCandidates(scope, slice);
+    } catch (error) {
+      console.error(`[SiemGrouping] ${slice.length} detections left for the recovery job:`, error);
+      total.failed.push(...slice.map((r) => r.id));
+      continue;
+    }
+    for (const group of campaigns) {
       const step = await attempt(group, () => placeInCampaign(scope, group));
       for (const id of step.done) done.add(id);
     }
@@ -364,7 +372,7 @@ async function countedForKey(trx: Trx, scope: Scope, key: string, first: Date, l
 async function incidentOfTrace(trx: Trx, scope: Scope, rows: DetectionRow[], at: Date): Promise<IncidentDbRow | null> {
   const traces = [...new Set(rows.map((r) => r.trace_id))].filter((t): t is string => !!t).slice(-TRACES);
   if (traces.length === 0) return null;
-  const candidates = () =>
+  const candidate = (id?: string) =>
     trx
       .selectFrom('detection_events as d')
       .innerJoin('incidents as i', 'i.id', 'd.incident_id')
@@ -376,6 +384,7 @@ async function incidentOfTrace(trx: Trx, scope: Scope, rows: DetectionRow[], at:
       .where('d.time', '>', new Date(at.getTime() - DAY_MS))
       .where('d.grouping_state', '=', 'grouped')
       .where('i.source', '=', 'sigma')
+      .$if(id !== undefined, (q) => q.where('i.id', '=', id!))
       .where('i.status', 'in', ['open', 'investigating'])
       .where(
         sql<SqlBool>`NOT EXISTS (SELECT 1 FROM incident_grouping_keys k WHERE k.incident_id = i.id AND k.grouping_key LIKE 'campaign:%')`
@@ -386,11 +395,11 @@ async function incidentOfTrace(trx: Trx, scope: Scope, rows: DetectionRow[], at:
       .limit(1)
       .executeTakeFirst();
 
-  const candidate = await candidates();
-  if (!candidate) return null;
-  const incident = (await lockIncidents(trx, scope.organizationId, [candidate.id])).get(candidate.id);
-  // Counted again now that nobody else can add an entity to it.
-  if (!incident || (await candidates())?.id !== incident.id) throw new RetryTransaction();
+  const found = await candidate();
+  if (!found) return null;
+  const incident = (await lockIncidents(trx, scope.organizationId, [found.id])).get(found.id);
+  // Asked again now that nobody else can add an entity to it or close it.
+  if (!incident || !(await candidate(incident.id))) throw new RetryTransaction();
   const clocks = { created_at: incident.created_at, last_detection_at: incident.last_event_at };
   return takesDetections(clocks, incident, at) ? incident : null;
 }

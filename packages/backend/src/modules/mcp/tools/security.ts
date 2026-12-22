@@ -384,7 +384,7 @@ const updateIncidentInput = z
   .object({
     incidentId: incidentIdArg,
     organizationId: organizationIdArg,
-    status: z.enum(['open', 'investigating', 'resolved', 'false_positive']).optional().describe('New status. false_positive applies to security incidents only.'),
+    status: z.enum(['open', 'investigating', 'resolved', 'false_positive']).optional().describe('New status. false_positive applies to security incidents only and keeps their rules silent for the same attacker for 24 hours.'),
     severity: severityArg.optional(),
     assigneeId: z.string().uuid({ message: 'assigneeId must be a UUID' }).nullable().optional().describe('User id from list_members, or null to unassign.'),
     title: z.string().min(1).max(500).optional().describe('Needs a credential that reaches every project when the incident links detections of other projects.'),
