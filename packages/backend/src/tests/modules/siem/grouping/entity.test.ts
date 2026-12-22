@@ -127,8 +127,21 @@ describe('entitiesOf', () => {
     // What a client writes in a request blames nobody once a field says who it is.
     expect(of('GET /?q=9.9.9.9 HTTP/1.1', none, { remote_addr: '10.0.0.5' })).toEqual(ip('10.0.0.5', false));
     expect(of('login failed from 9.9.9.9', none, { user: 'bob', host: 'pc-7' })).toMatchObject({ type: 'user', value: 'bob' });
-    expect(of('login failed from 9.9.9.9', none, { host: 'pc-7' })).toMatchObject({ type: 'host', value: 'pc-7' });
+    // Ingestion adds the host to every log that names one: that is not who did it.
+    expect(of('Failed password for root from 81.2.69.160 port 22 ssh2', none, { hostname: 'web-1' })).toEqual(ip('81.2.69.160'));
     expect(of('login failed from 81.2.69.160', none, { user: '-', host: '' })).toEqual(ip('81.2.69.160'));
+  });
+
+  it('a second address in a line hides nobody when the writer of the line has a place for the first', () => {
+    const of = (message: string, ctx = none) => entitiesOf(log({ hostname: 'web-1' }, message), ctx).primary;
+    expect(of('81.2.69.160 - - [22/Dec/2026:10:00:00 +0000] "GET /?x=9.9.9.9 HTTP/1.1" 200 1')).toEqual(ip('81.2.69.160'));
+    expect(of('81.2.69.160 - - "GET /?x=9.9.9.9 HTTP/1.1" 200')).toEqual(ip('81.2.69.160'));
+    expect(of('81.2.69.160 - - "GET /?x=from 9.9.9.9 port 22')).toEqual(ip('81.2.69.160'));
+    expect(of('Failed password for invalid user 9.9.9.9 from 81.2.69.160 port 22 ssh2')).toEqual(ip('81.2.69.160'));
+    expect(of('Failed password for invalid user x from 9.9.9.9 port 1 from 81.2.69.160 port 22 ssh2')).toEqual(ip('81.2.69.160'));
+    // Written by a proxy, or in no known place: nobody is blamed.
+    expect(of('5.5.5.5 - - "GET /?x=9.9.9.9&y=8.8.8.8 HTTP/1.1" 200', { ...none, proxies: ['5.5.5.5'] })).toMatchObject({ type: 'host' });
+    expect(of('9.9.9.9 unreachable from 81.2.69.160')).toMatchObject({ type: 'host' });
   });
 
   it('ignores hidden values and treats hashed ones as public addresses', () => {

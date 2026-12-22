@@ -279,10 +279,13 @@ describe('analyst API', () => {
       expect(await sigmaExceptionsService.list(rule.id, s.orgId)).toEqual([]);
     });
 
-    it('proposes the attacker, never the proxy, a host, a service or a crowd', async () => {
+    it('proposes the attacker, never a proxy, a private address, a user, a host, a service or a crowd', async () => {
       const cases: [Hit[], object][] = [
         [[{ rule: null as never, metadata: { x_forwarded_for: IP, remote_addr: '10.0.0.1', host: 'web-1' } }], { conditions: [{ field: 'entity.ip', operator: 'in', values: [IP] }], noProposal: null }],
-        [[{ rule: null as never, metadata: { username: 'bob', host: 'web-1' } }], { conditions: [{ field: 'entity.user', operator: 'in', values: ['bob'] }], noProposal: null }],
+        [[{ rule: null as never, metadata: { username: 'bob', host: 'web-1' } }], { conditions: [], noProposal: 'shared', estimate: null }],
+        [[{ rule: null as never, metadata: { remote_addr: '10.0.0.1' } }], { conditions: [], noProposal: 'shared', estimate: null }],
+        // Cloudflare, with no header that says who is behind it.
+        [[{ rule: null as never, metadata: { remote_addr: '172.68.10.10' } }], { conditions: [], noProposal: 'shared', estimate: null }],
         [[{ rule: null as never, metadata: { host: 'web-1' } }], { conditions: [], noProposal: 'shared', estimate: null }],
         [[{ rule: null as never }], { conditions: [], noProposal: 'shared' }],
         [times(11, (i) => ({ rule: null as never, ip: `81.2.70.${i}`, metadata: { host: 'web-1' } })), { conditions: [], noProposal: 'many' }],
