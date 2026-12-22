@@ -27,6 +27,7 @@ import type {
   TextQuery,
   TraceRecord,
 } from '../../core/types.js';
+import { slow } from '../../test-time.js';
 
 export const CH_TEST_CONFIG = {
   host: 'localhost',
@@ -89,7 +90,7 @@ function useSpecifics(projectId: string, records: (Partial<LogRecord> & { messag
     }));
     const result = await subject.ingest(logs);
     if (result.failed > 0) throw new Error(`Seeding specifics failed: ${JSON.stringify(result.errors ?? [])}`);
-  }, 60_000);
+  }, slow(60_000));
   beforeEach(({ skip }) => {
     if (!subject) skip();
   });
@@ -262,7 +263,7 @@ function useSpecificSpans(spans: SpanRecord[], traces: TraceRecord[]): () => Res
     const result = await subject.ingestSpans(spans);
     if (result.failed > 0) throw new Error(`Seeding specific spans failed: ${JSON.stringify(result.errors ?? [])}`);
     for (const trace of traces) await subject.upsertTrace(trace);
-  }, 60_000);
+  }, slow(60_000));
   beforeEach(({ skip }) => {
     if (!subject) skip();
   });
@@ -520,7 +521,7 @@ describe('clickhouse upgrade specifics: span columns of 1.9.0', () => {
       await admin.close();
     }
     ready = true;
-  }, 60_000);
+  }, slow(60_000));
 
   beforeEach(({ skip }) => {
     if (!ready) skip();
@@ -599,7 +600,7 @@ describe('clickhouse upgrade specifics: span columns of 1.9.2', () => {
       await admin.close();
     }
     ready = true;
-  }, 60_000);
+  }, slow(60_000));
 
   beforeEach(({ skip }) => {
     if (!ready) skip();

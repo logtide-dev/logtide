@@ -1,6 +1,7 @@
 import { defineConfig } from 'vitest/config';
 import { fileURLToPath } from 'url';
 import path from 'path';
+import { slow } from './src/test-time';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 
@@ -22,7 +23,8 @@ export default defineConfig({
         '**/types.ts',
       ],
     },
-    testTimeout: 10000,
+    testTimeout: slow(10_000),
+    hookTimeout: slow(10_000),
     globalSetup: ['./src/test-global-setup.ts'],
   },
   resolve: {
