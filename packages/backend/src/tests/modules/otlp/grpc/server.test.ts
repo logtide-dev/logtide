@@ -388,7 +388,8 @@ describe('OTLP gRPC server', () => {
   it('inflates few messages at once and holds few of them', async () => {
     // 16 messages of 16 kB, each almost 16 MB once inflated.
     // Slow to store, so the inflated messages would pile up.
-    const { server, received } = await setup({}, () => wait(1000));
+    const memory = new IngestMemory(2 ** 31, 32 * 1024 * 1024);
+    const { server, received } = await setup({ memory }, () => wait(1000));
     const frameOf = frame(gzipSync(Buffer.alloc(16 * 1024 * 1024 - 1024)), true);
     const sessions = [0, 1].map(() => {
       const session = http2.connect(`http://127.0.0.1:${server.port}`);

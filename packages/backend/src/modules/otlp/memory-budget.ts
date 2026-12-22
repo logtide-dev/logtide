@@ -19,6 +19,9 @@ const MIN_BUDGET_BYTES = 32 * 1024 * 1024;
 const PER_BYTE = 4;
 const PER_RECORD = 1536;
 const PER_MESSAGE = 128;
+/** Bodies this small are not worth making anyone wait for. */
+export const SMALL_BYTES = 256 * 1024;
+const MIN_BYTES_BUDGET = 32 * 1024 * 1024;
 
 export function exportCost(bytes: number, shape: Shape = { records: 0, messages: 0 }): number {
   return bytes * PER_BYTE + shape.records * PER_RECORD + shape.messages * PER_MESSAGE;
@@ -26,9 +29,27 @@ export function exportCost(bytes: number, shape: Shape = { records: 0, messages:
 
 export class IngestMemory {
   private readonly turns: Turns;
+  /** The bytes as they are on the wire or inflated: buffers, outside the heap. */
+  private readonly buffers: Turns;
 
-  constructor(readonly budget: number) {
+  constructor(
+    readonly budget: number,
+    readonly bytesBudget = Math.max(MIN_BYTES_BUDGET, budget / 4)
+  ) {
     this.turns = new Turns(budget);
+    this.buffers = new Turns(bytesBudget);
+  }
+
+  /** Room for a body about to be read: its sender waits until there is some. */
+  async takeBytes(bytes: number, waitMs: number): Promise<(() => void) | null> {
+    if (bytes <= SMALL_BYTES) return this.buffers.hold(bytes);
+    return this.buffers.take(bytes, waitMs);
+  }
+
+  /** Room for bytes that are here already, or null: they are then let go of. */
+  tryBytes(bytes: number): (() => void) | null {
+    if (bytes > SMALL_BYTES && !this.buffers.fits(bytes)) return null;
+    return this.buffers.hold(bytes);
   }
 
   /** It would not fit even with nothing else in hand. */

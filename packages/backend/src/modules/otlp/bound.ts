@@ -6,10 +6,12 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { decompressGzip, isGzipCompressed, PayloadTooLargeError } from './parser.js';
 import { measureExport, type Shape } from './grpc/shape.js';
-import { exportCost, ingestMemory, type IngestMemory } from './memory-budget.js';
+import { exportCost, ingestMemory, SMALL_BYTES, type IngestMemory } from './memory-budget.js';
 import type { OtlpSignal } from './wire.js';
 
 const WAIT_MS = 5000;
+/** Time a large body has to arrive: until then it holds room. */
+const RECEIVE_MS = 30_000;
 const RETRY_AFTER = '5';
 /** Room taken for a body that does not say its length. */
 const UNKNOWN_LENGTH = 1024 * 1024;
@@ -43,23 +45,39 @@ function tooLarge(reply: FastifyReply) {
 
 /** For the routes registered in the plugin that calls it. */
 export function boundMemory(fastify: FastifyInstance, signal: OtlpSignal, memory: IngestMemory = ingestMemory): void {
-  const taken = new WeakMap<FastifyRequest, () => void>();
+  interface Held {
+    bytes?: () => void;
+    heap?: () => void;
+    slow?: NodeJS.Timeout;
+  }
+  const taken = new WeakMap<FastifyRequest, Held>();
   const give = (request: FastifyRequest) => {
-    taken.get(request)?.();
+    const held = taken.get(request);
+    if (!held) return;
+    clearTimeout(held.slow);
+    held.bytes?.();
+    held.heap?.();
     taken.delete(request);
   };
 
   fastify.addHook('preParsing', async (request, reply, payload) => {
     const length = Number(request.headers['content-length'] ?? UNKNOWN_LENGTH) || UNKNOWN_LENGTH;
-    // Only the bytes themselves while they arrive, and never much of the budget:
-    // a slow sender must not hold what the others need to be processed.
-    const free = await memory.take(Math.min(length, memory.budget / 4), WAIT_MS);
-    if (!free) return busy(reply);
-    taken.set(request, free);
+    // Its sender is not read until there is room for it.
+    const bytes = await memory.takeBytes(Math.min(length, memory.bytesBudget), WAIT_MS);
+    if (!bytes) return busy(reply);
+    const held: Held = { bytes };
+    if (length > SMALL_BYTES) {
+      held.slow = setTimeout(() => request.raw.destroy(), RECEIVE_MS);
+      held.slow.unref();
+    }
+    taken.set(request, held);
     return payload;
   });
 
   fastify.addHook('preHandler', async (request, reply) => {
+    const held = taken.get(request) ?? {};
+    taken.set(request, held);
+    clearTimeout(held.slow);
     let body = request.body as unknown;
     if (Buffer.isBuffer(body) && isGzipCompressed(body)) {
       try {
@@ -72,6 +90,13 @@ export function boundMemory(fastify: FastifyInstance, signal: OtlpSignal, memory
         if (error instanceof PayloadTooLargeError) throw error;
         return;
       }
+      const inflated = memory.tryBytes((body as Buffer).length);
+      if (!inflated) return busy(reply);
+      const compressed = held.bytes;
+      held.bytes = () => {
+        compressed?.();
+        inflated();
+      };
     }
     let cost: number;
     if (Buffer.isBuffer(body)) {
@@ -80,11 +105,10 @@ export function boundMemory(fastify: FastifyInstance, signal: OtlpSignal, memory
       const shape = countJson(body, { records: 0, messages: 0 });
       cost = exportCost(Number(request.headers['content-length']) || 0, shape);
     }
-    give(request);
     if (memory.tooLarge(cost)) return tooLarge(reply);
-    const free = await memory.take(cost, WAIT_MS);
-    if (!free) return busy(reply);
-    taken.set(request, free);
+    const heap = await memory.take(cost, WAIT_MS);
+    if (!heap) return busy(reply);
+    held.heap = heap;
   });
 
   // The answer is built: nothing of the export is processed any more.

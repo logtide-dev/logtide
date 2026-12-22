@@ -32,6 +32,10 @@ export class Turns {
     });
   }
 
+  fits(cost: number): boolean {
+    return this.used === 0 || this.used + cost <= this.budget;
+  }
+
   /** Counts a cost without waiting for room; returns what gives it back. */
   hold(cost: number): () => void {
     this.used += cost;

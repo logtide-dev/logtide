@@ -46,6 +46,16 @@ describe('memory of OTLP/HTTP exports', () => {
     await fastify.close();
   });
 
+  it('does not read more large bodies than there is room for, and lets small ones by', async () => {
+    const memory = new IngestMemory(2 ** 30, 1024 * 1024);
+    const free = await memory.takeBytes(1024 * 1024, 100);
+    expect(await memory.takeBytes(512 * 1024, 50)).toBeNull();
+    expect(memory.tryBytes(512 * 1024)).toBeNull();
+    expect(await memory.takeBytes(1000, 50)).not.toBeNull();
+    free!();
+    expect(await memory.takeBytes(512 * 1024, 50)).not.toBeNull();
+  });
+
   it('asks to send again when no room comes in time', async () => {
     const memory = new IngestMemory(ONE + 1000);
     const free = memory.hold(ONE + 1000);
