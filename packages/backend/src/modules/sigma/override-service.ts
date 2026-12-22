@@ -12,6 +12,7 @@ import { db } from '../../database/connection.js';
 import { notificationChannelsService } from '../notification-channels/service.js';
 import { requestReadiness } from './logsource/readiness-queue.js';
 import { SigmaParser } from './parser.js';
+import { keepAttribution } from './attribution.js';
 import { classifySource, reconstructYaml } from './yaml.js';
 import { storedRuleSupport, supportColumns, unsupportedNotes } from './support-state.js';
 
@@ -199,7 +200,7 @@ export async function duplicateAsCustom(ruleId: string, organizationId: string):
         mitre_tactics: rule.mitre_tactics,
         mitre_techniques: rule.mitre_techniques,
         category: rule.category,
-        raw_yaml: copyYaml(copy),
+        raw_yaml: keepAttribution(copyYaml(copy), rule),
       })
       .returning('id')
       .executeTakeFirstOrThrow();
