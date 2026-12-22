@@ -263,7 +263,9 @@ describe('incidents from external sources', () => {
     await openOrUpdateExternal(message(s.receiverId, 'k'));
     const [first] = await incidentsOf(s.orgId);
     await incidentsService.update(first.id, s.orgId, { tlp: 'RED' }, s.user.id);
-    await openOrUpdateExternal(resolved(s.receiverId, 'k'));
+    // The analyst set the label, so the source only flags it: the analyst closes it.
+    expect(await openOrUpdateExternal(resolved(s.receiverId, 'k'))).toMatchObject({ action: 'flagged' });
+    await incidentsService.update(first.id, s.orgId, { status: 'resolved' }, s.user.id);
     const later = () => ({ receivedAt: new Date((clock += 2 * 60 * MINUTE)) });
     await openOrUpdateExternal(message(s.receiverId, 'k', later()));
     const second = (await incidentsOf(s.orgId)).find((i) => i.previous_incident_id === first.id)!;
