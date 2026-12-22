@@ -252,12 +252,6 @@
     "reason": "safe-by-PK: DELETE alert_rules by rule.alertRuleId; alertRuleId came from getSigmaRuleById(id, organizationId) which is org-scoped"
   },
   {
-    "file": "packages/backend/src/modules/sigma/sync-service.ts",
-    "table": "sigma_rules",
-    "snippet": ".updateTable('sigma_rules')",
-    "reason": "safe-by-PK: UPDATE by existing.id where existing was fetched with org+sigmahq_path scope"
-  },
-  {
     "file": "packages/backend/src/modules/status-incidents/service.ts",
     "table": "status_incidents",
     "snippet": ".updateTable('status_incidents')",
