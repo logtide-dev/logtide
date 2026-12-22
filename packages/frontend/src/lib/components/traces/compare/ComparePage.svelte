@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import { page } from '$app/state';
   import { afterNavigate, goto } from '$app/navigation';
@@ -165,7 +166,7 @@
   <PageHeader title="Compare traces" description="Two traces side by side, span by span">
     {#snippet actions()}
       <RefreshControl refresh={autoRefresh} busy={loading} disabled={!ready} />
-      <Button variant="outline" size="sm" class="gap-2 max-md:h-11" href={listHref} aria-label="Back" onclick={onBack}>
+      <Button {@attach shortcutKey(PAGE_KEYS.up, 'Back to the traces')} variant="outline" size="sm" class="gap-2 max-md:h-11" href={listHref} aria-label="Back" onclick={onBack}>
         <ArrowLeft class="size-4" aria-hidden="true" />
         Back
       </Button>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ListKeys from '$lib/components/app/ListKeys.svelte';
   import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { goto } from '$app/navigation';
   import { authStore } from '$lib/stores/auth';
@@ -89,6 +90,8 @@
       toastStore.error(e instanceof Error ? e.message : 'Could not update pipeline');
     }
   }
+
+  let list = $state<HTMLElement | null>(null);
 </script>
 
 <svelte:head>
@@ -165,12 +168,13 @@
           {/if}
         </div>
       {:else}
-        <div class="space-y-3">
+        <ListKeys {list} />
+        <div bind:this={list} class="space-y-3">
           {#each $pipelineStore.pipelines as pipeline (pipeline.id)}
-            <div class="flex flex-col gap-3 p-4 border rounded-lg sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+            <div data-list-row class="flex flex-col gap-3 p-4 border rounded-lg sm:flex-row sm:items-center sm:justify-between sm:gap-4">
               <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-2 flex-wrap">
-                  <span class="min-w-0 break-words font-medium sm:truncate">{pipeline.name}</span>
+                  <a class="min-w-0 break-words font-medium hover:underline sm:truncate" href="/dashboard/settings/pipelines/{pipeline.id}">{pipeline.name}</a>
                   {#if pipeline.projectId}
                     <Badge variant="secondary" class="text-xs" data-testid="pipeline-scope">
                       {projectNames[pipeline.projectId] ?? 'Project'}

@@ -3,6 +3,7 @@
   past before it can be chosen; only the steady ones are recommended.
 -->
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import {
     detectorsAPI,
@@ -221,7 +222,7 @@
     <p role="status" class="text-sm">No service has written logs in the last 14 days, so there is nothing to watch yet.</p>
   {:else}
     <div class="flex flex-wrap items-center gap-2">
-      <Input class="w-full md:w-64" aria-label="Search services" placeholder="Search services" bind:value={search} />
+      <div class="relative w-full md:w-64"><Input {@attach !initial && shortcutKey(PAGE_KEYS.search, 'Search services')} aria-label="Search services" placeholder="Search services" bind:value={search} /></div>
       <Button type="button" variant="outline" disabled={trying || next.length === 0 || !timezone.trim()} onclick={() => tryServices(next)}>
         {trying ? 'Trying...' : `Try the next ${n(next.length)} on their past`}
       </Button>

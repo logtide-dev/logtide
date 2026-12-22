@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { browser } from '$app/environment';
@@ -654,7 +655,7 @@
           </div>
           {#if canManage}
             <div class="flex justify-end">
-              <Button onclick={() => (showCreateApiKeyDialog = true)} class="gap-2">
+              <Button {@attach shortcutKey(PAGE_KEYS.create, 'New API key')} onclick={() => (showCreateApiKeyDialog = true)} class="gap-2">
                 <Plus class="h-4 w-4" aria-hidden="true" />
                 Create API key
               </Button>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack, type Snippet } from 'svelte';
   import { browser } from '$app/environment';
   import { page } from '$app/state';
@@ -518,7 +519,7 @@
     {/snippet}
     {#snippet primary()}
       {#if canManage}
-        <Button size="sm" class="max-md:h-11 max-md:flex-1" onclick={() => (showSync = true)}>
+        <Button {@attach shortcutKey(PAGE_KEYS.create, 'Add rules from SigmaHQ')} size="sm" class="max-md:h-11 max-md:flex-1" onclick={() => (showSync = true)}>
           <Download aria-hidden="true" />
           Sync from SigmaHQ
         </Button>

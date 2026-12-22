@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack, type Snippet } from 'svelte';
   import { browser } from '$app/environment';
   import { currentOrganization } from '$lib/stores/organization';
@@ -143,7 +144,7 @@
   >
     {#snippet primary()}
       {#if canManage}
-        <Button size="sm" class="max-md:h-11 max-md:flex-1" href="/dashboard/security/detectors/new">
+        <Button {@attach shortcutKey(PAGE_KEYS.create, 'New detector')} size="sm" class="max-md:h-11 max-md:flex-1" href="/dashboard/security/detectors/new">
           <Plus aria-hidden="true" />
           New detector
         </Button>

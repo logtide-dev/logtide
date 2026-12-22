@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import TurnPosition from './conversations/TurnPosition.svelte';
   import { goto } from '$app/navigation';
   import type { TraceRecord } from '$lib/api/traces';
@@ -120,7 +121,7 @@
       {/snippet}
     </IconTip>
     <nav class="min-w-0 text-xs text-muted-foreground" aria-label="Breadcrumb">
-      <a href={listHref} class="hover:text-foreground hover:underline">Traces</a>
+      <a href={listHref} class="hover:text-foreground hover:underline" {@attach shortcutKey(PAGE_KEYS.up, 'Back to Traces')}>Traces</a>
       <span aria-hidden="true">/</span>
       <span class="break-all font-mono">{trace.trace_id}</span>
     </nav>

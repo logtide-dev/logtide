@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ListKeys from '$lib/components/app/ListKeys.svelte';
   import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import { goto } from '$app/navigation';
@@ -219,6 +220,8 @@
     toastStore.success('Status update deleted');
     await load();
   }
+
+  let list = $state<HTMLElement | null>(null);
 </script>
 
 <div class="space-y-4">
@@ -247,10 +250,11 @@
       description="Publish an update to tell visitors about an incident or a degraded service."
     />
   {:else}
-    <ul class="space-y-2">
+    <ListKeys {list} />
+    <ul bind:this={list} class="space-y-2">
       {#each items as item (item.id)}
         {@const sevTone = severityTone(statusUpdateSeverityTone(item.severity))}
-        <li class="rounded-lg border bg-card px-4 py-3" data-testid="status-update-row">
+        <li data-list-row class="rounded-lg border bg-card px-4 py-3" data-testid="status-update-row">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex min-w-0 flex-wrap items-center gap-2">
               <span
