@@ -48,6 +48,7 @@ const technique = (id: string, name: string, over = {}) => ({
   ruleIds: [],
   ruleCount: 0,
   detections: 0,
+  externalDetections: 0,
   subtechniques: [],
   ...over,
 });

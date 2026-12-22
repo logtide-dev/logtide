@@ -47,11 +47,11 @@ describe('SigmaAPI rules management', () => {
 
   it('bulk posts ids and action', async () => {
     fetchMock.mockResolvedValue(json(200, { affected: 2 }));
-    await expect(api.bulk(ORG, ['a', 'b'], 'disable')).resolves.toEqual({ affected: 2 });
+    await expect(api.bulk(ORG, ['a', 'b'], 'set_state', 'off')).resolves.toEqual({ affected: 2 });
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toMatch(/\/api\/v1\/sigma\/rules\/bulk$/);
     expect(init.method).toBe('POST');
-    expect(JSON.parse(init.body)).toEqual({ organizationId: ORG, ids: ['a', 'b'], action: 'disable' });
+    expect(JSON.parse(init.body)).toEqual({ organizationId: ORG, ids: ['a', 'b'], action: 'set_state', state: 'off' });
   });
 
   it('previewRule posts range', async () => {

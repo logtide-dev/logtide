@@ -3,6 +3,7 @@ import {
   detectionsHref,
   entityText,
   groupKey,
+  groupRef,
   parseFilters,
   periodOf,
   rowEnd,
@@ -43,6 +44,13 @@ describe('rows', () => {
   it('a row is the same after detections join it, another one in an incident', () => {
     expect(groupKey({ ...ref, to: '2026-12-22T11:00:00.000Z' })).toBe(groupKey(ref));
     expect(groupKey({ ...ref, incidentId: 'i1' })).not.toBe(groupKey(ref));
+  });
+
+  it('two detectors are two rows, and each is sent back by its own id', () => {
+    const of = (ruleId: string) => ({ ...ref, ruleId, sigmaRuleId: null, sourceKind: 'detector' as const });
+    expect(groupKey(of('d1'))).not.toBe(groupKey(of('d2')));
+    const group = { ...of('d1'), ruleTitle: 'Travel', category: 'security' as const, count: 1, latestDetectionId: 'x' };
+    expect(groupRef(group)).toMatchObject({ ruleId: 'd1' });
   });
 
   it('ends a millisecond after its newest detection', () => {

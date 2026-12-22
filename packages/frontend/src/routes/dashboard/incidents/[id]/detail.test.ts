@@ -251,6 +251,8 @@ const detection = (id: string, extra: Record<string, unknown> = {}) => ({
   organizationId: 'org-1',
   projectId: 'p1',
   sigmaRuleId: 'rule-7',
+  sourceKind: 'sigma',
+  ruleId: 'rule-7',
   logId: `log-${id}`,
   severity: 'high',
   ruleTitle: 'Failed logins',
@@ -271,7 +273,7 @@ const withDetections = (incExtra: Record<string, unknown> = {}, total = 120) => 
   ...detail({ detectionCount: total, ...incExtra }),
   detectionSummary: {
     total,
-    rules: [{ ruleId: 'rule-7', title: 'Failed logins', severity: 'high', count: total, lastTime: '2026-10-22T10:00:00.000Z', deleted: false, author: '<i>Florian</i>' }],
+    rules: [{ ruleId: 'rule-7', sourceKind: 'sigma', title: 'Failed logins', severity: 'high', count: total, lastTime: '2026-10-22T10:00:00.000Z', deleted: false, author: '<i>Florian</i>' }],
     services: [{ name: 'auth', count: total }],
     entities: [{ type: 'ip', value: '81.2.69.160', count: total }],
   },

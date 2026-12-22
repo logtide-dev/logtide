@@ -13,6 +13,7 @@ function technique(id: string, over: Partial<TechniqueCoverage> = {}): Technique
     ruleIds: [],
     ruleCount: 0,
     detections: 0,
+    externalDetections: 0,
     subtechniques: [],
     ...over,
   };
