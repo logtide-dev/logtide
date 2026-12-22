@@ -16,7 +16,7 @@
   } from '$lib/api/detectors';
   import { projectsAPI } from '$lib/api/projects';
   import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
-  import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
@@ -223,7 +223,8 @@
   {:else if !detector || !$currentOrganization}
     <PageSkeleton label="Loading..." rows={4} rowClass="h-48" />
   {:else}
-    <PageHeader
+    <SecurityHeader
+      section="rules"
       title={detector.name}
       breadcrumbs={[{ label: 'Detectors', href: '/dashboard/security/detectors' }, { label: detector.name }]}
     >
@@ -231,7 +232,7 @@
         <StateBadge state={detector!.state} />
         <span class="text-sm text-muted-foreground">{KIND_LABELS[detector!.type]}</span>
       {/snippet}
-    </PageHeader>
+    </SecurityHeader>
 
     <div class="space-y-8">
       <section class="space-y-3 rounded-md border border-border bg-card p-4" aria-label="State">

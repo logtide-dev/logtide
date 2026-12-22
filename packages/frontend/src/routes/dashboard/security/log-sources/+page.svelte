@@ -5,7 +5,7 @@
   import { currentOrganization } from '$lib/stores/organization';
   import { layoutStore } from '$lib/stores/layout';
   import { projectsAPI } from '$lib/api/projects';
-  import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
   import * as Tabs from '$lib/components/ui/tabs';
   import ServiceMappings from '$lib/components/siem/log-sources/ServiceMappings.svelte';
   import FieldNames from '$lib/components/siem/log-sources/FieldNames.svelte';
@@ -47,10 +47,9 @@
 </svelte:head>
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
-  <PageHeader
-    title="Log sources"
+  <SecurityHeader
+    section="rules"
     description="Say what kind of logs each service sends, so that detection rules know where to look."
-    appliesTo="organization"
   />
 
   {#if $currentOrganization}

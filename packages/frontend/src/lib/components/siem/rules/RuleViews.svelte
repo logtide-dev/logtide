@@ -4,6 +4,9 @@
   import { Input } from '$lib/components/ui/input';
   import * as Popover from '$lib/components/ui/popover';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
+  import Check from '@lucide/svelte/icons/check';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import Columns3 from '@lucide/svelte/icons/columns-3';
   import X from '@lucide/svelte/icons/x';
   import type { RuleFilterValue } from './rule-filters';
   import {
@@ -27,12 +30,17 @@
   let { organizationId, filters, onChoose, hidden, onColumns }: Props = $props();
 
   let saved = $state<RuleView[]>([]);
-  let naming = $state(false);
+  let open = $state(false);
   let name = $state('');
 
   $effect(() => {
     saved = savedViews(organizationId);
   });
+
+  function choose(view: RuleView) {
+    open = false;
+    onChoose(view.filters);
+  }
 
   const all = $derived([...READY_VIEWS, ...saved]);
   const current = $derived(all.find((v) => sameFilters(v.filters, filters)));
@@ -54,7 +62,7 @@
       return;
     }
     saved = next;
-    naming = false;
+    open = false;
     name = '';
   }
 
@@ -74,69 +82,74 @@
   function toggleColumn(key: string, shown: boolean) {
     onColumns(shown ? hidden.filter((k) => k !== key) : [...hidden, key]);
   }
-
-  const chip =
-    'inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-medium max-md:h-9 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 </script>
 
-<div class="flex flex-wrap items-center justify-between gap-2">
-  <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Views">
-    {#each READY_VIEWS as view (view.name)}
-      <button
-        type="button"
-        title={view.hint}
-        class="{chip} {current?.name === view.name ? 'border-primary bg-primary/10' : 'border-border text-muted-foreground hover:text-foreground'}"
-        aria-pressed={current?.name === view.name}
-        onclick={() => onChoose(view.filters)}
-      >
-        {view.name}
-      </button>
-    {/each}
-    {#each saved as view (view.name)}
-      <span class="inline-flex items-center gap-0.5">
-        <button
-          type="button"
-          class="{chip} {current?.name === view.name ? 'border-primary bg-primary/10' : 'border-border text-muted-foreground hover:text-foreground'}"
-          aria-pressed={current?.name === view.name}
-          onclick={() => onChoose(view.filters)}
+{#snippet choice(view: RuleView, hint?: string)}
+  <button
+    type="button"
+    class="flex min-w-0 flex-1 items-start gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+    aria-pressed={current?.name === view.name}
+    onclick={() => choose(view)}
+  >
+    <Check class="mt-0.5 size-4 shrink-0 {current?.name === view.name ? '' : 'invisible'}" aria-hidden="true" />
+    <span class="min-w-0">
+      <span class="block break-words">{view.name}</span>
+      {#if hint}<span class="block text-xs text-muted-foreground">{hint}</span>{/if}
+    </span>
+  </button>
+{/snippet}
+
+<div class="flex items-center gap-2">
+  <Popover.Root bind:open>
+    <Popover.Trigger>
+      {#snippet child({ props })}
+        <Button {...props} variant="outline" size="sm" class="max-md:h-11">
+          <span class="text-muted-foreground">View:</span>
+          <span class="max-w-40 truncate">{current?.name ?? 'Custom'}</span>
+          <ChevronDown class="opacity-50" aria-hidden="true" />
+        </Button>
+      {/snippet}
+    </Popover.Trigger>
+    <Popover.Content align="end" class="w-80 p-1">
+      <ul aria-label="Views">
+        {#each READY_VIEWS as view (view.name)}
+          <li class="flex">{@render choice(view, view.hint)}</li>
+        {/each}
+        {#each saved as view (view.name)}
+          <li class="flex items-center">
+            {@render choice(view)}
+            <Button variant="ghost" size="icon" class="size-8 max-md:size-11" aria-label="Remove view {view.name}" onclick={() => remove(view)}>
+              <X aria-hidden="true" />
+            </Button>
+          </li>
+        {/each}
+      </ul>
+      {#if !current}
+        <form
+          class="space-y-2 border-t p-2"
+          onsubmit={(e) => {
+            e.preventDefault();
+            save();
+          }}
         >
-          {view.name}
-        </button>
-        <button
-          type="button"
-          class="rounded-full p-1 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          aria-label="Remove view {view.name}"
-          onclick={() => remove(view)}
-        >
-          <X class="size-3" aria-hidden="true" />
-        </button>
-      </span>
-    {/each}
-    {#if !current}
-      <Popover.Root bind:open={naming}>
-        <Popover.Trigger class="{chip} border-dashed border-border">Save this view</Popover.Trigger>
-        <Popover.Content class="w-64" align="start">
-          <form
-            class="space-y-2"
-            onsubmit={(e) => {
-              e.preventDefault();
-              save();
-            }}
-          >
-            <Input aria-label="Name of the view" placeholder="Name" maxlength={40} bind:value={name} />
-            <p class="text-xs text-muted-foreground">Saved in this browser only.</p>
-            <Button type="submit" size="sm" disabled={!name.trim()}>Save</Button>
-          </form>
-        </Popover.Content>
-      </Popover.Root>
-    {/if}
-  </div>
+          <p class="text-xs text-muted-foreground">Keep the filters of now as a view, in this browser only.</p>
+          <div class="flex gap-2">
+            <Input class="h-9 max-md:h-11" aria-label="Name of the view" placeholder="Name" maxlength={40} bind:value={name} />
+            <Button type="submit" size="sm" class="max-md:h-11" disabled={!name.trim()}>Save</Button>
+          </div>
+        </form>
+      {/if}
+    </Popover.Content>
+  </Popover.Root>
 
   <DropdownMenu.DropdownMenu>
-    <DropdownMenu.DropdownMenuTrigger
-      class="inline-flex h-8 items-center rounded-md border border-input bg-background px-3 text-xs font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:hidden"
-    >
-      Columns
+    <DropdownMenu.DropdownMenuTrigger>
+      {#snippet child({ props })}
+        <Button {...props} variant="outline" size="sm" class="max-md:hidden">
+          <Columns3 aria-hidden="true" />
+          Columns
+        </Button>
+      {/snippet}
     </DropdownMenu.DropdownMenuTrigger>
     <DropdownMenu.DropdownMenuContent align="end" class="w-48">
       {#each OPTIONAL_COLUMNS as column (column.key)}

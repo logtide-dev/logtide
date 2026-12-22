@@ -134,6 +134,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+async function pick(name: string) {
+  await fireEvent.keyDown(screen.getByRole('button', { name: 'More actions' }), { key: 'Enter' });
+  await fireEvent.click(await screen.findByRole('menuitem', { name }));
+}
+
 async function renderPage() {
   const view = render(Page);
   await screen.findByRole('heading', { name: 'Brute force on auth' });
@@ -207,7 +212,7 @@ describe('incident detail page', () => {
   it('publish navigates to the W12 status-page URL', async () => {
     h.get.mockResolvedValue(detail({ source: 'monitor', monitorId: 'mon-1', severity: 'high', projectId: 'p1' }));
     await renderPage();
-    await fireEvent.click(screen.getByRole('button', { name: 'Publish to status page' }));
+    await pick('Publish to status page');
     const url = new URL(h.goto.mock.calls.at(-1)![0] as string, 'http://x');
     expect(url.pathname).toBe('/dashboard/uptime');
     expect(url.searchParams.get('tab')).toBe('status-updates');
@@ -294,7 +299,8 @@ describe('incident detections, links and editing', () => {
       '/dashboard/security/detections?entityType=ip&entity=81.2.69.160'
     );
     expect(screen.getByText('Rule by <i>Florian</i>')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Show logs' }).getAttribute('href')).toContain('/dashboard/logs?');
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'More actions' }), { key: 'Enter' });
+    expect((await screen.findByRole('menuitem', { name: 'Show logs' })).getAttribute('href')).toContain('/dashboard/logs?');
     await fireEvent.click(screen.getByRole('button', { name: 'Failed logins' }));
     await waitFor(() => expect(h.ofIncident.mock.calls.at(-1)![1]).toMatchObject({ ruleId: 'rule-7' }));
   });
@@ -383,7 +389,7 @@ describe('false positive dialog', () => {
 
   async function openDialog() {
     await renderPage();
-    await fireEvent.click(screen.getByRole('button', { name: 'Mark false positive' }));
+    await pick('Mark as false positive');
     return screen.findByRole('dialog');
   }
 

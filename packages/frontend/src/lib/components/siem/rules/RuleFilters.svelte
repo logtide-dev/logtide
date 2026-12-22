@@ -1,15 +1,16 @@
 <script lang="ts">
-  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
-  import { SelectField } from '$lib/components/ui/select';
   import { MITRE_TACTICS, SIGMA_LEVELS } from '@logtide/shared';
-  import { Input } from '$lib/components/ui/input';
-  import { Button } from '$lib/components/ui/button';
+  import { SelectField } from '$lib/components/ui/select';
+  import ListFilters from '$lib/components/app/ListFilters.svelte';
+  import ListSearch from '$lib/components/app/ListSearch.svelte';
+  import MoreFilters from '$lib/components/app/MoreFilters.svelte';
+  import FilterChips from '$lib/components/app/FilterChips.svelte';
+  import FilterChoices from '$lib/components/app/FilterChoices.svelte';
+  import type { FilterChip } from '$lib/components/app/filter-chips';
+  import FilterMultiSelect from '$lib/components/siem/incidents/FilterMultiSelect.svelte';
   import { EMPTY_RULE_FILTERS, type RuleFilterValue } from './rule-filters';
   import { READINESS_STATES } from './readiness';
   import { RULE_STATE_OPTIONS } from './rule-states';
-  import { isMobile } from '$lib/stores/media-query';
-  import X from '@lucide/svelte/icons/x';
-  import ListFilter from '@lucide/svelte/icons/list-filter';
 
   interface Props {
     value: RuleFilterValue;
@@ -29,13 +30,18 @@
     high: 'High',
     critical: 'Critical',
   };
+  const SEVERITIES = SIGMA_LEVELS.map((level) => ({ value: level as string, label: SEVERITY_LABELS[level] }));
   const SOURCES = [
     { value: 'custom', label: 'Custom' },
     { value: 'sigmahq', label: 'SigmaHQ' },
     { value: 'pack', label: 'Packs' },
     { value: 'repository', label: 'Repositories' },
   ];
-  const TACTICS = Object.entries(MITRE_TACTICS).map(([key, t]) => ({ key, name: t.name }));
+  const TACTICS = Object.entries(MITRE_TACTICS).map(([key, t]) => ({ value: key, label: t.name as string }));
+  const ACTIVITY = [
+    { value: 'quiet', label: 'In a quiet period' },
+    { value: 'neverFired', label: 'Never fired' },
+  ];
 
   // The text box keeps its own copy so typing is not fought by URL round trips.
   let text = $state('');
@@ -43,7 +49,7 @@
   let lastEmitted = '';
 
   $effect(() => {
-    // Follow external changes (Clear filters, back button) but not our own echo.
+    // Follow external changes (Clear, back button) but not our own echo.
     if (value.q !== lastEmitted) {
       text = value.q;
       lastEmitted = value.q;
@@ -61,187 +67,98 @@
     }, DEBOUNCE_MS);
   }
 
-  function toggle(list: string[], item: string): string[] {
-    return list.includes(item) ? list.filter((x) => x !== item) : [...list, item];
-  }
-
   function emit(patch: Partial<RuleFilterValue>) {
     clearTimeout(timer);
     lastEmitted = text;
     onChange({ ...value, q: text, ...patch });
   }
 
-  const active = $derived(
-    value.q !== '' ||
-      value.severity.length > 0 ||
-      value.tactic.length > 0 ||
-      value.source.length > 0 ||
-      value.readiness.length > 0 ||
-      value.project !== '' ||
-      value.quiet ||
-      value.neverFired ||
-      value.state.length > 0,
+  function clear() {
+    clearTimeout(timer);
+    text = '';
+    lastEmitted = '';
+    onChange(EMPTY_RULE_FILTERS);
+  }
+
+  const mainCount = $derived(value.state.length + value.severity.length + value.readiness.length);
+  const rareCount = $derived(
+    value.source.length + value.tactic.length + (value.project ? 1 : 0) + (value.quiet ? 1 : 0) + (value.neverFired ? 1 : 0),
   );
 
-  // Phones keep the search visible and fold the rest behind a Filters button.
-  let filtersOpen = $state(false);
-  const filterCount = $derived(
-    value.severity.length +
-      value.tactic.length +
-      value.source.length +
-      value.readiness.length +
-      (value.project ? 1 : 0) +
-      (value.quiet ? 1 : 0) +
-      (value.neverFired ? 1 : 0) +
-      value.state.length
-  );
+  type ListKey = 'state' | 'severity' | 'readiness' | 'source' | 'tactic';
 
-  const chip =
-    'inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-medium max-md:h-9 max-md:px-3.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
-  const chipOn = 'border-primary bg-primary/10 text-foreground';
-  const chipOff = 'border-border text-muted-foreground hover:text-foreground';
+  const chips = $derived.by<FilterChip[]>(() => {
+    const of = (key: ListKey, name: string, options: Array<{ value: string; label: string }>): FilterChip[] =>
+      value[key].map((v) => ({
+        label: `${name}: ${options.find((o) => o.value === v)?.label ?? v}`,
+        onRemove: () => emit({ [key]: value[key].filter((x) => x !== v) }),
+      }));
+    return [
+      ...(value.q ? [{ label: `Search: ${value.q}`, onRemove: () => { text = ''; emit({ q: '' }); } }] : []),
+      ...of('state', 'State', RULE_STATE_OPTIONS),
+      ...of('severity', 'Severity', SEVERITIES),
+      ...of('readiness', 'Can it match', READINESS_STATES),
+      ...of('source', 'Source', SOURCES),
+      ...of('tactic', 'Tactic', TACTICS),
+      ...(value.project
+        ? [{ label: `Project: ${projects.find((p) => p.id === value.project)?.name ?? 'Unknown'}`, onRemove: () => emit({ project: '' }) }]
+        : []),
+      ...(value.quiet ? [{ label: 'In a quiet period', onRemove: () => emit({ quiet: false }) }] : []),
+      ...(value.neverFired ? [{ label: 'Never fired', onRemove: () => emit({ neverFired: false }) }] : []),
+    ];
+  });
 </script>
 
-<div class="space-y-3">
-  <div class="flex flex-wrap items-center gap-3">
-    <div class="relative w-full max-w-xs max-md:max-w-none max-md:basis-full">
-<Input
-      {@attach shortcutKey(PAGE_KEYS.search, 'Search rules')} type="search"
-      class="max-md:h-11"
-      placeholder="Search rules"
-      aria-label="Search rules"
-      value={text}
-      oninput={(e) => onInput((e.currentTarget as HTMLInputElement).value)}
-    />
-</div>
-    {#if $isMobile}
-      <Button
-        variant="outline"
-        class="h-11 w-full justify-start gap-2"
-        aria-expanded={filtersOpen}
-        onclick={() => (filtersOpen = !filtersOpen)}
-      >
-        <ListFilter class="size-4" aria-hidden="true" />
-        <span>Filters</span>
-        {#if filterCount > 0}
-          <span
-            data-testid="filters-count"
-            class="rounded-full bg-primary px-1.5 text-xs font-medium tabular-nums text-primary-foreground"
-            >{filterCount}</span
-          >
-        {/if}
-      </Button>
-    {/if}
-    {#if !$isMobile || filtersOpen || filterCount > 0}
-    <SelectField
-      aria-label="MITRE tactic"
-      class="h-10 w-auto max-md:h-11 max-md:w-full"
-      value={value.tactic[0] ?? ''}
-      onValueChange={(v) => emit({ tactic: v ? [v] : [] })}
-      options={[{ value: '', label: 'All tactics' }, ...TACTICS.map((t) => ({ value: t.key, label: t.name }))]}
-    />
-    {#if projects.length > 1}
-      <SelectField
-        aria-label="Project"
-        class="h-10 w-auto max-md:h-11 max-md:w-full"
-        value={value.project}
-        onValueChange={(v) => emit({ project: v })}
-        options={[{ value: '', label: 'All projects' }, ...projects.map((p) => ({ value: p.id, label: p.name }))]}
+<div class="space-y-2">
+  <ListFilters>
+    <ListSearch label="Search rules" placeholder="Search rules by name" bind:value={() => text, onInput} />
+    <MoreFilters {mainCount} count={rareCount}>
+      {#snippet main()}
+        <FilterMultiSelect
+          label="State"
+          options={RULE_STATE_OPTIONS}
+          selected={value.state}
+          onChange={(state) => emit({ state })}
+        />
+        <FilterMultiSelect label="Severity" options={SEVERITIES} selected={value.severity} onChange={(severity) => emit({ severity })} />
+        <FilterMultiSelect
+          label="Can it match"
+          options={READINESS_STATES}
+          selected={value.readiness}
+          onChange={(readiness) => emit({ readiness })}
+        />
+      {/snippet}
+      <FilterChoices label="Source" heading options={SOURCES} selected={value.source} onChange={(source) => emit({ source })} />
+      <div>
+        <p class="mb-1 text-xs font-medium text-muted-foreground" aria-hidden="true">Tactic</p>
+        <SelectField
+          aria-label="Tactic"
+          class="w-full max-md:h-11"
+          value={value.tactic[0] ?? ''}
+          onValueChange={(v) => emit({ tactic: v ? [v] : [] })}
+          options={[{ value: '', label: 'All tactics' }, ...TACTICS]}
+        />
+      </div>
+      {#if projects.length > 1}
+        <div>
+          <p class="mb-1 text-xs font-medium text-muted-foreground" aria-hidden="true">Project</p>
+          <SelectField
+            aria-label="Project"
+            class="w-full max-md:h-11"
+            value={value.project}
+            onValueChange={(v) => emit({ project: v })}
+            options={[{ value: '', label: 'All projects' }, ...projects.map((p) => ({ value: p.id, label: p.name }))]}
+          />
+        </div>
+      {/if}
+      <FilterChoices
+        label="Activity"
+        heading
+        options={ACTIVITY}
+        selected={[...(value.quiet ? ['quiet'] : []), ...(value.neverFired ? ['neverFired'] : [])]}
+        onChange={(next) => emit({ quiet: next.includes('quiet'), neverFired: next.includes('neverFired') })}
       />
-    {/if}
-    {/if}
-    {#if active}
-      <Button
-        variant="ghost"
-        size="sm"
-        class="max-md:h-11 max-md:w-full"
-        onclick={() => {
-          clearTimeout(timer);
-          text = '';
-          lastEmitted = '';
-          onChange(EMPTY_RULE_FILTERS);
-        }}
-      >
-        <X aria-hidden="true" />
-        Clear filters
-      </Button>
-    {/if}
-  </div>
-
-  {#if !$isMobile || filtersOpen || filterCount > 0}
-  <div class="flex flex-wrap items-center gap-x-6 gap-y-2 max-md:flex-col max-md:items-stretch max-md:gap-3">
-    <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Severity">
-      {#if $isMobile}<span class="w-full text-xs font-medium text-muted-foreground">Severity</span>{/if}
-      {#each SIGMA_LEVELS as level (level)}
-        <button
-          type="button"
-          class="{chip} {value.severity.includes(level) ? chipOn : chipOff}"
-          aria-pressed={value.severity.includes(level)}
-          onclick={() => emit({ severity: toggle(value.severity, level) })}
-        >
-          {SEVERITY_LABELS[level]}
-        </button>
-      {/each}
-    </div>
-    <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Source">
-      {#if $isMobile}<span class="w-full text-xs font-medium text-muted-foreground">Source</span>{/if}
-      {#each SOURCES as s (s.value)}
-        <button
-          type="button"
-          class="{chip} {value.source.includes(s.value) ? chipOn : chipOff}"
-          aria-pressed={value.source.includes(s.value)}
-          onclick={() => emit({ source: toggle(value.source, s.value) })}
-        >
-          {s.label}
-        </button>
-      {/each}
-    </div>
-    <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="State">
-      {#if $isMobile}<span class="w-full text-xs font-medium text-muted-foreground">State</span>{/if}
-      {#each RULE_STATE_OPTIONS as s (s.value)}
-        <button
-          type="button"
-          class="{chip} {value.state.includes(s.value) ? chipOn : chipOff}"
-          aria-pressed={value.state.includes(s.value)}
-          title={s.hint}
-          onclick={() => emit({ state: toggle(value.state, s.value) })}
-        >
-          {s.label}
-        </button>
-      {/each}
-    </div>
-    <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Can it match">
-      <span class="text-xs font-medium text-muted-foreground max-md:w-full">Can it match</span>
-      {#each READINESS_STATES as s (s.value)}
-        <button
-          type="button"
-          class="{chip} {value.readiness.includes(s.value) ? chipOn : chipOff}"
-          aria-pressed={value.readiness.includes(s.value)}
-          onclick={() => emit({ readiness: toggle(value.readiness, s.value) })}
-        >
-          {s.label}
-        </button>
-      {/each}
-    </div>
-    <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Activity">
-      {#if $isMobile}<span class="w-full text-xs font-medium text-muted-foreground">Activity</span>{/if}
-      <button
-        type="button"
-        class="{chip} {value.quiet ? chipOn : chipOff}"
-        aria-pressed={value.quiet}
-        onclick={() => emit({ quiet: !value.quiet })}
-      >
-        Quiet
-      </button>
-      <button
-        type="button"
-        class="{chip} {value.neverFired ? chipOn : chipOff}"
-        aria-pressed={value.neverFired}
-        onclick={() => emit({ neverFired: !value.neverFired })}
-      >
-        Never fired
-      </button>
-    </div>
-  </div>
-  {/if}
+    </MoreFilters>
+  </ListFilters>
+  <FilterChips {chips} onClear={clear} />
 </div>

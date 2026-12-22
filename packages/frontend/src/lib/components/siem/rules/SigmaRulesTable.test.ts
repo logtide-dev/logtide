@@ -48,19 +48,26 @@ function rule(over: Partial<SigmaRuleListItem> = {}): SigmaRuleListItem {
 }
 
 const base = { loading: false, movingId: null, onState: vi.fn() };
-const stateField = (name = 'State of Suspicious login') => screen.getAllByRole('combobox', { name })[0];
+const status = (label: string) => screen.getByRole('button', { name: `${label}: details for Suspicious login` });
+async function rowMenu() {
+  await fireEvent.keyDown(screen.getByRole('button', { name: 'Actions for Suspicious login' }), { key: 'Enter' });
+  return (await screen.findAllByRole('menuitem')).map((i) => i.textContent?.trim());
+}
 
 describe('SigmaRulesTable', () => {
-  it('for a member the state cannot be changed and rows cannot be selected', () => {
+  it('for a member the state cannot be changed and rows cannot be selected', async () => {
     render(SigmaRulesTable, { ...base, canManage: false, rules: [rule()] });
-    expect(stateField()).toBeDisabled();
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+    expect(await rowMenu()).toEqual(['Open']);
   });
 
-  it('for an admin the state can be changed and rows can be selected', () => {
-    render(SigmaRulesTable, { ...base, rules: [rule()] });
-    expect(stateField()).not.toBeDisabled();
+  it('for an admin the state can be changed and rows can be selected', async () => {
+    const onState = vi.fn();
+    render(SigmaRulesTable, { ...base, onState, rules: [rule()] });
     expect(screen.queryAllByRole('checkbox').length).toBeGreaterThan(0);
+    expect(await rowMenu()).toEqual(['Open', 'Move to test', 'Make it a draft', 'Turn off']);
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Turn off' }));
+    expect(onState).toHaveBeenCalledWith(expect.objectContaining({ id: 'r1' }), 'off');
   });
 
   it('renders one row per rule with hits formatted en-US', () => {
@@ -83,15 +90,24 @@ describe('SigmaRulesTable', () => {
     expect(screen.getByText('Never')).toBeInTheDocument();
   });
 
-  it('shows two tactics and a +N chip', () => {
+  it('says source and tactics under the name', () => {
     render(SigmaRulesTable, { ...base, rules: [rule()] });
-    expect(screen.getByText('Initial Access')).toBeInTheDocument();
-    expect(screen.getByText('Execution')).toBeInTheDocument();
-    expect(screen.queryByText('Impact')).toBeNull();
-    expect(screen.getByText('+1')).toBeInTheDocument();
+    expect(screen.getByText('Custom · Initial Access, Execution, Impact')).toBeInTheDocument();
   });
 
-  it('labels the source column', () => {
+  it('leaves out of that line what the person hid', () => {
+    render(SigmaRulesTable, { ...base, hidden: ['mitre', 'tags'], rules: [rule()] });
+    expect(screen.getByText('Custom')).toBeInTheDocument();
+  });
+
+  it('opens the rule from anywhere on the row', () => {
+    render(SigmaRulesTable, { ...base, rules: [rule()] });
+    const links = [...document.querySelectorAll('a[data-row-link]')];
+    expect(links.length).toBeGreaterThan(3);
+    expect(new Set(links.map((a) => a.getAttribute('href')))).toEqual(new Set(['/dashboard/security/rules/r1']));
+  });
+
+  it('names the source', () => {
     render(SigmaRulesTable, {
       ...base,
       rules: [
@@ -100,19 +116,19 @@ describe('SigmaRulesTable', () => {
       ],
       packNames: {},
     });
-    expect(screen.getByText('SigmaHQ')).toBeInTheDocument();
-    expect(screen.getByText('Startup reliability')).toBeInTheDocument();
+    expect(screen.getByText(/^SigmaHQ/)).toBeInTheDocument();
+    expect(screen.getByText(/^Startup reliability/)).toBeInTheDocument();
   });
 
   it('shows the state of each rule and what it found in test', () => {
     render(SigmaRulesTable, { ...base, rules: [rule({ state: 'test', enabled: false, testHits7d: 12 })] });
-    expect(stateField()).toHaveTextContent('Test');
+    expect(status('In test')).toBeInTheDocument();
     expect(screen.getAllByText('12 in test').length).toBeGreaterThan(0);
   });
 
-  it('state and actions button have aria-labels containing the rule title', () => {
+  it('status and actions button have aria-labels containing the rule title', () => {
     render(SigmaRulesTable, { ...base, rules: [rule()] });
-    expect(stateField()).toBeInTheDocument();
+    expect(status('Running')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Actions for Suspicious login' })).toBeInTheDocument();
   });
 
@@ -136,7 +152,7 @@ describe('SigmaRulesTable', () => {
 });
 
 describe('SigmaRulesTable, real state of a rule', () => {
-  it('shows whether the rule can match', () => {
+  it('shows whether the rule can match, and why not on request', async () => {
     render(SigmaRulesTable, {
       ...base,
       rules: [
@@ -145,12 +161,14 @@ describe('SigmaRulesTable, real state of a rule', () => {
         }),
       ],
     });
-    expect(screen.getAllByRole('button', { name: 'No matching logs: details for Suspicious login' }).length).toBeGreaterThan(0);
+    await fireEvent.click(status('Cannot match: no such logs'));
+    expect(await screen.findByRole('link', { name: 'Open log sources' })).toBeInTheDocument();
   });
 
-  it('says that a rule that is not supported cannot run', () => {
+  it('says that a rule that is not supported cannot run', async () => {
     render(SigmaRulesTable, { ...base, rules: [rule({ supported: false, enabled: false, state: 'off' })] });
-    expect(stateField('State of Suspicious login (not supported, cannot run)')).toHaveTextContent('Off');
+    expect(status('Cannot run: not supported')).toBeInTheDocument();
+    expect(await rowMenu()).toEqual(['Open', 'Make it a draft']);
   });
 
   it('marks tuned and quiet rules', () => {
@@ -166,7 +184,7 @@ describe('SigmaRulesTable, real state of a rule', () => {
         }),
       ],
     });
-    expect(screen.getAllByText('Tuned').length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Tuned/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Quiet until/).length).toBeGreaterThan(0);
   });
 });
@@ -174,13 +192,14 @@ describe('SigmaRulesTable, real state of a rule', () => {
 describe('SigmaRulesTable, a count that is not applied', () => {
   it('says so, explains it and leaves the rule switchable', async () => {
     render(SigmaRulesTable, { ...base, rules: [{ ...rule({ supported: false, enabled: false }), ignoresCount: true }] });
-    expect(stateField()).not.toBeDisabled();
-    await fireEvent.click(screen.getAllByRole('button', { name: 'Ignores the count: what it means for Suspicious login' })[0]);
+    await fireEvent.click(status('Running, fires on every match'));
     expect(await screen.findByText(/fires on every single one/)).toBeInTheDocument();
+    expect(await rowMenu()).toContain('Turn off');
   });
 
-  it('marks a rule that could not be evaluated on some logs', () => {
+  it('marks a rule that could not be evaluated on some logs', async () => {
     render(SigmaRulesTable, { ...base, rules: [rule({ evaluationErrors: 1234 })] });
-    expect(screen.getAllByText(/Not evaluated on 1,234 logs/).length).toBeGreaterThan(0);
+    await fireEvent.click(status('Running, some logs not checked'));
+    expect(await screen.findByText(/Not evaluated on 1,234 logs/)).toBeInTheDocument();
   });
 });

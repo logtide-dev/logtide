@@ -1,5 +1,5 @@
 import { DETECTION_SOURCE_FILTERS, timeRangePresetToMs } from '@logtide/shared';
-import type { DetectionEntityType, DetectionEvent, DetectionGroup, DetectionGroupRef, DetectionSourceFilter, DetectionSourceKind, PackCategory, Severity } from '@logtide/shared';
+import type { DetectionEntityRef, DetectionEntityType, DetectionEvent, DetectionGroup, DetectionGroupRef, DetectionSourceFilter, DetectionSourceKind, PackCategory, Severity } from '@logtide/shared';
 import type { TimeRangeValue } from '$lib/stores/scope';
 
 export const PAGE_SIZE = 50;
@@ -38,6 +38,19 @@ export interface DetectionFilterState {
 
 const KEYS = ['ruleId', 'source', 'test', 'severity', 'category', 'service', 'entityType', 'entity', 'incident', 'page'];
 
+const OPEN_KEY = 'detection';
+
+/** The detection open in the side panel: the newest one of its row. */
+export const openDetection = (url: URL): string | null => url.searchParams.get(OPEN_KEY) || null;
+
+/** The address of the list with this detection open, or with none. */
+export function withDetection(base: URL, id: string | null): string {
+  const next = new URL(base.href);
+  if (id) next.searchParams.set(OPEN_KEY, id);
+  else next.searchParams.delete(OPEN_KEY);
+  return `${next.pathname}${next.search}`;
+}
+
 function list<T extends string>(url: URL, key: string, allowed: readonly T[]): T[] {
   const parts = url.searchParams.getAll(key).flatMap((v) => v.split(','));
   return allowed.filter((a) => parts.includes(a));
@@ -64,10 +77,11 @@ export function parseFilters(url: URL): DetectionFilterState {
   return state;
 }
 
+/** Other filters close the open detection: it may not be in the new list. */
 export function serializeFilters(state: DetectionFilterState, base: URL): URL {
   const next = new URL(base.href);
   const p = next.searchParams;
-  for (const key of KEYS) p.delete(key);
+  for (const key of [...KEYS, OPEN_KEY]) p.delete(key);
   if (state.ruleId) p.set('ruleId', state.ruleId);
   if (state.source.length > 0) p.set('source', state.source.join(','));
   if (state.test) p.set('test', 'true');
@@ -152,3 +166,93 @@ export function entityText(value: string): string {
 
 export const count = (n: number, one: string, many = `${one}s`) =>
   `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+
+const IP = /^(\d{1,3}(\.\d{1,3}){3}|[0-9a-f]*:[0-9a-f:.]*:[0-9a-f:.]*)$/i;
+
+/** What a typed value is: an address says so itself, anything else is not one. */
+export function entityTypeOf(value: string, chosen: DetectionEntityType): DetectionEntityType {
+  if (IP.test(value)) return 'ip';
+  return chosen === 'ip' && !value.startsWith('[HASH:') ? 'user' : chosen;
+}
+
+/** The row of a detection opened from a link, when the list does not show it. */
+export function groupOf(newest: DetectionEvent, oldest: DetectionEvent, total: number): DetectionGroup {
+  return {
+    ruleId: newest.ruleId,
+    sourceKind: newest.sourceKind,
+    sigmaRuleId: newest.sigmaRuleId,
+    ruleTitle: newest.ruleTitle,
+    projectId: newest.projectId,
+    service: newest.service,
+    severity: newest.severity,
+    category: newest.category,
+    entity: newest.primaryEntity ?? null,
+    incidentId: newest.incidentId,
+    count: total,
+    from: new Date(oldest.time).toISOString(),
+    to: new Date(newest.time).toISOString(),
+    latestDetectionId: newest.id,
+  };
+}
+
+/** Addresses, users and hosts of some detections, each once, the one they are grouped by first. */
+export function entitiesOf(group: DetectionGroup, detections: DetectionEvent[]): DetectionEntityRef[] {
+  const seen = new Map<string, DetectionEntityRef>();
+  for (const e of [group.entity, ...detections.flatMap((d) => d.entities ?? [])]) {
+    if (!e || e.type === 'service') continue;
+    const key = `${e.type}:${e.value}`;
+    if (!seen.has(key)) seen.set(key, { type: e.type, value: e.value });
+  }
+  return [...seen.values()];
+}
+
+const WHO: Record<DetectionEntityType, string> = {
+  ip: 'involving the address',
+  user: 'involving the user',
+  host: 'on the host',
+  service: 'on the service',
+};
+
+const DID: Record<DetectionSourceKind, string> = {
+  sigma: 'This rule matched',
+  detector: 'This detector fired',
+  external: 'An external tool reported this',
+};
+
+/** What happened, in the parts of one sentence: the values stand out from the words. */
+export function whatHappened(g: DetectionGroup): { did: string; times: string; before: string; who: string | null } {
+  const who = g.entity && g.entity.type !== 'service' ? entityText(g.entity.value) : null;
+  return {
+    did: DID[g.sourceKind],
+    before: who ? WHO[g.entity!.type] : '',
+    who,
+    times: g.count === 1 ? 'once' : `${g.count.toLocaleString('en-US')} times`,
+  };
+}
+
+export interface TextPart {
+  text: string;
+  match: boolean;
+}
+
+/** The values of matched fields, longest first. One or two characters would mark half of the text. */
+function matchedValues(fields: Record<string, unknown>, text: string): string[] {
+  const values = Object.values(fields)
+    .flatMap((v) => (Array.isArray(v) ? v : [v]))
+    .filter((v) => typeof v === 'string' || typeof v === 'number')
+    .map((v) => String(v).trim())
+    .filter((v) => v.length > 2 && v !== text.trim());
+  return [...new Set(values)].sort((a, b) => b.length - a.length);
+}
+
+/** A log message cut where the values the rule matched on are, to mark them. */
+export function markMatches(text: string, fields: Record<string, unknown> | null): TextPart[] {
+  const values = matchedValues(fields ?? {}, text);
+  if (values.length === 0) return [{ text, match: false }];
+  const pattern = new RegExp(`(${values.map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi');
+  // With one group, split gives the matches at the odd places.
+  return text
+    .split(pattern)
+    .map((part, i) => ({ text: part, match: i % 2 === 1 }))
+    .filter((part) => part.text !== '');
+}

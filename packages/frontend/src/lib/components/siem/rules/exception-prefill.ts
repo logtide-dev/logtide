@@ -10,8 +10,8 @@ const equals = (field: string, value: string): ExceptionCondition => ({ field, o
 /** Addresses that many machines share, or that are behind a proxy. */
 const PRIVATE_IP = /^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|::1$|f[cd]|fe80:)/i;
 
-/** A match of the preview: its service, and the address and user it is about. */
-export function prefillFromMatch(match: SigmaPreviewSample): ExceptionPrefill {
+/** A match of the preview, or a detection: its service, and the address and user it is about. */
+export function prefillFromMatch(match: Pick<SigmaPreviewSample, 'service' | 'entities'>): ExceptionPrefill {
   const entities = match.entities ?? [];
   const conditions = match.service ? [equals('service', match.service)] : [];
   // As grouping chooses them: the public address wins over the others.

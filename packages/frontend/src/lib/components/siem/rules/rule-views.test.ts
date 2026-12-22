@@ -33,13 +33,17 @@ describe('rule views', () => {
       hidden: [],
       onColumns: vi.fn(),
     });
-    await fireEvent.click(screen.getByRole('button', { name: 'Needs attention' }));
+    const open = () => fireEvent.click(screen.getByRole('button', { name: /^View:/ }));
+    await open();
+    await fireEvent.click(await screen.findByRole('button', { name: /^Needs attention/ }));
     expect(onChoose).toHaveBeenCalledWith(READY_VIEWS[1].filters);
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Save this view' }));
+    await open();
     await fireEvent.input(await screen.findByLabelText('Name of the view'), { target: { value: 'SSH' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(savedViews('org-1')[0]).toMatchObject({ name: 'SSH', filters: { q: 'ssh' } });
-    expect(screen.getByRole('button', { name: 'SSH', pressed: true })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'View: SSH' })).toBeInTheDocument();
+    await open();
+    expect(await screen.findByRole('button', { name: 'SSH', pressed: true })).toBeInTheDocument();
   });
 });

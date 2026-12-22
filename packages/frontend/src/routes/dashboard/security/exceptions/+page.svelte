@@ -11,7 +11,7 @@
   import { toastStore } from '$lib/stores/toast';
   import { sigmaAPI } from '$lib/api/sigma';
   import { exceptionListAPI } from '$lib/api/sigma-tuning';
-  import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn } from '$lib/components/app/data-table';
@@ -222,10 +222,9 @@
 </svelte:head>
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
-  <PageHeader
-    title="Exceptions"
+  <SecurityHeader
+    section="rules"
     description="Matches that fit an exception are skipped, so they create no detection and no notification."
-    appliesTo="organization"
   />
 
   <div class="space-y-4">

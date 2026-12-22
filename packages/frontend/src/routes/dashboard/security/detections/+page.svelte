@@ -1,8 +1,8 @@
 <script lang="ts">
-	import { untrack, onDestroy, type Snippet } from 'svelte';
+	import { tick, untrack, onDestroy, type Snippet } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import type { DetectionGroup, IncidentListItem } from '@logtide/shared';
+	import { DETECTION_RETENTION_DAYS, type DetectionGroup, type IncidentListItem } from '@logtide/shared';
 	import { currentOrganization } from '$lib/stores/organization';
 	import { scopeStore, readScopeFromUrl } from '$lib/stores/scope';
 	import { siemStore, lastSseEvent } from '$lib/stores/siem';
@@ -10,7 +10,9 @@
 	import { projectsAPI } from '$lib/api/projects';
 	import { detectionsAPI, DetectionApiError } from '$lib/api/detections';
 	import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
-	import PageHeader from '$lib/components/app/PageHeader.svelte';
+	import { toastStore } from '$lib/stores/toast';
+	import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
+	import ListPanel from '$lib/components/app/ListPanel.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
 	import ScopeBar from '$lib/components/app/ScopeBar.svelte';
 	import RefreshControl from '$lib/components/app/RefreshControl.svelte';
@@ -21,7 +23,7 @@
 	import type { DataTableColumn } from '$lib/components/app/data-table';
 	import { Button } from '$lib/components/ui/button';
 	import DetectionFilters from '$lib/components/siem/detections/DetectionFilters.svelte';
-	import GroupSheet from '$lib/components/siem/detections/GroupSheet.svelte';
+	import DetectionPanel from '$lib/components/siem/detections/DetectionPanel.svelte';
 	import SelectionActions from '$lib/components/siem/detections/SelectionActions.svelte';
 	import {
 		count,
@@ -29,14 +31,17 @@
 		ENTITY_LABEL,
 		entityText,
 		groupKey,
+		groupOf,
 		groupRef,
 		hasFilters,
 		MAX_SELECTED_ROWS,
+		openDetection,
 		PAGE_SIZE,
 		parseFilters,
 		periodOf,
 		rowEnd,
 		serializeFilters,
+		withDetection,
 		type DetectionFilterState,
 	} from '$lib/components/siem/detections/detections-model';
 
@@ -64,9 +69,8 @@
 	/** The rows behind the selected keys, also those of other pages. */
 	let held = $state.raw(new Map<string, DetectionGroup>());
 	let action = $state<'create' | 'add' | null>(null);
-	/** Rows of the dialog open now: those selected, or the one of the detail sheet. */
+	/** Rows of the dialog open now: those selected, or the one of the side panel. */
 	let targets = $state.raw<DetectionGroup[]>([]);
-	let open = $state<DetectionGroup | null>(null);
 
 	// Everything that changes which detections the list is about. The page number
 	// is not in it: pages are read from the same period, so they do not shift.
@@ -74,9 +78,10 @@
 		JSON.stringify([orgId, projectIds, $scopeStore.range, { ...filters, page: 0 }])
 	);
 	let periodKey = '';
-	let period: { from: string; to?: string } = { from: '' };
+	let period = $state.raw<{ from: string; to?: string }>({ from: '' });
 	let seq = 0;
 	let selectionKey = '';
+	let listedOrg: string | null = null;
 
 	async function load(silent = false) {
 		const org = orgId;
@@ -145,16 +150,23 @@
 		held = next;
 	}
 
+	// By value: opening a detection changes the address, not what is listed.
+	const pageNumber = $derived(filters.page);
 	$effect(() => {
 		void scopeKey;
-		void filters.page;
+		void pageNumber;
 		untrack(() => {
 			const key = scopeKey;
 			// Another question, another selection.
 			if (key !== selectionKey) {
 				selectionKey = key;
 				clearSelection();
-				open = null;
+				if (listedOrg !== orgId) {
+					// Rows stay until the new ones arrive, but never those of another organization.
+					listedOrg = orgId;
+					rows = [];
+					total = 0;
+				}
 			}
 			void load();
 		});
@@ -172,6 +184,100 @@
 			held = next;
 		});
 	});
+
+	// ---- The side panel: its detection is in the address, so it can be shared.
+	const openId = $derived(openDetection(page.url));
+	/** The row of a detection opened from a link, for when the list does not show it. */
+	let linked = $state.raw<{ id: string; group: DetectionGroup | null; failed: boolean } | null>(null);
+	let linkSeq = 0;
+	const linkedGroup = $derived(linked && linked.id === openId ? linked.group : null);
+	const openIndex = $derived.by(() => {
+		if (!openId) return -1;
+		const at = rows.findIndex((r) => r.latestDetectionId === openId);
+		if (at >= 0 || !linkedGroup) return at;
+		// Newer detections may have joined the row since the link was made.
+		const key = groupKey(linkedGroup);
+		return rows.findIndex((r) => groupKey(r) === key);
+	});
+	const openGroup = $derived(openIndex >= 0 ? rows[openIndex] : linkedGroup);
+	const openProblem = $derived(linked?.id === openId && !openGroup ? (linked?.failed ? 'failed' : linked ? 'missing' : null) : null);
+
+	$effect(() => {
+		const id = openId;
+		if (!id || !orgId || loading || openIndex >= 0) return;
+		untrack(() => {
+			if (linked?.id !== id) void findLinked(id);
+		});
+	});
+
+	async function findLinked(id: string) {
+		const org = orgId;
+		if (!org) return;
+		const mine = ++linkSeq;
+		const query = {
+			organizationId: org,
+			like: id,
+			test: filters.test,
+			from: new Date(Date.now() - DETECTION_RETENTION_DAYS * 86_400_000).toISOString(),
+			limit: 1,
+		};
+		try {
+			const newest = await detectionsAPI.list({ ...query, offset: 0 });
+			const oldest = newest.total > 1 ? await detectionsAPI.list({ ...query, offset: newest.total - 1 }) : newest;
+			if (mine !== linkSeq) return;
+			const [last] = newest.detections;
+			linked = { id, failed: false, group: last ? groupOf(last, oldest.detections[0] ?? last, newest.total) : null };
+		} catch {
+			if (mine === linkSeq) linked = { id, failed: true, group: null };
+		}
+	}
+
+	function show(g: DetectionGroup) {
+		void goto(withDetection(page.url, g.latestDetectionId), { keepFocus: true, noScroll: true });
+	}
+
+	function step(delta: 1 | -1) {
+		const next = rows[openIndex + delta];
+		if (openIndex < 0 || !next) return;
+		void goto(withDetection(page.url, next.latestDetectionId), { replaceState: true, keepFocus: true, noScroll: true });
+		void tick().then(() => rowOf(next.latestDetectionId)?.scrollIntoView({ block: 'nearest' }));
+	}
+
+	/** The row on screen: what the panel gives the focus back to. */
+	function rowOf(id: string): HTMLElement | null {
+		const link = [...document.querySelectorAll<HTMLElement>('[data-detection]')].find((el) => el.dataset.detection === id);
+		return link?.closest<HTMLElement>('[data-list-row]') ?? link ?? null;
+	}
+
+	let lastOpen: string | null = null;
+	$effect(() => {
+		if (openGroup) lastOpen = openGroup.latestDetectionId;
+	});
+
+	function focusRow(): boolean {
+		const row = lastOpen ? rowOf(lastOpen) : null;
+		if (!row) return false;
+		if (!row.matches('a, button, [tabindex]')) row.tabIndex = -1;
+		row.focus();
+		return true;
+	}
+
+	function closePanel() {
+		if (openId) void goto(withDetection(page.url, null), { replaceState: true, keepFocus: true, noScroll: true });
+	}
+
+	/** After an action the row has another incident: the linked one is read again too. */
+	async function changed() {
+		await reload();
+		linked = null;
+	}
+
+	function marked(exceptions: number) {
+		toastStore.success(
+			exceptions === 0 ? 'Incident marked as false positive' : `Incident marked as false positive, ${count(exceptions, 'exception')} added`
+		);
+		void changed();
+	}
 
 	function clearSelection() {
 		selected = [];
@@ -216,7 +322,7 @@
 	const autoRefresh = createAutoRefresh({
 		key: 'detections',
 		onRefresh: reload,
-		disabled: () => !orgId || selected.length > 0 || open !== null || action !== null,
+		disabled: () => !orgId || selected.length > 0 || openId !== null || action !== null,
 	});
 
 	function update(patch: Partial<DetectionFilterState>) {
@@ -240,16 +346,16 @@
 
 	function start(next: 'create' | 'add', from: DetectionGroup[]) {
 		targets = from;
-		open = null;
 		action = next;
 	}
 
 	function done(incident: IncidentListItem, what: 'create' | 'add') {
 		clearSelection();
 		if (what === 'create') void goto(`/dashboard/incidents/${incident.id}`);
-		else void reload();
+		else void changed();
 	}
 
+	const canManage = $derived($currentOrganization?.role === 'owner' || $currentOrganization?.role === 'admin');
 	const selectedRows = $derived([...held.values()]);
 	const selectedDetections = $derived(selectedRows.reduce((sum, g) => sum + g.count, 0));
 	const tooMany = $derived(selected.length > MAX_SELECTED_ROWS);
@@ -259,9 +365,9 @@
 	const asCell = (s: unknown) => s as Snippet<[DetectionGroup]>;
 	const asEmpty = (s: unknown) => s as Snippet;
 	const allColumns: DataTableColumn<DetectionGroup>[] = [
-		{ key: 'severity', header: 'Severity', cell: asCell(severityCell) },
-		{ key: 'rule', header: 'Rule', class: 'min-w-[14rem]', cell: asCell(ruleCell) },
-		{ key: 'entity', header: 'Entity', cell: asCell(entityCell) },
+		{ key: 'severity', header: 'Severity', class: 'w-28', cell: asCell(severityCell) },
+		{ key: 'rule', header: 'Rule', class: 'w-full max-w-0 min-w-56', cell: asCell(ruleCell) },
+		{ key: 'entity', header: 'Who', cell: asCell(entityCell) },
 		{ key: 'service', header: 'Service', cell: asCell(serviceCell) },
 		{ key: 'count', header: 'Count', class: 'text-right tabular-nums', cell: asCell(countCell) },
 		{ key: 'last', header: 'Last seen', class: 'whitespace-nowrap', cell: asCell(lastCell) },
@@ -279,16 +385,29 @@
 	<SeverityBadge kind="severity" value={g.severity} />
 {/snippet}
 
-{#snippet ruleCell(g: DetectionGroup)}
-	<button
-		type="button"
-		class="max-w-[24rem] break-words rounded-sm text-left font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-		onclick={() => (open = g)}
+<!-- A real link, so that it opens in a new tab too; a plain click opens the panel here. -->
+{#snippet ruleLink(g: DetectionGroup, className: string)}
+	<a
+		href={withDetection(page.url, g.latestDetectionId)}
+		data-detection={g.latestDetectionId}
+		title={g.ruleTitle}
+		class="rounded-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring {className}"
+		onclick={(e) => {
+			if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
+			e.preventDefault();
+			show(g);
+		}}
 	>
 		{g.ruleTitle}
-	</button>
-	{#if filters.test}{@render testBadge()}{/if}
-	<span class="block text-xs text-muted-foreground">{projectName(g.projectId)}</span>
+	</a>
+{/snippet}
+
+{#snippet ruleCell(g: DetectionGroup)}
+	<span class="flex min-w-0 items-center">
+		{@render ruleLink(g, 'min-w-0 truncate')}
+		{#if filters.test}{@render testBadge()}{/if}
+	</span>
+	<span class="block truncate text-xs text-muted-foreground">{projectName(g.projectId)}</span>
 {/snippet}
 
 {#snippet entityCell(g: DetectionGroup)}
@@ -329,20 +448,18 @@
 {/snippet}
 
 {#snippet mobileRow(g: DetectionGroup)}
-	<button type="button" class="block w-full text-left" onclick={() => (open = g)}>
-		<span class="block break-words text-sm font-medium">{g.ruleTitle}</span>
-		<span class="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-			{#if filters.test}{@render testBadge()}{/if}
-			<SeverityBadge kind="severity" value={g.severity} />
-			<span>{count(g.count, 'detection')}</span>
-			<span class="break-all font-mono">{g.service}</span>
-			{#if g.entity && g.entity.type !== 'service'}
-				<span class="break-all font-mono">{entityText(g.entity.value)}</span>
-			{/if}
-			<span><Timestamp value={g.to} relative /></span>
-			{#if g.incidentId}<span>In an incident</span>{/if}
-		</span>
-	</button>
+	{@render ruleLink(g, 'block break-words text-sm')}
+	<span class="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+		{#if filters.test}{@render testBadge()}{/if}
+		<SeverityBadge kind="severity" value={g.severity} />
+		<span>{count(g.count, 'detection')}</span>
+		<span class="break-all font-mono">{g.service}</span>
+		{#if g.entity && g.entity.type !== 'service'}
+			<span class="break-all font-mono">{entityText(g.entity.value)}</span>
+		{/if}
+		<span><Timestamp value={g.to} relative /></span>
+		{#if g.incidentId}<span>In an incident</span>{/if}
+	</span>
 {/snippet}
 
 {#snippet empty()}
@@ -360,7 +477,7 @@
 	{:else}
 		<div class="space-y-3 py-6">
 			<p class="font-medium text-foreground">No detections in this period</p>
-			<p class="mx-auto max-w-md text-sm">Detections appear here when an enabled detection rule matches a log.</p>
+			<p class="mx-auto max-w-md text-sm">They appear here when a rule that is running matches a log. A longer period may show older ones.</p>
 			<Button variant="outline" size="sm" href="/dashboard/security/rules">Open detection rules</Button>
 		</div>
 	{/if}
@@ -371,79 +488,101 @@
 </svelte:head>
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
-	<PageHeader title="Detections" description="Every match of your detection rules. Identical ones share a row.">
-		{#snippet actions()}
+	<SecurityHeader section="detections" description="Every match of your detection rules. Identical ones share a row.">
+		{#snippet scope()}
 			<ScopeBar mode="multi" {projects} presets={[...PRESETS]} hideZoneOnMobile />
 			<RefreshControl refresh={autoRefresh} busy={loading} />
 		{/snippet}
-	</PageHeader>
+	</SecurityHeader>
 
-	{#if denied}
-		<EmptyState
-			variant="error"
-			title="You cannot see these detections"
-			description="Ask an owner or admin of the organization for access."
-		/>
-	{:else if orgId}
-		<div class="space-y-3">
-			<DetectionFilters organizationId={orgId} {filters} onChange={update} onReset={reset} />
-
-			{#if filters.test}
-				<p class="rounded-md border border-dashed bg-muted/50 px-3 py-2 text-sm" role="note">
-					<strong class="font-semibold">Test detections.</strong> Matches of rules and detectors in test. They open no
-					incident, notify nobody and are not counted anywhere else.
-				</p>
+	{#if orgId}
+		<div class="space-y-4">
+			{#if !denied}
+				<DetectionFilters organizationId={orgId} {filters} onChange={update} onReset={reset} />
 			{/if}
 
-			<!-- One line of fixed height: what it says changes without moving the list. -->
-			<div class="flex min-h-9 flex-wrap items-center gap-2 text-sm">
-				<div class="flex flex-wrap items-center gap-2" role="status">
-					{#if selected.length > 0}
-						<span class="font-medium">
-							{count(selected.length, 'row')} selected, {count(selectedDetections, 'detection')}
-						</span>
-						{#if tooMany}
-							<span class="text-destructive-text">Select at most {MAX_SELECTED_ROWS} rows</span>
-						{/if}
+			<!-- The bar of the card says what is selected and what has arrived: the list never moves for it. -->
+			<ListPanel
+				label="Detections"
+				count={error ? null : total}
+				noun={['row', 'rows']}
+				title={selected.length > 0
+					? `${count(selected.length, 'row')} selected, ${count(selectedDetections, 'detection')}`
+					: undefined}
+				note={stale ? 'New detections have arrived' : undefined}
+				loading={loading && rows.length === 0}
+				notices={filters.test ? asEmpty(testNotice) : undefined}
+			>
+				{#snippet controls()}
+					{#if stale}
+						<Button size="sm" variant="outline" class="max-md:h-11" onclick={reload}>Show them</Button>
 					{/if}
-					{#if stale}<span class="text-muted-foreground">New detections have arrived</span>{/if}
-				</div>
-				{#if selected.length > 0}
-					<Button size="sm" disabled={tooMany} onclick={() => start('create', selectedRows)}>Create incident</Button>
-					<Button size="sm" variant="outline" disabled={tooMany} onclick={() => start('add', selectedRows)}>
-						Add to incident
-					</Button>
-					<Button size="sm" variant="ghost" onclick={clearSelection}>Clear selection</Button>
-				{/if}
-				{#if stale}
-					<Button size="sm" variant="outline" onclick={reload}>Show them</Button>
-				{/if}
-			</div>
+					{#if selected.length > 0}
+						{#if tooMany}<span role="alert" class="text-destructive-text">Select at most {MAX_SELECTED_ROWS} rows</span>{/if}
+						<Button size="sm" class="max-md:h-11" disabled={tooMany} onclick={() => start('create', selectedRows)}>Create incident</Button>
+						<Button size="sm" variant="outline" class="max-md:h-11" disabled={tooMany} onclick={() => start('add', selectedRows)}>
+							Add to incident
+						</Button>
+						<Button size="sm" variant="ghost" class="max-md:h-11" onclick={clearSelection}>Clear selection</Button>
+					{/if}
+				{/snippet}
 
-			{#if error && !loading}
-				<EmptyState variant="error" title="Could not load the detections" description={error}>
-					{#snippet actions()}
-						<Button variant="outline" size="sm" onclick={() => load()}>Retry</Button>
-					{/snippet}
-				</EmptyState>
-			{:else}
-				<DataTable
-					{columns}
-					{rows}
-					rowKey={groupKey}
-					{loading}
-					selectable={!filters.test}
-					bind:selected
-					empty={asEmpty(empty)}
-					mobileRow={asCell(mobileRow)}
-					rowLabel={(g: DetectionGroup) => `${g.ruleTitle}, ${g.service}`}
-					onRowClick={(g: DetectionGroup) => (open = g)}
-				/>
-				<Pagination page={filters.page} pageSize={PAGE_SIZE} {total} onPageChange={(p) => update({ page: p })} />
-			{/if}
+				{#if denied}
+					<EmptyState
+						variant="error"
+						title="You cannot see these detections"
+						description="Ask an owner or admin of the organization for access."
+					/>
+				{:else if error && !loading}
+					<EmptyState variant="error" title="Could not load the detections" description={error}>
+						{#snippet actions()}
+							<Button variant="outline" size="sm" onclick={() => load()}>Retry</Button>
+						{/snippet}
+					</EmptyState>
+				{:else}
+					<DataTable
+						{columns}
+						{rows}
+						rowKey={groupKey}
+						loading={loading && rows.length === 0}
+						selectable={!filters.test}
+						bind:selected
+						empty={asEmpty(empty)}
+						mobileRow={asCell(mobileRow)}
+						mobileSkeletonClass="h-24"
+						rowLabel={(g: DetectionGroup) => `${g.ruleTitle}, ${g.service}`}
+						rowActive={(g: DetectionGroup) => openGroup !== null && groupKey(g) === groupKey(openGroup)}
+						onRowClick={show}
+					/>
+				{/if}
+
+				{#snippet footer()}
+					{#if !error}
+						<Pagination page={filters.page} pageSize={PAGE_SIZE} {total} onPageChange={(p) => update({ page: p })} />
+					{/if}
+				{/snippet}
+			</ListPanel>
 		</div>
+		<p class="sr-only" role="status">{stale ? 'New detections can be shown' : ''}</p>
 
-		<GroupSheet group={open} organizationId={orgId} test={filters.test} onClose={() => (open = null)} onAction={(a, g) => start(a, [g])} />
+		<DetectionPanel
+			open={openId !== null}
+			group={openGroup}
+			problem={openProblem}
+			organizationId={orgId}
+			projectName={openGroup ? projectName(openGroup.projectId) : ''}
+			test={filters.test}
+			{canManage}
+			index={openIndex >= 0 ? openIndex : null}
+			size={rows.length}
+			{period}
+			onStep={step}
+			onClose={closePanel}
+			onRetry={() => openId && findLinked(openId)}
+			onAction={(a, g) => start(a, [g])}
+			onMarked={marked}
+			{focusRow}
+		/>
 		<SelectionActions
 			bind:action
 			organizationId={orgId}
@@ -452,3 +591,10 @@
 		/>
 	{/if}
 </div>
+
+{#snippet testNotice()}
+	<p class="text-sm" role="note">
+		<strong class="font-semibold">Test detections.</strong> Matches of rules and detectors in test. They open no
+		incident, notify nobody and are not counted anywhere else.
+	</p>
+{/snippet}

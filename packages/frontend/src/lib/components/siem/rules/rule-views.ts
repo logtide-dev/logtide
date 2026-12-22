@@ -27,11 +27,13 @@ export const READY_VIEWS: Array<RuleView & { hint: string }> = [
 
 export const MAX_SAVED_VIEWS = 20;
 
-/** Columns that can be left out. Name, state and actions always show. */
+/**
+ * Columns that can be left out. Name, status and actions always show; source
+ * and tactic are the line under the name.
+ */
 export const OPTIONAL_COLUMNS = [
   { key: 'level', label: 'Severity' },
-  { key: 'readiness', label: 'Can it match' },
-  { key: 'mitre', label: 'MITRE' },
+  { key: 'mitre', label: 'Tactic' },
   { key: 'source', label: 'Source' },
   { key: 'tags', label: 'Labels' },
   { key: 'hits7d', label: 'Hits (7d)' },

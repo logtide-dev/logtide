@@ -17,7 +17,7 @@
 	import { getCoverage, getNavigatorLayer } from '$lib/api/siem';
 	import { toSecurityWindow } from '$lib/utils/security-window';
 	import { toastStore } from '$lib/stores/toast';
-	import PageHeader from '$lib/components/app/PageHeader.svelte';
+	import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
 	import ScopeBar from '$lib/components/app/ScopeBar.svelte';
 	import Button from '$lib/components/ui/button/button.svelte';
@@ -149,18 +149,16 @@
 </svelte:head>
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
-	<PageHeader title="ATT&CK coverage" description="Which attack techniques your detection rules can find.">
-		{#snippet actions()}
-			<ScopeBar mode="multi" {projects} hideZoneOnMobile />
-			<Button variant="outline" size="sm" class="h-8 max-md:h-11" disabled={!coverage} onclick={() => (editingScope = true)}>
-				What counts
-			</Button>
-			<Button variant="outline" size="sm" class="h-8 max-md:h-11" disabled={!coverage} onclick={exportLayer}>
-				<Download class="mr-1 h-4 w-4" aria-hidden="true" />
-				Export for Navigator
-			</Button>
-		{/snippet}
-	</PageHeader>
+	<SecurityHeader
+		section="coverage"
+		description="Which attack techniques your detection rules can find."
+		more={[
+			{ label: 'Choose what counts', disabled: !coverage, onSelect: () => (editingScope = true) },
+			{ label: 'Export for ATT&CK Navigator', icon: Download, disabled: !coverage, onSelect: exportLayer },
+		]}
+	>
+		{#snippet scope()}<ScopeBar mode="multi" {projects} hideZoneOnMobile />{/snippet}
+	</SecurityHeader>
 
 	{#if $scopeStore.projectIds.length > 1}
 		<p class="mb-4 text-sm text-muted-foreground">Showing all projects</p>

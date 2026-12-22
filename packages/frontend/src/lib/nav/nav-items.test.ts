@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { NAV_SECTIONS, flatNavItems, isNavItemActive, isInNavGroup, isNavGroupActive, ADMIN_NAV_ITEM } from './nav-items';
+import { NAV_SECTIONS, activeNavPage, flatNavItems, isNavItemActive, isInNavGroup, isNavGroupActive, ADMIN_NAV_ITEM } from './nav-items';
 
 describe('nav-items', () => {
   it('lists the sidebar sections in the 5.1 order', () => {
@@ -19,12 +19,8 @@ describe('nav-items', () => {
       'security-overview',
       'security-detections',
       'security-rules',
-      'security-log-sources',
-      'security-exceptions',
-      'security-coverage',
-      'security-compliance',
-      'security-detectors',
       'security-entities',
+      'security-coverage',
     ]);
     expect(ids('manage')).toEqual(['projects', 'settings']);
   });
@@ -51,12 +47,8 @@ describe('nav-items', () => {
       'Overview',
       'Detections',
       'Rules',
-      'Log sources',
-      'Exceptions',
-      'Coverage',
-      'Compliance',
-      'Detectors',
       'Entities',
+      'Coverage',
       'Projects',
       'Settings',
       'Docs',
@@ -108,6 +100,26 @@ describe('nav-items', () => {
     expect(activeIds('/dashboard')).toEqual(['dashboards']);
     expect(activeIds('/dashboard/projects/1/overview')).toEqual(['projects']);
     expect(activeIds('/dashboard/settings/members')).toEqual(['settings']);
+  });
+
+  it.each([
+    ['/dashboard/security/detections', 'security-detections', null],
+    ['/dashboard/security/rules', 'security-rules', 'Rules'],
+    ['/dashboard/security/rules/abc', 'security-rules', 'Rules'],
+    ['/dashboard/security/detectors/new', 'security-rules', 'Detectors'],
+    ['/dashboard/security/exceptions', 'security-rules', 'Exceptions'],
+    ['/dashboard/security/log-sources', 'security-rules', 'Log sources'],
+    ['/dashboard/security/rules/sources', 'security-rules', 'Sources'],
+    ['/dashboard/security/rules/sources/changes', 'security-rules', 'Sources'],
+    ['/dashboard/security/rules/sync-results', 'security-rules', 'Sources'],
+    ['/dashboard/security/entities/detail', 'security-entities', null],
+    ['/dashboard/security/entities/settings', 'security-entities', null],
+    ['/dashboard/security/coverage', 'security-coverage', 'ATT&CK'],
+    ['/dashboard/security/compliance', 'security-coverage', 'Compliance'],
+  ])('%s is under %s, tab %s', (path, id, tab) => {
+    const active = flatNavItems().filter((i) => isNavItemActive(i, path));
+    expect(active.map((i) => i.id)).toEqual([id]);
+    expect(active[0].pages ? activeNavPage(active[0].pages, path)?.label : null).toBe(tab);
   });
 
   it('links Settings straight to a client route and keeps the whole section active (UI-5)', () => {

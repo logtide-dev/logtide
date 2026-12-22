@@ -4,6 +4,19 @@
  * Plain data plus two pure helpers: no Svelte imports, so stores can import it.
  */
 
+/** A page behind a tab: not in the sidebar, but the command palette finds it and its entry is active on it. */
+export interface NavPage {
+  id: string;
+  /** Text of the tab. */
+  label: string;
+  /** Name for the command palette, where the tab bar is not there to explain it. */
+  paletteLabel: string;
+  href: string;
+  /** Pages that belong to the tab under another path. */
+  also?: string[];
+  keywords?: string[];
+}
+
 export interface NavItem {
   id: string;
   label: string;
@@ -33,6 +46,8 @@ export interface NavItem {
    * itself is never the active item; flatNavItems lists the children instead.
    */
   children?: NavItem[];
+  /** Pages the entry holds as tabs, itself first. The entry is active on all of them. */
+  pages?: NavPage[];
   adminOnly?: boolean;
   badge?: {
     id: string;
@@ -134,13 +149,38 @@ export const NAV_SECTIONS: NavSection[] = [
         exact: true,
       },
       { id: 'security-detections', label: 'Detections', href: '/dashboard/security/detections' },
-      { id: 'security-rules', label: 'Rules', paletteLabel: 'Detection rules', href: '/dashboard/security/rules', shortcut: 'g n' },
-      { id: 'security-log-sources', label: 'Log sources', href: '/dashboard/security/log-sources' },
-      { id: 'security-exceptions', label: 'Exceptions', paletteLabel: 'Rule exceptions', href: '/dashboard/security/exceptions' },
-      { id: 'security-coverage', label: 'Coverage', paletteLabel: 'ATT&CK coverage', href: '/dashboard/security/coverage' },
-      { id: 'security-compliance', label: 'Compliance', paletteLabel: 'Compliance tags', href: '/dashboard/security/compliance' },
-      { id: 'security-detectors', label: 'Detectors', href: '/dashboard/security/detectors' },
+      {
+        id: 'security-rules',
+        label: 'Rules',
+        paletteLabel: 'Detection rules',
+        href: '/dashboard/security/rules',
+        shortcut: 'g n',
+        pages: [
+          { id: 'security-rules', label: 'Rules', paletteLabel: 'Detection rules', href: '/dashboard/security/rules' },
+          { id: 'security-detectors', label: 'Detectors', paletteLabel: 'Detectors', href: '/dashboard/security/detectors' },
+          { id: 'security-exceptions', label: 'Exceptions', paletteLabel: 'Rule exceptions', href: '/dashboard/security/exceptions' },
+          { id: 'security-log-sources', label: 'Log sources', paletteLabel: 'Log sources', href: '/dashboard/security/log-sources' },
+          {
+            id: 'security-sources',
+            label: 'Sources',
+            paletteLabel: 'Rule sources',
+            href: '/dashboard/security/rules/sources',
+            also: ['/dashboard/security/rules/sync-results'],
+            keywords: ['sigmahq', 'repositories', 'sync results'],
+          },
+        ],
+      },
       { id: 'security-entities', label: 'Entities', paletteLabel: 'Entity risk scores', href: '/dashboard/security/entities' },
+      {
+        id: 'security-coverage',
+        label: 'Coverage',
+        paletteLabel: 'ATT&CK coverage',
+        href: '/dashboard/security/coverage',
+        pages: [
+          { id: 'security-coverage', label: 'ATT&CK', paletteLabel: 'ATT&CK coverage', href: '/dashboard/security/coverage' },
+          { id: 'security-compliance', label: 'Compliance', paletteLabel: 'Compliance tags', href: '/dashboard/security/compliance' },
+        ],
+      },
     ],
   },
   {
@@ -179,6 +219,19 @@ export function flatNavItems(): NavItem[] {
   return NAV_SECTIONS.flatMap((s) => s.items.flatMap((i) => i.children ?? [i]));
 }
 
+/** The tab a page is under: the longest path that holds it. */
+export function activeNavPage(pages: NavPage[], pathname: string): NavPage | null {
+  let best: { page: NavPage; length: number } | null = null;
+  for (const page of pages) {
+    for (const path of [page.href, ...(page.also ?? [])]) {
+      if ((pathname === path || pathname.startsWith(path + '/')) && path.length > (best?.length ?? 0)) {
+        best = { page, length: path.length };
+      }
+    }
+  }
+  return best?.page ?? null;
+}
+
 /** The pages of a group: its href and everything below it. */
 export function isInNavGroup(group: NavItem, pathname: string): boolean {
   return pathname === group.href || pathname.startsWith(group.href + '/');
@@ -208,6 +261,7 @@ export function isNavItemActive(item: NavItem, pathname: string, search = ''): b
     (other) => other.href.startsWith(item.href + '/') && (pathname === other.href || pathname.startsWith(other.href + '/')),
   );
   if (ownEntry) return false;
+  if (item.pages) return activeNavPage(item.pages, pathname) !== null;
   if (item.exact) return pathname === item.href || (item.activePrefixes ?? []).some((p) => pathname.startsWith(p));
   const base = item.activePath ?? item.href;
   return pathname === base || pathname.startsWith(base + '/') || pathname === item.href;

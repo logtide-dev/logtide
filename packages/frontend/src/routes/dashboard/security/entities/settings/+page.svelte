@@ -5,7 +5,7 @@
   import { layoutStore } from '$lib/stores/layout';
   import { toastStore } from '$lib/stores/toast';
   import { riskAPI, type EntityGroup, type EntityType, type RiskSettings } from '$lib/api/risk';
-  import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import { Button } from '$lib/components/ui/button';
@@ -150,10 +150,10 @@
 </svelte:head>
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
-  <PageHeader
+  <SecurityHeader
+    section="entities"
     title="Score settings"
     breadcrumbs={[{ label: 'Entities', href: '/dashboard/security/entities' }, { label: 'Score settings' }]}
-    appliesTo="organization"
   />
 
   {#if error}

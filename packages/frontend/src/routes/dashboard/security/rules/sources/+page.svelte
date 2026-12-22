@@ -12,7 +12,7 @@
     type SourceRuleState,
     type SourceUpdateMode,
   } from '$lib/api/sigma-sources';
-  import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import { Button } from '$lib/components/ui/button';
@@ -159,19 +159,19 @@
 {/snippet}
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
-  <PageHeader
-    title="Rule sources"
+  <SecurityHeader
+    section="rules"
     description="Where detection rules come from, how they are kept up to date and what each sync changes."
-    appliesTo="organization"
-    breadcrumbs={[
-      { label: 'Security', href: '/dashboard/security' },
-      { label: 'Detection rules', href: '/dashboard/security/rules' },
-      { label: 'Rule sources' },
+    more={[
+      { label: 'Results of each SigmaHQ sync', href: '/dashboard/security/rules/sync-results' },
+      { label: 'Changes from SigmaHQ', href: changesUrl('sigmahq') },
     ]}
   >
-    {#snippet actions()}
+    {#snippet primary()}
       {#if canManage}
         <Button
+          size="sm"
+          class="max-md:h-11 max-md:flex-1"
           disabled={loading || !!error}
           onclick={() => {
             editing = null;
@@ -182,7 +182,7 @@
         </Button>
       {/if}
     {/snippet}
-  </PageHeader>
+  </SecurityHeader>
 
   {#if !canManage}
     <p class="mb-4 text-sm text-muted-foreground">Only owners and admins can change rule sources.</p>
