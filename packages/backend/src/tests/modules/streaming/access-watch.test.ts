@@ -103,18 +103,6 @@ describe('live streams and lost access', () => {
     expect(kept.map((stream) => stream.ended)).toEqual([false, false, false]);
   });
 
-  it('keeps at most twenty live streams of one person open', async () => {
-    const first = await Promise.all(Array.from({ length: 19 }, () => socket(member.token)));
-    const last = await events(`/api/v1/logs/stream?projectId=${projectId}`, member.token);
-
-    const refused = await socket(member.token);
-    await vi.waitFor(() => expect(refused.code).toBe(1008), { timeout: 5000 });
-    const answer = await fetch(`${base}/api/v1/traces/stream?projectId=${projectId}&token=${member.token}`);
-    expect(answer.status).toBe(429);
-    expect(first.map((s) => s.code)).toEqual(Array(19).fill(0));
-    expect(last.ended).toBe(false);
-  });
-
   it('checks again every minute', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const removedSocket = await socket(member.token);
@@ -160,5 +148,20 @@ describe('live streams and lost access', () => {
 
     await read;
     expect(text).toContain('"type":"stopped"');
+  });
+
+  it('keeps at most twenty live streams of one person open', async () => {
+    // WebSocket and event streams count together.
+    const first = await Promise.all(
+      Array.from({ length: 19 }, () => events(`/api/v1/logs/stream?projectId=${projectId}`, member.token)),
+    );
+    const last = await socket(member.token);
+
+    const refused = await socket(member.token);
+    await vi.waitFor(() => expect(refused.code).toBe(1008), { timeout: 5000 });
+    const answer = await fetch(`${base}/api/v1/traces/stream?projectId=${projectId}&token=${member.token}`);
+    expect(answer.status).toBe(429);
+    expect(first.map((s) => s.ended)).toEqual(Array(19).fill(false));
+    expect(last.code).toBe(0);
   });
 });
