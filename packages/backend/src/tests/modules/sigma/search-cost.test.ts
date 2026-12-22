@@ -345,6 +345,25 @@ describe('one job of an organization has a ceiling, however many rules it has', 
     expect(errors.get('slow0')!.message).toContain('used their share');
   }, 60_000);
 
+  it('does not give up on a cheap rule past the ceiling because the server stalled once', async () => {
+    organizationLimit.costlyMs = 200;
+    organizationLimit.jobMs = 300;
+    rows.rules = [...slow, stored('cheap', 'm')];
+    let call = 0;
+    const real = SigmaDetectionEngine.matchRule.bind(SigmaDetectionEngine);
+    spy = vi.spyOn(SigmaDetectionEngine, 'matchRule').mockImplementation((rule, ...rest) => {
+      const wait = rule.id !== 'cheap' ? 20 : ++call % 50 === 6 ? 8 : 0;
+      for (const until = performance.now() + wait; performance.now() < until; );
+      return real(rule, ...rest);
+    });
+    const found: number[] = [];
+    for (let batch = 0; batch < 4; batch++) {
+      const results = await SigmaDetectionEngine.evaluateBatch(logs, 'stall-past');
+      found.push([...results.values()].filter((r) => r.matchedRules.some((m) => m.sigmaRuleId === 'cheap')).length);
+    }
+    expect(found).toEqual([50, 50, 50, 50]);
+  }, 60_000);
+
   it('leaves only the log on which rules that were cheap turn slow', async () => {
     organizationLimit.costlyMs = 200;
     organizationLimit.jobMs = 300;

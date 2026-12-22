@@ -130,9 +130,9 @@ class BatchCost {
   private readonly before: Array<Cost | undefined>;
   private readonly skipped: Uint32Array;
   /**
-   * The order to run the rules in: critical first, then the smallest, which are
-   * the likeliest to be cheap. What waits past the ceiling is the largest, and a
-   * rule once judged leaves its turn to the next.
+   * The order to run the rules in: critical first, then those known to be cheap,
+   * then the unjudged, smallest first, then the expensive. What waits past the
+   * ceiling is judged in turn, as each judged rule goes to the back or ahead.
    */
   readonly order: number[];
   private over: boolean;
@@ -151,7 +151,12 @@ class BatchCost {
   ) {
     const usage = usageOf(organizationId);
     const size = rules.map((r) => (r.level === 'critical' ? -1 : JSON.stringify(r.detection ?? '').length));
-    this.order = rules.map((_, i) => i).sort((a, b) => size[a] - size[b]);
+    const kind = rules.map(({ id, level }) => {
+      if (level === 'critical') return 0;
+      if (usage.cheap.has(id)) return 1;
+      return usage.rules.has(`short ${id}`) || usage.rules.has(`long ${id}`) ? 3 : 2;
+    });
+    this.order = rules.map((_, i) => i).sort((a, b) => kind[a] - kind[b] || size[a] - size[b]);
     this.over = Date.now() - usage.overAt < COSTLY_MARK_MS;
     this.sampledRules = new Uint8Array(rules.length);
     this.ms = new Float64Array(rules.length * 2);
@@ -204,10 +209,12 @@ class BatchCost {
   private heldPastCeiling(rule: number, at: number, usage: Usage): string | null {
     if (this.leaveLog || this.surprise > 2 * organizationLimit.jobMs * SAMPLE_PART) return ORG_HELD_BACK;
     const { id } = this.rules[rule];
-    const ran = this.runs[at];
-    const cheapHere = ran > 0 && this.ms[at] / ran <= CHEAP_MS && this.slowest[at] < SPIKE_MS;
-    if (cheapHere || (ran === 0 && !this.before[at] && usage.cheap.has(id))) return null;
     const before = this.before[at];
+    const { ms, runs: ran } = this.usual(at);
+    const runs = ran + (before?.runs ?? 0);
+    const cheap = runs > 0 && (ms + (before?.ms ?? 0)) / runs <= CHEAP_MS;
+    // A rule known to be cheap is not given up on for a few runs: the server stalls.
+    if (cheap || (usage.cheap.has(id) && runs < JUDGED_RUNS && ms < JUDGED_MS)) return null;
     const expensive = !!before && before.ms / before.runs > CHEAP_MS;
     const spent =
       this.sample >= organizationLimit.jobMs * SAMPLE_PART ||
@@ -260,7 +267,7 @@ class BatchCost {
       const before = this.before[at];
       const slowest = this.slowest[at];
       const remember = slowest >= SPIKE_MS || this.ms[at] / ran > CHEAP_MS;
-      if (remember) usage.cheap.delete(this.rules[at >> 1].id);
+      if (ms / runs > CHEAP_MS) usage.cheap.delete(this.rules[at >> 1].id);
       else usage.cheap.add(this.rules[at >> 1].id);
       if (!remember && !before) return;
       // The past counts half, so that a rule that got quicker is seen to; but
