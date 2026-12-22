@@ -22,8 +22,9 @@ import http2 from 'node:http2';
 import { GrpcStatusError, toGrpcStatus } from './status.js';
 import { measureExport } from './shape.js';
 import { Turns } from './turns.js';
+import type { OtlpSignal } from '../wire.js';
 
-export type OtlpSignal = 'logs' | 'traces' | 'metrics';
+export type { OtlpSignal };
 
 export const OTLP_METHODS: Record<OtlpSignal, string> = {
   logs: '/opentelemetry.proto.collector.logs.v1.LogsService/Export',

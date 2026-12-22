@@ -13,6 +13,7 @@
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { parseOtlpMetricsJson, parseOtlpMetricsProtobuf } from './metric-transformer.js';
 import { detectContentType, isGzipCompressed, decompressGzip } from './parser.js';
+import { answerProtobufClients } from './replies.js';
 import { ingestOtlpMetrics } from './ingest-metrics.js';
 import { findProjectOrganization } from './project.js';
 import { config } from '../../config/index.js';
@@ -29,6 +30,7 @@ const collectStreamToBuffer = (stream: NodeJS.ReadableStream): Promise<Buffer> =
   });
 
 const otlpMetricRoutes: FastifyPluginAsync = async (fastify) => {
+  answerProtobufClients(fastify, 'metrics');
   // Remove default JSON parser to add our own with gzip support
   fastify.removeContentTypeParser('application/json');
 

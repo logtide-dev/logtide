@@ -7,13 +7,12 @@
  * @see https://opentelemetry.io/docs/specs/otlp/#failures
  */
 import * as grpc from '@grpc/grpc-js';
-import protobuf from 'protobufjs/minimal.js';
+import { encodeRpcStatus } from '../wire.js';
 import { RETRY_AFTER_SECONDS, StorageUnavailableError } from '../../ingestion/storage-write.js';
 import { CapabilityError, QuotaExceededError } from '../../../capabilities/errors.js';
 
 const MAX_MESSAGE_LENGTH = 512;
 const TEMPORARY = 'temporary ingestion failure';
-const RETRY_INFO_TYPE = 'type.googleapis.com/google.rpc.RetryInfo';
 
 export class GrpcStatusError extends Error {
   constructor(
@@ -33,20 +32,11 @@ export interface GrpcStatus {
   metadata: grpc.Metadata;
 }
 
-/** grpc-status-details-bin: a google.rpc.Status holding one google.rpc.RetryInfo. */
-function retryDetails(code: grpc.status, message: string, seconds: number): Buffer {
-  const duration = protobuf.Writer.create().uint32(8).int64(seconds).finish();
-  const retryInfo = protobuf.Writer.create().uint32(10).bytes(duration).finish();
-  const any = protobuf.Writer.create().uint32(10).string(RETRY_INFO_TYPE).uint32(18).bytes(retryInfo).finish();
-  const status = protobuf.Writer.create().uint32(8).int32(code).uint32(18).string(message).uint32(26).bytes(any).finish();
-  return Buffer.from(status);
-}
-
 function status(code: grpc.status, message: string, retrySeconds?: number): GrpcStatus {
   const details = message.slice(0, MAX_MESSAGE_LENGTH);
   const metadata = new grpc.Metadata();
   if (retrySeconds !== undefined) {
-    metadata.set('grpc-status-details-bin', retryDetails(code, details, retrySeconds));
+    metadata.set('grpc-status-details-bin', encodeRpcStatus(code, details, retrySeconds));
   }
   return { code, details, metadata };
 }

@@ -13,6 +13,7 @@
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { parseOtlpTracesJson, parseOtlpTracesProtobuf } from './trace-transformer.js';
 import { detectContentType, isGzipCompressed, decompressGzip } from './parser.js';
+import { answerProtobufClients } from './replies.js';
 import { ingestOtlpTraces } from './ingest-traces.js';
 import { config } from '../../config/index.js';
 import { getIngestProject } from '../projects/trace-sampling.js';
@@ -37,6 +38,7 @@ const collectStreamToBuffer = (stream: NodeJS.ReadableStream): Promise<Buffer> =
 export { buildPartialSuccess } from './ingest-traces.js';
 
 const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
+  answerProtobufClients(fastify, 'traces');
   // Remove default JSON parser to add our own with gzip support
   fastify.removeContentTypeParser('application/json');
 

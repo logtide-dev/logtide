@@ -2,7 +2,6 @@
  * The three Export services: decode the protobuf message, hand it to the same
  * function the HTTP route calls, encode the response.
  */
-import { createRequire } from 'module';
 import * as grpc from '@grpc/grpc-js';
 import { asIngestError } from '../../ingestion/storage-write.js';
 import { getIngestProject } from '../../projects/trace-sampling.js';
@@ -13,22 +12,9 @@ import { ingestOtlpLogs } from '../ingest-logs.js';
 import { ingestOtlpTraces } from '../ingest-traces.js';
 import { ingestOtlpMetrics } from '../ingest-metrics.js';
 import { findProjectOrganization } from '../project.js';
+import { encodeExportResponse } from '../wire.js';
 import { GrpcStatusError } from './status.js';
 import type { OtlpGrpcDeps, OtlpGrpcIdentity } from './server.js';
-
-const require = createRequire(import.meta.url);
-const $root = require('@opentelemetry/otlp-transformer/build/esm/generated/root.js');
-const collector = $root.opentelemetry.proto.collector;
-
-interface Encoder {
-  encode(message: object): { finish(): Uint8Array };
-}
-
-/** A full success leaves partial_success unset, as the specification asks. */
-function respond(type: Encoder, partialSuccess: { errorMessage?: string }, rejected: number): Uint8Array {
-  const complete = rejected === 0 && !partialSuccess.errorMessage;
-  return type.encode(complete ? {} : { partialSuccess }).finish();
-}
 
 function decode<T>(decoder: (message: Buffer) => T, message: Buffer): T {
   try {
@@ -51,11 +37,7 @@ export const otlpGrpcHandlers: OtlpGrpcDeps['handlers'] = {
     const organizationId = await organizationOf(identity);
     const request = decode(decodeOtlpLogsProtobuf, message);
     const { rejected, errorMessage } = await ingestOtlpLogs(request, identity.projectId, organizationId);
-    return respond(
-      collector.logs.v1.ExportLogsServiceResponse,
-      { rejectedLogRecords: rejected, errorMessage } as { errorMessage: string },
-      rejected
-    );
+    return encodeExportResponse('logs', { rejectedLogRecords: rejected, errorMessage });
   },
 
   async traces(message, identity) {
@@ -67,17 +49,13 @@ export const otlpGrpcHandlers: OtlpGrpcDeps['handlers'] = {
     if (!project) throw projectGone();
     const request = decode(decodeOtlpTracesProtobuf, message);
     const { partialSuccess } = await ingestOtlpTraces(request, identity.projectId, project);
-    return respond(collector.trace.v1.ExportTraceServiceResponse, partialSuccess, partialSuccess.rejectedSpans);
+    return encodeExportResponse('traces', partialSuccess);
   },
 
   async metrics(message, identity) {
     const organizationId = await organizationOf(identity);
     const request = decode(decodeOtlpMetricsProtobuf, message);
     const { rejected, errorMessage } = await ingestOtlpMetrics(request, identity.projectId, organizationId);
-    return respond(
-      collector.metrics.v1.ExportMetricsServiceResponse,
-      { rejectedDataPoints: rejected, errorMessage } as { errorMessage: string },
-      rejected
-    );
+    return encodeExportResponse('metrics', { rejectedDataPoints: rejected, errorMessage });
   },
 };
