@@ -9,13 +9,13 @@
  * Emails are sent by their jobs, which call `restrictedIncident` right before
  * writing them.
  */
-import { createHash } from 'node:crypto';
 import { sql, type Kysely, type Transaction } from 'kysely';
 import { outgoingView, type Severity } from '@logtide/shared';
 import { db } from '../../database/connection.js';
 import type { Database } from '../../database/types.js';
 import { getFrontendUrl } from '../../lib/email-templates.js';
 import { PAGERDUTY_EVENTS_URL } from '../notification-channels/providers/pagerduty-event.js';
+import { maskedKey } from '../webhooks/masked-key.js';
 import type { ChannelMessage, MessagingKind } from '../webhooks/types.js';
 
 export { outgoingView };
@@ -144,7 +144,9 @@ function cutPayload(payload: unknown, url: string | undefined, incidentId: strin
   const body = (payload ?? {}) as Record<string, unknown>;
 
   if (url === PAGERDUTY_EVENTS_URL) {
-    const { routing_key, event_action, dedup_key } = body;
+    const { routing_key, event_action } = body;
+    // The log keeps no group values; the key an open page needs is put back when it is sent.
+    const dedup_key = typeof body.dedup_key === 'string' ? maskedKey(body.dedup_key) : body.dedup_key;
     if (event_action !== 'trigger') return { routing_key, event_action, dedup_key };
     return {
       routing_key,
@@ -203,7 +205,7 @@ function cutDelivery<T extends OutgoingDelivery>(delivery: T, incidentId: string
           severity: 'high' satisfies Severity,
           link: notice.link,
           action: message.action,
-          dedupKey: message.dedupKey,
+          dedupKey: maskedKey(message.dedupKey),
           occurredAt: message.occurredAt,
         },
       },
@@ -329,49 +331,48 @@ export async function restrictStored(delivery: StoredDelivery) {
         ? await restrictedIncident(organizationId, about)
         : await restrictedLegacy(organizationId, delivery.event_type, meta);
 
-  let outgoing = found ? cutDelivery(stored, found.incidentId) : stored;
-  if (found || meta.restricted) outgoing = await restrictDedupKey(organizationId, outgoing);
+  const cut = found ? cutDelivery(stored, found.incidentId) : stored;
+  // The name of the rule is kept beside the content.
+  const { ruleName: _ruleName, ...rest } = meta;
   const replaced =
     found && !meta.restricted
-      ? {
-          ...meta,
-          ...(outgoing.render ? { render: outgoing.render } : { payload: outgoing.payload }),
-          restricted: true,
-        }
+      ? { ...rest, ...(cut.render ? { render: cut.render } : { payload: cut.payload }), restricted: true }
       : null;
+  const outgoing = found || meta.restricted ? await withKeyAlreadySent(organizationId, cut) : cut;
   return { render: outgoing.render, payload: outgoing.payload, replaced };
 }
 
-/** A dedup key of a metric alert group spells the group, service names included. */
-const GROUP_KEY = /^(alert:[0-9a-f-]{36}):(?![0-9a-f]{64}$)(.+)$/i;
+const MASKED_KEY = /^(alert:[0-9a-f-]{36}):([0-9a-f]{64})$/i;
 
 /**
- * At send time, the dedup key of a restricted on-call or channel message loses
- * the group values, unless a trigger already left with them: then the resolve
- * has to use the same key, and hiding it would hide nothing.
+ * A restricted on-call or channel message leaves with its masked key, unless a
+ * trigger already left with the readable one, before the label: then the
+ * resolve has to use the same key, and hiding it would hide nothing. The
+ * readable key is only on the wire, never stored again.
  */
-async function restrictDedupKey<T extends OutgoingDelivery>(organizationId: string, delivery: T): Promise<T> {
+async function withKeyAlreadySent<T extends OutgoingDelivery>(organizationId: string, delivery: T): Promise<T> {
   const payload = delivery.payload as { dedup_key?: unknown } | undefined;
-  const raw = delivery.render?.message.dedupKey ?? (typeof payload?.dedup_key === 'string' ? payload.dedup_key : null);
-  const parts = raw ? GROUP_KEY.exec(raw) : null;
-  if (!raw || !parts) return delivery;
+  const key = delivery.render?.message.dedupKey ?? (typeof payload?.dedup_key === 'string' ? payload.dedup_key : null);
+  const parts = key ? MASKED_KEY.exec(key) : null;
+  if (!parts) return delivery;
 
-  const alreadySent = await db
+  const sentKey = sql<string>`coalesce(metadata #>> '{render,message,dedupKey}', metadata #>> '{payload,dedup_key}')`;
+  const before = await db
     .selectFrom('webhook_deliveries')
-    .select('id')
+    .select(sentKey.as('key'))
     .where('organization_id', '=', organizationId)
     .where('status', '=', 'delivered')
-    .where(
-      sql<boolean>`coalesce(metadata #>> '{render,message,dedupKey}', metadata #>> '{payload,dedup_key}') = ${raw}`
-    )
     .where(sql<boolean>`coalesce((metadata ->> 'restricted')::boolean, false) = false`)
+    .where(sql<boolean>`starts_with(${sentKey}, ${`${parts[1]}:`})`)
+    .where(
+      sql<boolean>`encode(sha256(convert_to(substr(${sentKey}, ${parts[1].length + 2}::int), 'UTF8')), 'hex') = ${parts[2]}`
+    )
     .limit(1)
     .executeTakeFirst();
-  if (alreadySent) return delivery;
+  if (!before) return delivery;
 
-  const key = `${parts[1]}:${createHash('sha256').update(parts[2]).digest('hex')}`;
   if (delivery.render) {
-    return { ...delivery, render: { ...delivery.render, message: { ...delivery.render.message, dedupKey: key } } };
+    return { ...delivery, render: { ...delivery.render, message: { ...delivery.render.message, dedupKey: before.key } } };
   }
-  return { ...delivery, payload: { ...(delivery.payload as Record<string, unknown>), dedup_key: key } };
+  return { ...delivery, payload: { ...(delivery.payload as Record<string, unknown>), dedup_key: before.key } };
 }
