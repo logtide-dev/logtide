@@ -10,7 +10,7 @@ import { sql } from 'kysely';
 import type { Severity } from '@logtide/shared';
 import { db } from '../../../../database/connection.js';
 import { bufferBacklogMs } from '../../../../database/reservoir.js';
-import { backtest } from '../../../anomaly/backtest.js';
+import { backtestInThread } from '../../../anomaly/backtest-thread.js';
 import {
   addWindow,
   baselineAt,
@@ -24,9 +24,10 @@ import { arrivalDelay, evaluatePair, LIMITS, REARM_WINDOWS } from '../../../anom
 import { readableUntil, readLogWindows, sinceFirstSeen, type LogWindowsSource } from '../../../anomaly/log-windows.js';
 import { WINDOW_MS, type AnomalyKind } from '../../../anomaly/types.js';
 import { recordDetections } from '../../grouping/record.js';
+import { isKnown, loadAlive, type Alive } from './alive.js';
 import { serviceKey, volumeConfigSchema, type VolumeConfig, type WatchedService } from './config.js';
 import { HISTORY_DAYS, readableFrom } from './history.js';
-import { queueVolumeNotice, type Notify, type VolumeNotice } from './notify.js';
+import { forgetNoticeClaims, queueVolumeNotice, type Notify, type VolumeNotice } from './notify.js';
 import {
   emptyState,
   forgetServices,
@@ -60,7 +61,8 @@ const UNREADABLE_AFTER_MS = HOUR_MS;
 const SAMPLED_SPAN_MS = 6 * HOUR_MS;
 /** A silence with no log for this long is now taken as usual. */
 const SILENT_GIVES_UP_MS = DAY_MS;
-const NO_LOG_ID = '00000000-0000-0000-0000-000000000000';
+/** Time one organization may take in a pass: the rest of its services wait for the next minute. */
+const ORGANIZATION_BUDGET_MS = 20_000;
 
 export interface PassOptions {
   now?: Date;
@@ -70,6 +72,8 @@ export interface PassOptions {
   organizationIds?: string[];
   /** How long the ingestion buffer is behind, ms. */
   backlog?: () => Promise<number>;
+  /** Time one organization may take. */
+  budgetMs?: number;
 }
 
 export interface PassResult {
@@ -110,6 +114,9 @@ interface Evaluated {
   services: Judged[];
   unreadable: boolean;
   windowsRead: number;
+  /** Services left for the next pass: the organization used up its time. */
+  partial: boolean;
+  costMs: number;
 }
 
 export async function runVolumePass(options: PassOptions = {}): Promise<PassResult> {
@@ -132,6 +139,7 @@ async function pass({
   source,
   organizationIds,
   backlog = bufferBacklogMs,
+  budgetMs = ORGANIZATION_BUDGET_MS,
 }: PassOptions): Promise<Omit<PassResult, 'ran'>> {
   const target = readableUntil(now);
   let query = db
@@ -160,16 +168,28 @@ async function pass({
   if (due.length === 0) return { detectors: 0, windowsRead: 0 };
   let windowsRead = 0;
 
+  const alive = await loadAlive();
+  const organizations = new Map<string, DetectorRow[]>();
+  for (const d of due) organizations.set(d.organization_id, [...(organizations.get(d.organization_id) ?? []), d]);
+  // The quickest first: a tenant that costs much waits for the others, not they for it.
+  const costOf = (list: DetectorRow[]) => list.reduce((n, d) => n + (((d.runtime ?? {}) as Runtime).costMs ?? 0), 0);
+  const inOrder = [...organizations.values()].sort((a, b) => costOf(a) - costOf(b));
+
   const evaluated: Evaluated[] = [];
-  for (const detector of due) {
-    try {
-      const result = await evaluate(detector, now, target, source);
-      if (result) {
-        evaluated.push(result);
-        windowsRead += result.windowsRead;
+  for (const detectors of inOrder) {
+    const deadline = Date.now() + budgetMs;
+    for (const [index, detector] of detectors.entries()) {
+      // The first always gets a turn, so that there is progress at every pass.
+      if (index > 0 && Date.now() >= deadline) break;
+      try {
+        const result = await evaluate(detector, now, target, alive, deadline, source);
+        if (result) {
+          evaluated.push(result);
+          windowsRead += result.windowsRead;
+        }
+      } catch (error) {
+        console.error(`[VolumeDetector] detector ${detector.id} failed:`, error instanceof Error ? error.message : error);
       }
-    } catch (error) {
-      console.error(`[VolumeDetector] detector ${detector.id} failed:`, error instanceof Error ? error.message : error);
     }
   }
 
@@ -183,7 +203,9 @@ async function pass({
   }
   await tellHolds(evaluated, holds, now, notify);
 
-  await pruneWindows(new Date(now.getTime() - HISTORY_DAYS * DAY_MS));
+  const expired = new Date(now.getTime() - HISTORY_DAYS * DAY_MS);
+  await pruneWindows(expired);
+  await forgetNoticeClaims(expired);
   return { detectors: evaluated.length, windowsRead };
 }
 
@@ -203,8 +225,11 @@ async function evaluate(
   detector: DetectorRow,
   now: Date,
   target: Date,
+  alive: Alive,
+  deadline: number,
   source?: LogWindowsSource,
 ): Promise<Evaluated | null> {
+  const started = Date.now();
   const parsed = volumeConfigSchema.safeParse(detector.config);
   if (!parsed.success) return null;
   const config = parsed.data;
@@ -238,15 +263,23 @@ async function evaluate(
     services: [],
     unreadable: false,
     windowsRead: [...stored.values()].reduce((n, windows) => n + windows.length, 0),
+    partial: false,
+    costMs: 0,
   };
 
   // One read for the services of a project judged before, one for the new ones.
   const reads = new Map<string, StateRow[]>();
-  for (const row of rows) {
+  const waiting = (row: StateRow) => row.judgedUntil?.getTime() ?? Number.MAX_SAFE_INTEGER;
+  for (const row of [...rows].sort((a, b) => waiting(a) - waiting(b))) {
     const key = `${row.projectId} ${row.judgedUntil ? 'known' : 'new'}`;
     reads.set(key, [...(reads.get(key) ?? []), row]);
   }
+  let judgedOne = false;
   for (const group of reads.values()) {
+    if (judgedOne && Date.now() >= deadline) {
+      result.partial = true;
+      break;
+    }
     const from = group[0].judgedUntil
       ? new Date(
           Math.max(
@@ -267,6 +300,11 @@ async function evaluate(
       continue;
     }
     for (const row of group) {
+      if (judgedOne && Date.now() >= deadline) {
+        result.partial = true;
+        break;
+      }
+      judgedOne = true;
       const judged = await judgeService(
         detector,
         config,
@@ -275,10 +313,12 @@ async function evaluate(
         read.get(row.service)!,
         incidents,
         target,
+        alive,
       );
       result.services.push({ ...judged, projectName: names.get(row.projectId)! });
     }
   }
+  result.costMs = Date.now() - started;
   return result;
 }
 
@@ -365,6 +405,7 @@ async function judgeService(
   read: { start: Date; total: number; errors: number }[],
   incidents: OpenIncident[],
   target: Date,
+  alive: Alive,
 ): Promise<Omit<Judged, 'projectName'>> {
   const windows = new Map(before.map((w) => [w.start.getTime(), w]));
   const changed = new Set<StoredWindow>();
@@ -376,6 +417,8 @@ async function judgeService(
   // Before its first log a service is not silent: there is nothing to store.
   for (const window of first !== null ? read : sinceFirstSeen(read)) {
     const known = windows.get(window.start.getTime());
+    // Without a sign that logs could arrive, nothing is known: not even that there were none.
+    if (!known && !isKnown(alive, window.start.getTime(), row.watchedSince.getTime())) continue;
     if (!known) {
       const added = { ...window, firstTotal: window.total };
       windows.set(window.start.getTime(), added);
@@ -413,7 +456,7 @@ async function judgeService(
 
   if (!row.judgedUntil) {
     // The first look only marks what was unusual, so it stays out of the reference. Nothing is told.
-    const trial = backtest(all, config.sensitivity, config.timezone);
+    const trial = await backtestInThread(all, config.sensitivity, config.timezone);
     const flagged = new Set(trial.anomalous.map((d) => d.getTime()));
     // Already going on at the switch on: it began before, so it is never told.
     const ongoing = trial.episodes.at(-1);
@@ -595,16 +638,29 @@ function notice(
   };
 }
 
+/** The same episode gets the same id, however often it is stored. */
+function episodeId(detectorId: string, row: StateRow, kind: AnomalyKind, startedAt: string): string {
+  const hex = hashOf(`${detectorId}:${row.projectId}:${row.service}:${kind}:${startedAt}`);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 /** Stores the detection of a new episode and returns its id. Null when an exception takes it. */
-async function record(item: Evaluated, service: Judged, kind: AnomalyKind, message: string): Promise<string | null> {
+async function record(
+  item: Evaluated,
+  service: Judged,
+  kind: AnomalyKind,
+  startedAt: string,
+  message: string,
+): Promise<string | null> {
   const { detector } = item;
+  const identity = episodeId(detector.id, service.row, kind, startedAt);
   const entity = { type: 'service' as const, value: service.row.service, isPublicIp: false };
   const outcome = await recordDetections({
     organizationId: detector.organization_id,
     projectId: service.row.projectId,
     logs: [
       {
-        id: NO_LOG_ID,
+        id: identity,
         service: service.row.service,
         level: kind === 'errors' ? 'error' : 'warn',
         message,
@@ -621,6 +677,8 @@ async function record(item: Evaluated, service: Judged, kind: AnomalyKind, messa
       },
     ],
     entities: () => ({ primary: entity, all: [entity] }),
+    // A second time, after a crash before the state was saved, stores nothing.
+    job: { id: `volume:${identity}`, queuedAt: new Date(startedAt) },
   });
   // In test it is stored apart, which is stored all the same.
   return outcome.ids[0] ?? outcome.testIds[0];
@@ -668,7 +726,7 @@ async function tell(
       // What started while nothing was judging, and still holds, is told. What is past is not.
       if (!episode.announced && end.getTime() - new Date(episode.lastAt).getTime() <= CATCH_UP_MS && !over) {
         const message = notice(item, service, kind, episode, false);
-        const id = await record(item, service, kind, message.message);
+        const id = await record(item, service, kind, episode.startedAt, message.message);
         const kept = id !== null;
         if (kept && production) {
           episode.detectionId = id;
@@ -784,8 +842,10 @@ async function tellHolds(
         }
         runtime.unreadable = null;
       }
-      // Left alone while a count could not be read, so that the next pass comes back.
-      if (!item.unreadable) runtime.judgedUntil = readableUntil(now).toISOString();
+      runtime.lastPassAt = now.toISOString();
+      runtime.costMs = item.costMs;
+      // Left alone while a count could not be read or a service waits, so that the next pass comes back.
+      if (!item.unreadable && !item.partial) runtime.judgedUntil = readableUntil(now).toISOString();
       await saveRuntime(organizationId, item.detector.id, runtime);
     }
   }

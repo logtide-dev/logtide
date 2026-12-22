@@ -78,6 +78,7 @@ import streamTicketRoutes from './modules/streaming/stream-ticket-routes.js';
 import { enrichmentService } from './modules/siem/enrichment-service.js';
 import { validateStorageConfig } from './database/storage-config.js';
 import { shutdownReservoir } from './database/reservoir.js';
+import { startIngestionBeat } from './modules/siem/detectors/volume/alive.js';
 import { startMetricSources, stopMetricSources } from './modules/metrics/sources/registry.js';
 import { backfillMetricSources } from './modules/metrics/sources/backfill.js';
 
@@ -360,6 +361,7 @@ async function start() {
 
   const shutdown = async () => {
     console.log('[Server] Shutting down gracefully...');
+    stopIngestionBeat();
     quotaEvaluator.stop();
     storageSnapshotJob.stop();
     await meteringRecorder.stop();
@@ -371,6 +373,8 @@ async function start() {
     await stopMetricSources();
     process.exit(0);
   };
+
+  const stopIngestionBeat = startIngestionBeat();
 
   process.on('SIGINT', () => shutdown());
   process.on('SIGTERM', () => shutdown());

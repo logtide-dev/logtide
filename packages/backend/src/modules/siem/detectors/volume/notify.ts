@@ -4,6 +4,7 @@
  * incident.
  */
 import type { Severity } from '@logtide/shared';
+import { createHash } from 'node:crypto';
 import { db } from '../../../../database/connection.js';
 import { config, isSmtpConfigured } from '../../../../config/index.js';
 import { getMailer } from '../../../../lib/mailer.js';
@@ -56,8 +57,34 @@ const settle = async (what: string, tasks: Promise<unknown>[]) => {
   }
 };
 
+const CLAIM_PREFIX = 'volume_notice:';
+
+/**
+ * A notice has an identity (the episode, and whether it opens or closes it).
+ * The first delivery takes it; one queued again after a crash does nothing.
+ */
+async function claim(notice: VolumeNotice): Promise<boolean> {
+  const identity = createHash('sha256').update(`${notice.organizationId}:${notice.key}:${notice.action}`).digest('hex');
+  const taken = await db
+    .insertInto('system_settings')
+    .values({ key: CLAIM_PREFIX + identity, value: JSON.stringify(true), description: null, updated_by: null })
+    .onConflict((oc) => oc.column('key').doNothing())
+    .returning('key')
+    .executeTakeFirst();
+  return !!taken;
+}
+
+export async function forgetNoticeClaims(before: Date): Promise<void> {
+  await db
+    .deleteFrom('system_settings')
+    .where('key', 'like', `${CLAIM_PREFIX}%`)
+    .where('updated_at', '<', before)
+    .execute();
+}
+
 /** Run by the worker of the queue. */
 export const deliverVolumeNotice: Notify = async (notice) => {
+  if (!(await claim(notice))) return;
   const { organizationId, action, title, message } = notice;
   const eventKey = `volume:${notice.key}:${action}`;
   const routing = await resolveChannelsForEvent({

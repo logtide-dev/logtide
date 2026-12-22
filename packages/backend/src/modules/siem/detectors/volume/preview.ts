@@ -3,10 +3,11 @@
  * each in the past weeks. Stores nothing.
  */
 import { db } from '../../../../database/connection.js';
-import { backtest } from '../../../anomaly/backtest.js';
+import { backtestInThread } from '../../../anomaly/backtest-thread.js';
 import { readableUntil, readLogWindows, sinceFirstSeen } from '../../../anomaly/log-windows.js';
 import { WINDOW_MS, type AnomalyKind, type Sensitivity } from '../../../anomaly/types.js';
 import { queryService } from '../../../query/service.js';
+import { DetectorError } from '../types.js';
 import type { WatchedService } from './config.js';
 import { readableFrom } from './history.js';
 
@@ -59,11 +60,28 @@ export function silenceAnswer(coverage: number): SilenceAnswer {
   return coverage > 0.1 ? 'partly' : 'not_told';
 }
 
+/** Organizations with a preview running: one at a time each, so that one cannot take the thread. */
+const running = new Set<string>();
+
 /** Services of projects that are not of the organization are left out. */
 export async function previewServices(
   organizationId: string,
   input: { services: WatchedService[]; timezone: string; sensitivity: Sensitivity },
   now = new Date(),
+): Promise<ServicePreview[]> {
+  if (running.has(organizationId)) throw new DetectorError('A preview is already running, wait for it', 409);
+  running.add(organizationId);
+  try {
+    return await preview(organizationId, input, now);
+  } finally {
+    running.delete(organizationId);
+  }
+}
+
+async function preview(
+  organizationId: string,
+  input: { services: WatchedService[]; timezone: string; sensitivity: Sensitivity },
+  now: Date,
 ): Promise<ServicePreview[]> {
   const organization = await db
     .selectFrom('organizations')
@@ -78,7 +96,7 @@ export async function previewServices(
     if (!own.has(projectId)) continue;
     const read = await readLogWindows({ projectId, services: [service], from, to });
     const windows = sinceFirstSeen(read.get(service)!);
-    const trial = backtest(windows, input.sensitivity, input.timezone);
+    const trial = await backtestInThread(windows, input.sensitivity, input.timezone);
     results.push({
       projectId,
       service,
@@ -90,8 +108,6 @@ export async function previewServices(
       reason: !trial.enough ? 'not_enough_history' : trial.irregular ? 'too_irregular' : 'steady',
       silence: silenceAnswer(trial.silenceCoverage),
     });
-    // A backtest takes a few hundred milliseconds: let other requests through.
-    await new Promise((resolve) => setImmediate(resolve));
   }
   return results;
 }

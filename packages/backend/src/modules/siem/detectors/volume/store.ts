@@ -47,6 +47,9 @@ export interface Hold {
 
 export interface Runtime {
   judgedUntil?: string;
+  lastPassAt?: string;
+  /** How long the last pass took for this detector. */
+  costMs?: number;
   hold?: Hold | null;
   unreadable?: { since: string; told: boolean } | null;
 }

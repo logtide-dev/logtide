@@ -10,6 +10,7 @@ import { build } from '../../../server.js';
 import { localSlot } from '../../../modules/anomaly/baseline.js';
 import { WINDOW_MS } from '../../../modules/anomaly/types.js';
 import { notificationChannelsService } from '../../../modules/notification-channels/index.js';
+import { ALIVE_KEY, isKnown, withBeat, type Alive } from '../../../modules/siem/detectors/volume/alive.js';
 import { updateDetector } from '../../../modules/siem/detectors/service.js';
 import { runVolumePass, type PassOptions } from '../../../modules/siem/detectors/volume/job.js';
 import {
@@ -59,7 +60,18 @@ async function settle(): Promise<void> {
   }
 }
 
+/** The sign that ingestion could take logs during these times. */
+async function receiving(ranges: [number, number][] = [[HISTORY_FROM - DAY, BASE + 30 * DAY]]): Promise<void> {
+  const value = JSON.stringify({ since: HISTORY_FROM - DAY, ranges });
+  await db
+    .insertInto('system_settings')
+    .values({ key: ALIVE_KEY, value, description: null, updated_by: null })
+    .onConflict((oc) => oc.column('key').doUpdateSet({ value }))
+    .execute();
+}
+
 async function detector(s: Setup, services: string[], overrides: Record<string, unknown> = {}) {
+  await receiving();
   return db
     .insertInto('detectors')
     .values({
@@ -383,7 +395,12 @@ describe('volume detector job', () => {
 
     const kept = await sql<{ n: number }>`
       SELECT count(*)::int AS n FROM service_volume_windows WHERE detector_id = ${d.id}::uuid`.execute(db);
-    const result = await runVolumePass({ now: at(1), notify: recorder().notify, organizationIds: [s.orgId] });
+    const result = await runVolumePass({
+      now: at(1),
+      notify: recorder().notify,
+      organizationIds: [s.orgId],
+      budgetMs: 600_000,
+    });
 
     // Before, a pass read everything kept: 200 services times 3,360 windows.
     expect(kept.rows[0].n).toBe(672_000);
@@ -484,6 +501,79 @@ describe('volume detector job', () => {
     expect(state.episodes).toMatchObject({ ready: false, readyAt: expect.any(String) });
   });
 
+  it.each([
+    ['while the worker kept running', [0, 1, 2, 3, 4, 5]],
+    ['with the worker down too', [0, 1, 5]],
+  ])('reports no silence for the time LogTide was down, %s', async (_, ran) => {
+    const s = await setup();
+    // Everything stops at once and comes back an hour and a half later.
+    for (const service of ['api', 'web']) {
+      await logs(s.projectId, service, HISTORY_FROM, window(1));
+      await logs(s.projectId, service, window(7), window(12));
+    }
+    await settle();
+    await detector(s, ['api', 'web']);
+    await receiving([
+      [HISTORY_FROM - DAY, window(1)],
+      [window(7), BASE + 30 * DAY],
+    ]);
+    const out = recorder();
+
+    for (const n of ran) await passes(s, out.notify, n, n);
+    await passes(s, out.notify, 6, 11);
+    expect(out.sent).toEqual([]);
+    const down = await db
+      .selectFrom('service_volume_windows')
+      .select('window_start')
+      .where('organization_id', '=', s.orgId)
+      .where('window_start', '>=', new Date(window(1)))
+      .where('window_start', '<', new Date(window(7)))
+      .execute();
+    // Not stored as empty: unknown, so never part of what is usual.
+    expect(down).toEqual([]);
+  });
+
+  it('stores one detection and delivers one notice when a pass runs again after a crash', async () => {
+    const s = await setup();
+    await logs(s.projectId, 'api', HISTORY_FROM, window(1));
+    await settle();
+    const d = await detector(s, ['api']);
+    const out = recorder();
+    await passes(s, out.notify, 0, 2);
+    const before = await db.selectFrom('service_volume_states').selectAll().where('detector_id', '=', d.id).executeTakeFirstOrThrow();
+    const { runtime } = await db.selectFrom('detectors').select('runtime').where('id', '=', d.id).executeTakeFirstOrThrow();
+    await passes(s, out.notify, 3, 3);
+    // The crash: the detection is stored and the notice queued, the state was not saved.
+    await db
+      .updateTable('service_volume_states')
+      .set({ judged_until: before.judged_until, episodes: JSON.stringify(before.episodes) })
+      .where('detector_id', '=', d.id)
+      .execute();
+    await db.updateTable('detectors').set({ runtime: JSON.stringify(runtime) }).where('id', '=', d.id).execute();
+    await passes(s, out.notify, 3, 3);
+
+    expect(await detectionsOf(s.orgId)).toHaveLength(1);
+    expect(out.sent).toHaveLength(2);
+    expect(out.sent[1].key).toBe(out.sent[0].key);
+    for (const notice of out.sent) await deliverVolumeNotice(notice);
+    const told = await db.selectFrom('notifications').select('id').where('organization_id', '=', s.orgId).execute();
+    expect(told).toHaveLength(1);
+  });
+
+  it('leaves the rest for the next pass when an organization has used its time', async () => {
+    const s = await setup();
+    for (const service of ['a', 'b']) await logs(s.projectId, service, HISTORY_FROM, window(1));
+    await settle();
+    await detector(s, ['a', 'b']);
+    const out = recorder();
+
+    await passes(s, out.notify, 0, 0, { budgetMs: 0 });
+    expect(await statesOf(s.orgId)).toHaveLength(1);
+    // The same window again: the detector is still due.
+    await passes(s, out.notify, 0, 0, { budgetMs: 0 });
+    expect(await statesOf(s.orgId)).toHaveLength(2);
+  });
+
   it('forgets a project that was deleted, without a notice', async () => {
     const s = await setup();
     await logs(s.projectId, 'api', HISTORY_FROM, window(1));
@@ -495,6 +585,30 @@ describe('volume detector job', () => {
     await passes(s, out.notify, 1, 5);
     expect(out.sent).toEqual([]);
     expect(await statesOf(s.orgId)).toHaveLength(0);
+  });
+});
+
+describe('the sign that logs could arrive', () => {
+  const at = (minute: number) => Date.parse('2026-11-02T10:00:00Z') + minute * MINUTE;
+  const beats = (...minutes: number[]) => minutes.reduce<Alive>((a, m) => withBeat(a, at(m)), { since: null, ranges: [] });
+  const minutes = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+  it('grows with each beat and leaves a hole when they stop', () => {
+    const alive = beats(...minutes(1, 15), ...minutes(40, 45));
+    expect(alive.ranges).toEqual([
+      [at(0), at(15)],
+      [at(39), at(45)],
+    ]);
+    expect(isKnown(alive, at(0), at(0))).toBe(true);
+    expect(isKnown(alive, at(15), at(0))).toBe(false);
+    expect(isKnown(alive, at(30), at(0))).toBe(false);
+  });
+
+  it('takes history older than the signs and the watch as it is, and nothing later without one', () => {
+    const alive = beats(...minutes(1, 15));
+    expect(isKnown(alive, at(-60), at(0))).toBe(true);
+    expect(isKnown({ since: null, ranges: [] }, at(-15), at(0))).toBe(true);
+    expect(isKnown({ since: null, ranges: [] }, at(0), at(0))).toBe(false);
   });
 });
 
@@ -517,6 +631,19 @@ describe('volume detectors API', () => {
   }
 
   const URL = '/api/v1/siem/detectors';
+
+  it('allows only so many detectors to an organization', async () => {
+    const s = await setup();
+    const owner = await client(s.user.id);
+    for (let i = 0; i < 20; i++) await detector(s, ['api'], { name: `d${i}` });
+    const refused = await owner('POST', URL, {
+      organizationId: s.orgId,
+      type: 'log_volume',
+      name: 'One more',
+      config: { services: [{ projectId: s.projectId, service: 'api' }] },
+    });
+    expect(refused.status).toBe(409);
+  });
 
   it('lists services, previews, creates, and keeps organizations apart', async () => {
     const s = await setup();
@@ -546,6 +673,11 @@ describe('volume detectors API', () => {
     expect(
       (await other('POST', `${URL}/preview`, { organizationId: stranger.orgId, type: 'log_volume', config })).status,
     ).toBe(404);
+
+    const twice = await Promise.all(
+      [1, 2].map(() => owner('POST', `${URL}/preview`, { organizationId: s.orgId, type: 'log_volume', config })),
+    );
+    expect(twice.map((r) => r.status).sort()).toEqual([200, 409]);
 
     const body = { organizationId: s.orgId, type: 'log_volume', name: 'Volume', config };
     expect((await plain('POST', URL, body)).status).toBe(403);
