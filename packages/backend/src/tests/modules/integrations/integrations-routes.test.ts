@@ -172,6 +172,16 @@ describe('integrations API', () => {
     expect(res.body + (await databaseDump()) + logged.join()).not.toContain('SEGRETO');
   });
 
+  it('refuses a destination the token can see but not write to', async () => {
+    const id = (
+      await api('POST', '', { name: 'GitHub', credentials: { provider: 'github', token: 'github_pat_x' } })
+    ).json().integration.id;
+    fakeNetwork((r) => (r.method === 'POST' ? json(403, { message: 'Resource not accessible' }) : github(r)));
+    const res = await api('PUT', `/project-destinations/${ctx.project.id}`, { integrationId: id, destinationId: 'acme/shop' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toContain('cannot create issues');
+  });
+
   it('refuses a Jira site that is not on atlassian.net without calling anything', async () => {
     const res = await api('POST', '', {
       name: 'Jira',

@@ -26,7 +26,8 @@ describe('github verify', () => {
     expect(sent.every((r) => new URL(r.url).host === 'api.github.com')).toBe(true);
     expect(sent[0].headers.Authorization).toBe(`Bearer ${TOKEN}`);
     expect(sent[0].headers['User-Agent']).toBe('LogTide');
-    expect(sent.every((r) => r.method === 'GET')).toBe(true);
+    // The one write asked for has nothing in it, so it creates nothing.
+    expect(sent.filter((r) => r.method !== 'GET').map((r) => r.body)).toEqual([{}]);
   });
 
   it('refuses a classic token without calling GitHub', async () => {
@@ -52,6 +53,42 @@ describe('github verify', () => {
     const denied = await githubTracker.verify(creds);
     expect(denied).toMatchObject({ ok: false, reason: 'missing_permission' });
     expect((denied as { detail: string }).detail).toContain('Issues');
+  });
+
+  const reads = (repos: object[], write: (url: string) => Response) =>
+    fakeNetwork((r) => {
+      if (r.url.endsWith('/user')) return json(200, { login: 'octo' });
+      if (r.url.includes('/user/repos')) return json(200, repos);
+      if (r.method === 'POST') return write(r.url);
+      return json(200, []);
+    });
+  const noTitle = () => json(422, { message: 'Invalid request. "title" wasn\'t supplied.' });
+  const forbidden = () => json(403, { message: 'Resource not accessible by personal access token' });
+
+  it('refuses a token that can read issues but not create them', async () => {
+    reads([repoJson()], forbidden);
+    expect(await githubTracker.verify(creds)).toMatchObject({ ok: false, reason: 'missing_permission' });
+  });
+
+  it('accepts a token that may create in any of its repositories', async () => {
+    const sent = reads([repoJson(), repoJson({ full_name: 'acme/site' })], (url) =>
+      url.includes('/acme/site/') ? noTitle() : forbidden()
+    );
+    expect(await githubTracker.verify(creds)).toEqual({ ok: true, account: 'octo' });
+    expect(sent.filter((r) => r.method === 'POST')).toHaveLength(2);
+  });
+
+  it('does not refuse when only some of many public repositories were tried', async () => {
+    const many = Array.from({ length: 12 }, (_, i) => repoJson({ full_name: `acme/r${i}`, private: false }));
+    reads(many, forbidden);
+    expect(await githubTracker.verify(creds)).toMatchObject({ ok: true });
+  });
+
+  it('answers whether one repository can take an issue', async () => {
+    fakeNetwork(noTitle);
+    expect(await githubTracker.canCreate!(creds, 'acme/shop')).toBe(true);
+    fakeNetwork(forbidden);
+    expect(await githubTracker.canCreate!(creds, 'acme/shop')).toBe(false);
   });
 
   it('is unreachable when there is no answer', async () => {

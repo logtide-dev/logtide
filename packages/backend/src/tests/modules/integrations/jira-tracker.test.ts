@@ -86,6 +86,27 @@ describe('jira verify', () => {
   });
 });
 
+describe('jira token that only reads', () => {
+  const scoped = (write: number) => (r: SentRequest) =>
+    r.method === 'POST' && r.url.endsWith('/issue') && r.url.startsWith(GATEWAY)
+      ? json(write, {})
+      : atlassian('gateway')(r);
+
+  it('is refused when the write scope is missing, and accepted when only the fields are', async () => {
+    const sent = fakeNetwork(scoped(401));
+    expect(await jiraTracker.verify({ ...site, auth: undefined })).toMatchObject({ ok: false, reason: 'missing_permission' });
+    expect(sent.filter((r) => r.method === 'POST').map((r) => r.body)).toEqual([{ fields: {} }]);
+    fakeNetwork(scoped(400));
+    expect(await jiraTracker.verify({ ...site, auth: undefined })).toMatchObject({ ok: true });
+  });
+
+  it('asks for the permission in one project', async () => {
+    const sent = fakeNetwork(atlassian('site', false));
+    expect(await jiraTracker.canCreate!(site, 'OPS')).toBe(false);
+    expect(sent[0].url).toContain('projectKey=OPS');
+  });
+});
+
 describe('jira createIssue', () => {
   const ok = () => json(201, { id: '1', key: 'OPS-9' });
 

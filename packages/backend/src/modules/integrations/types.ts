@@ -81,6 +81,8 @@ export interface IssueTracker<C extends Credentials = Credentials> {
   listDestinations(c: C, search: string): Promise<DestinationOption[]>;
   /** One destination as it is now, or null when it cannot be seen. */
   getDestination(c: C, id: string): Promise<DestinationOption | null>;
+  /** Whether issues can be created there, asked without creating one. Linear has no way to ask. */
+  canCreate?(c: C, destinationId: string): Promise<boolean>;
   /** Jira only: the kinds of issue a project accepts. */
   listIssueTypes?(c: C, destinationId: string): Promise<{ id: string; name: string }[]>;
   /** Look up what creating needs, before the error is taken. Creates nothing. */

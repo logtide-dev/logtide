@@ -32,6 +32,8 @@ const github = (r: SentRequest) => {
   if (r.url.endsWith('/user')) return json(200, { login: 'octo' });
   if (r.url.includes('/user/repos')) return json(200, [{ full_name: 'acme/shop', private: false }]);
   if (r.url.endsWith('/repos/acme/shop')) return json(200, { full_name: 'acme/shop', private: false });
+  // The empty request that only asks whether issues may be created.
+  if (r.method === 'POST' && isProbe(r)) return json(422, {});
   if (r.method === 'POST') return onCreate();
   const one = /\/repos\/acme\/shop\/issues\/(\d+)$/.exec(r.url);
   if (one) return one[1] === '404' ? json(404, {}) : json(200, { state: issueState, title: 'private title' });
@@ -39,7 +41,8 @@ const github = (r: SentRequest) => {
 };
 
 const created = (number = 7) => () => json(201, { number, html_url: `https://github.com/acme/shop/issues/${number}` });
-const creations = () => sent.filter((r) => r.method === 'POST');
+const isProbe = (r: SentRequest) => JSON.stringify(r.body) === '{}';
+const creations = () => sent.filter((r) => r.method === 'POST' && !isProbe(r));
 
 async function errorGroup(organizationId: string, projectId: string, message = 'boom for jane@example.com at 203.0.113.9') {
   const fingerprint = randomUUID();

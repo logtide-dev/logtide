@@ -112,6 +112,8 @@
         </div>
       {/each}
 
+      <p class="text-sm text-muted-foreground">{info.check}</p>
+
       {#if error}
         <div class="text-sm text-destructive bg-destructive/10 p-3 rounded-md" role="alert">{error}</div>
       {/if}
