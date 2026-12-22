@@ -19,6 +19,7 @@
     ReceiverFieldMapping,
     ReceiverIncidentSettings,
     ReceiverTestInput,
+    ReceiverTestResult,
   } from '$lib/api/receivers';
 
   interface Props {
