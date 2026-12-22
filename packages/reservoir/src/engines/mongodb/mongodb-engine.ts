@@ -220,6 +220,8 @@ import {
   toSpanConversationTurn,
 } from './conversation-queries.js';
 
+/** How long each of the two reads of countEstimate may take. */
+const ESTIMATE_TIMEOUT_MS = 2_000;
 
 export interface MongoDBEngineOptions {
   /** Use an existing MongoClient instead of creating a new one */
@@ -806,22 +808,54 @@ export class MongoDBEngine extends StorageEngine {
   }
 
   async countEstimate(params: CountParams): Promise<CountResult> {
-    const start = Date.now();
-    const col = this.logsCol();
-    const native = this.translator.translateCount(params);
-    const filter = native.query as Document;
+    return this.regexRead(params, async (hasRegex) => {
+      const start = Date.now();
+      const col = this.logsCol();
+      const native = this.translator.translateCount(params);
+      const filter = native.query as Document;
 
-    // For simple filters, countDocuments is fast, but if it's entirely unfiltered or
-    // only filtering on time (which might cover the whole collection), estimated is faster.
-    // Given our use case (always filtering by project_id and time), countDocuments
-    // is usually the only way because estimatedDocumentCount doesn't take a filter.
-    // However, we can add a timeout to prevent it from hanging on massive datasets.
+      // For simple filters, countDocuments is fast, but if it's entirely unfiltered or
+      // only filtering on time (which might cover the whole collection), estimated is faster.
+      // Given our use case (always filtering by project_id and time), countDocuments
+      // is usually the only way because estimatedDocumentCount doesn't take a filter.
+      // However, we can add a timeout to prevent it from hanging on massive datasets.
+      try {
+        const count = await col.countDocuments(filter, { ...ctxOpts(), maxTimeMS: ESTIMATE_TIMEOUT_MS });
+        return { count, executionTimeMs: Date.now() - start };
+      } catch (err) {
+        // If it times out, return a large safe fallback or try explain()
+        if (!hasRegex) return { count: 100_000, executionTimeMs: Date.now() - start };
+        // No stand-in for a regex: how many there are is anyone's guess.
+        if (!asQueryTimeout(err, ESTIMATE_TIMEOUT_MS, 'mongodb')) throw err;
+        const found = await this.countAsFound(col, filter);
+        return { ...found, executionTimeMs: Date.now() - start };
+      }
+    });
+  }
+
+  /**
+   * Counts the matches as they arrive, for as long as countDocuments gets:
+   * what was received when the time ends is a floor. countDocuments gives
+   * nothing then.
+   */
+  private async countAsFound(col: Collection, filter: Document): Promise<Pick<CountResult, 'count' | 'accuracy'>> {
+    const stopAt = Date.now() + ESTIMATE_TIMEOUT_MS;
+    // maxTimeMS covers the server's time over all batches, not the time spent here.
+    const cursor = col.aggregate([{ $match: filter }, { $project: { _id: 0, n: { $literal: 1 } } }], {
+      ...ctxOpts(), maxTimeMS: ESTIMATE_TIMEOUT_MS, batchSize: 1_000,
+    });
+    let count = 0;
     try {
-      const count = await col.countDocuments(filter, { ...ctxOpts(), maxTimeMS: 2000 });
-      return { count, executionTimeMs: Date.now() - start };
+      for await (const _ of cursor) {
+        count++;
+        if (count % 1_000 === 0 && Date.now() > stopAt) return { count, accuracy: 'lowerBound' };
+      }
+      return { count };
     } catch (err) {
-      // If it times out, return a large safe fallback or try explain()
-      return { count: 100_000, executionTimeMs: Date.now() - start };
+      if (!asQueryTimeout(err, ESTIMATE_TIMEOUT_MS, 'mongodb')) throw err;
+      return { count, accuracy: 'lowerBound' };
+    } finally {
+      await cursor.close().catch(() => undefined);
     }
   }
 

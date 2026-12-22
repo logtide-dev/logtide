@@ -1,4 +1,6 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import { parseLogQuery } from '@logtide/shared';
+import { compileLogSearch } from '../../core/log-search.js';
 import { MongoClient } from 'mongodb';
 import { MongoDBEngine } from './mongodb-engine.js';
 import type { QueryParams, LogRecord, SpanRecord, TraceRecord, MetricRecord, StorageConfig } from '../../core/types.js';
@@ -558,6 +560,24 @@ describe('MongoDBEngine (integration)', () => {
         to: new Date('2025-01-16T00:00:00Z'),
       });
       expect(result.count).toBe(2);
+    });
+
+    it('counts the matches of a regex one by one when the count runs out of time', async () => {
+      const parsed = parseLogQuery('~("test log")');
+      if (!parsed.ok) throw new Error('bad query');
+      const col = (engine as any).logsCol();
+      const counting = vi.spyOn(col, 'countDocuments').mockRejectedValue(Object.assign(new Error('time'), { code: 50 }));
+      const logsCol = vi.spyOn(engine as any, 'logsCol').mockReturnValue(col);
+      const result = await engine.countEstimate({
+        projectId: 'proj-1',
+        from: new Date('2025-01-15T00:00:00Z'),
+        to: new Date('2025-01-16T00:00:00Z'),
+        expression: compileLogSearch(parsed.query).expression,
+      });
+      counting.mockRestore();
+      logsCol.mockRestore();
+      expect(result.count).toBe(3);
+      expect(result.accuracy).toBeUndefined();
     });
   });
 
