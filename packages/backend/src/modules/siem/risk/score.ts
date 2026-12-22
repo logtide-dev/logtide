@@ -185,3 +185,36 @@ export function thresholdFor(type: EntityType, value: string, groups: EntityGrou
     .map((g) => g.threshold);
   return own.length ? Math.min(...own) : OPEN_THRESHOLD;
 }
+
+/** Detections of one rule, severity and hour of age, already numbered and summed by the database. */
+export interface GroupedTerm {
+  ruleId: string;
+  severity: Severity;
+  /** Whole hours between the time of the detections and the moment asked. */
+  ageHours: number;
+  /** Sum of 1/n over the detections of the term, n being their number in their rule. */
+  inverse: number;
+  tactics: string[];
+}
+
+/**
+ * The same score as `scoreAt`, from terms instead of detections. The caller
+ * numbers the repeats, leaves out what does not count and only passes terms
+ * younger than 7 days; points, decay, tactics and rounding are decided here.
+ */
+export function scoreOfTerms(terms: GroupedTerm[]): Pick<RiskScore, 'score' | 'tactics' | 'multiplier'> {
+  const tactics = new Set<string>();
+  const ruleTactics = new Map<string, Set<string>>();
+  let sum = 0;
+  for (const term of [...terms].sort((a, b) => byText(a.ruleId, b.ruleId) || a.ageHours - b.ageHours)) {
+    sum += POINTS[term.severity] * 0.5 ** (term.ageHours / HALF_LIFE_HOURS) * term.inverse;
+    for (const raw of term.tactics) {
+      const tactic = raw.trim().toLowerCase().replaceAll('-', '_');
+      tactics.add(tactic);
+      if (term.severity === 'informational') continue;
+      ruleTactics.set(term.ruleId, (ruleTactics.get(term.ruleId) ?? new Set()).add(tactic));
+    }
+  }
+  const multiplier = Math.min(2, 1 + 0.25 * Math.max(0, separateTactics(ruleTactics) - 1));
+  return { score: Math.floor(sum * multiplier + 1e-9), tactics: [...tactics].sort(byText), multiplier };
+}
