@@ -8,6 +8,8 @@
 import crypto from 'crypto';
 import { sql, type Transaction } from 'kysely';
 import yaml from 'js-yaml';
+import { loadYaml } from '../../utils/document-size.js';
+import { loadedBytes, MAX_SOURCE_BYTES } from './rule-size.js';
 import type { SigmaLevel, SigmaRuleOverride } from '@logtide/shared';
 import { db } from '../../database/connection.js';
 import type { Database } from '../../database/types.js';
@@ -15,7 +17,6 @@ import { notificationChannelsService } from '../notification-channels/service.js
 import { requestReadiness } from './logsource/readiness-queue.js';
 import { assertRoomForRuleBytes } from './organization-size.js';
 import { SigmaParser } from './parser.js';
-import { loadedBytes } from './rule-size.js';
 import { keepAttribution } from './attribution.js';
 import { classifySource, reconstructYaml } from './yaml.js';
 import { recordVersion } from './rule-versions.js';
@@ -356,7 +357,7 @@ function withLevel(text: string, level: SigmaLevel): string {
   const edited = /^level:.*$/m.test(text) ? text.replace(/^level:.*$/m, line) : `${text.trimEnd()}\n${line}\n`;
   if (SigmaParser.parse(edited).rule?.level === level) return edited;
   // Written as JSON, or with the level on more lines.
-  return yaml.dump({ ...(yaml.load(text) as object), level }, { lineWidth: -1, noRefs: true });
+  return yaml.dump({ ...(loadYaml(text, { maxWrittenBytes: MAX_SOURCE_BYTES }) as object), level }, { lineWidth: -1, noRefs: true });
 }
 
 /** The source text with a new id, title and level. */

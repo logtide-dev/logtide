@@ -9,6 +9,8 @@
  */
 
 import yaml from 'js-yaml';
+import { loadYaml } from '../../utils/document-size.js';
+import { MAX_SOURCE_BYTES } from './rule-size.js';
 import { checkRuleSupport, isTooLarge, SUPPORT_VERSION, type SupportResult } from './support-check.js';
 import { parseFieldKey } from './modifiers.js';
 import {
@@ -182,7 +184,7 @@ export function planRuleUpgrade(row: StoredRuleRow): RuleUpgradePlan {
 /** The rule text with the new detection; the rest of the document stays. */
 function rewriteYaml(raw: string, detection: Record<string, any>): string | null {
   try {
-    const document = yaml.load(raw);
+    const document = loadYaml(raw, { maxWrittenBytes: MAX_SOURCE_BYTES });
     if (!isObject(document)) return null;
     const text = yaml.dump({ ...document, detection }, { lineWidth: -1, noRefs: true });
     return `# Rewritten by LogTide on upgrade so that the rule keeps matching as before.\n${text}`;

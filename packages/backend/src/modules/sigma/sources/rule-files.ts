@@ -5,9 +5,9 @@
  */
 
 import { createHash } from 'node:crypto';
-import yaml from 'js-yaml';
 import { isReservedPackSigmaId, SigmaParser } from '../parser.js';
-import { loadedBytes, MAX_RULE_BYTES, MAX_SOURCE_BYTES, writtenOutBytes } from '../rule-size.js';
+import { loadYaml, writtenOutBytes } from '../../../utils/document-size.js';
+import { loadedBytes, MAX_RULE_BYTES, MAX_SOURCE_BYTES } from '../rule-size.js';
 import { isTooLarge } from '../support-check.js';
 import type { SigmaRule } from '../types.js';
 
@@ -170,7 +170,8 @@ function readDocuments(path: string, documents: string[]): FileContent {
   for (const [position, document] of documents.entries()) {
     let raw: unknown;
     try {
-      raw = yaml.load(document);
+      // Not the limit of one rule: repositories hold other YAML too, which is skipped.
+      raw = loadYaml(document, { maxWrittenBytes: MAX_SOURCE_BYTES });
     } catch (error) {
       refuse(position, null, null, yamlMessage(error));
       continue;
@@ -214,7 +215,7 @@ function looksLikeRule(value: unknown): value is SigmaRule & Record<string, unkn
 
 function problemOf(raw: SigmaRule & Record<string, unknown>, sigmaId: string | null): string | null {
   // The same limit as for a rule written in the editor or sent to the API.
-  if (writtenOutBytes(raw) > MAX_RULE_BYTES) {
+  if (writtenOutBytes(raw, MAX_RULE_BYTES) > MAX_RULE_BYTES) {
     return `It is too large once its YAML aliases are written out: more than ${MAX_RULE_BYTES / 1024} KB, or nested too deeply`;
   }
   if (holdsUnstorableText(raw)) return 'It holds characters that cannot be stored';

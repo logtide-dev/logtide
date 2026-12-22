@@ -1,5 +1,5 @@
-import yaml from 'js-yaml';
 import { z } from 'zod';
+import { loadYaml } from '../../utils/document-size.js';
 import { stepSchema, STEP_TYPES, PARSERS } from './step-schema.js';
 import type { PipelineStep } from './types.js';
 
@@ -14,7 +14,7 @@ export interface ParsedPipelineYaml {
 export function parsePipelineYaml(yamlText: string): ParsedPipelineYaml {
   let doc: unknown;
   try {
-    doc = yaml.load(yamlText);
+    doc = loadYaml(yamlText, { maxTextBytes: 256 * 1024, maxWrittenBytes: 1024 * 1024 });
   } catch (e: unknown) {
     throw new Error(`Invalid YAML: ${e instanceof Error ? e.message : String(e)}`);
   }
