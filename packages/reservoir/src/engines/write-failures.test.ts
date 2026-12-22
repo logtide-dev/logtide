@@ -200,7 +200,7 @@ describe('TimescaleDB, what it is known to refuse', () => {
     await engine.ingestSpans([at('a', { projectId: 'staging' })]);
     const result = await engine.ingestSpans([at('a', { projectId: 'prod' }), at('b', { projectId: 'prod' })]);
     expect(result).toMatchObject({ ingested: 1, failed: 1, unstored: [{ index: 0, refused: true, reason: 'id_taken' }] });
-    expect(result.repeated).toBeUndefined();
+    expect(result.repeated).toEqual([]);
     expect(ids()).toEqual(['a', 'b']);
   });
 

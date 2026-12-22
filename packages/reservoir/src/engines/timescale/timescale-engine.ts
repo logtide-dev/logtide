@@ -1402,7 +1402,7 @@ export class TimescaleEngine extends StorageEngine {
    * there for another project is left out with the reason `id_taken`.
    */
   async ingestSpans(spans: SpanRecord[]): Promise<IngestSpansResult> {
-    if (spans.length === 0) return { ingested: 0, failed: 0, durationMs: 0 };
+    if (spans.length === 0) return { ingested: 0, failed: 0, durationMs: 0, repeated: [] };
 
     const start = Date.now();
     const left: UnstoredRow[] = [];
@@ -1436,10 +1436,7 @@ export class TimescaleEngine extends StorageEngine {
           open = open.filter((_, i) => !there.has(i));
         }
       }
-      return {
-        ...storedExcept(spans.length, left, start),
-        ...(repeated.length > 0 ? { repeated: repeated.sort((a, b) => a - b) } : {}),
-      };
+      return { ...storedExcept(spans.length, left, start), repeated: repeated.sort((a, b) => a - b) };
     } catch (err) {
       return notStored(spans.length, err, start);
     }

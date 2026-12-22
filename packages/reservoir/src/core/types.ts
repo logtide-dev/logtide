@@ -874,8 +874,8 @@ export type TraceQueryResultWithoutTotal = Omit<TraceQueryResult, 'total'> & { t
 export interface IngestSpansResult extends IngestResult {
   /**
    * Positions of the spans counted in `ingested` that were there already, for
-   * an engine that keeps one of each (TimescaleDB). The others store the span
-   * again and read it once.
+   * an engine that keeps one of each (TimescaleDB): empty when all are new.
+   * Left out by the others, which store the span again and read it once.
    */
   repeated?: number[];
 }
