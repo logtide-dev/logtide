@@ -363,7 +363,9 @@ export class LogAlertPass {
     if (!rule) return false;
     const since = performance.now();
     try {
-      if ((await this.attempt(rule, results, async () => rule, true)) === 'skipped') this.passedBy.add(rule.id);
+      const outcome = await this.attempt(rule, results, async () => rule, true);
+      // One that a lane got to first is no such rule: when that try fails, it is owed the next one in line.
+      if (outcome === 'skipped' && this.heldBack.has(rule.id)) this.passedBy.add(rule.id);
     } finally {
       this.slowBusy.delete(rule.organization_id);
       this.turns.used(rule.organization_id, performance.now() - since);
