@@ -164,8 +164,8 @@ export const sigmaTuningAPI = {
     targets: LogsourceTarget[];
   }) => json<MappingImpact>('/logsource/preview', 'POST', { ...body, targets: body.targets.map(cleanTarget) }),
 
-  suggestions: (organizationId: string) =>
-    json<{ suggestions: MappingSuggestion[]; complete: boolean }>(withQuery('/logsource/suggestions', { organizationId })),
+  suggestions: (organizationId: string, projectId?: string) =>
+    json<{ suggestions: MappingSuggestion[]; complete: boolean }>(withQuery('/logsource/suggestions', { organizationId, projectId })),
 
   listAliases: (organizationId: string) =>
     json<{ builtIn: BuiltInAlias[]; aliases: FieldAlias[] }>(withQuery('/logsource/aliases', { organizationId })),

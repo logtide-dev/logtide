@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import type { TechniqueCoverage } from '@logtide/shared';
-import { cellLabel, exceptionText, filterTechniques, listRows, matchText, tacticColumns } from './coverage-model';
+import { ATTACK_TACTICS } from '@logtide/shared';
+import {
+  TACTIC_TEXT, cellLabel, coveringRules, exceptionText, filterTechniques, matchText, matchingSubtechniques, rulesById,
+  shadeOf, tacticColumns, tacticGroups, withinReach,
+} from './coverage-model';
 
 function technique(id: string, over: Partial<TechniqueCoverage> = {}): TechniqueCoverage {
   return {
@@ -39,7 +43,8 @@ describe('coverage model', () => {
   it('keeps only what an external source saw, parents of it included', () => {
     const seen = [technique('T1059', { subtechniques: [technique('T1059.001', { externalDetections: 2 })] }), all[1]];
     const filter = { state: '' as const, platform: '', text: '', external: true };
-    expect(listRows(seen, filter).map((t) => t.id)).toEqual(['T1059', 'T1059.001']);
+    expect(filterTechniques(seen, filter).map((t) => t.id)).toEqual(['T1059']);
+    expect(matchingSubtechniques(seen[0], filter).map((t) => t.id)).toEqual(['T1059.001']);
   });
 
   it('puts a technique in every tactic it has, in matrix order, counting before the filter', () => {
@@ -71,11 +76,32 @@ describe('coverage model', () => {
     muted: false,
   };
 
-  it('lists sub-techniques under their technique, filtered like it', () => {
-    const rows = (filter: Parameters<typeof filterTechniques>[1]) => listRows(all, filter).map((t) => t.id);
-    expect(rows({ state: '', platform: '', text: '' })).toEqual(['T1059', 'T1059.001', 'T1190', 'T1078']);
-    expect(rows({ state: 'covered', platform: '', text: '' })).toEqual(['T1059', 'T1059.001', 'T1190']);
-    expect(rows({ state: 'limited', platform: '', text: '' })).toEqual(['T1059']);
+  it('says in words what happens in every tactic', () => {
+    expect(ATTACK_TACTICS.filter((t) => !TACTIC_TEXT[t.key])).toEqual([]);
+  });
+
+  it('puts first what works, then what could be covered at once, then the rest', () => {
+    const list = [
+      technique('T1'), technique('T2', { state: 'available' }), technique('T3', { state: 'limited' }),
+      technique('T4', { state: 'covered' }), technique('T5'),
+    ];
+    const ids = (group: TechniqueCoverage[]) => group.map((t) => t.id);
+    const groups = tacticGroups(list, new Set(['T5', 'T4']));
+    expect(ids(groups.now)).toEqual(['T4', 'T3']);
+    expect(ids(groups.soon)).toEqual(['T2', 'T5']);
+    expect(ids(groups.rest)).toEqual(['T1']);
+  });
+
+  it('counts as covering only the rules in production that can match', () => {
+    const on = { ...rule, readiness: 'can_match' as const };
+    const rules = rulesById([
+      { ...on, id: 'yes' }, { ...on, id: 'test', state: 'test' }, { ...on, id: 'muted', muted: true },
+      { ...on, id: 'blind', readiness: 'no_logs' },
+    ]);
+    const t = technique('T1', { ruleIds: ['yes', 'test', 'muted', 'blind', 'gone'] });
+    expect(coveringRules(t, rules)).toBe(1);
+    expect(withinReach([t, technique('T2', { ruleIds: ['test'] }), technique('T3', { ruleIds: ['blind'] })], rules)).toBe(2);
+    expect([1, 2, 4, 5, 40].map((n) => shadeOf(n).from)).toEqual([1, 2, 2, 5, 5]);
   });
 
   it('says when only some projects match, and what exceptions hide', () => {

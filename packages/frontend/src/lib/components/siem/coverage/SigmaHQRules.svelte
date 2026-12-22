@@ -2,7 +2,7 @@
 	import { untrack } from 'svelte';
 	import type { SigmaHQTechniqueRules } from '@logtide/shared';
 	import { getSigmaHQForTechnique } from '$lib/api/siem';
-	import { sigmaAPI, type SyncSigmaParams } from '$lib/api/sigma';
+	import { importIntoTest } from './sigmahq-import';
 	import { toastStore } from '$lib/stores/toast';
 	import Button from '$lib/components/ui/button/button.svelte';
 	import { Checkbox } from '$lib/components/ui/checkbox';
@@ -63,24 +63,10 @@
 		importing = true;
 		importError = '';
 		leftOff = '';
-		const request: SyncSigmaParams & { initialState: 'test' } = {
-			organizationId,
-			selection: { rules: selected },
-			autoCreateAlerts: false,
-			initialState: 'test',
-		};
 		try {
-			const result = await sigmaAPI.syncFromSigmaHQ(request);
-			// The server warns once for each rule it had to add switched off.
-			const off = result.warnings.filter((w) => w.includes('Added switched off')).length;
-			const rules = `${n(result.imported)} ${result.imported === 1 ? 'rule' : 'rules'}`;
-			const done = off
-				? `${rules} imported, ${n(off)} of them switched off: the plan's limit of active rules was reached`
-				: `${rules} imported into Test`;
-			leftOff = off ? `${done}.` : '';
-			if (result.failed > 0 || !result.success) toastStore.error(`${done}, ${n(result.failed)} failed`);
-			else if (off) toastStore.warning(done);
-			else toastStore.success(done);
+			const result = await importIntoTest(organizationId, selected);
+			leftOff = result.limited ? `${result.text}.` : '';
+			toastStore[result.tone](result.text);
 			selected = [];
 			await load();
 			onImported();

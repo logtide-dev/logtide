@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { browser } from '$app/environment';
-	import { untrack, type Snippet } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
+	import { page } from '$app/state';
+	import { afterNavigate, goto } from '$app/navigation';
 	import {
 		ATTACK_NOTICE,
 		ATTACK_PLATFORMS,
@@ -31,22 +33,30 @@
 	import FilterChips from '$lib/components/app/FilterChips.svelte';
 	import FilterChoices from '$lib/components/app/FilterChoices.svelte';
 	import type { FilterChip } from '$lib/components/app/filter-chips';
-	import DataTable from '$lib/components/app/DataTable.svelte';
-	import type { DataTableColumn } from '$lib/components/app/data-table';
-	import SegmentedControl from '$lib/components/siem/shared/SegmentedControl.svelte';
 	import { Skeleton } from '$lib/components/ui/skeleton';
+	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+	import Grid3x3 from '@lucide/svelte/icons/grid-3x3';
 	import Download from '@lucide/svelte/icons/download';
-	import CoverageSummary from '$lib/components/siem/coverage/CoverageSummary.svelte';
+	import CoverageHeadline from '$lib/components/siem/coverage/CoverageHeadline.svelte';
+	import NextSteps from '$lib/components/siem/coverage/NextSteps.svelte';
+	import TacticList from '$lib/components/siem/coverage/TacticList.svelte';
+	import ChooseRulesDialog from '$lib/components/siem/coverage/ChooseRulesDialog.svelte';
+	import PromoteRulesDialog from '$lib/components/siem/rules/PromoteRulesDialog.svelte';
+	import MappingDialog from '$lib/components/siem/log-sources/MappingDialog.svelte';
+	import DetectionPackDialog from '$lib/components/DetectionPackDialog.svelte';
+	import { sigmaAPI } from '$lib/api/sigma';
+	import { coverageSteps, readyTechniques, type CoverageStep } from '$lib/components/siem/coverage/coverage-steps';
+	import { loadStepFacts, type LoadedFacts } from '$lib/components/siem/coverage/step-facts';
+	import { importIntoTest } from '$lib/components/siem/coverage/sigmahq-import';
 	import ScopeDialog from '$lib/components/siem/coverage/ScopeDialog.svelte';
-	import ExternalMark from '$lib/components/siem/coverage/ExternalMark.svelte';
 	import CoverageMatrix from '$lib/components/siem/coverage/CoverageMatrix.svelte';
 	import TechniqueDialog from '$lib/components/siem/coverage/TechniqueDialog.svelte';
 	import {
 		COVERAGE_STATES,
 		STATE_STYLE,
 		filterTechniques,
-		listRows,
 		onlySubtechniquesMatch,
+		rulesById,
 		tacticColumns,
 	} from '$lib/components/siem/coverage/coverage-model';
 
@@ -60,11 +70,13 @@
 	let loading = $state(false);
 	let error = $state('');
 	let selected = $state<TechniqueCoverage | null>(null);
-	let view = $state<'matrix' | 'list'>('matrix');
 	let stateFilter = $state<CoverageState | ''>('');
 	let platformFilter = $state('');
 	let textFilter = $state('');
 	let externalOnly = $state(false);
+	readFilters(page.url);
+	/** The matrix has an address of its own. */
+	const matrix = $derived(page.url.searchParams.get('view') === 'matrix');
 	let sequence = 0;
 	let editingScope = $state(false);
 	const canManage = $derived(
@@ -77,18 +89,89 @@
 	const filter = $derived({ state: stateFilter, platform: platformFilter, text: textFilter, external: externalOnly });
 	const filtered = $derived(!!(stateFilter || platformFilter || textFilter.trim() || externalOnly));
 	const shown = $derived(coverage ? filterTechniques(coverage.techniques, filter) : []);
-	const rows = $derived(coverage ? listRows(coverage.techniques, filter) : []);
 	const columns = $derived(coverage ? tacticColumns(coverage.techniques, shown) : []);
+	const rules = $derived(rulesById(coverage?.rules ?? []));
+
+	let loaded = $state.raw<LoadedFacts | null>(null);
+	let factsSequence = 0;
+	let factsFor = '';
+	const scopeKey = $derived(`${$currentOrganization?.id}:${projectId ?? ''}`);
+	/** The scope the coverage on screen belongs to. */
+	let coverageFor = $state('');
+	const steps = $derived(coverage && loaded ? coverageSteps(coverage, loaded.facts) : null);
+	const ready = $derived(readyTechniques(steps ?? []));
+
+	async function loadFacts() {
+		const org = $currentOrganization;
+		if (!org || !coverage) return;
+		const current = ++factsSequence;
+		const result = await loadStepFacts(coverage, { organizationId: org.id, projectId, canManage });
+		if (current === factsSequence) loaded = result;
+	}
+
+	// The period changes the detections, not what is worth doing: asked once for each project.
+	$effect(() => {
+		if (!coverage || matrix || coverageFor !== scopeKey || factsFor === scopeKey) return;
+		factsFor = scopeKey;
+		untrack(loadFacts);
+	});
+
+	function readFilters(url: URL) {
+		const params = url.searchParams;
+		const state = params.get('state') as CoverageState;
+		const platform = params.get('platform') ?? '';
+		stateFilter = COVERAGE_STATES.includes(state) ? state : '';
+		platformFilter = ATTACK_PLATFORMS.includes(platform) ? platform : '';
+		textFilter = params.get('q') ?? '';
+		externalOnly = params.get('external') === 'true';
+	}
+
+	/** This page with the filters of now, and all else its address says. */
+	function address(toMatrix = matrix): string {
+		const params = new URLSearchParams(page.url.searchParams);
+		const set = (key: string, value: string) => (value ? params.set(key, value) : params.delete(key));
+		set('q', textFilter.trim());
+		set('state', stateFilter);
+		set('platform', platformFilter);
+		set('external', externalOnly ? 'true' : '');
+		set('view', toMatrix ? 'matrix' : '');
+		const query = params.toString();
+		return query ? `?${query}` : page.url.pathname;
+	}
+
+	let written = page.url.search;
+	let writing: ReturnType<typeof setTimeout> | undefined;
+	onDestroy(() => clearTimeout(writing));
+	$effect(() => {
+		void filter;
+		clearTimeout(writing);
+		writing = setTimeout(() => {
+			const next = address();
+			const search = next.startsWith('?') ? next : '';
+			if (new URLSearchParams(search).toString() === page.url.searchParams.toString()) return;
+			written = search;
+			goto(next, { replaceState: true, keepFocus: true, noScroll: true });
+		}, 300);
+	});
+	// Back, forward and links bring their own filters.
+	afterNavigate(({ to }) => {
+		if (!to || to.url.search === written) return;
+		written = to.url.search;
+		readFilters(to.url);
+	});
 
 	async function load() {
 		const org = $currentOrganization;
 		if (!org) return;
 		const current = ++sequence;
+		const key = scopeKey;
 		loading = true;
 		error = '';
 		try {
 			const result = await getCoverage({ organizationId: org.id, projectId, window: timeWindow });
-			if (current === sequence) coverage = result;
+			if (current !== sequence) return;
+			coverage = result;
+			coverageFor = key;
 		} catch (e) {
 			if (current === sequence) error = e instanceof Error ? e.message : 'Failed to get the coverage';
 		} finally {
@@ -145,6 +228,11 @@
 			selected = null;
 			// Another organization's matrix never stays on screen.
 			if (org.id !== loadedOrg) coverage = null;
+			if (factsFor !== scopeKey) {
+				factsSequence++;
+				factsFor = '';
+				loaded = null;
+			}
 			loadedOrg = org.id;
 			load();
 		});
@@ -164,22 +252,120 @@
 		...(externalOnly ? [{ label: 'Seen by external sources', onRemove: () => (externalOnly = false) }] : []),
 	]);
 
-	// svelte-check sees two copies of the Snippet type.
-	const asSnippet = (s: unknown) => s as Snippet;
-	const snip = (s: unknown) => s as Snippet<[TechniqueCoverage]>;
-	const listColumns = $derived<DataTableColumn<TechniqueCoverage>[]>([
-		{ key: 'technique', header: 'Technique', class: 'w-full max-w-0 min-w-52', cell: snip(techniqueCell) },
-		{ key: 'state', header: 'State', class: 'whitespace-nowrap', cell: snip(stateCell) },
-		{ key: 'rules', header: 'Rules', class: 'text-right tabular-nums', cell: snip(rulesCell) },
-		{ key: 'detections', header: 'Detections', class: 'text-right tabular-nums', cell: snip(detectionsCell) },
-	]);
+	/** What was chosen, kept while its dialog closes. */
+	let step = $state.raw<CoverageStep | null>(null);
+	let dialog = $state<CoverageStep['kind'] | null>(null);
+	const act = (next: CoverageStep) => {
+		step = next;
+		dialog = next.kind;
+	};
+	const closed = (open: boolean) => {
+		if (!open) dialog = null;
+	};
+
+	/** After a step: what is covered, and what is worth doing now. */
+	async function done() {
+		await load();
+		await loadFacts();
+	}
+
+	const count = (n: number) => `${n.toLocaleString('en-US')} ${n === 1 ? 'rule' : 'rules'}`;
+
+	/** Moves rules and offers the way back. */
+	async function move(ids: string[], state: 'production' | 'test', back: 'test' | 'off') {
+		const org = $currentOrganization;
+		if (!org) return;
+		const { affected } = await sigmaAPI.bulk(org.id, ids, 'set_state', state);
+		toastStore.successWithAction(
+			`${count(affected)} moved to ${state}`,
+			{
+				label: 'Undo',
+				onClick: async () => {
+					try {
+						await sigmaAPI.bulk(org.id, ids, 'set_state', back);
+						toastStore.success(`${count(affected)} put back`);
+					} catch (e) {
+						toastStore.error(e instanceof Error ? e.message : 'Could not undo');
+					}
+					await done();
+				},
+			},
+			10_000,
+		);
+		void done();
+	}
+
+	async function promote() {
+		if (step?.kind !== 'promote') return;
+		try {
+			await move(step.ruleIds, 'production', 'test');
+		} catch (e) {
+			toastStore.error(e instanceof Error ? e.message : 'Could not move the rules');
+			throw e;
+		}
+	}
+
+	async function startRules(keys: string[]) {
+		const org = $currentOrganization;
+		if (!org) return;
+		if (step?.kind === 'turn_on') return move(keys, 'test', 'off');
+		const result = await importIntoTest(org.id, keys);
+		toastStore[result.tone](result.text);
+		void done();
+	}
 </script>
 
 <svelte:head>
 	<title>ATT&CK coverage - LogTide</title>
 </svelte:head>
 
-<div class="container mx-auto {containerPadding} {maxWidthClass}">
+{#snippet filters()}
+	<div class="space-y-2">
+		<ListFilters>
+			<ListSearch label="Search techniques" placeholder="Search a technique by name or ID" bind:value={textFilter} />
+			<MoreFilters mainCount={(stateFilter ? 1 : 0) + (platformFilter ? 1 : 0)} count={externalOnly ? 1 : 0}>
+				{#snippet main()}
+					<SelectField
+						aria-label="State"
+						class="h-9 w-auto max-md:h-11 max-md:w-full"
+						value={stateFilter}
+						onValueChange={(v) => (stateFilter = v as CoverageState | '')}
+						options={[{ value: '', label: 'All states' }, ...COVERAGE_STATES.map((state) => ({ value: state, label: STATE_STYLE[state].label }))]}
+					/>
+					<SelectField
+						aria-label="Platform"
+						class="h-9 w-auto max-md:h-11 max-md:w-full"
+						value={platformFilter}
+						onValueChange={(v) => (platformFilter = v)}
+						options={[{ value: '', label: 'All platforms' }, ...ATTACK_PLATFORMS.filter((p) => p !== 'PRE').map((p) => ({ value: p, label: p }))]}
+					/>
+				{/snippet}
+				<FilterChoices
+					label="Other tools"
+					heading
+					options={[{ value: 'external', label: 'Seen by external sources', hint: 'It does not count as coverage' }]}
+					selected={externalOnly ? ['external'] : []}
+					onChange={(next) => (externalOnly = next.length > 0)}
+				/>
+			</MoreFilters>
+		</ListFilters>
+		<FilterChips {chips} onClear={clearFilters} />
+	</div>
+{/snippet}
+
+{#snippet noMatch()}
+	<EmptyState variant="no-results" title="No technique matches these filters" description="Try a different search or remove a filter">
+		{#snippet actions()}<Button size="sm" variant="outline" onclick={clearFilters}>Clear filters</Button>{/snippet}
+	</EmptyState>
+{/snippet}
+
+{#snippet failure()}
+	<EmptyState variant="error" title="Could not load the coverage" description={error}>
+		{#snippet actions()}<Button size="sm" variant="outline" onclick={load}>Retry</Button>{/snippet}
+	</EmptyState>
+{/snippet}
+
+<div class="container mx-auto {containerPadding} {matrix ? 'max-w-none' : maxWidthClass}">
 	<SecurityHeader
 		section="coverage"
 		description="Which attack techniques your detection rules can find."
@@ -196,98 +382,91 @@
 	{/if}
 
 	<div class="space-y-4">
-		<div class="space-y-2">
-			<ListFilters>
-				<ListSearch label="Search techniques" placeholder="Search a technique by name or ID" bind:value={textFilter} />
-				<MoreFilters mainCount={(stateFilter ? 1 : 0) + (platformFilter ? 1 : 0)} count={externalOnly ? 1 : 0}>
-					{#snippet main()}
-						<SelectField
-							aria-label="State"
-							class="h-9 w-auto max-md:h-11 max-md:w-full"
-							value={stateFilter}
-							onValueChange={(v) => (stateFilter = v as CoverageState | '')}
-							options={[{ value: '', label: 'All states' }, ...COVERAGE_STATES.map((state) => ({ value: state, label: STATE_STYLE[state].label }))]}
+		{#if matrix}
+			<Button href={address(false)} variant="ghost" size="sm" class="-ml-2 max-md:h-11">
+				<ArrowLeft aria-hidden="true" />
+				Back to the list by tactic
+			</Button>
+			{@render filters()}
+			<ListPanel
+				label="ATT&CK matrix"
+				title={coverage && !error
+					? `${coverage.summary.covered.toLocaleString('en-US')} of ${coverage.summary.total.toLocaleString('en-US')} techniques covered`
+					: 'ATT&CK matrix'}
+			>
+				{#snippet controls()}
+					<span class="flex items-center gap-2 max-md:min-h-11">
+						<Switch
+							id="only-covered"
+							checked={stateFilter === 'covered'}
+							onCheckedChange={(on) => (stateFilter = on ? 'covered' : '')}
 						/>
-						<SelectField
-							aria-label="Platform"
-							class="h-9 w-auto max-md:h-11 max-md:w-full"
-							value={platformFilter}
-							onValueChange={(v) => (platformFilter = v)}
-							options={[{ value: '', label: 'All platforms' }, ...ATTACK_PLATFORMS.filter((p) => p !== 'PRE').map((p) => ({ value: p, label: p }))]}
+						<Label for="only-covered" class="font-normal">Only covered</Label>
+					</span>
+				{/snippet}
+				{#if error}
+					{@render failure()}
+				{:else if !coverage}
+					<div aria-busy="true"><Skeleton class="w-full" height="75vh" /></div>
+				{:else if filtered && shown.length === 0}
+					{@render noMatch()}
+				{:else}
+					<div aria-busy={loading}>
+						<CoverageMatrix {columns} {rules} onSelect={(t) => (selected = t)} unfolded={(t) => filtered && onlySubtechniquesMatch(t, filter)} />
+					</div>
+				{/if}
+			</ListPanel>
+		{:else if error}
+			<ListPanel label="ATT&CK coverage" title="ATT&CK coverage">{@render failure()}</ListPanel>
+		{:else}
+			<CoverageHeadline {coverage} onScope={() => (editingScope = true)} />
+			<NextSteps
+				{steps}
+				{canManage}
+				partial={loaded?.partial ?? false}
+				onRetry={() => {
+					loaded = null;
+					void loadFacts();
+				}}
+				onAct={act}
+			/>
+			{@render filters()}
+			<ListPanel
+				label="Where the gaps are"
+				title="Where the gaps are"
+				note={filtered && coverage ? `${shown.length.toLocaleString('en-US')} of ${coverage.techniques.length.toLocaleString('en-US')} techniques match` : 'In the order of an attack'}
+			>
+				{#snippet controls()}
+					<Button href={address(true)} variant="outline" size="sm" class="max-md:h-11">
+						<Grid3x3 aria-hidden="true" />
+						Open the matrix
+					</Button>
+				{/snippet}
+				{#if !coverage}
+					<div class="space-y-2" aria-busy="true">
+						{#each { length: 13 } as _, row (row)}<Skeleton class="w-full" height="3rem" />{/each}
+					</div>
+				{:else if filtered && shown.length === 0}
+					{@render noMatch()}
+				{:else}
+					<div aria-busy={loading}>
+						<TacticList
+							columns={filtered ? columns.filter((c) => c.techniques.length > 0) : columns}
+							{rules}
+							{ready}
+							{filter}
+							{filtered}
+							onSelect={(t) => (selected = t)}
 						/>
-					{/snippet}
-					<FilterChoices
-						label="Other tools"
-						heading
-						options={[{ value: 'external', label: 'Seen by external sources', hint: 'It does not count as coverage' }]}
-						selected={externalOnly ? ['external'] : []}
-						onChange={(next) => (externalOnly = next.length > 0)}
-					/>
-				</MoreFilters>
-			</ListFilters>
-			<FilterChips {chips} onClear={clearFilters} />
-		</div>
-
-		<ListPanel
-			label="ATT&CK techniques"
-			title={error
-				? 'ATT&CK techniques'
-				: coverage
-					? `Covered ${coverage.summary.covered.toLocaleString('en-US')} of ${coverage.summary.total.toLocaleString('en-US')} techniques in scope`
-					: 'Loading the coverage'}
-			notices={error ? undefined : asSnippet(summary)}
-		>
-			{#snippet controls()}
-				<span class="flex items-center gap-2 max-md:min-h-11">
-					<Switch
-						id="only-covered"
-						checked={stateFilter === 'covered'}
-						onCheckedChange={(on) => (stateFilter = on ? 'covered' : '')}
-					/>
-					<Label for="only-covered" class="font-normal">Only covered</Label>
-				</span>
-				<SegmentedControl
-					label="View"
-					options={[
-						{ value: 'matrix', label: 'Matrix' },
-						{ value: 'list', label: 'List' },
-					]}
-					value={view}
-					onChange={(next) => (view = next)}
-				/>
-			{/snippet}
-
-			{#if error}
-				<EmptyState variant="error" title="Could not load the coverage" description={error}>
-					{#snippet actions()}
-						<Button size="sm" variant="outline" onclick={load}>Retry</Button>
-					{/snippet}
-				</EmptyState>
-			{:else if !coverage}
-				<div aria-busy="true"><Skeleton class="w-full" height="75vh" /></div>
-			{:else if filtered && shown.length === 0}
-				<EmptyState variant="no-results" title="No technique matches these filters" description="Try a different search or remove a filter">
-					{#snippet actions()}<Button size="sm" variant="outline" onclick={clearFilters}>Clear filters</Button>{/snippet}
-				</EmptyState>
-			{:else if view === 'matrix'}
-				<div aria-busy={loading}>
-					<CoverageMatrix {columns} onSelect={(t) => (selected = t)} unfolded={(t) => filtered && onlySubtechniquesMatch(t, filter)} />
-				</div>
-			{:else}
-				<DataTable
-					columns={listColumns}
-					{rows}
-					rowKey={(t: TechniqueCoverage) => t.id}
-					mobileRow={snip(mobileRow)}
-					onRowClick={(t: TechniqueCoverage) => (selected = t)}
-				/>
-			{/if}
-		</ListPanel>
+					</div>
+				{/if}
+			</ListPanel>
+		{/if}
 
 		{#if coverage}
 			<div class="space-y-1 text-xs text-muted-foreground">
 				{#if coverage.unknown.length}
-					<p>Not in ATT&CK {ATTACK_VERSION}, so not in the matrix: {coverage.unknown.map((u) => u.id).join(', ')}</p>
+					<p>Not in ATT&CK {ATTACK_VERSION}, so not counted here: {coverage.unknown.map((u) => u.id).join(', ')}</p>
 				{/if}
 				<p>ATT&CK {ATTACK_VERSION}. {ATTACK_NOTICE}</p>
 			</div>
@@ -314,50 +493,35 @@
 			{canManage}
 			onImported={reloadSelected}
 		/>
+		<PromoteRulesDialog
+			bind:open={() => dialog === 'promote', closed}
+			organizationId={$currentOrganization.id}
+			ids={step?.kind === 'promote' ? step.ruleIds : []}
+			onConfirm={promote}
+		/>
+		<ChooseRulesDialog
+			bind:open={() => dialog === 'turn_on' || dialog === 'sigmahq', closed}
+			title={step?.title ?? ''}
+			rules={step?.kind === 'turn_on' || step?.kind === 'sigmahq' ? step.rules : []}
+			verb={step?.kind === 'turn_on' ? 'Start' : 'Add'}
+			onConfirm={startRules}
+		/>
+		<DetectionPackDialog
+			bind:open={() => dialog === 'pack', closed}
+			pack={step?.kind === 'pack' ? step.pack : null}
+			organizationId={$currentOrganization.id}
+			{canManage}
+			onSuccess={done}
+		/>
+		<MappingDialog
+			bind:open={() => dialog === 'source', closed}
+			organizationId={$currentOrganization.id}
+			{projects}
+			suggestion={step?.kind === 'source' ? step.suggestion : null}
+			onSaved={() => {
+				toastStore.success('Confirmed. Your rules are being compared with these logs, which can take a few minutes.');
+				void done();
+			}}
+		/>
 	{/if}
 </div>
-
-{#snippet summary()}
-	<!-- As tall while it loads as when it is there. -->
-	<div class="min-h-20 py-1 max-md:min-h-32">
-		{#if coverage}
-			<CoverageSummary summary={coverage.summary} />
-			<p class="mt-2 text-sm text-muted-foreground">
-				Covered means at least one rule in production that can match your logs, not that you are protected.
-			</p>
-		{/if}
-	</div>
-{/snippet}
-
-{#snippet techniqueCell(t: TechniqueCoverage)}
-	<div class={t.id.includes('.') ? 'pl-5' : ''}>
-		<button
-			type="button"
-			class="block w-full truncate rounded-sm text-left hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-md:min-h-11 max-md:whitespace-normal {t.id.includes('.') ? '' : 'font-medium'}"
-			title="{t.id} {t.name}"
-			onclick={() => (selected = t)}
-		>
-			<span class="mr-1 font-mono text-xs text-muted-foreground">{t.id}</span>
-			{t.name}
-		</button>
-		<ExternalMark count={t.externalDetections} />
-	</div>
-{/snippet}
-{#snippet stateCell(t: TechniqueCoverage)}
-	{@const style = STATE_STYLE[t.state]}
-	<span class="inline-flex items-center gap-1.5 {t.state === 'not_covered' ? 'text-muted-foreground' : ''}">
-		<style.icon class="h-4 w-4 {style.mark}" aria-hidden="true" />
-		{style.label}
-	</span>
-{/snippet}
-{#snippet rulesCell(t: TechniqueCoverage)}{t.ruleCount.toLocaleString('en-US')}{/snippet}
-{#snippet detectionsCell(t: TechniqueCoverage)}{t.detections.toLocaleString('en-US')}{/snippet}
-{#snippet mobileRow(t: TechniqueCoverage)}
-	<div class="text-sm">
-		{@render techniqueCell(t)}
-		<p class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-			{@render stateCell(t)}
-			<span class="text-muted-foreground">{@render rulesCell(t)} rules, {@render detectionsCell(t)} detections</span>
-		</p>
-	</div>
-{/snippet}
