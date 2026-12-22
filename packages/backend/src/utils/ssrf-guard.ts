@@ -6,7 +6,8 @@
  * private, link-local (incl. cloud metadata), CGNAT, multicast, and reserved
  * IPv4/IPv6 ranges. HTTP redirects are followed manually and every hop is
  * revalidated. TCP connects are pinned to the validated address. A redirect to
- * another origin takes no credential and no body with it.
+ * another origin takes no credential and no body with it, except the upgrade
+ * from http to https on the same host.
  *
  * Private/internal targets are blocked by default. Self-hosted deployments that
  * legitimately monitor internal services can opt back in with
@@ -37,6 +38,13 @@ export class RequestRefusedError extends Error {
   ) {
     super(message);
     this.name = 'RequestRefusedError';
+  }
+}
+
+/** The address redirected more times than are followed. */
+export class TooManyRedirectsError extends SsrfBlockedError {
+  constructor() {
+    super('Too many redirects');
   }
 }
 
@@ -183,6 +191,33 @@ interface SafeFetchOptions {
 /** The only headers that follow a redirect to another origin. Any other one may be a credential. */
 const CROSS_ORIGIN_HEADERS = ['accept', 'user-agent'];
 
+/** The same origin, or http turned into https on the same host, both on their default ports. */
+function isSameDestination(from: URL, to: URL): boolean {
+  if (from.origin === to.origin) return true;
+  // URL leaves port empty when it is the default of the scheme.
+  return (
+    from.protocol === 'http:' && to.protocol === 'https:' && from.hostname === to.hostname && !from.port && !to.port
+  );
+}
+
+/**
+ * fetch quotes a header it cannot send, secret and all, in its error. Refuse it
+ * first, naming the header only when the name itself is well formed.
+ */
+function assertSendableHeaders(init: HeadersInit | undefined): void {
+  if (!init || init instanceof Headers) return;
+  for (const [name, value] of Array.isArray(init) ? init : Object.entries(init)) {
+    try {
+      new Headers([[name, value]]);
+    } catch {
+      const named = /^[A-Za-z0-9-]{1,64}$/.test(name) ? `The header "${name}"` : 'A header';
+      throw new RequestRefusedError(
+        `${named} cannot be sent. Check its name and value for line breaks or special characters`,
+      );
+    }
+  }
+}
+
 /** The request for the next hop, with method and body as the Fetch standard has them. */
 function redirectedInit(init: RequestInit, status: number, keepPost: boolean): RequestInit {
   const method = (init.method ?? 'GET').toUpperCase();
@@ -242,7 +277,8 @@ export function __setSafeFetchImpl(fn: FetchImpl | null): void {
  * and certificate validation.
  *
  * A redirect to another origin (scheme, host or port) drops every header but
- * Accept and User-Agent, and is refused when there is a body to send.
+ * Accept and User-Agent, and is refused when there is a body to send. Going
+ * from http to https on the same host counts as the same origin.
  */
 export async function safeFetch(
   rawUrl: string,
@@ -252,6 +288,7 @@ export async function safeFetch(
   const maxRedirects = options.maxRedirects ?? 5;
   let currentUrl = rawUrl;
   let currentInit = init;
+  assertSendableHeaders(init.headers);
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
     let url: URL;
@@ -299,7 +336,7 @@ export async function safeFetch(
       if (hop === maxRedirects) break;
       const next = new URL(location, url);
       currentInit = redirectedInit(currentInit, response.status, options.keepPost === true);
-      if (next.origin !== url.origin) {
+      if (!isSameDestination(url, next)) {
         if (currentInit.body != null) {
           throw new RequestRefusedError(
             `The address answered with a redirect (HTTP ${response.status}) to another site, ${next.protocol}//${next.host}. ` +
@@ -322,5 +359,5 @@ export async function safeFetch(
     return response;
   }
 
-  throw new SsrfBlockedError('Too many redirects');
+  throw new TooManyRedirectsError();
 }

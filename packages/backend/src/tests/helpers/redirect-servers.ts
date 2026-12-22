@@ -1,5 +1,7 @@
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { fetch as undiciFetch } from 'undici';
+import { __setSafeFetchImpl } from '../../utils/ssrf-guard.js';
 
 export interface Seen {
   method: string;
@@ -48,3 +50,19 @@ export async function startServer(): Promise<LocalServer> {
 
 export const redirectUrl = (from: LocalServer, status: number, to: string): string =>
   `${from.origin}/r?status=${status}&to=${encodeURIComponent(to)}`;
+
+/**
+ * Ports 80 and 443 cannot be taken in a test, nor TLS served. This sends the
+ * requests for each origin to a real local server, everything else untouched.
+ */
+export function serveOrigins(origins: Record<string, LocalServer>): void {
+  __setSafeFetchImpl((url, init) => {
+    const { origin, pathname, search } = new URL(url);
+    const server = origins[origin];
+    if (!server) throw new Error(`No test server for ${origin}`);
+    return (undiciFetch as unknown as (u: string, i: unknown) => Promise<Response>)(
+      `${server.origin}${pathname}${search}`,
+      init,
+    );
+  });
+}

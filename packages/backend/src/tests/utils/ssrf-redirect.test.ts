@@ -6,7 +6,7 @@ import {
   RequestRefusedError,
   SsrfBlockedError,
 } from '../../utils/ssrf-guard.js';
-import { startServer, redirectUrl, type LocalServer } from '../helpers/redirect-servers.js';
+import { startServer, redirectUrl, serveOrigins, type LocalServer } from '../helpers/redirect-servers.js';
 
 let a: LocalServer;
 let b: LocalServer;
@@ -130,7 +130,10 @@ describe('scheme change', () => {
 
   it.each([
     ['https://8.8.8.8/x', 'http://8.8.8.8/x'],
-    ['http://8.8.8.8/x', 'https://8.8.8.8/x'],
+    ['http://8.8.8.8:8080/x', 'https://8.8.8.8/x'],
+    ['http://8.8.8.8/x', 'https://8.8.8.8:8443/x'],
+    ['http://8.8.8.8:443/x', 'https://8.8.8.8/x'],
+    ['http://8.8.8.8/x', 'https://1.1.1.1/x'],
   ])('is another origin: %s to %s', async (from, to) => {
     const inits: Array<Record<string, unknown>> = [];
     __setSafeFetchImpl(async (_url, init) => {
@@ -146,6 +149,58 @@ describe('scheme change', () => {
       RequestRefusedError,
     );
     expect(inits).toHaveLength(1);
+  });
+});
+
+describe('upgrade from http to https on the same host', () => {
+  const plain = 'http://127.0.0.1';
+  const tls = 'https://127.0.0.1';
+  const upgrade = (status: number, to = `${tls}/end`) => `${plain}/r?status=${status}&to=${encodeURIComponent(to)}`;
+
+  it.each(STATUSES)('keeps the headers (%i)', async (status) => {
+    serveOrigins({ [plain]: a, [tls]: b });
+    await safeFetch(upgrade(status), { headers: SECRETS }, local);
+
+    expect(b.seen[0].headers.authorization).toBe('Bearer top-secret');
+    expect(b.seen[0].headers['x-api-key']).toBe('top-secret');
+    expect(b.seen[0].headers['x-logtide-signature']).toBe('top-secret');
+  });
+
+  it.each(STATUSES.filter((s) => s !== 303))('keeps a POST and its body with keepPost (%i)', async (status) => {
+    serveOrigins({ [plain]: a, [tls]: b });
+    await safeFetch(upgrade(status), { method: 'POST', body: 'log line' }, { ...local, keepPost: true });
+    expect(b.seen[0]).toMatchObject({ method: 'POST', body: 'log line' });
+  });
+
+  it('counts the default ports written out', async () => {
+    serveOrigins({ [plain]: a, [tls]: b });
+    const from = upgrade(307, 'https://127.0.0.1:443/end').replace(plain, `${plain}:80`);
+    await safeFetch(from, { method: 'POST', body: 'x', headers: SECRETS }, local);
+    expect(b.seen[0]).toMatchObject({ body: 'x', headers: { authorization: 'Bearer top-secret' } });
+  });
+
+  it('does not allow the way back down', async () => {
+    serveOrigins({ [plain]: a, [tls]: b });
+    const down = `${tls}/r?status=307&to=${encodeURIComponent(`${plain}/end`)}`;
+    const request = safeFetch(upgrade(307, down), { method: 'POST', body: 'x' }, local);
+
+    await expect(request).rejects.toBeInstanceOf(RequestRefusedError);
+    expect(a.seen).toHaveLength(1);
+  });
+});
+
+describe('header that cannot be sent', () => {
+  it.each([
+    [{ Authorization: 'Bearer hunter2\nsecond' }, '"Authorization"'],
+    [{ 'X-Key': 'hunter2\u2713' }, '"X-Key"'],
+    [{ 'Bearer hunter2': 'x' }, 'A header'],
+  ])('is refused without quoting it (%#)', async (headers, named) => {
+    const error = await safeFetch(`${a.origin}/end`, { headers }, local).catch((e) => e);
+
+    expect(error).toBeInstanceOf(RequestRefusedError);
+    expect(error.message).toContain(named);
+    expect(error.message).not.toContain('hunter2');
+    expect(a.seen).toHaveLength(0);
   });
 });
 

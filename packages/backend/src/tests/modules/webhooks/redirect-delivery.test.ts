@@ -14,8 +14,10 @@ vi.mock('../../../queue/connection.js', () => ({ createQueue: () => ({ add: vi.f
 vi.mock('../../../modules/webhooks/service.js', () => ({ webhookDeliveryService: {} }));
 
 import { deliverOnce } from '../../../modules/webhooks/dispatcher.js';
+import { __setSafeFetchImpl } from '../../../utils/ssrf-guard.js';
+import { verifySignature } from '../../../modules/webhooks/signing.js';
 import { runHttpCheck } from '../../../modules/monitoring/checker.js';
-import { startServer, redirectUrl, type LocalServer } from '../../helpers/redirect-servers.js';
+import { startServer, redirectUrl, serveOrigins, type LocalServer } from '../../helpers/redirect-servers.js';
 
 let a: LocalServer;
 let b: LocalServer;
@@ -29,7 +31,11 @@ afterAll(async () => {
 afterEach(() => {
   a.seen.length = 0;
   b.seen.length = 0;
+  __setSafeFetchImpl(null);
 });
+
+const upgrade = (status: number) =>
+  `http://127.0.0.1/r?status=${status}&to=${encodeURIComponent('https://127.0.0.1/hook')}`;
 
 const send = (url: string) =>
   deliverOnce({
@@ -67,6 +73,42 @@ describe('webhook delivery and redirects', () => {
     expect(a.seen[1].body).toContain('log excerpt');
   });
 
+  it.each([301, 302, 307, 308])('delivers, signed, after a %i to https on the same host', async (status) => {
+    serveOrigins({ 'http://127.0.0.1': a, 'https://127.0.0.1': b });
+    const result = await send(upgrade(status));
+
+    expect(result.success).toBe(true);
+    const got = b.seen[0];
+    expect(got).toMatchObject({ method: 'POST', headers: { authorization: 'Bearer top-secret', 'x-token': 'top-secret' } });
+    expect(got.body).toContain('log excerpt');
+    const signature = String(got.headers['x-logtide-signature']).split('v1=')[1];
+    expect(verifySignature('signing-secret', Number(got.headers['x-logtide-timestamp']), got.body, signature)).toBe(true);
+  });
+
+  it('says that a loop is a loop', async () => {
+    let url = `${a.origin}/r?status=307&to=`;
+    for (let i = 0; i < 6; i++) url = redirectUrl(a, 307, url);
+    const result = await send(url);
+
+    expect(result).toMatchObject({ success: false, retryable: false });
+    expect(result.error).toContain('redirect');
+    expect(result.error).not.toContain('private');
+  });
+
+  it('does not put a header that cannot be sent in the delivery log', async () => {
+    const result = await deliverOnce({
+      url: `${a.origin}/hook`,
+      body: {},
+      organizationId: 'org-1',
+      eventType: 'alert.triggered',
+      headers: { Authorization: 'Bearer hunter2\nsecond' },
+    });
+
+    expect(result).toMatchObject({ success: false, retryable: false });
+    expect(result.error).toContain('"Authorization"');
+    expect(result.error).not.toContain('hunter2');
+  });
+
   it('does not put the password of an address in the delivery log', async () => {
     const result = await send(a.origin.replace('//', '//user:hunter2@'));
 
@@ -85,6 +127,14 @@ describe('monitor checks and redirects', () => {
     expect(result.status).toBe('up');
     expect(b.seen[0].headers['x-api-key']).toBeUndefined();
     expect(b.seen[0].headers['user-agent']).toBe('LogTide-Monitor/1.0');
+  });
+
+  it('keeps the headers on the way to https on the same host', async () => {
+    serveOrigins({ 'http://127.0.0.1': a, 'https://127.0.0.1': b });
+    const result = await runHttpCheck(upgrade(301), 5, config, true);
+
+    expect(result.status).toBe('up');
+    expect(b.seen[0].headers['x-api-key']).toBe('top-secret');
   });
 
   it('keeps a POST check a POST', async () => {

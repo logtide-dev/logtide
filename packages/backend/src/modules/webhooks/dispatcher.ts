@@ -8,7 +8,7 @@
  */
 import { createHash } from 'crypto';
 import { config } from '../../config/index.js';
-import { safeFetch, SsrfBlockedError, RequestRefusedError } from '../../utils/ssrf-guard.js';
+import { safeFetch, SsrfBlockedError, RequestRefusedError, TooManyRedirectsError } from '../../utils/ssrf-guard.js';
 import { hooks, HookRejectionError } from '../../hooks/index.js';
 import { buildSignatureHeaders } from './signing.js';
 import { formatOutbound } from './formatters/index.js';
@@ -145,7 +145,10 @@ export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnc
       const result: DeliverOnceResult = {
         success: false,
         durationMs,
-        error: 'Webhook URLs pointing to private/internal addresses are not allowed',
+        error:
+          e instanceof TooManyRedirectsError
+            ? 'The address keeps redirecting and was given up on. Check the webhook address for a redirect loop'
+            : 'Webhook URLs pointing to private/internal addresses are not allowed',
         retryable: false,
       };
       fireAfterDispatch(result);
@@ -223,7 +226,7 @@ async function sendWire(
   } catch (e) {
     const host = new URL(request.url).host;
     if (e instanceof SsrfBlockedError) {
-      if (e.message === 'Too many redirects') {
+      if (e instanceof TooManyRedirectsError) {
         return fail(`${host} answered with a redirect; check the server address`, false);
       }
       if (e.message.startsWith('Could not resolve')) return fail(`Could not resolve ${host}`, true);
