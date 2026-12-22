@@ -17,7 +17,7 @@ const MAX_SPOTS = 2 * MAX_PLACES;
 /** Alerts of one judgment of one user. */
 export const MAX_ALERTS = 500;
 /** Sign-ins compared before other work gets a turn. */
-const SLICE = 250;
+const SLICE = 100;
 
 /** Shown to users next to the detector. */
 export const TRAVEL_LIMITS =
@@ -101,8 +101,11 @@ function* observe(
     if (++seen % SLICE === 0) yield;
     const b = to.place!;
     const here = placeKey(b);
+    const at = to.at.getTime();
+    // Once for the sign-in: formatting it for every pair is most of the time of a crowded account.
+    const day = utcDay(to.at);
     for (const [spot, last] of lastAt) {
-      const ms = to.at.getTime() - last.signIn.at.getTime();
+      const ms = at - last.signIn.at.getTime();
       if (ms > windowMs) {
         lastAt.delete(spot);
         continue;
@@ -119,15 +122,14 @@ function* observe(
       if (!pair) pairs.set(key, (pair = { clean: new Set(), impossible: false, fresh: false, days: new Map() }));
       const speed = ms === 0 ? null : effective / (ms / HOUR_MS);
       if (speed !== null && speed <= settings.maxSpeedKmh) {
-        pair.clean.add(utcDay(to.at));
+        pair.clean.add(day);
         continue;
       }
       pair.impossible = true;
       const isFresh = fresh.has(to.id) || fresh.has(last.signIn.id);
       pair.fresh ||= isFresh;
-      if (to.at.getTime() <= (excusedUntil.get(key) ?? -Infinity)) continue;
+      if (at <= (excusedUntil.get(key) ?? -Infinity)) continue;
       // By day: the earliest, and the fastest among those of one sign-in, stands for it.
-      const day = utcDay(to.at);
       const kept = pair.days.get(day);
       if (kept && (kept.to !== to || (kept.speedKmh ?? Infinity) >= (speed ?? Infinity))) continue;
       pair.days.set(day, {
@@ -144,12 +146,9 @@ function* observe(
     const spot = `${here}|${b.lat}|${b.lon}|${b.accuracyKm}`;
     lastAt.set(spot, { signIn: to, place: here });
     if (lastAt.size > MAX_SPOTS) {
-      // The one used longest ago goes.
-      let oldest = spot;
-      for (const [key, last] of lastAt) {
-        if (last.signIn.at.getTime() < lastAt.get(oldest)!.signIn.at.getTime()) oldest = key;
-      }
-      lastAt.delete(oldest);
+      // Those used longest ago go, a good many at once so that this is not done for each sign-in.
+      const oldest = [...lastAt].sort(([, x], [, y]) => x.signIn.at.getTime() - y.signIn.at.getTime());
+      for (const [key] of oldest.slice(0, lastAt.size - MAX_PLACES - MAX_PLACES / 2)) lastAt.delete(key);
       crowded = true;
     }
   }
