@@ -16,6 +16,7 @@ import { authenticationService } from './authentication-service.js';
 import { providerService, MASKED_SECRET } from './provider-service.js';
 import { usersService } from '../users/service.js';
 import { config } from '../../config/index.js';
+import { keyByIp } from '../../utils/rate-limit-key.js';
 import { settingsService } from '../settings/service.js';
 import { bootstrapService } from '../bootstrap/service.js';
 import { auditLogService } from '../audit-log/service.js';
@@ -71,6 +72,7 @@ export async function publicAuthRoutes(fastify: FastifyInstance) {
       rateLimit: {
         max: config.AUTH_RATE_LIMIT_LOGIN, // Same limit as login attempts
         timeWindow: config.AUTH_RATE_LIMIT_WINDOW,
+        keyGenerator: keyByIp,
       },
     },
     handler: async (request, reply) => {
@@ -127,7 +129,7 @@ export async function publicAuthRoutes(fastify: FastifyInstance) {
       error_description?: string;
       [key: string]: string | string[] | undefined;
     };
-  }>('/providers/:slug/callback', async (request, reply) => {
+  }>('/providers/:slug/callback', { config: { rateLimit: { keyGenerator: keyByIp } } }, async (request, reply) => {
     // Frontend URL for redirects (defaults to localhost:3000 in development)
     const frontendUrl = config.FRONTEND_URL || (config.NODE_ENV === 'production' ? '' : 'http://localhost:3000');
 
@@ -179,6 +181,7 @@ export async function publicAuthRoutes(fastify: FastifyInstance) {
       rateLimit: {
         max: config.AUTH_RATE_LIMIT_LOGIN,
         timeWindow: config.AUTH_RATE_LIMIT_WINDOW,
+        keyGenerator: keyByIp,
       },
     },
     handler: async (request, reply) => {
@@ -257,6 +260,13 @@ async function getAuthenticatedUser(request: any): Promise<{ id: string; email: 
  */
 export async function authenticatedAuthRoutes(fastify: FastifyInstance) {
   // Get current user's linked identities
+  // Linking an identity can take a password of the provider: it counts like a sign-in.
+  const linkRateLimit = {
+    max: config.AUTH_RATE_LIMIT_LOGIN,
+    timeWindow: config.AUTH_RATE_LIMIT_WINDOW,
+    keyGenerator: keyByIp,
+  };
+
   fastify.get('/me/identities', async (request, reply) => {
     const user = await getAuthenticatedUser(request);
     if (!user) {
@@ -280,7 +290,7 @@ export async function authenticatedAuthRoutes(fastify: FastifyInstance) {
   fastify.post<{
     Params: { slug: string };
     Body: { username?: string; password?: string };
-  }>('/me/identities/:slug', async (request, reply) => {
+  }>('/me/identities/:slug', { config: { rateLimit: linkRateLimit } }, async (request, reply) => {
     try {
       const user = await getAuthenticatedUser(request);
       if (!user) {

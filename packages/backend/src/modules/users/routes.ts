@@ -7,6 +7,7 @@ import { usersService, OwnedOrganizationsHaveMembersError, RecentSignInRequiredE
 import { authenticationService } from '../auth/authentication-service.js';
 import { providerRegistry } from '../auth/providers/index.js';
 import { config } from '../../config/index.js';
+import { keyByIp } from '../../utils/rate-limit-key.js';
 import { isEmailVerificationRequired } from './email-verification-flag.js';
 import { emailVerificationService } from './email-verification.js';
 import { passwordResetService } from './password-reset.js';
@@ -121,7 +122,8 @@ export async function usersRoutes(fastify: FastifyInstance) {
     config: {
       rateLimit: {
         max: config.AUTH_RATE_LIMIT_REGISTER, // Configurable via AUTH_RATE_LIMIT_REGISTER env var
-        timeWindow: config.AUTH_RATE_LIMIT_WINDOW // Configurable via AUTH_RATE_LIMIT_WINDOW env var
+        timeWindow: config.AUTH_RATE_LIMIT_WINDOW, // Configurable via AUTH_RATE_LIMIT_WINDOW env var
+        keyGenerator: keyByIp,
       }
     },
     handler: async (request, reply) => {
@@ -260,7 +262,8 @@ export async function usersRoutes(fastify: FastifyInstance) {
     config: {
       rateLimit: {
         max: config.AUTH_RATE_LIMIT_LOGIN, // Configurable via AUTH_RATE_LIMIT_LOGIN env var
-        timeWindow: config.AUTH_RATE_LIMIT_WINDOW // Configurable via AUTH_RATE_LIMIT_WINDOW env var
+        timeWindow: config.AUTH_RATE_LIMIT_WINDOW, // Configurable via AUTH_RATE_LIMIT_WINDOW env var
+        keyGenerator: keyByIp,
       }
     },
     handler: async (request, reply) => {

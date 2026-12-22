@@ -7,7 +7,7 @@ import { config } from '../../../config/index.js';
 import { apiKeysService } from '../../api-keys/service.js';
 import { isAllowedByAllowlist, normalizeIp } from '../../auth/origin-allowlist.js';
 import { asIngestError } from '../../ingestion/storage-write.js';
-import { rateLimitKeyGenerator } from '../../../utils/rate-limit-key.js';
+import { credentialKey } from '../../../utils/rate-limit-key.js';
 import type { RateLimitStore } from '../../../utils/rate-limit-store.js';
 import { clientIp } from './client-ip.js';
 import { GrpcStatusError } from './status.js';
@@ -57,10 +57,8 @@ export function createAuthenticator(stores: SignalStores): OtlpGrpcDeps['authent
       );
     }
 
-    await assertWithinRateLimit(
-      stores[signal],
-      rateLimitKeyGenerator({ headers: { 'x-api-key': apiKey }, ip })
-    );
+    // The key is verified: the counter is the one it has over HTTP.
+    await assertWithinRateLimit(stores[signal], credentialKey(apiKey));
     return { projectId: key.projectId, organizationId: key.organizationId };
   };
 }
