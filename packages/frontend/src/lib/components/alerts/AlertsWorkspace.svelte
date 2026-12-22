@@ -35,7 +35,8 @@
 		STATE_OPTIONS,
 		TYPE_OPTIONS,
 	} from '$lib/components/alerts/alert-filters';
-	import { Input } from '$lib/components/ui/input';
+	import ListFilters from '$lib/components/app/ListFilters.svelte';
+	import ListSearch from '$lib/components/app/ListSearch.svelte';
 	import { SelectField } from '$lib/components/ui/select';
 	import AlertRulesTable from '$lib/components/alerts/AlertRulesTable.svelte';
 	import AlertHistoryTable from '$lib/components/alerts/AlertHistoryTable.svelte';
@@ -584,11 +585,9 @@
 				<TabsTrigger value="history">History</TabsTrigger>
 			</TabsList>
 
-			<div class="flex flex-wrap items-center gap-2">
-				<Input
-					type="search"
-					class="max-w-xs max-md:max-w-none"
-					aria-label="Search alerts"
+			<ListFilters>
+				<ListSearch
+					label="Search alerts"
 					placeholder="Search by name or service"
 					value={search}
 					oninput={(e) => {
@@ -599,7 +598,7 @@
 				{#if tab === 'rules'}
 					<SelectField
 						aria-label="State"
-						class="h-10 w-auto max-md:w-full"
+						class="w-auto max-md:h-11 max-md:w-full"
 						value={stateFilter}
 						options={STATE_OPTIONS}
 						onValueChange={(v) => {
@@ -609,7 +608,7 @@
 					/>
 					<SelectField
 						aria-label="Type"
-						class="h-10 w-auto max-md:w-full"
+						class="w-auto max-md:h-11 max-md:w-full"
 						value={typeFilter}
 						options={TYPE_OPTIONS}
 						onValueChange={(v) => {
@@ -621,7 +620,7 @@
 				{#if filtering}
 					<Button variant="ghost" size="sm" onclick={clearFilters}>Clear filters</Button>
 				{/if}
-			</div>
+			</ListFilters>
 
 			<TabsContent value="rules" class="space-y-4">
 				{#if canManage && chosen.length > 0}

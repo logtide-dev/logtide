@@ -8,6 +8,8 @@
 		type Tlp,
 	} from '@logtide/shared';
 	import { Input } from '$lib/components/ui/input';
+	import ListFilters from '$lib/components/app/ListFilters.svelte';
+	import ListSearch from '$lib/components/app/ListSearch.svelte';
 	import type { IncidentSource } from '$lib/api/incidents';
 	import Button from '$lib/components/ui/button/button.svelte';
 	import X from '@lucide/svelte/icons/x';
@@ -139,21 +141,19 @@
 	);
 </script>
 
-<div class="flex flex-wrap items-center gap-2" data-testid="incident-filter-bar">
+<ListFilters data-testid="incident-filter-bar">
 	<form
-		class="w-full md:w-64"
+		class="flex min-w-56 flex-1 max-md:min-w-0 max-md:basis-full"
 		role="search"
 		onsubmit={(e) => {
 			e.preventDefault();
 			applySearch();
 		}}
 	>
-		<Input
-			type="search"
-			aria-label="Search in titles"
+		<ListSearch
+			label="Search in titles"
 			placeholder="Search in titles"
 			maxlength={200}
-			class="h-8 max-md:h-11"
 			bind:value={search}
 			onblur={applySearch}
 		/>
@@ -198,7 +198,7 @@
 			<Input
 				type="date"
 				aria-label="Created from"
-				class="h-8 w-36 min-w-0 focus-within:ring-2 focus-within:ring-ring max-md:h-11 max-md:w-full"
+				class="h-9 w-36 min-w-0 focus-within:ring-2 focus-within:ring-ring max-md:h-11 max-md:w-full"
 				value={from ?? ''}
 				max={to}
 				onchange={(e) => onChange({ from: e.currentTarget.value || undefined })}
@@ -209,7 +209,7 @@
 			<Input
 				type="date"
 				aria-label="Created until"
-				class="h-8 w-36 min-w-0 focus-within:ring-2 focus-within:ring-ring max-md:h-11 max-md:w-full"
+				class="h-9 w-36 min-w-0 focus-within:ring-2 focus-within:ring-ring max-md:h-11 max-md:w-full"
 				value={to ?? ''}
 				min={from}
 				onchange={(e) => onChange({ to: e.currentTarget.value || undefined })}
@@ -217,7 +217,7 @@
 		</label>
 	</div>
 
-	<div role="group" aria-label="Assignee" class="inline-flex rounded-md border p-0.5 max-md:w-full">
+	<div role="group" aria-label="Assignee" class="inline-flex h-9 items-center rounded-md border border-input bg-background p-0.5 max-md:h-auto max-md:w-full">
 		{#each assigneeOptions as option (option.value)}
 			<button
 				type="button"
@@ -251,4 +251,4 @@
 	{#if !atDefaults}
 		<Button variant="ghost" size="sm" onclick={onReset}>Reset filters</Button>
 	{/if}
-</div>
+</ListFilters>

@@ -7,6 +7,7 @@
 		type OrganizationMemberWithUser,
 	} from '@logtide/shared';
 	import TlpBadge from './TlpBadge.svelte';
+	import ListPanel from '$lib/components/app/ListPanel.svelte';
 	import DataTable from '$lib/components/app/DataTable.svelte';
 	import Pagination from '$lib/components/app/Pagination.svelte';
 	import Timestamp from '$lib/components/app/Timestamp.svelte';
@@ -67,6 +68,8 @@
 		if (key) onSortChange?.(key, next.dir);
 	}
 
+	const hrefOf = (i: IncidentListItem) => `/dashboard/incidents/${i.id}`;
+
 	function projectLabel(i: IncidentListItem): string {
 		if (!i.projectId) return 'All projects';
 		return i.project?.name ?? projectNames[i.projectId] ?? 'Unknown project';
@@ -100,7 +103,7 @@
 {#snippet mobileRow(i: IncidentListItem)}
 	{@const a = assigneeOf(i)}
 	<a
-		href="/dashboard/incidents/{i.id}"
+		href={hrefOf(i)}
 		class="block rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 	>
 		<span class="block text-sm font-medium leading-snug">{i.title}</span>
@@ -142,7 +145,7 @@
 {/snippet}
 
 {#snippet titleCell(i: IncidentListItem)}
-	<a href="/dashboard/incidents/{i.id}" class="font-medium hover:underline">{i.title}</a>
+	<a href={hrefOf(i)} class="font-medium hover:underline">{i.title}</a>
 {/snippet}
 
 {#snippet sourceCell(i: IncidentListItem)}
@@ -173,18 +176,20 @@
 	<Timestamp value={incidentLastEventAt(i)} precision="minute" showZone />
 {/snippet}
 
-<div class="space-y-3">
+<ListPanel label="Incidents" count={total} noun={['incident', 'incidents']} {loading}>
 	<DataTable
 		{columns}
 		rows={incidents}
 		rowKey={(i: IncidentListItem) => i.id}
+		rowHref={hrefOf}
 		{loading}
 		selectable
 		bind:selected
 		bind:sort={() => tableSort, setSort}
 		{empty}
 		mobileRow={asCell(mobileRow)}
+		mobileSkeletonClass="h-28"
 		rowLabel={(i: IncidentListItem) => i.title}
 	/>
-	<Pagination {page} {pageSize} {total} {onPageChange} />
-</div>
+	{#snippet footer()}<Pagination {page} {pageSize} {total} {onPageChange} />{/snippet}
+</ListPanel>

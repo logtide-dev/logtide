@@ -2,6 +2,7 @@
 	import type { Snippet } from 'svelte';
 	import type { DetectionEvent } from '@logtide/shared';
 	import type { AlertHistory, AlertRule } from '$lib/api/alerts';
+	import ListPanel from '$lib/components/app/ListPanel.svelte';
 	import DataTable from '$lib/components/app/DataTable.svelte';
 	import Timestamp from '$lib/components/app/Timestamp.svelte';
 	import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
@@ -246,11 +247,19 @@
 	</span>
 {/snippet}
 
-<div class="space-y-3">
+<ListPanel
+	label="Alert history"
+	count={rows.length}
+	noun={['alert', 'alerts']}
+	note={hasMore ? 'More to load' : undefined}
+	{loading}
+>
 	<DataTable {columns} {rows} rowKey={(r: Row) => r.key} {loading} {empty} />
-	{#if hasMore}
-		<div class="flex justify-center">
-			<Button type="button" variant="outline" disabled={loading} onclick={onLoadMore}>Load more</Button>
-		</div>
-	{/if}
-</div>
+	{#snippet footer()}
+		{#if hasMore}
+			<div class="flex justify-center">
+				<Button type="button" variant="outline" size="sm" disabled={loading} onclick={onLoadMore}>Load more</Button>
+			</div>
+		{/if}
+	{/snippet}
+</ListPanel>
