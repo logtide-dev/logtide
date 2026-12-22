@@ -27,7 +27,8 @@
   import PromoteRulesDialog from '$lib/components/siem/rules/PromoteRulesDialog.svelte';
   import RuleTuningPanel from '$lib/components/siem/rules/RuleTuningPanel.svelte';
   import ReadinessDetails from '$lib/components/siem/rules/ReadinessDetails.svelte';
-  import { cannotMatchNow, ignoresCount, IGNORES_COUNT_TEXT } from '$lib/components/siem/rules/readiness';
+  import UnsupportedNotice from '$lib/components/siem/rules/UnsupportedNotice.svelte';
+  import { cannotMatchNow, cannotRun, ignoresCount, IGNORES_COUNT_TEXT } from '$lib/components/siem/rules/readiness';
   import { formatDateTime } from '$lib/utils/datetime';
   import RuleExceptionsPanel from '$lib/components/siem/rules/RuleExceptionsPanel.svelte';
   import RuleNoticeField from '$lib/components/siem/rules/RuleNoticeField.svelte';
@@ -358,6 +359,14 @@
         </section>
       {/if}
 
+      {#if cannotRun(rule)}
+        <UnsupportedNotice
+          problems={rule.supportProblems}
+          list={false}
+          consequence="It cannot be moved to Test or Production. The reasons are under Can it match your logs."
+        />
+      {/if}
+
       {#if rule.sourceRemovedAt}
         <p role="status" class="rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-sm">
           The source of this rule no longer has it, since {formatDateTime(rule.sourceRemovedAt)}. It is kept here,
@@ -489,6 +498,8 @@
           yaml={rule.yaml}
           reconstructed={rule.yamlReconstructed}
           editable={rule.editable && canManage}
+          state={rule.state}
+          countIgnored={ignoresCount(rule)}
           organizationId={loadedRuleOrgId!}
           ruleId={loadedRuleId!}
           bind:editing={yamlEditing}
