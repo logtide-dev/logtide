@@ -76,6 +76,12 @@ function toListItem(
     hits7d: hits.get(row.id) ?? 0,
     lastFiredAt: toIso(row.last_fired_at),
     exceptionCount: exceptions.get(row.id) ?? 0,
+    evaluationErrors: Number(row.eval_error_count ?? 0),
+    lastEvaluationError: row.eval_error_message ?? null,
+    lastEvaluationErrorAt: toIso(row.eval_error_at),
+    supported: !row.support_problems?.length,
+    supportProblems: row.support_problems ?? [],
+    quietUntil: toIso(row.quiet_until),
   };
 }
 

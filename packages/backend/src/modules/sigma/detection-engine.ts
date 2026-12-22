@@ -1,7 +1,20 @@
 import { db } from '../../database/connection.js';
 import { SigmaConditionEvaluator } from './condition-evaluator.js';
+import { SigmaFieldMatcher } from './field-matcher.js';
+import { parseFieldKey } from './modifiers.js';
 import type { StoredLogRecord } from '@logtide/reservoir';
 import type { ParsedSigmaRule } from './types.js';
+
+/** Matched values longer than this are cut in matched_fields. */
+const MATCHED_VALUE_MAX = 2000;
+
+/** Told about a rule that could not be evaluated, or only in part. */
+export type OnRuleError = (ruleId: string, message: string) => void;
+
+export interface RuleErrorSummary {
+  count: number;
+  message: string;
+}
 
 /**
  * SigmaDetectionEngine - Orchestrate Sigma rule evaluation on log data
@@ -78,12 +91,13 @@ export class SigmaDetectionEngine {
   /**
    * Evaluate one rule against one log. Pure, no DB. Returns null when the
    * logsource does not match, the detection does not match, or evaluation
-   * throws (the error is logged).
+   * throws. Errors go to onError, so that they are counted and shown.
    */
   static matchRule(
     rule: ParsedSigmaRule,
     log: LogEntry,
-    flattened?: Record<string, any>
+    flattened?: Record<string, any>,
+    onError?: OnRuleError
   ): MatchedRule | null {
     try {
       if (!this.matchLogsource(rule.logsource, log)) {
@@ -91,7 +105,9 @@ export class SigmaDetectionEngine {
       }
 
       const flat = flattened ?? this.flattenLogEntry(log);
-      const matched = SigmaConditionEvaluator.evaluateDetection(rule.detection, flat, false);
+      const issues: string[] = [];
+      const matched = SigmaConditionEvaluator.evaluateDetection(rule.detection, flat, false, issues);
+      if (issues.length > 0) onError?.(rule.id, issues[0]);
       if (!matched) {
         return null;
       }
@@ -105,13 +121,17 @@ export class SigmaDetectionEngine {
         matchedFields: this.extractMatchedFields(rule.detection, flat),
       };
     } catch (error) {
-      // Log evaluation error but let callers continue with other rules
-      console.error(
-        '[SigmaDetectionEngine] Error evaluating rule %s (%s):',
-        rule.id,
-        rule.title,
-        error
-      );
+      // Count or log the error, and let callers continue with other rules
+      if (onError) {
+        onError(rule.id, error instanceof Error ? error.message : String(error));
+      } else {
+        console.error(
+          '[SigmaDetectionEngine] Error evaluating rule %s (%s):',
+          rule.id,
+          rule.title,
+          error
+        );
+      }
       return null;
     }
   }
@@ -305,7 +325,8 @@ export class SigmaDetectionEngine {
   static async evaluateBatch(
     logs: LogEntry[],
     organizationId: string,
-    projectId?: string
+    projectId?: string,
+    errors?: Map<string, RuleErrorSummary>
   ): Promise<Map<number, DetectionResult>> {
     const results = new Map<number, DetectionResult>();
 
@@ -320,6 +341,14 @@ export class SigmaDetectionEngine {
       return results;
     }
 
+    const onError: OnRuleError | undefined =
+      errors &&
+      ((ruleId, message) => {
+        const seen = errors.get(ruleId);
+        if (seen) seen.count++;
+        else errors.set(ruleId, { count: 1, message });
+      });
+
     // Evaluate each log
     for (let i = 0; i < logs.length; i++) {
       const logEntry = logs[i];
@@ -327,7 +356,7 @@ export class SigmaDetectionEngine {
       const matchedRules: MatchedRule[] = [];
 
       for (const rule of rules) {
-        const matched = this.matchRule(rule, logEntry, flattenedLog);
+        const matched = this.matchRule(rule, logEntry, flattenedLog, onError);
         if (matched) matchedRules.push(matched);
       }
 
@@ -341,8 +370,8 @@ export class SigmaDetectionEngine {
   }
 
   /**
-   * Extract matched fields from detection patterns
-   * Returns the field names and values that were checked in the detection
+   * The log fields the detection looks at, with their values, whatever the
+   * modifiers on them and whether the selection is one map or a list of maps.
    */
   private static extractMatchedFields(
     detection: any,
@@ -351,20 +380,20 @@ export class SigmaDetectionEngine {
     const matchedFields: Record<string, any> = {};
 
     try {
-      // Extract field names from all detection patterns
-      const patterns = Object.keys(detection).filter(k => k !== 'condition' && k !== 'timeframe');
-
-      for (const patternKey of patterns) {
-        const pattern = detection[patternKey];
-
-        if (typeof pattern === 'object' && pattern !== null) {
-          // Extract field names from the pattern
-          Object.keys(pattern).forEach(fieldName => {
-            // If this field exists in the log, include it
-            if (fieldName in flattenedLog) {
-              matchedFields[fieldName] = flattenedLog[fieldName];
-            }
-          });
+      for (const [name, selection] of Object.entries(detection)) {
+        if (name === 'condition' || name === 'timeframe') continue;
+        for (const map of ([] as unknown[]).concat(selection)) {
+          if (typeof map !== 'object' || map === null) continue;
+          for (const key of Object.keys(map)) {
+            const { field } = parseFieldKey(key);
+            if (field === '') continue;
+            const value = SigmaFieldMatcher.getNestedField(flattenedLog, field);
+            if (value === undefined) continue;
+            matchedFields[field] =
+              typeof value === 'string' && value.length > MATCHED_VALUE_MAX
+                ? value.slice(0, MATCHED_VALUE_MAX)
+                : value;
+          }
         }
       }
     } catch (error) {

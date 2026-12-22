@@ -105,8 +105,8 @@ describe('SigmaDetectionEngine (unit)', () => {
             expect(m.ruleLevel).toBe('high');
             expect(m.ruleTags).toEqual(['attack.t1059']);
             expect(m.matchedAt).toBeInstanceOf(Date);
-            // The field key carries the modifier, which is not a log field
-            expect(m.matchedFields).toEqual({});
+            // The modifier on the key does not hide the field
+            expect(m.matchedFields).toEqual({ message: 'an ATTACK happened' });
         });
 
         it('does not match when the detection does not match', async () => {
@@ -227,7 +227,7 @@ describe('SigmaDetectionEngine (unit)', () => {
                 detection: {
                     selection: { 'metadata.tags': '*admin*' },
                     filter: { 'metadata.extra|exists': true },
-                    condition: 'selection and not filter',
+                    condition: 'selection and filter',
                 },
             })];
             const result = await SigmaDetectionEngine.evaluateLog(
@@ -235,7 +235,7 @@ describe('SigmaDetectionEngine (unit)', () => {
                 ORG,
             );
             expect(result.matched).toBe(true);
-            expect(result.matchedRules[0].matchedFields).toEqual({ 'metadata.tags': ['admin'] });
+            expect(result.matchedRules[0].matchedFields).toEqual({ 'metadata.tags': ['admin'], 'metadata.extra': null });
         });
 
         it('ignores keyword-list and non-object patterns when extracting fields', async () => {

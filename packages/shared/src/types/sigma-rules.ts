@@ -11,6 +11,13 @@ export type SigmaRuleSource = 'custom' | 'sigmahq' | 'pack';
 
 export type SigmaRuleSortKey = 'title' | 'level' | 'hits7d' | 'lastFiredAt' | 'createdAt';
 
+/** One reason why a rule is not supported. */
+export interface SigmaSupportProblem {
+  code: string;
+  message: string;
+  path: string;
+}
+
 export interface SigmaRuleListItem {
   id: string;
   organizationId: string;
@@ -41,6 +48,15 @@ export interface SigmaRuleListItem {
   hits7d: number;
   lastFiredAt: string | null;
   exceptionCount: number;
+  /** Times the rule could not be evaluated, and the last reason. */
+  evaluationErrors: number;
+  lastEvaluationError: string | null;
+  lastEvaluationErrorAt: string | null;
+  /** False when the engine cannot evaluate the rule; it stays off. */
+  supported: boolean;
+  supportProblems: SigmaSupportProblem[];
+  /** Until then detections are recorded but open nothing and notify nobody. */
+  quietUntil: string | null;
 }
 
 export interface SigmaRuleDetail extends SigmaRuleListItem {
@@ -59,6 +75,7 @@ export interface SigmaRuleListQuery {
   source?: SigmaRuleSource[];
   category?: PackCategory[];
   enabled?: boolean;
+  supported?: boolean;
   projectId?: string;
   sortBy?: SigmaRuleSortKey;
   sortOrder?: 'asc' | 'desc';

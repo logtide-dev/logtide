@@ -1,4 +1,4 @@
-import { SigmaDetectionEngine, type LogEntry } from '../../modules/sigma/detection-engine.js';
+import { SigmaDetectionEngine, type LogEntry, type RuleErrorSummary } from '../../modules/sigma/detection-engine.js';
 import { db } from '../../database/connection.js';
 import { createQueue } from '../connection.js';
 import { SiemService } from '../../modules/siem/service.js';
@@ -45,6 +45,27 @@ export interface SigmaDetectionMatch {
   matchedFields?: Record<string, any>;
 }
 
+/** A rule that fails is counted on the rule, where its owner can see it. */
+async function recordRuleErrors(organizationId: string, errors: Map<string, RuleErrorSummary>): Promise<void> {
+  for (const [ruleId, { count, message }] of errors) {
+    console.warn('[SigmaDetection] Rule %s could not be evaluated %d time(s): %s', ruleId, count, message);
+    try {
+      await db
+        .updateTable('sigma_rules')
+        .set({
+          eval_error_count: sql<number>`eval_error_count + ${count}`,
+          eval_error_message: message.slice(0, 500),
+          eval_error_at: sql<Date>`now()`,
+        })
+        .where('organization_id', '=', organizationId)
+        .where('id', '=', ruleId)
+        .execute();
+    } catch (error) {
+      console.error('[SigmaDetection] Error recording rule errors:', error);
+    }
+  }
+}
+
 /**
  * Process Sigma detection job
  * Evaluates a batch of logs against active Sigma rules
@@ -58,11 +79,14 @@ export async function processSigmaDetection(job: any) {
 
   try {
     // Evaluate logs against Sigma rules
+    const ruleErrors = new Map<string, RuleErrorSummary>();
     const results = await SigmaDetectionEngine.evaluateBatch(
       data.logs,
       data.organizationId,
-      data.projectId
+      data.projectId,
+      ruleErrors
     );
+    await recordRuleErrors(data.organizationId, ruleErrors);
 
     // Collect all matches
     let allMatches: SigmaDetectionMatch[] = [];
