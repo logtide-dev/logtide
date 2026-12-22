@@ -228,7 +228,8 @@ describe('detections of every source', () => {
   it('are added to an incident from a row of the grouped list, by rule id or by the older field', async () => {
     const s = await setup();
     const all = await sources(s);
-    await recordAndGroup(s, KINDS.map((k) => ({ ...all[k], severity: 'low' })));
+    // Not grouped yet: a detector would open its incident at once, however low.
+    await record(s, KINDS.map((k) => ({ ...all[k], severity: 'low' })));
     const owner = await client(s.user.id);
     const list = await owner('GET', `/api/v1/siem/detections/groups?organizationId=${s.orgId}`);
     expect(list.body.total).toBe(3);
