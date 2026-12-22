@@ -314,7 +314,13 @@ describe('editing keys and receivers', () => {
     await fireEvent.input(within(dialog).getByLabelText(/Allowed origins/), { target: { value: '' } });
     expect(dialog.textContent).toContain('any origin or IP');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
-    await waitFor(() => expect(m.updateKey).toHaveBeenCalledWith('p1', 'k2', { name: 'New name', allowedOrigins: null }));
+    await waitFor(() =>
+      expect(m.updateKey).toHaveBeenCalledWith('p1', 'k2', {
+        name: 'New name',
+        allowedOrigins: null,
+        expected: { name: 'Old key', allowedOrigins: ['https://a.example.com'] },
+      }),
+    );
     expect(m.toastSuccess).toHaveBeenCalledWith('API key updated');
     expect(m.createKey).not.toHaveBeenCalled();
   });
@@ -338,7 +344,12 @@ describe('editing keys and receivers', () => {
     await waitFor(() => expect(within(dialog).getByTestId('mapping-result').textContent).toContain('Build failed'));
     expect(m.updateReceiver).not.toHaveBeenCalled();
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
-    await waitFor(() => expect(m.updateReceiver).toHaveBeenCalledWith('p1', 'r2', { name: 'Builds', fieldMapping: mapping }));
+    await waitFor(() =>
+      expect(m.updateReceiver).toHaveBeenCalledWith('p1', 'r2', {
+        fieldMapping: mapping,
+        expected: { name: 'Builds', fieldMapping: generic.fieldMapping },
+      }),
+    );
   });
 
   it('only renames a receiver whose adapter has no mapping', async () => {
@@ -349,7 +360,12 @@ describe('editing keys and receivers', () => {
     expect(within(dialog).queryByLabelText('Message path')).toBeNull();
     await fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value: 'CI' } });
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
-    await waitFor(() => expect(m.updateReceiver).toHaveBeenCalledWith('p1', 'r1', { name: 'CI' }));
+    await waitFor(() =>
+      expect(m.updateReceiver).toHaveBeenCalledWith('p1', 'r1', {
+        name: 'CI',
+        expected: { name: 'CI hook', fieldMapping: null },
+      }),
+    );
     expect(m.listEvents).not.toHaveBeenCalled();
   });
 
@@ -357,5 +373,36 @@ describe('editing keys and receivers', () => {
     viewer.role = 'member';
     await renderLoaded();
     expect(screen.queryByRole('button', { name: /^Edit (API key|receiver)/ })).toBeNull();
+  });
+
+  it('sends only the rename, so a restriction set meanwhile stays', async () => {
+    m.updateKey.mockResolvedValue(undefined);
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit API key Server key' }));
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.input(within(dialog).getByLabelText('API key name'), { target: { value: 'Renamed' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(m.updateKey).toHaveBeenCalledTimes(1));
+    expect(m.updateKey.mock.calls[0][2]).not.toHaveProperty('allowedOrigins');
+  });
+
+  it('writes nothing when nothing changed', async () => {
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit API key Server key' }));
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(m.updateKey).not.toHaveBeenCalled();
+  });
+
+  it('shows a refused write and reloads the list', async () => {
+    m.updateKey.mockRejectedValue(new Error('Changed since you opened it. Name now: "Other".'));
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit API key Server key' }));
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.input(within(dialog).getByLabelText('API key name'), { target: { value: 'Mine' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(within(dialog).getByRole('alert').textContent).toContain('Name now: "Other"'));
+    expect(m.listKeys).toHaveBeenCalledTimes(2);
   });
 });

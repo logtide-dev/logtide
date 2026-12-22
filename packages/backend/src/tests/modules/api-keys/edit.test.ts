@@ -98,4 +98,31 @@ describe('editing an API key', () => {
     expect((await app.inject({ method: 'PATCH', url: crossed, headers: stranger.headers, payload: { name: 'x' } })).statusCode).toBe(404);
     expect((await row()).name).toBe('ci');
   });
+
+  it('refuses a write on a key changed since it was opened, and says what it is now', async () => {
+    const { admin, url, row } = await setup();
+    const opened = { name: 'ci', allowedOrigins: null };
+
+    const res = await app.inject({ method: 'PATCH', url, headers: admin.headers, payload: { name: 'renamed', expected: opened } });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toContain('https://app.example.com');
+    expect((await row()).name).toBe('ci');
+    const fresh = await app.inject({
+      method: 'PATCH',
+      url,
+      headers: admin.headers,
+      payload: { name: 'renamed', expected: { name: 'ci', allowedOrigins: ['https://app.example.com'] } },
+    });
+    expect(fresh.statusCode).toBe(200);
+    // A rename leaves the restriction alone.
+    expect((await row()).allowed_origins).toEqual(['https://app.example.com']);
+  });
+
+  it('records the origins the key had before', async () => {
+    const { admin, url, key } = await setup();
+    await app.inject({ method: 'PATCH', url, headers: admin.headers, payload: { allowedOrigins: [] } });
+    const audit = await db.selectFrom('audit_log').select('metadata').where('resource_id', '=', key.id).executeTakeFirstOrThrow();
+    expect(audit.metadata).toMatchObject({ allowedOrigins: [], previous: { allowedOrigins: ['https://app.example.com'] } });
+  });
 });

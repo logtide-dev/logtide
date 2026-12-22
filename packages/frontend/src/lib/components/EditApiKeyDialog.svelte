@@ -7,12 +7,13 @@
   import Textarea from '$lib/components/ui/textarea/textarea.svelte';
   import Spinner from './Spinner.svelte';
   import { parseOrigins } from '$lib/utils/origins';
-  import type { ApiKey } from '$lib/api/api-keys';
+  import type { ApiKey, ApiKeyPatch } from '$lib/api/api-keys';
 
   interface Props {
     /** The key being edited; the dialog is open while there is one. */
     apiKey: ApiKey | null;
-    onSubmit: (patch: { name: string; allowedOrigins: string[] | null }) => Promise<void>;
+    /** Only what was changed, with the values the dialog opened with. */
+    onSubmit: (patch: ApiKeyPatch & { expected: ApiKeyPatch }) => Promise<void>;
     onClose: () => void;
   }
 
@@ -34,13 +35,34 @@
 
   const opensUp = $derived(!!apiKey?.allowedOrigins?.length && parseOrigins(originsRaw) === null);
 
+  /** The fields edited here; the others are not written, so a change made elsewhere stays. */
+  function changes(key: ApiKey): ApiKeyPatch {
+    const before = parseOrigins(key.allowedOrigins?.join('\n') ?? '');
+    const after = parseOrigins(originsRaw);
+    return {
+      ...(name.trim() !== key.name && { name: name.trim() }),
+      ...(JSON.stringify(after) !== JSON.stringify(before) && { allowedOrigins: after }),
+    };
+  }
+
   async function handleSubmit(e: Event) {
     e.preventDefault();
-    if (submitting || !name.trim()) return;
+    if (submitting || !name.trim() || !apiKey) return;
+    const patch = changes(apiKey);
+    if (Object.keys(patch).length === 0) {
+      onClose();
+      return;
+    }
     submitting = true;
     error = '';
     try {
-      await onSubmit({ name: name.trim(), allowedOrigins: parseOrigins(originsRaw) });
+      await onSubmit({
+        ...patch,
+        expected: {
+          name: apiKey.name,
+          allowedOrigins: apiKey.allowedOrigins?.length ? apiKey.allowedOrigins : null,
+        },
+      });
       onClose();
     } catch (e) {
       error = e instanceof Error ? e.message : 'Could not update the API key';

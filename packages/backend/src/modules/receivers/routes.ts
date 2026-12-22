@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { logSchema, receiverAdapterTypeSchema, receiverFieldMappingSchema } from '@logtide/shared';
+import { isDeepStrictEqual } from 'node:util';
+import { logSchema, receiverAdapterTypeSchema, receiverFieldMappingSchema, type ReceiverFieldMapping } from '@logtide/shared';
 import { context } from '@logtide/shared/context';
 import { receiversService } from './service.js';
 import { getAdapter } from './adapters/index.js';
@@ -15,6 +16,15 @@ import { OrganizationsService } from '../organizations/service.js';
 
 const organizationsService = new OrganizationsService();
 const ADMIN_ONLY_ERROR = 'Only organization owners and admins can manage receivers';
+
+const MAX_LEVEL_MAP_ENTRIES = 100;
+const LEVEL_MAP_ERROR = `levelMap can have at most ${MAX_LEVEL_MAP_ENTRIES} entries`;
+
+/** A larger map stored before the limit existed stays usable as long as it is not changed. */
+function levelMapTooBig(next: ReceiverFieldMapping | null | undefined, stored?: ReceiverFieldMapping | null): boolean {
+  const map = next?.levelMap;
+  return !!map && Object.keys(map).length > MAX_LEVEL_MAP_ENTRIES && !isDeepStrictEqual(map, stored?.levelMap);
+}
 
 const createReceiverSchema = z
   .object({
@@ -32,6 +42,8 @@ const updateReceiverSchema = z
     name: z.string().trim().min(1).max(100).optional(),
     enabled: z.boolean().optional(),
     fieldMapping: receiverFieldMappingSchema.optional().nullable(),
+    // What the caller was looking at: the write is refused if that is not so any more.
+    expected: z.strictObject({ name: z.string().optional(), fieldMapping: z.unknown() }).optional(),
   })
   .refine((v) => v.name !== undefined || v.enabled !== undefined || v.fieldMapping !== undefined, {
     message: 'At least one field must be provided',
@@ -86,6 +98,9 @@ export async function receiversRoutes(fastify: FastifyInstance) {
     try {
       const { projectId } = projectIdSchema.parse(request.params);
       const body = createReceiverSchema.parse(request.body);
+      if (levelMapTooBig(body.fieldMapping)) {
+        return reply.status(400).send({ error: LEVEL_MAP_ERROR });
+      }
 
       // A receiver mints an ingest credential, so it carries the same gates as
       // API key creation (both no-ops unless their hosting seam is on).
@@ -148,7 +163,7 @@ export async function receiversRoutes(fastify: FastifyInstance) {
   fastify.patch('/:projectId/receivers/:id', async (request: any, reply) => {
     try {
       const { projectId, id } = receiverIdSchema.parse(request.params);
-      const body = updateReceiverSchema.parse(request.body);
+      const { expected, ...body } = updateReceiverSchema.parse(request.body);
 
       const project = await projectsService.getProjectById(projectId, request.user.id);
       if (!project || project.deletedAt) {
@@ -166,9 +181,23 @@ export async function receiversRoutes(fastify: FastifyInstance) {
         return reply.status(400).send({ error: 'fieldMapping is only supported by the generic adapter' });
       }
 
-      const updated = await receiversService.updateReceiver(id, projectId, body);
-      if (!updated) {
+      if (levelMapTooBig(body.fieldMapping, receiver.fieldMapping)) {
+        return reply.status(400).send({ error: LEVEL_MAP_ERROR });
+      }
+
+      const result = await receiversService.editReceiver(id, projectId, body, expected);
+      if (result.status === 'not_found') {
         return reply.status(404).send({ error: 'Receiver not found' });
+      }
+      if (result.status === 'changed') {
+        const { name, fieldMapping } = result.current;
+        return reply.status(409).send({
+          error:
+            'This receiver was changed since you opened it, so nothing was saved. ' +
+            `Name now: "${name}". Field mapping now: ${fieldMapping ? JSON.stringify(fieldMapping).slice(0, 500) : 'none'}. ` +
+            'Close this dialog and open it again to edit the current values.',
+          current: result.current,
+        });
       }
       await auditLogService.record({
         action: 'receiver.updated',
@@ -240,6 +269,9 @@ export async function receiversRoutes(fastify: FastifyInstance) {
       }
       if (receiver.adapterType !== 'generic') {
         return reply.status(400).send({ error: 'fieldMapping is only supported by the generic adapter' });
+      }
+      if (levelMapTooBig(body.fieldMapping, receiver.fieldMapping)) {
+        return reply.status(400).send({ error: LEVEL_MAP_ERROR });
       }
       const event = await receiversService.getEventPayload(id, body.eventId);
       if (!event) {

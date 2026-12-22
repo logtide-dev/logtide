@@ -39,6 +39,8 @@ const updateApiKeySchema = z
   .strictObject({
     name: z.string().trim().min(1, 'Name is required').max(100, 'Name too long').optional(),
     allowedOrigins: allowedOriginsSchema,
+    // What the caller was looking at: the write is refused if that is not so any more.
+    expected: z.strictObject({ name: z.string().optional(), allowedOrigins: z.array(z.string()).nullable().optional() }).optional(),
   })
   .refine((v) => v.name !== undefined || v.allowedOrigins !== undefined, {
     message: 'At least one field must be provided',
@@ -160,7 +162,7 @@ export async function apiKeysRoutes(fastify: FastifyInstance) {
   fastify.patch('/:projectId/api-keys/:id', async (request: any, reply) => {
     try {
       const { projectId, id } = apiKeyIdSchema.parse(request.params);
-      const body = updateApiKeySchema.parse(request.body);
+      const { expected, ...body } = updateApiKeySchema.parse(request.body);
 
       const project = await projectsService.getProjectById(projectId, request.user.id);
       if (!project || project.deletedAt) {
@@ -170,15 +172,26 @@ export async function apiKeysRoutes(fastify: FastifyInstance) {
         return reply.status(403).send({ error: ADMIN_ONLY_ERROR });
       }
 
-      if (!(await apiKeysService.updateApiKey(id, projectId, body))) {
+      const result = await apiKeysService.updateApiKey(id, projectId, body, expected);
+      if (result.status === 'not_found') {
         return reply.status(404).send({ error: 'API key not found' });
+      }
+      if (result.status === 'changed') {
+        const { name, allowedOrigins } = result.current;
+        return reply.status(409).send({
+          error:
+            'This key was changed since you opened it, so nothing was saved. ' +
+            `Name now: "${name}". Allowed origins now: ${allowedOrigins?.join(', ') ?? 'any'}. ` +
+            'Close this dialog and open it again to edit the current values.',
+          current: result.current,
+        });
       }
 
       await auditLogService.record({
         action: 'apikey.updated',
         target: { type: 'api_key', id },
         organizationId: project.organizationId,
-        metadata: { projectId, ...body },
+        metadata: { projectId, ...body, previous: result.previous },
       });
 
       return reply.send({ success: true });

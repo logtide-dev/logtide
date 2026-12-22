@@ -92,12 +92,12 @@ describe('editing a receiver and trying its field mapping', () => {
 
   it('says why a mapped event would not become a log', async () => {
     const { admin, id, base } = await setup();
-    const eventId = await receiversService.recordEvent(id, { text: 'x'.repeat(100_001) });
+    const eventId = await receiversService.recordEvent(id, { ts: 8.64e15 });
     const res = await app.inject({
       method: 'POST',
       url: `${base}/test-mapping`,
       headers: admin.headers,
-      payload: { eventId, fieldMapping: { message: 'text' } },
+      payload: { eventId, fieldMapping: { timestamp: 'ts' } },
     });
     expect(res.statusCode).toBe(200);
     expect(res.json().log).toBeNull();
@@ -121,5 +121,54 @@ describe('editing a receiver and trying its field mapping', () => {
     const res = await test(base, admin.headers, theirEvent);
     expect(res.statusCode).toBe(404);
     expect(res.body).not.toContain('theirs');
+  });
+
+  it('refuses a write on a receiver changed since it was opened, and says what it is now', async () => {
+    const { admin, base, row } = await setup();
+    const opened = { name: 'ci', fieldMapping: { message: 'wrong.path' } };
+    await db.updateTable('receivers').set({ field_mapping: mapping }).execute();
+
+    const res = await app.inject({
+      method: 'PATCH',
+      url: base,
+      headers: admin.headers,
+      payload: { name: 'renamed', expected: opened },
+    });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toContain('build.severity');
+    expect(await row()).toMatchObject({ name: 'ci', field_mapping: mapping });
+    const fresh = await app.inject({
+      method: 'PATCH',
+      url: base,
+      headers: admin.headers,
+      // Key order does not matter.
+      payload: { name: 'renamed', expected: { fieldMapping: { service: 'build.app', level: 'build.severity', message: 'build.text' }, name: 'ci' } },
+    });
+    expect(fresh.statusCode).toBe(200);
+  });
+
+  it('caps a new or changed level map at 100 entries, and leaves a stored larger one usable', async () => {
+    const { admin, ctx, base, eventId } = await setup();
+    const levelMap = Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`l${i}`, 'info' as const]));
+    const create = await app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${ctx.project.id}/receivers`,
+      headers: admin.headers,
+      payload: { name: 'big', adapterType: 'generic', fieldMapping: { levelMap } },
+    });
+    expect(create.statusCode).toBe(400);
+    const patch = (payload: object) => app.inject({ method: 'PATCH', url: base, headers: admin.headers, payload });
+    expect((await patch({ fieldMapping: { levelMap } })).statusCode).toBe(400);
+
+    await db.updateTable('receivers').set({ field_mapping: { levelMap } }).execute();
+    expect((await patch({ fieldMapping: { levelMap, message: 'build.text' } })).statusCode).toBe(200);
+    const tried = await app.inject({
+      method: 'POST',
+      url: `${base}/test-mapping`,
+      headers: admin.headers,
+      payload: { eventId, fieldMapping: { levelMap } },
+    });
+    expect(tried.statusCode).toBe(200);
   });
 });

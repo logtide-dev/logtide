@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { ApiKeyType } from '@logtide/shared';
 import { db } from '../../database/connection.js';
 import { CacheManager, CACHE_TTL } from '../../utils/cache.js';
@@ -21,6 +22,16 @@ export interface ApiKey {
   lastUsed: Date | null;
   revoked: boolean;
 }
+
+export interface ApiKeyEdit {
+  name?: string;
+  allowedOrigins?: string[] | null;
+}
+
+export type ApiKeyEditResult =
+  | { status: 'updated'; previous: Required<ApiKeyEdit> }
+  | { status: 'changed'; current: Required<ApiKeyEdit> }
+  | { status: 'not_found' };
 
 export interface CreateApiKeyInput {
   projectId: string;
@@ -289,30 +300,50 @@ export class ApiKeysService {
 
   /**
    * Rename a key or change where it may be used from. The key itself and its
-   * type never change. False for an unknown or revoked key.
+   * type never change. With `expected` (the values the caller was looking at),
+   * nothing is written when the key is not like that any more.
    */
   async updateApiKey(
     id: string,
     projectId: string,
-    patch: { name?: string; allowedOrigins?: string[] | null }
-  ): Promise<boolean> {
-    const updated = await db
-      .updateTable('api_keys')
-      .set({
-        ...(patch.name !== undefined && { name: patch.name }),
-        ...(patch.allowedOrigins !== undefined && {
-          allowed_origins: patch.allowedOrigins?.length ? patch.allowedOrigins : null,
-        }),
-      })
-      .where('id', '=', id)
-      .where('project_id', '=', projectId)
-      .where('revoked', '=', false)
-      .returning('key_hash')
-      .executeTakeFirst();
-    if (!updated) return false;
+    patch: ApiKeyEdit,
+    expected?: ApiKeyEdit
+  ): Promise<ApiKeyEditResult> {
+    const result = await db.transaction().execute(async (trx): Promise<ApiKeyEditResult & { keyHash?: string }> => {
+      const row = await trx
+        .selectFrom('api_keys')
+        .select(['name', 'allowed_origins', 'key_hash'])
+        .where('id', '=', id)
+        .where('project_id', '=', projectId)
+        .where('revoked', '=', false)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!row) return { status: 'not_found' };
+      const current = { name: row.name, allowedOrigins: row.allowed_origins?.length ? row.allowed_origins : null };
+      const stale =
+        (expected?.name !== undefined && expected.name !== current.name) ||
+        (expected?.allowedOrigins !== undefined &&
+          !isDeepStrictEqual(expected.allowedOrigins?.length ? expected.allowedOrigins : null, current.allowedOrigins));
+      if (stale) return { status: 'changed', current };
+
+      await trx
+        .updateTable('api_keys')
+        .set({
+          ...(patch.name !== undefined && { name: patch.name }),
+          ...(patch.allowedOrigins !== undefined && {
+            allowed_origins: patch.allowedOrigins?.length ? patch.allowedOrigins : null,
+          }),
+        })
+        .where('id', '=', id)
+        .where('project_id', '=', projectId)
+        .execute();
+      return { status: 'updated', previous: current, keyHash: row.key_hash };
+    });
+
+    if (result.status !== 'updated') return result;
     // The new origins hold from the next request on.
-    await CacheManager.invalidateApiKey(updated.key_hash);
-    return true;
+    await CacheManager.invalidateApiKey(result.keyHash!);
+    return { status: 'updated', previous: result.previous };
   }
 
   /**

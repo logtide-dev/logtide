@@ -52,6 +52,12 @@ export interface MappingTestResult {
   error: string | null;
 }
 
+export interface ReceiverPatch {
+  name?: string;
+  enabled?: boolean;
+  fieldMapping?: ReceiverFieldMapping | null;
+}
+
 export class ReceiversAPI {
   constructor(private getToken: () => string | null) {}
 
@@ -94,7 +100,7 @@ export class ReceiversAPI {
   async update(
     projectId: string,
     id: string,
-    patch: { name?: string; enabled?: boolean; fieldMapping?: ReceiverFieldMapping | null }
+    patch: ReceiverPatch & { expected?: ReceiverPatch }
   ): Promise<void> {
     const response = await this.request(`/projects/${projectId}/receivers/${id}`, {
       method: 'PATCH',

@@ -17,6 +17,11 @@ export interface ApiKey {
   revoked: boolean;
 }
 
+export interface ApiKeyPatch {
+  name?: string;
+  allowedOrigins?: string[] | null;
+}
+
 export interface CreateApiKeyInput {
   name: string;
   type?: ApiKeyType;
@@ -86,7 +91,7 @@ export class ApiKeysAPI {
   async update(
     projectId: string,
     id: string,
-    patch: { name?: string; allowedOrigins?: string[] | null }
+    patch: ApiKeyPatch & { expected?: ApiKeyPatch }
   ): Promise<void> {
     const response = await this.request(`/projects/${projectId}/api-keys/${id}`, {
       method: 'PATCH',

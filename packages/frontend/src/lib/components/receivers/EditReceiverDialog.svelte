@@ -13,13 +13,15 @@
     type Receiver,
     type ReceiverEvent,
     type ReceiverFieldMapping,
+    type ReceiverPatch,
   } from '$lib/api/receivers';
 
   interface Props {
     projectId: string;
     /** The receiver being edited; the dialog is open while there is one. */
     receiver: Receiver | null;
-    onSubmit: (patch: { name: string; fieldMapping?: ReceiverFieldMapping | null }) => Promise<void>;
+    /** Only what was changed, with the values the dialog opened with. */
+    onSubmit: (patch: ReceiverPatch & { expected: ReceiverPatch }) => Promise<void>;
     onClose: () => void;
   }
 
@@ -111,11 +113,21 @@
 
   async function handleSubmit(e: Event) {
     e.preventDefault();
-    if (submitting || !name.trim()) return;
+    if (submitting || !name.trim() || !receiver) return;
+    // What was not edited here is not written, so a change made elsewhere stays.
+    const pathsChanged = generic && PATHS.some(({ key }) => paths[key].trim() !== (receiver?.fieldMapping?.[key] ?? ''));
+    const patch: ReceiverPatch = {
+      ...(name.trim() !== receiver.name && { name: name.trim() }),
+      ...(pathsChanged && { fieldMapping: mapping }),
+    };
+    if (Object.keys(patch).length === 0) {
+      onClose();
+      return;
+    }
     submitting = true;
     error = '';
     try {
-      await onSubmit({ name: name.trim(), ...(generic && { fieldMapping: mapping }) });
+      await onSubmit({ ...patch, expected: { name: receiver.name, fieldMapping: receiver.fieldMapping } });
       onClose();
     } catch (e) {
       error = e instanceof Error ? e.message : 'Could not update the receiver';

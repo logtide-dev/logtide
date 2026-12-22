@@ -6,7 +6,7 @@
   import UnsavedChangesDialog from '$lib/components/app/UnsavedChangesDialog.svelte';
   import { currentOrganization } from '$lib/stores/organization';
   import { projectsAPI } from '$lib/api/projects';
-  import { apiKeysAPI, type ApiKey, type ApiKeyType } from '$lib/api/api-keys';
+  import { apiKeysAPI, type ApiKey, type ApiKeyPatch, type ApiKeyType } from '$lib/api/api-keys';
   import { firstSignalAPI } from '$lib/api/first-signal';
   import { toastStore } from '$lib/stores/toast';
   import { getApiUrl } from '$lib/config';
@@ -37,6 +37,7 @@
     type Receiver,
     type ReceiverAdapterType,
     type ReceiverFieldMapping,
+    type ReceiverPatch,
   } from '$lib/api/receivers';
   import { PROJECT_TRASH_DIALOG_TEXT, PROJECT_TRASH_TOAST } from '$lib/utils/project-trash';
   import Trash2 from '@lucide/svelte/icons/trash-2';
@@ -253,17 +254,27 @@
     return response;
   }
 
-  async function handleEditApiKey(patch: { name: string; allowedOrigins: string[] | null }) {
+  async function handleEditApiKey(patch: ApiKeyPatch & { expected: ApiKeyPatch }) {
     if (!projectId || !apiKeyToEdit) return;
-    // Errors propagate to the dialog, which shows the message inline.
-    await apiKeysAPI.update(projectId, apiKeyToEdit.id, patch);
+    try {
+      await apiKeysAPI.update(projectId, apiKeyToEdit.id, patch);
+    } catch (e) {
+      // The dialog shows the message; the list behind it may be what was old.
+      await loadApiKeys();
+      throw e;
+    }
     toastStore.success('API key updated');
     await loadApiKeys();
   }
 
-  async function handleEditReceiver(patch: { name: string; fieldMapping?: ReceiverFieldMapping | null }) {
+  async function handleEditReceiver(patch: ReceiverPatch & { expected: ReceiverPatch }) {
     if (!projectId || !receiverToEdit) return;
-    await receiversAPI.update(projectId, receiverToEdit.id, patch);
+    try {
+      await receiversAPI.update(projectId, receiverToEdit.id, patch);
+    } catch (e) {
+      await loadReceivers();
+      throw e;
+    }
     toastStore.success('Receiver updated');
     await loadReceivers();
   }
