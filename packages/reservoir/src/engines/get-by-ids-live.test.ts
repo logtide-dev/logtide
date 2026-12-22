@@ -105,7 +105,7 @@ for (const name of ['timescale', 'clickhouse', 'mongodb'] as const) {
         const young = { bounded: await read(engine, around), whole: await read(engine, { ids, projectId }) };
         await fill(engine, projectId, Array.from({ length: 40 }, (_, i) => 40 + i * 9));
         const old = { bounded: await read(engine, around), whole: await read(engine, { ids, projectId }) };
-        console.log(`SC16 getByIds ${name}: ${JSON.stringify({ young, old })}`);
+        console.log(`getByIds ${name}: ${JSON.stringify({ young, old })}`);
 
         expect(old.bounded).toBe(young.bounded);
         expect(old.bounded).toBeGreaterThan(0);
