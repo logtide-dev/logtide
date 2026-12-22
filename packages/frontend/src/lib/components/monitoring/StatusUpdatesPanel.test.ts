@@ -1,3 +1,4 @@
+import { chooseRowAction } from '$lib/test-utils/row-menu';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 
@@ -266,7 +267,7 @@ describe('StatusUpdatesPanel', () => {
   it('deleting a status update asks for confirmation first', async () => {
     renderPanel();
     await screen.findByText('API latency');
-    await fireEvent.click(screen.getByRole('button', { name: 'Delete API latency' }));
+    await chooseRowAction('API latency', 'Delete');
     const dialog = await screen.findByRole('alertdialog');
     expect(api.deleteStatusUpdate).not.toHaveBeenCalled();
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete status update' }));
@@ -276,7 +277,7 @@ describe('StatusUpdatesPanel', () => {
   it('post update dialog requires a message and can resolve', async () => {
     renderPanel();
     await screen.findByText('API latency');
-    await fireEvent.click(screen.getByRole('button', { name: 'Post an update to API latency' }));
+    await chooseRowAction('API latency', 'Post an update');
     const dialog = await screen.findByRole('dialog');
     const submit = within(dialog).getByRole('button', { name: 'Post update' });
     expect(submit).toBeDisabled();

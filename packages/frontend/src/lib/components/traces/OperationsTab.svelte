@@ -1,5 +1,6 @@
 <script lang="ts">
   import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import MoreActions from '$lib/components/app/MoreActions.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import { Button } from '$lib/components/ui/button';
@@ -34,9 +35,7 @@
 
   const ALERT_REASON = 'Alerts watch one project at a time';
 
-  function createAlert(event: Event, row: OperationRow) {
-    // The row opens the operation on click; this button must not.
-    event.stopPropagation();
+  function createAlert(row: OperationRow) {
     if (!alertProjectId || !onCreateAlert) return;
     onCreateAlert({
       ...spanAlertFromOperation(row, alertProjectId),
@@ -104,23 +103,16 @@
   const emptySnippet = emptyRows as unknown as Snippet;
   const mobileSnippet = mobileRow as unknown as Snippet<[OperationRow]>;
 
-  // The trailing action cell has a fixed width and is always there, so a hover moves nothing.
-  const alertColumn: DataTableColumn<OperationRow> = {
-    key: 'alert',
-    header: '',
-    controls: true,
-    class: 'w-10 min-w-10 max-w-10 px-0 text-center',
-    cell: cell(alertCell),
-  };
+  const alertColumn: DataTableColumn<OperationRow> = { key: 'actions', header: '', cell: cell(actionsCell) };
   const baseColumns: DataTableColumn<OperationRow>[] = [
-    { key: 'service', header: 'Service', sortable: true, cell: cell(serviceCell) },
-    { key: 'operation', header: 'Operation', sortable: true, cell: cell(operationCell) },
-    { key: 'count', header: 'Requests', sortable: true, class: 'text-right', cell: cell(countCell) },
-    { key: 'throughputPerMin', header: 'Throughput', sortable: true, class: 'text-right', cell: cell(throughputCell) },
-    { key: 'errorRate', header: 'Error rate', sortable: true, class: 'text-right', cell: cell(errorCell) },
-    { key: 'p50Ms', header: 'p50', sortable: true, class: 'text-right', cell: cell(p50Cell) },
-    { key: 'p95Ms', header: 'p95', sortable: true, class: 'text-right', cell: cell(p95Cell) },
-    { key: 'p99Ms', header: 'p99', sortable: true, class: 'text-right', cell: cell(p99Cell) },
+    { key: 'service', header: 'Service', sortable: true, priority: 2, fold: 'plain', cell: cell(serviceCell) },
+    { key: 'operation', header: 'Operation', sortable: true, main: true, cell: cell(operationCell) },
+    { key: 'count', header: 'Requests', sortable: true, priority: 3, class: 'text-right', cell: cell(countCell) },
+    { key: 'throughputPerMin', header: 'Throughput', sortable: true, priority: 7, class: 'text-right', cell: cell(throughputCell) },
+    { key: 'errorRate', header: 'Error rate', sortable: true, priority: 4, class: 'text-right', cell: cell(errorCell) },
+    { key: 'p50Ms', header: 'p50', sortable: true, priority: 8, class: 'text-right', cell: cell(p50Cell) },
+    { key: 'p95Ms', header: 'p95', sortable: true, priority: 1, class: 'text-right', cell: cell(p95Cell) },
+    { key: 'p99Ms', header: 'p99', sortable: true, priority: 6, class: 'text-right', cell: cell(p99Cell) },
   ];
   const columns = $derived(onCreateAlert ? [...baseColumns, alertColumn] : baseColumns);
 </script>
@@ -140,16 +132,16 @@
   {@const http = parseHttpMethod(r.operation)}
   {#if http}
     <SpanBadge badge={methodBadgeFor(http.method)} />
-    <span class="truncate">{http.path}</span>
+    <span class="min-w-0 truncate">{http.path}</span>
   {:else}
-    <span class="truncate">{r.operation}</span>
+    <span class="min-w-0 truncate">{r.operation}</span>
   {/if}
 {/snippet}
 
 {#snippet operationCell(r: OperationRow)}
   <button
     type="button"
-    class="inline-flex max-w-[32rem] items-center gap-1.5 rounded px-1 text-left font-mono text-xs hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    class="inline-flex max-w-full items-center gap-1.5 rounded px-1 text-left font-mono text-xs hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     title={r.operation}
     onclick={() => onOpen(r)}
     onkeydown={(e) => onKey(e, r)}
@@ -182,17 +174,19 @@
   <span class="tabular-nums">{formatDuration(num(r.p99Ms))}</span>
 {/snippet}
 
-{#snippet alertCell(r: OperationRow)}
-  <button
-    type="button"
-    class="inline-flex size-6 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed [tr:focus-within_&]:opacity-100 [tr:hover_&]:opacity-100"
-    aria-label="Create alert for {r.operation}"
-    title={alertProjectId ? 'Create alert' : ALERT_REASON}
-    disabled={!alertProjectId}
-    onclick={(e) => createAlert(e, r)}
-  >
-    <BellPlus class="size-3.5" aria-hidden="true" />
-  </button>
+{#snippet actionsCell(r: OperationRow)}
+  <MoreActions
+    row
+    label="Actions for {r.operation}"
+    actions={[
+      {
+        label: 'Create alert',
+        icon: BellPlus,
+        reason: alertProjectId ? undefined : ALERT_REASON,
+        onSelect: () => createAlert(r),
+      },
+    ]}
+  />
 {/snippet}
 
 {#snippet mobileRow(r: OperationRow)}
@@ -215,7 +209,7 @@
       class="mt-1.5 inline-flex h-9 items-center gap-1 rounded text-xs text-primary-text underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:text-muted-foreground disabled:no-underline max-md:h-11"
       title={alertProjectId ? undefined : ALERT_REASON}
       disabled={!alertProjectId}
-      onclick={(e) => createAlert(e, r)}
+      onclick={() => createAlert(r)}
     >
       <BellPlus class="size-3.5" aria-hidden="true" />
       Create alert

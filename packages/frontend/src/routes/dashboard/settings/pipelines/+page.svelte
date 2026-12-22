@@ -20,6 +20,7 @@
   import PipelineFailures from '$lib/components/pipelines/PipelineFailures.svelte';
   import Plus from '@lucide/svelte/icons/plus';
   import Pencil from '@lucide/svelte/icons/pencil';
+  import MoreActions from '$lib/components/app/MoreActions.svelte';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import GitBranch from '@lucide/svelte/icons/git-branch';
 
@@ -207,26 +208,14 @@
                   </Button>
                 {/if}
                 {#if canEdit}
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    class="h-8 w-8"
-                    onclick={() => goto(`/dashboard/settings/pipelines/${pipeline.id}`)}
-                    title="Edit pipeline"
-                    aria-label={`Edit ${pipeline.name}`}
-                  >
-                    <Pencil class="w-4 h-4" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    class="h-8 w-8 text-destructive-text hover:text-destructive-text"
-                    onclick={() => openDeleteDialog(pipeline)}
-                    title="Delete pipeline"
-                    aria-label={`Delete ${pipeline.name}`}
-                  >
-                    <Trash2 class="w-4 h-4" />
-                  </Button>
+                  <MoreActions
+                    row
+                    label={`Actions for ${pipeline.name}`}
+                    actions={[
+                      { label: 'Edit', icon: Pencil, href: `/dashboard/settings/pipelines/${pipeline.id}` },
+                      { label: 'Delete', icon: Trash2, destructive: true, onSelect: () => openDeleteDialog(pipeline) },
+                    ]}
+                  />
                 {/if}
               </div>
             </div>

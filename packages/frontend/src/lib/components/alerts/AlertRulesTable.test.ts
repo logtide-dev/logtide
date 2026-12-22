@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, within } from '@testing-library/svelte';
+import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/svelte';
 
+const { goto } = vi.hoisted(() => ({ goto: vi.fn() }));
+vi.mock('$app/navigation', () => ({ goto }));
 vi.mock('$lib/api/notification-routing', () => ({
   notificationRoutingAPI: { preview: vi.fn().mockResolvedValue({ destinations: [], fallback: false }) },
 }));
@@ -9,6 +11,8 @@ vi.mock('$lib/stores/organization', async () => {
   return { organizationStore: writable({ currentOrganization: { id: 'org-1' } }) };
 });
 
+import { chooseRowAction, openRowMenu } from '$lib/test-utils/row-menu';
+import { layoutTables, roomAt, tablesFit, WIDTHS } from '$lib/test-utils/table-width';
 import AlertRulesTable from './AlertRulesTable.svelte';
 import type { AlertHistory, AlertRule } from '$lib/api/alerts';
 
@@ -53,7 +57,8 @@ function mount(rules: AlertRule[], extra: Record<string, unknown> = {}) {
       rules,
       history: [] as AlertHistory[],
       projectNames: { p1: 'Web' },
-      channelNames: { c1: 'Slack: #ops', c2: 'Email: team' },
+      channels: { c1: { name: '#ops', type: 'slack' }, c2: { name: 'team', type: 'email' }, c3: { name: 'x', type: 'ntfy' }, c4: { name: 'y', type: 'jsm' }, c5: { name: 'z', type: 'webhook' } },
+      historyHref: (r: AlertRule) => `/dashboard/alerts?tab=history&rule=${r.id}`,
       loading: false,
       busyIds: [],
       ...handlers,
@@ -68,36 +73,36 @@ afterEach(() => cleanup());
 const hoursFromNow = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
 
 describe('AlertRulesTable', () => {
-  it('state column shows Firing, OK, Snoozed (with until time) and Disabled', () => {
+  it('state column shows Firing, OK, Snoozed (with until time) and Off', () => {
     mount([
       rule({ id: 'a', name: 'A', state: 'firing' }),
       rule({ id: 'b', name: 'B', state: 'ok' }),
       rule({ id: 'c', name: 'C', snoozedUntil: hoursFromNow(2) }),
       rule({ id: 'd', name: 'D', enabled: false }),
     ]);
-    const badges = screen.getAllByTestId('severity-badge').map((b) => b.textContent?.trim());
-    expect(badges).toEqual(['Firing', 'OK', 'Snoozed', 'Disabled']);
+    const badges = screen.getAllByTestId('state-badge').map((b) => b.textContent?.trim());
+    expect(badges).toEqual(['Firing', 'OK', 'Snoozed', 'Off']);
     expect(screen.getByText(/^until/)).toBeTruthy();
   });
 
   it('snoozed and firing shows Snoozed', () => {
     mount([rule({ state: 'firing', snoozedUntil: hoursFromNow(1) })]);
-    expect(screen.getByTestId('severity-badge').textContent?.trim()).toBe('Snoozed');
+    expect(screen.getByTestId('state-badge').textContent?.trim()).toBe('Snoozed');
   });
 
-  it('disabled and snoozed shows Disabled', () => {
+  it('disabled and snoozed shows Off', () => {
     mount([rule({ enabled: false, snoozedUntil: hoursFromNow(1) })]);
-    expect(screen.getByTestId('severity-badge').textContent?.trim()).toBe('Disabled');
+    expect(screen.getByTestId('state-badge').textContent?.trim()).toBe('Off');
   });
 
-  it('last triggered renders a Timestamp and a dash when null', () => {
+  it('last triggered is a time, or Never', () => {
     mount([
       rule({ id: 'a', name: 'A', lastTriggeredAt: '2026-10-20T10:00:00Z' }),
       rule({ id: 'b', name: 'B', lastTriggeredAt: null }),
     ]);
     const rows = screen.getAllByRole('row');
     expect(rows[1].querySelector('time')).toBeTruthy();
-    expect(within(rows[2]).getAllByText('-').length).toBeGreaterThan(0);
+    expect(within(rows[2]).getByText('Never')).toBeTruthy();
   });
 
   it('24 h triggers comes from countTriggers24h', () => {
@@ -109,31 +114,26 @@ describe('AlertRulesTable', () => {
     ] as AlertHistory[];
     mount([rule({ id: 'a', name: 'A' }), rule({ id: 'b', name: 'B', triggersLast24h: 7 })], { history });
     const rows = screen.getAllByRole('row');
-    expect(within(rows[1]).getByText('2')).toBeTruthy();
-    expect(within(rows[2]).getByText('7')).toBeTruthy();
+    expect(within(rows[1]).getByText('2 in 24 h')).toBeTruthy();
+    expect(within(rows[2]).getByText('7 in 24 h')).toBeTruthy();
   });
 
-  it('rule with channelIds renders names without WillNotify', () => {
-    mount([rule({ channelIds: ['c1', 'c2'] })]);
-    expect(screen.getByTestId('notify-summary').textContent).toBe('Slack: #ops, Email: team');
-    expect(screen.queryByTestId('will-notify')).toBeNull();
+  it('shows the destinations of a rule as marks, their names to screen readers, and how many more', () => {
+    mount([rule({ channelIds: ['c1', 'c2'] }), rule({ id: 'b', name: 'B', channelIds: ['c1', 'c2', 'c3', 'c4', 'c5'] })]);
+    const [two, five] = screen.getAllByTestId('destination-icons');
+    expect(two).toHaveAccessibleName('Notifies #ops (Slack), team (Email)');
+    expect(two).not.toHaveTextContent('+');
+    expect(five).toHaveTextContent('+2');
   });
 
-  it('rule without channels renders WillNotify', async () => {
+  it('a rule without destinations of its own says who is notified', async () => {
     mount([rule({ channelIds: [] })]);
-    expect(await screen.findByTestId('will-notify')).toBeTruthy();
-  });
-
-  it('toggle emits onToggle', async () => {
-    const { onToggle } = mount([rule()]);
-    await fireEvent.click(screen.getByRole('switch', { name: 'Disable High errors' }));
-    expect(onToggle).toHaveBeenCalledTimes(1);
-    expect(onToggle.mock.calls[0][0].id).toBe('r1');
+    expect(await screen.findByText('Nobody')).toBeTruthy();
   });
 
   it('org-wide rule shows All projects', () => {
     mount([rule({ projectId: null })]);
-    expect(screen.getByText('All projects')).toBeTruthy();
+    expect(screen.getByTestId('rule-summary')).toHaveTextContent('All projects, 10 or more errors in 5 min');
   });
 
   it('rate of change rules carry the Anomaly marker', () => {
@@ -141,35 +141,50 @@ describe('AlertRulesTable', () => {
     expect(screen.getByText('Anomaly')).toBeTruthy();
   });
 
-  it('action buttons have accessible names and emit', async () => {
-    const h = mount([rule()]);
-    await fireEvent.click(screen.getByRole('button', { name: 'Edit alert High errors' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Duplicate alert High errors' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Delete alert High errors' }));
-    expect(h.onEdit).toHaveBeenCalledTimes(1);
-    expect(h.onDuplicate).toHaveBeenCalledTimes(1);
-    expect(h.onDelete).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('button', { name: 'Snooze alert' })).toBeTruthy();
+  it('has one menu per row, in words, with the destructive action last', async () => {
+    mount([rule()]);
+    expect(screen.queryByRole('switch')).toBeNull();
+    expect(await openRowMenu('High errors')).toEqual(['Show history', 'Edit', 'Duplicate', 'Snooze...', 'Turn off', 'Delete']);
   });
 
-  it('the row opens the rule for who can change it, and the switch does not', async () => {
+  it('the menu does what it says', async () => {
     const h = mount([rule()]);
-    await fireEvent.click(screen.getByText('High errors'));
-    expect(h.onEdit).toHaveBeenCalledTimes(1);
-    await fireEvent.click(screen.getByRole('switch'));
-    expect(h.onToggle).toHaveBeenCalledTimes(1);
-    expect(h.onEdit).toHaveBeenCalledTimes(1);
+    for (const [action, handler] of [['Edit', h.onEdit], ['Duplicate', h.onDuplicate], ['Turn off', h.onToggle], ['Delete', h.onDelete]] as const) {
+      await chooseRowAction('High errors', action);
+      expect(handler).toHaveBeenCalledTimes(1);
+    }
   });
 
-  it('the row opens nothing for a member', async () => {
+  it('offers to unsnooze a snoozed rule, and to turn on one that is off', async () => {
+    const h = mount([rule({ snoozedUntil: hoursFromNow(1) }), rule({ id: 'b', name: 'B', enabled: false })]);
+    await chooseRowAction('High errors', 'Unsnooze');
+    expect(h.onUnsnooze).toHaveBeenCalledTimes(1);
+    expect(await openRowMenu('B')).toContain('Turn on');
+  });
+
+  it('a click on the row opens its history, also for a member', async () => {
     const h = mount([rule()], { canManage: false });
-    await fireEvent.click(screen.getByText('High errors'));
+    await fireEvent.click(screen.getByTestId('rule-summary'));
+    expect(goto).toHaveBeenCalledWith('/dashboard/alerts?tab=history&rule=r1');
     expect(h.onEdit).not.toHaveBeenCalled();
+    expect(screen.getByRole('link', { name: 'High errors' })).toHaveAttribute('href', '/dashboard/alerts?tab=history&rule=r1');
+    expect(await openRowMenu('High errors')).toEqual(['Show history']);
   });
 
-  it('busy rows disable their controls', () => {
+  it('busy rows disable their actions', async () => {
     mount([rule()], { busyIds: ['r1'] });
-    expect((screen.getByRole('button', { name: 'Edit alert High errors' }) as HTMLButtonElement).disabled).toBe(true);
+    await openRowMenu('High errors');
+    expect(screen.getByRole('menuitem', { name: 'Edit' })).toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('never needs more room than its card', async () => {
+    for (const width of WIDTHS.filter((w) => w >= 768)) {
+      const undo = layoutTables(() => roomAt(width));
+      mount([rule({ lastTriggeredAt: hoursFromNow(-1) })]);
+      await waitFor(() => expect(tablesFit(), `at ${width}`).toBe(true));
+      cleanup();
+      undo();
+    }
   });
 
   describe('span rules (DG05)', () => {

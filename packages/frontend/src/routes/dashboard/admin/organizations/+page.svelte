@@ -153,11 +153,11 @@
     const asCell = (s: unknown) => s as Snippet<[OrgRow]>;
 
     const columns: DataTableColumn<OrgRow>[] = [
-        { key: "name", header: "Organization", sortable: true, class: "min-w-[12rem] max-w-[22rem]", cell: asCell(nameCell) },
-        { key: "owner", header: "Owner", class: "hidden md:table-cell", cell: asCell(ownerCell) },
-        { key: "members", header: "Members", sortable: true, class: "text-right tabular-nums", cell: asCell(membersCell) },
-        { key: "projects", header: "Projects", sortable: true, class: "text-right tabular-nums", cell: asCell(projectsCell) },
-        { key: "created_at", header: "Created", sortable: true, class: "whitespace-nowrap", cell: asCell(createdCell) },
+        { key: "name", header: "Organization", sortable: true, main: true, cell: asCell(nameCell) },
+        { key: "owner", header: "Owner", priority: 1, cell: asCell(ownerCell) },
+        { key: "members", header: "Members", sortable: true, priority: 2, class: "text-right tabular-nums", cell: asCell(membersCell) },
+        { key: "projects", header: "Projects", sortable: true, priority: 3, class: "text-right tabular-nums", cell: asCell(projectsCell) },
+        { key: "created_at", header: "Created", sortable: true, priority: 4, cell: asCell(createdCell) },
     ];
 </script>
 

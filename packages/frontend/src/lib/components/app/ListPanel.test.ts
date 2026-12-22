@@ -11,8 +11,6 @@ const rows = [
   { id: 'b', name: 'Bravo' },
 ];
 
-const rowLinks = () => [...document.querySelectorAll<HTMLAnchorElement>('a[data-row-link]')];
-
 beforeEach(() => goto.mockClear());
 
 describe('ListPanel', () => {
@@ -48,33 +46,14 @@ describe('ListPanel', () => {
 });
 
 describe('rows that open a page', () => {
-  it('are links all over, except in the cells with controls', () => {
-    render(Harness, { rows: [rows[0]] });
-    // Name, note and the chevron: not the checkbox, not the actions.
-    expect(rowLinks().map((a) => a.getAttribute('href'))).toEqual(['/items/a', '/items/a', '/items/a']);
-    const row = screen.getAllByRole('row')[1];
-    expect(within(row).getByRole('button', { name: 'Delete Alpha' }).closest('td')!.querySelector('[data-row-link]')).toBeNull();
-    expect(within(row).getByRole('checkbox').closest('td')!.querySelector('[data-row-link]')).toBeNull();
-  });
-
-  it('have one link for the keyboard and screen readers', () => {
-    render(Harness, { rows: [rows[0]] });
-    expect(screen.getAllByRole('link')).toHaveLength(1);
-    for (const a of rowLinks()) {
-      expect(a).toHaveAttribute('tabindex', '-1');
-      expect(a).toHaveAttribute('aria-hidden', 'true');
-    }
-    expect(screen.getAllByRole('columnheader')).toHaveLength(4);
-  });
-
-  it('leave the click on the link to the browser, and tell the page', async () => {
+  it('open from any cell, and have one link for the keyboard and screen readers', async () => {
     const onRowOpen = vi.fn();
-    render(Harness, { rows, onRowOpen });
-    const [link] = rowLinks();
-    link.addEventListener('click', (e) => e.preventDefault());
-    await fireEvent.click(link);
+    render(Harness, { rows: [rows[0]], onRowOpen });
+    expect(screen.getAllByRole('link')).toHaveLength(1);
+    expect(screen.getAllByRole('columnheader')).toHaveLength(4);
+    await fireEvent.click(screen.getByText('note a'));
     expect(onRowOpen).toHaveBeenCalledTimes(1);
-    expect(goto).not.toHaveBeenCalled();
+    expect(goto).toHaveBeenCalledWith('/items/a');
   });
 
   it('open with Enter on the focused row, and not from a click beside a control', async () => {
@@ -91,16 +70,14 @@ describe('rows that open a page', () => {
   it('stay closed one by one when they have no page', async () => {
     render(Harness, { rows: [{ id: 'gone', name: 'Deleted' }, rows[0]] });
     const [, gone, open] = screen.getAllByRole('row');
-    expect(gone.querySelector('[data-row-link]')).toBeNull();
     expect(gone).not.toHaveAttribute('data-list-open');
     expect(open).toHaveAttribute('data-list-open');
     gone.click();
     expect(goto).not.toHaveBeenCalled();
   });
 
-  it('have no link and no chevron when nothing opens', () => {
+  it('have no chevron when nothing opens', () => {
     render(Harness, { rows, links: false });
-    expect(rowLinks()).toHaveLength(0);
     expect(document.querySelectorAll('thead th')).toHaveLength(4);
   });
 });
@@ -119,10 +96,11 @@ describe('rows that open a page, on phones', () => {
     window.matchMedia = real;
   });
 
-  it('keep the cards, each one a link', () => {
+  it('keep the cards, and a tap opens them', async () => {
     render(Harness, { rows, withMobileRow: true });
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
-    expect(rowLinks()).toHaveLength(2);
     expect(screen.getAllByRole('link')).toHaveLength(2);
+    await fireEvent.click(screen.getAllByRole('listitem')[0]);
+    expect(goto).toHaveBeenCalledWith('/items/a');
   });
 });

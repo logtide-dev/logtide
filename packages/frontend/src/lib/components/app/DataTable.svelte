@@ -1,6 +1,6 @@
 <script lang="ts" generics="T">
   import ListKeys from './ListKeys.svelte';
-  import type { Snippet } from 'svelte';
+  import { flushSync, tick, type Snippet } from 'svelte';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronsUpDown from '@lucide/svelte/icons/chevrons-up-down';
@@ -10,7 +10,15 @@
   import { Skeleton } from '$lib/components/ui/skeleton';
   import { goto } from '$app/navigation';
   import { isMobile } from '$lib/stores/media-query';
-  import type { DataTableColumn, DataTableSort } from './data-table';
+  import {
+    createColumnFit,
+    isControls,
+    leaveOrder,
+    mainColumn,
+    type DataTableColumn,
+    type DataTableSort,
+  } from './data-table';
+  import { endsSelection, keepSelection, pressRow, titleWhenCut } from './row-press';
   import { inListPanel } from './list-panel';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
 
@@ -23,15 +31,16 @@
     selected?: string[];
     sort?: DataTableSort;
     empty?: Snippet;
-    /** Phone layout: one card per row instead of the table. */
+    /** Phone layout: the card of a row. Without one the card lists the columns. */
     mobileRow?: Snippet<[T]>;
     /** Height of a loading card in the phone layout: about that of a real one, so nothing jumps. */
     mobileSkeletonClass?: string;
     /** Accessible name of a row's checkbox in the phone layout. */
     rowLabel?: (row: T) => string;
     /**
-     * Makes the whole row a link to this URL (links and controls inside keep their own click).
-     * A row without one does not open. Keep a link in one of the first two cells: it is the one for the keyboard and screen readers.
+     * A click on the row opens this URL, a middle or Ctrl click in a new tab (links and controls inside
+     * keep their own click, and dragging selects text). A row without one does not open.
+     * Keep a link in one of the first two cells: it is the one for the keyboard and screen readers.
      */
     rowHref?: (row: T) => string | undefined;
     /** Called before a row opens its rowHref (e.g. to remember list state). */
@@ -79,16 +88,14 @@
   const INTERACTIVE =
     'a, button, input, select, textarea, label, summary, [role="checkbox"], [role="button"], [role="menuitem"], [data-row-controls]';
 
-  // The content lies over the link of the row and lets the pointer through, except where it has a use of its own.
-  const OVER_LINK =
-    'pointer-events-none relative [&_:is(a,button,input,select,textarea,label,summary,[title],[role=checkbox],[role=switch])]:pointer-events-auto';
   const cellPadding = $derived(`${dense ? 'px-3 py-1' : ''} ${dense && framed ? 'h-9' : ''}`);
 
   function openRow(event: MouseEvent, row: T) {
     if (!rowHref && !onRowClick) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest(INTERACTIVE)) return;
-    if (window.getSelection()?.toString()) return;
+    if (event.type === 'auxclick' && event.button !== 1) return;
+    if (endsSelection(event)) return;
     if (!rowHref) {
       if (event.type === 'click') onRowClick?.(row);
       return;
@@ -103,14 +110,71 @@
     }
   }
 
+  function pressOn(event: MouseEvent, row: T) {
+    pressRow(event);
+    // The middle button would start scrolling the page instead of opening the row.
+    if (event.button === 1 && rowHref?.(row) && !(event.target as HTMLElement).closest(INTERACTIVE)) event.preventDefault();
+  }
+
   const SKELETON_ROWS = 5;
 
-  // Shared by every list: when the table is wider than its box (settings menu beside it, a tablet),
-  // the actions column stays in view at the right edge instead of being scrolled away.
-  const PINNED = '[[data-overflowing]_&]:sticky [[data-overflowing]_&]:right-0 [[data-overflowing]_&]:bg-card';
-  const columnClass = (col: DataTableColumn<T>) => (col.key === 'actions' ? `${PINNED} ${col.class ?? ''}` : (col.class ?? ''));
+  // The table is never wider than its card: columns leave by priority until it fits (see data-table.ts).
+  const main = $derived(mainColumn(columns));
+  const order = $derived(leaveOrder(columns));
+  let taken = $state(0);
+  const gone = $derived(new Set(order.slice(0, taken)));
+  const shown = $derived(columns.filter((c) => !gone.has(c.key)));
+  const folded = $derived(columns.filter((c) => gone.has(c.key) && c.fold !== false));
+  /** Nothing is left to take away: the main column gives up its least width too. */
+  const squeezed = $derived(taken > order.length);
 
-  const colCount = $derived(columns.length + (selectable ? 1 : 0) + (rowClickable ? 1 : 0));
+  let tableEl = $state<HTMLTableElement | null>(null);
+  const columnFit = createColumnFit();
+
+  function fit() {
+    const box = tableEl?.parentElement;
+    if (!box || box.clientWidth === 0) return;
+    columnFit.run(
+      box.clientWidth,
+      order.length + 1,
+      (n) => {
+        if (n === taken) return;
+        taken = n;
+        flushSync();
+      },
+      () => box.scrollWidth
+    );
+  }
+
+  // Both run before the browser paints: no frame shows a table that is too wide.
+  $effect(() => {
+    void rows;
+    void columns;
+    void loading;
+    if (!tableEl) return;
+    void tick().then(() => {
+      columnFit.forget();
+      fit();
+    });
+  });
+  $effect(() => {
+    const box = tableEl?.parentElement;
+    if (!tableEl || !box || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(fit);
+    observer.observe(box);
+    observer.observe(tableEl);
+    return () => observer.disconnect();
+  });
+
+  function columnClass(col: DataTableColumn<T>): string {
+    if (col === main) return `min-w-56 ${col.class ?? ''} w-full max-w-0 ${squeezed ? 'min-w-0' : ''}`;
+    return `whitespace-nowrap ${col.key === 'actions' ? 'w-px text-right' : ''} ${col.class ?? ''}`;
+  }
+
+  /** What the second line says of a column that left; null when there is nothing to say. */
+  const foldText = (col: DataTableColumn<T>, row: T) => (typeof col.fold === 'function' ? col.fold(row) || null : null);
+
+  const colCount = $derived(shown.length + (selectable ? 1 : 0) + (rowClickable ? 1 : 0));
   const renderedKeys = $derived(rows.map((r) => rowKey(r)));
   const selectedSet = $derived(new Set(selected));
   const selectedVisible = $derived(renderedKeys.filter((k) => selectedSet.has(k)).length);
@@ -168,23 +232,42 @@
   }
 </script>
 
-<!-- A real link under the content: middle click, Ctrl click and the link menu are the browser's own. -->
-{#snippet rowLink(row: T)}
-  {@const href = rowHref?.(row)}
-  {#if href}
-    <a
-      {href}
-      data-row-link
-      class="absolute inset-0"
-      tabindex="-1"
-      aria-hidden="true"
-      draggable="false"
-      onclick={() => onRowOpen?.(row)}
-    ></a>
+{#snippet secondLine(row: T)}
+  {#if folded.length > 0}
+    <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 whitespace-normal pt-0.5 text-xs text-muted-foreground" data-testid="folded">
+      {#each folded as col (col.key)}
+        {#if typeof col.fold === 'function'}
+          {@const text = foldText(col, row)}
+          {#if text}<span class="min-w-0 truncate" data-fold={col.key}>{text}</span>{/if}
+        {:else}
+          <span class="inline-flex min-w-0 max-w-full items-center gap-1" data-fold={col.key}>
+            {#if col.header && col.fold !== 'plain'}<span class="shrink-0">{col.header}:</span>{/if}
+            <span class="-mx-0.5 min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap px-0.5" data-cut>{@render col.cell(row)}</span>
+          </span>
+        {/if}
+      {/each}
+    </div>
   {/if}
 {/snippet}
 
-{#if mobileRow && $isMobile}
+<!-- The card of a table that has none of its own. -->
+{#snippet plainCard(row: T)}
+  {@const actions = columns.find((c) => c.key === 'actions')}
+  <div class="flex items-start gap-2">
+    <div class="min-w-0 flex-1 break-words text-sm">{#if main}{@render main.cell(row)}{/if}</div>
+    {#if actions}<div class="shrink-0" data-row-controls>{@render actions.cell(row)}</div>{/if}
+  </div>
+  <dl class="mt-2 space-y-1 text-xs">
+    {#each columns.filter((c) => c !== main && c !== actions) as col (col.key)}
+      <div class="flex items-start gap-2" data-row-controls={isControls(col) ? '' : undefined}>
+        <dt class="shrink-0 text-muted-foreground">{col.header}</dt>
+        <dd class="min-w-0 break-words">{@render col.cell(row)}</dd>
+      </div>
+    {/each}
+  </dl>
+{/snippet}
+
+{#if $isMobile}
   <div class="space-y-3">
     {#if sortOptions.length > 0 || selectable}
       <div class="flex items-end gap-3">
@@ -236,6 +319,8 @@
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
           <li
             class="flex items-start gap-3 border-b px-3 py-3 last:border-b-0 {selectedSet.has(key) ? 'bg-muted/50' : ''} {opens(row) ? 'cursor-pointer active:bg-muted/50' : ''}"
+            onmousedown={(e) => pressOn(e, row)}
+            onclickcapture={keepSelection}
             onclick={(e) => openRow(e, row)}
           >
             {#if selectable}
@@ -246,9 +331,8 @@
                 onCheckedChange={(v) => toggleRow(key, v === true)}
               />
             {/if}
-            <div class="relative min-w-0 flex-1">
-              {@render rowLink(row)}
-              <div class={rowHref ? OVER_LINK : undefined}>{@render mobileRow(row)}</div>
+            <div class="min-w-0 flex-1">
+              {#if mobileRow}{@render mobileRow(row)}{:else}{@render plainCard(row)}{/if}
             </div>
             {#if opens(row)}
               <ChevronRight class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -259,9 +343,9 @@
     {/if}
   </div>
 {:else}
-<ListKeys list={listEl} />
+<ListKeys list={listEl} {loading} />
 <div bind:this={listEl} class={framed ? 'overflow-hidden rounded-md border' : 'contents'}>
-<Table.Root>
+<Table.Root bind:ref={tableEl}>
   <Table.Header class={framed ? 'bg-muted' : undefined}>
     <Table.Row class="hover:bg-transparent">
       {#if selectable}
@@ -275,7 +359,7 @@
           />
         </Table.Head>
       {/if}
-      {#each columns as col (col.key)}
+      {#each shown as col (col.key)}
         <Table.Head class="{dense ? 'h-9 px-3' : ''} {framed ? 'text-xs' : ''} {columnClass(col)}" aria-sort={ariaSort(col)}>
           {#if col.sortable}
             <button
@@ -294,6 +378,8 @@
                 <ChevronsUpDown class="size-3.5 opacity-50" aria-hidden="true" />
               {/if}
             </button>
+          {:else if col.key === 'actions'}
+            <span class="sr-only">{col.header || 'Actions'}</span>
           {:else}
             {col.header}
           {/if}
@@ -333,6 +419,9 @@
           class={opens(row) ? 'group/row cursor-pointer hover:bg-muted' : undefined}
           onclick={(e: MouseEvent) => openRow(e, row)}
           onauxclick={(e: MouseEvent) => openRow(e, row)}
+          onmousedown={(e: MouseEvent) => pressOn(e, row)}
+          onclickcapture={keepSelection}
+          onpointerover={titleWhenCut}
         >
           {#if selectable}
             <Table.Cell class="w-10 {cellPadding}" data-row-controls>
@@ -343,25 +432,24 @@
               />
             </Table.Cell>
           {/if}
-          {#each columns as col (col.key)}
-            {@const controls = col.controls || col.key === 'actions'}
-            {#if rowHref && !controls}
-              <Table.Cell class="relative {cellPadding} {columnClass(col)}">
-                {@render rowLink(row)}
-                <div class={OVER_LINK}>{@render col.cell(row)}</div>
-              </Table.Cell>
-            {:else}
-              <Table.Cell class="{cellPadding} {columnClass(col)}" data-row-controls={controls ? '' : undefined}>
+          {#each shown as col (col.key)}
+            <Table.Cell class="{cellPadding} {columnClass(col)}" data-row-controls={isControls(col) ? '' : undefined}>
+              {#if col === main}
+                <div class="min-w-0 [overflow-wrap:anywhere]">{@render col.cell(row)}</div>
+                {@render secondLine(row)}
+              {:else if isControls(col)}
                 {@render col.cell(row)}
-              </Table.Cell>
-            {/if}
+              {:else}
+                <!-- The padding leaves room for the focus ring of a link inside. -->
+                <div class="-mx-1 max-w-64 overflow-x-clip text-ellipsis px-1" data-cut>{@render col.cell(row)}</div>
+              {/if}
+            </Table.Cell>
           {/each}
           {#if rowClickable}
-            <Table.Cell class="relative w-8 px-2 {dense ? 'py-1' : ''}" aria-hidden="true">
-              {@render rowLink(row)}
+            <Table.Cell class="w-8 px-2 {dense ? 'py-1' : ''}" aria-hidden="true">
               {#if opens(row)}
                 <ChevronRight
-                  class="pointer-events-none relative size-4 text-muted-foreground transition-transform group-hover/row:translate-x-0.5 group-hover/row:text-foreground"
+                  class="size-4 text-muted-foreground transition-transform group-hover/row:translate-x-0.5 group-hover/row:text-foreground"
                 />
               {/if}
             </Table.Cell>

@@ -42,6 +42,7 @@
   import Fingerprint from '@lucide/svelte/icons/fingerprint';
   import Plus from '@lucide/svelte/icons/plus';
   import Pencil from '@lucide/svelte/icons/pencil';
+  import MoreActions from '$lib/components/app/MoreActions.svelte';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import FlaskConical from '@lucide/svelte/icons/flask-conical';
   import Lock from '@lucide/svelte/icons/lock';
@@ -375,7 +376,7 @@
                   <TableHead>Field names</TableHead>
                   <TableHead>Priority</TableHead>
                   <TableHead>Enabled</TableHead>
-                  <TableHead class="w-[100px]">Actions</TableHead>
+                  <TableHead class="w-14"><span class="sr-only">Actions</span></TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -414,40 +415,19 @@
                       />
                     </TableCell>
                     <TableCell>
-                      <div class="flex items-center gap-1">
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          class="h-8 w-8"
-                          onclick={() => openTestDialog(pattern.pattern)}
-                          title="Test pattern"
-                          aria-label={`Test ${pattern.displayName}`}
-                        >
-                          <FlaskConical class="w-4 h-4" />
-                        </Button>
-                        {#if canEdit}
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            class="h-8 w-8"
-                            onclick={() => openEditDialog(pattern)}
-                            title="Edit pattern"
-                            aria-label={`Edit ${pattern.displayName}`}
-                          >
-                            <Pencil class="w-4 h-4" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            class="h-8 w-8 text-destructive-text hover:text-destructive-text"
-                            onclick={() => openDeleteDialog(pattern)}
-                            title="Delete pattern"
-                            aria-label={`Delete ${pattern.displayName}`}
-                          >
-                            <Trash2 class="w-4 h-4" />
-                          </Button>
-                        {/if}
-                      </div>
+                      <MoreActions
+                        row
+                        label={`Actions for ${pattern.displayName}`}
+                        actions={[
+                          { label: 'Test', icon: FlaskConical, onSelect: () => openTestDialog(pattern.pattern) },
+                          ...(canEdit
+                            ? [
+                                { label: 'Edit', icon: Pencil, onSelect: () => openEditDialog(pattern) },
+                                { label: 'Delete', icon: Trash2, destructive: true, onSelect: () => openDeleteDialog(pattern) },
+                              ]
+                            : []),
+                        ]}
+                      />
                     </TableCell>
                   </TableRow>
                 {/each}

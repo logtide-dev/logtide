@@ -209,16 +209,16 @@
     const asCell = (s: unknown) => s as Snippet<[never]>;
 
     const projectColumns: DataTableColumn<Project>[] = [
-        { key: "name", header: "Project", class: "min-w-[10rem]", cell: asCell(projectNameCell) },
-        { key: "logs", header: "Logs, 30 days", class: "text-right tabular-nums", cell: asCell(projectLogsCell) },
-        { key: "created", header: "Created", class: "whitespace-nowrap", cell: asCell(projectCreatedCell) },
+        { key: "name", header: "Project", main: true, cell: asCell(projectNameCell) },
+        { key: "logs", header: "Logs, 30 days", priority: 1, class: "text-right tabular-nums", cell: asCell(projectLogsCell) },
+        { key: "created", header: "Created", priority: 2, cell: asCell(projectCreatedCell) },
     ];
 
     const memberColumns: DataTableColumn<Member>[] = [
-        { key: "name", header: "Member", class: "min-w-[10rem]", cell: asCell(memberNameCell) },
-        { key: "email", header: "Email", class: "hidden md:table-cell", cell: asCell(memberEmailCell) },
-        { key: "role", header: "Role", cell: asCell(memberRoleCell) },
-        { key: "joined", header: "Joined", class: "whitespace-nowrap", cell: asCell(memberJoinedCell) },
+        { key: "name", header: "Member", main: true, cell: asCell(memberNameCell) },
+        { key: "email", header: "Email", priority: 2, fold: 'plain', cell: asCell(memberEmailCell) },
+        { key: "role", header: "Role", priority: 1, fold: 'plain', cell: asCell(memberRoleCell) },
+        { key: "joined", header: "Joined", priority: 3, cell: asCell(memberJoinedCell) },
     ];
 </script>
 

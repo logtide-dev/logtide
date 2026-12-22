@@ -150,6 +150,7 @@ const parsePositiveInt = (val: string | undefined, fallback: number, max: number
 const getHistoryQuerySchema = z.object({
   organizationId: z.string().guid('organizationId must be a valid uuid'),
   projectId: z.string().guid().optional(),
+  ruleId: z.string().guid().optional(),
   limit: z
     .string()
     .optional()
@@ -414,6 +415,7 @@ export async function alertsRoutes(fastify: FastifyInstance) {
 
       const history = await alertsService.getAlertHistory(organizationId, {
         projectId: query.projectId,
+        ruleId: query.ruleId,
         limit: query.limit,
         offset: query.offset,
       });

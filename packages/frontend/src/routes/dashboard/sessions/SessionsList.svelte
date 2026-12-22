@@ -221,18 +221,18 @@
 
   let columns = $derived.by(() => {
     const cols: DataTableColumn<SessionSummary>[] = [
-      { key: 'session', header: 'Session', cell: asCell(sessionCell) },
-      ...(multiProject ? [{ key: 'project', header: 'Project', cell: asCell(projectCell) }] : []),
-      { key: 'started', header: 'Started', cell: asCell(startedCell) },
-      { key: 'duration', header: 'Duration', cell: asCell(durationCell) },
-      { key: 'events', header: 'Events', class: 'text-right', cell: asCell(eventsCell) },
-      { key: 'errors', header: 'Errors', cell: asCell(errorsCell) },
-      { key: 'service', header: 'Service', cell: asCell(serviceCell) },
+      { key: 'session', header: 'Session', main: true, cell: asCell(sessionCell) },
+      ...(multiProject ? [{ key: 'project', header: 'Project', priority: 5, cell: asCell(projectCell) }] : []),
+      { key: 'started', header: 'Started', priority: 2, fold: 'plain', cell: asCell(startedCell) },
+      { key: 'duration', header: 'Duration', priority: 4, fold: 'plain', cell: asCell(durationCell) },
+      { key: 'events', header: 'Events', priority: 3, class: 'text-right', cell: asCell(eventsCell) },
+      { key: 'errors', header: 'Errors', priority: 1, fold: (s) => (s.errorCount > 0 ? `${s.errorCount.toLocaleString('en-US')} ${s.errorCount === 1 ? 'error' : 'errors'}` : null), cell: asCell(errorsCell) },
+      { key: 'service', header: 'Service', priority: 6, cell: asCell(serviceCell) },
     ];
-    if (hasBrowser) cols.push({ key: 'browser', header: 'Browser', cell: asCell(browserCell) });
-    if (hasDevice) cols.push({ key: 'device', header: 'OS and device', cell: asCell(deviceCell) });
-    if (hasEntry) cols.push({ key: 'entry', header: 'Entry URL', class: 'max-w-[260px]', cell: asCell(entryCell) });
-    if (hasUser) cols.push({ key: 'user', header: 'User', cell: asCell(userCell) });
+    if (hasBrowser) cols.push({ key: 'browser', header: 'Browser', priority: 8, fold: (s) => s.browser, cell: asCell(browserCell) });
+    if (hasDevice) cols.push({ key: 'device', header: 'OS and device', priority: 9, fold: (s) => deviceText(s), cell: asCell(deviceCell) });
+    if (hasEntry) cols.push({ key: 'entry', header: 'Entry URL', priority: 10, fold: (s) => s.entryUrl, cell: asCell(entryCell) });
+    if (hasUser) cols.push({ key: 'user', header: 'User', priority: 7, fold: (s) => s.user, cell: asCell(userCell) });
     return cols;
   });
 

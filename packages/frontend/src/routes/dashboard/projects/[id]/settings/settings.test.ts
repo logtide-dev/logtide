@@ -1,3 +1,4 @@
+import { chooseRowAction, openRowMenu } from '$lib/test-utils/row-menu';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 
@@ -174,7 +175,7 @@ describe('project settings page', () => {
 it('offers the MCP configuration for full-access keys behind a toggle', async () => {    await renderLoaded();    expect(      screen.getByText('Full-access keys can also be used by AI agents through the MCP endpoint.'),    ).toBeInTheDocument();    expect(screen.queryByText('MCP endpoint')).toBeNull();    const toggle = screen.getByRole('button', { name: 'Show MCP configuration' });    expect(toggle).toHaveAttribute('aria-expanded', 'false');    await fireEvent.click(toggle);    expect(screen.getByText('MCP endpoint')).toBeInTheDocument();    expect(document.body.textContent).toContain('Bearer YOUR_TOKEN');    await fireEvent.click(screen.getByRole('button', { name: 'Hide MCP configuration' }));    expect(screen.queryByText('MCP endpoint')).toBeNull();  });
   it('deletes an API key through the confirm dialog', async () => {
     await renderLoaded();
-    await fireEvent.click(screen.getByRole('button', { name: 'Delete API key Server key' }));
+    await chooseRowAction('Server key', 'Delete');
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByRole('heading', { name: 'Delete API key' })).toBeInTheDocument();
     expect(dialog.textContent).toContain('stop sending data');
@@ -192,7 +193,7 @@ it('offers the MCP configuration for full-access keys behind a toggle', async ()
 
   it('deletes a receiver through the confirm dialog', async () => {
     await renderLoaded();
-    await fireEvent.click(screen.getByRole('button', { name: 'Delete receiver CI hook' }));
+    await chooseRowAction('CI hook', 'Delete');
     const dialog = await screen.findByRole('alertdialog');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete receiver' }));
     await waitFor(() => expect(m.deleteReceiver).toHaveBeenCalledWith('p1', 'r1'));
@@ -271,11 +272,11 @@ it('offers the MCP configuration for full-access keys behind a toggle', async ()
     expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
     expect(screen.getByTestId('project-settings-readonly')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Create API key' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Delete API key Server key' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Actions for Server key' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Create receiver' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Delete receiver CI hook' })).toBeNull();
     expect(screen.getByRole('switch', { name: 'Enable receiver CI hook' })).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Move to trash' })).toBeNull();
+    expect(await openRowMenu('CI hook')).toEqual(['View events']);
     expect(document.getElementById('danger-zone')).toBeNull();
   });
 
@@ -290,7 +291,7 @@ it('offers the MCP configuration for full-access keys behind a toggle', async ()
 
   it('never says successfully in toasts', async () => {
     await renderLoaded();
-    await fireEvent.click(screen.getByRole('button', { name: 'Delete API key Server key' }));
+    await chooseRowAction('Server key', 'Delete');
     const dialog = await screen.findByRole('alertdialog');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete API key' }));
     await waitFor(() => expect(m.toastSuccess).toHaveBeenCalled());
@@ -306,7 +307,7 @@ describe('editing keys and receivers', () => {
   it('renames a key and changes its origins, never offering its type or the key', async () => {
     m.updateKey.mockResolvedValue(undefined);
     await renderLoaded();
-    await fireEvent.click(screen.getByRole('button', { name: 'Edit API key Old key' }));
+    await chooseRowAction('Old key', 'Edit');
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).toContain('type cannot be changed');
     expect(within(dialog).queryByRole('button', { name: /Write-only/ })).toBeNull();
@@ -333,7 +334,7 @@ describe('editing keys and receivers', () => {
     m.testMapping.mockResolvedValue({ log: { message: 'Build failed', level: 'error', service: 'ci', time: '2026-10-03T10:00:00.000Z' }, error: null });
     m.updateReceiver.mockResolvedValue(undefined);
     await renderLoaded();
-    await fireEvent.click(screen.getByRole('button', { name: 'Edit receiver Builds' }));
+    await chooseRowAction('Builds', 'Edit');
     const dialog = await screen.findByRole('dialog');
     await fireEvent.input(within(dialog).getByLabelText('Message path'), { target: { value: 'text' } });
     const test = within(dialog).getByRole('button', { name: 'Test mapping' });
@@ -355,7 +356,7 @@ describe('editing keys and receivers', () => {
   it('only renames a receiver whose adapter has no mapping', async () => {
     m.updateReceiver.mockResolvedValue(undefined);
     await renderLoaded();
-    await fireEvent.click(screen.getByRole('button', { name: 'Edit receiver CI hook' }));
+    await chooseRowAction('CI hook', 'Edit');
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).queryByLabelText('Message path')).toBeNull();
     await fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value: 'CI' } });
@@ -372,13 +373,14 @@ describe('editing keys and receivers', () => {
   it('offers no edit to a member', async () => {
     viewer.role = 'member';
     await renderLoaded();
-    expect(screen.queryByRole('button', { name: /^Edit (API key|receiver)/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Actions for Server key' })).toBeNull();
+    expect(await openRowMenu('CI hook')).not.toContain('Edit');
   });
 
   it('sends only the rename, so a restriction set meanwhile stays', async () => {
     m.updateKey.mockResolvedValue(undefined);
     await renderLoaded();
-    await fireEvent.click(screen.getByRole('button', { name: 'Edit API key Server key' }));
+    await chooseRowAction('Server key', 'Edit');
     const dialog = await screen.findByRole('dialog');
     await fireEvent.input(within(dialog).getByLabelText('API key name'), { target: { value: 'Renamed' } });
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
@@ -388,7 +390,7 @@ describe('editing keys and receivers', () => {
 
   it('writes nothing when nothing changed', async () => {
     await renderLoaded();
-    await fireEvent.click(screen.getByRole('button', { name: 'Edit API key Server key' }));
+    await chooseRowAction('Server key', 'Edit');
     const dialog = await screen.findByRole('dialog');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -398,7 +400,7 @@ describe('editing keys and receivers', () => {
   it('shows a refused write and reloads the list', async () => {
     m.updateKey.mockRejectedValue(new Error('Changed since you opened it. Name now: "Other".'));
     await renderLoaded();
-    await fireEvent.click(screen.getByRole('button', { name: 'Edit API key Server key' }));
+    await chooseRowAction('Server key', 'Edit');
     const dialog = await screen.findByRole('dialog');
     await fireEvent.input(within(dialog).getByLabelText('API key name'), { target: { value: 'Mine' } });
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));

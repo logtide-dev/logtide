@@ -58,6 +58,7 @@ vi.mock('$lib/stores/toast', () => ({
   toastStore: { success: h.success, successWithAction: h.successWithAction, error: h.error, warning: vi.fn(), info: vi.fn() },
 }));
 
+import { chooseRowAction, openRowMenu } from '$lib/test-utils/row-menu';
 import AlertsWorkspace from './AlertsWorkspace.svelte';
 import { page } from '$app/state';
 import { organizationStore } from '$lib/stores/organization';
@@ -240,9 +241,7 @@ describe('AlertsWorkspace', () => {
     mount();
     expect(await screen.findByText('Rule p1-rule')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Create alert/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Edit alert Rule p1-rule' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Delete alert Rule p1-rule' })).toBeNull();
-    expect(screen.getByRole('switch', { name: /Rule p1-rule/ })).toBeDisabled();
+    expect(await openRowMenu('Rule p1-rule')).toEqual(['Show history']);
     expect(screen.queryByTestId('create-dialog')).toBeNull();
   });
 
@@ -251,7 +250,7 @@ describe('AlertsWorkspace', () => {
     mount();
     expect(await screen.findByText('Rule p1-rule')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: /Create alert/ }).length).toBeGreaterThan(0);
-    expect(screen.getByRole('button', { name: 'Edit alert Rule p1-rule' })).toBeTruthy();
+    expect(await openRowMenu('Rule p1-rule')).toContain('Edit');
   });
 
   it('legacy ?new=1 still opens Create', async () => {
@@ -293,13 +292,13 @@ describe('AlertsWorkspace', () => {
     expect(await screen.findByTestId('metric-badge')).toHaveTextContent('Metric');
     expect(screen.getByTestId('metric-summary')).toHaveTextContent('system.cpu.utilization above 90% (avg over 5 minutes, 2 checks)');
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Edit alert CPU high' }));
+    await chooseRowAction('CPU high', 'Edit');
     let dialog = await screen.findByTestId('metric-dialog');
     expect(dialog.getAttribute('data-mode')).toBe('edit');
     expect(dialog.getAttribute('data-rule')).toBe('m1');
     expect(screen.queryByTestId('edit-dialog')).toBeNull();
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Duplicate alert CPU high' }));
+    await chooseRowAction('CPU high', 'Duplicate');
     dialog = await screen.findByTestId('metric-dialog');
     expect(dialog.getAttribute('data-mode')).toBe('create');
   });
@@ -333,14 +332,14 @@ describe('AlertsWorkspace', () => {
     mount();
     expect(await screen.findByTestId('span-badge')).toHaveTextContent('Span');
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Edit alert Slow api' }));
+    await chooseRowAction('Slow api', 'Edit');
     let dialog = await screen.findByTestId('span-dialog');
     expect(dialog.getAttribute('data-mode')).toBe('edit');
     expect(dialog.getAttribute('data-rule')).toBe('s1');
     expect(screen.queryByTestId('metric-dialog')).toBeNull();
     expect(screen.queryByTestId('edit-dialog')).toBeNull();
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Duplicate alert Slow api' }));
+    await chooseRowAction('Slow api', 'Duplicate');
     dialog = await screen.findByTestId('span-dialog');
     expect(dialog.getAttribute('data-mode')).toBe('create');
     expect(screen.queryByTestId('metric-dialog')).toBeNull();
@@ -398,10 +397,9 @@ describe('AlertsWorkspace', () => {
     h.update.mockResolvedValue({ alertRule: rule('org-wide', { enabled: false }) });
     mount();
     await screen.findByText('Rule org-wide');
-    const switches = screen.getAllByRole('switch');
-    await fireEvent.click(switches[0]);
+    await chooseRowAction('Rule org-wide', 'Turn off');
     await waitFor(() => expect(h.update).toHaveBeenCalledWith('org-1', 'org-wide', { enabled: false }));
-    await waitFor(() => expect(screen.getAllByRole('switch')[0].getAttribute('aria-checked')).toBe('false'));
+    await waitFor(() => expect(screen.getAllByTestId('state-badge')[0]).toHaveTextContent('Off'));
     expect(h.getRules).toHaveBeenCalledTimes(1);
   });
 
@@ -412,9 +410,8 @@ describe('AlertsWorkspace', () => {
     }));
     mount();
     await screen.findByText('Rule org-wide');
-    const triggers = screen.getAllByRole('button', { name: 'Snooze alert' });
-    await fireEvent.click(triggers[0]);
-    const item = await screen.findByText('Snooze for 1 hour');
+    await chooseRowAction('Rule org-wide', 'Snooze...');
+    const item = await screen.findByRole('button', { name: 'Snooze for 1 hour' });
     await fireEvent.click(item);
     await waitFor(() => expect(h.snooze).toHaveBeenCalled());
     const [orgArg, idArg, iso] = h.snooze.mock.calls[0];
@@ -429,7 +426,7 @@ describe('AlertsWorkspace', () => {
     h.remove.mockResolvedValue(undefined);
     mount();
     await screen.findByText('Rule org-wide');
-    await fireEvent.click(screen.getAllByRole('button', { name: /delete/i })[0]);
+    await chooseRowAction('Rule org-wide', 'Delete');
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText('Delete alert rule')).toBeTruthy();
     expect(within(dialog).getByText(/Rule org-wide/)).toBeTruthy();
@@ -438,7 +435,7 @@ describe('AlertsWorkspace', () => {
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(h.remove).not.toHaveBeenCalled();
 
-    await fireEvent.click(screen.getAllByRole('button', { name: /delete/i })[0]);
+    await chooseRowAction('Rule org-wide', 'Delete');
     const again = await screen.findByRole('alertdialog');
     await fireEvent.click(within(again).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(h.remove).toHaveBeenCalledWith('org-wide', 'org-1'));
@@ -450,7 +447,7 @@ describe('AlertsWorkspace', () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     mount();
     await screen.findByText('Rule org-wide');
-    await fireEvent.click(screen.getAllByRole('button', { name: /delete/i })[0]);
+    await chooseRowAction('Rule org-wide', 'Delete');
     const dialog = await screen.findByRole('alertdialog');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(h.error).toHaveBeenCalledWith('Boom'));
@@ -584,13 +581,36 @@ describe('AlertsWorkspace, search, filters and bulk actions', () => {
     await screen.findByText('Rule org-wide');
     await fireEvent.click(screen.getByRole('checkbox', { name: 'Select all rows' }));
     expect(screen.getByRole('status').textContent).toContain('3 selected');
-    await fireEvent.click(screen.getByRole('button', { name: 'Disable' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Turn off' }));
 
     await waitFor(() => expect(h.successWithAction).toHaveBeenCalled());
-    expect(h.successWithAction.mock.calls[0][0]).toBe('3 alert rules disabled');
+    expect(h.successWithAction.mock.calls[0][0]).toBe('3 alert rules turned off');
     h.successWithAction.mock.calls[0][1].onClick();
     await waitFor(() => expect(h.update).toHaveBeenCalledTimes(6));
     expect(h.update.mock.calls[5][2]).toEqual({ enabled: true });
+  });
+});
+
+describe('AlertsWorkspace, the history of one rule', () => {
+  it('asks the server for that rule only, names it and leads back to all', async () => {
+    h.getRules.mockResolvedValue({ alertRules: [rule('r1'), rule('r2')] });
+    h.getHistory.mockResolvedValue({ history: [historyRow('h1'), historyRow('h2', { ruleId: 'r2', ruleName: 'Rule r2' })], total: 2 });
+    setUrl('?tab=history&rule=r1');
+    mount();
+    await waitFor(() => expect(screen.getByTestId('history-of-rule')).toHaveTextContent('History of Rule r1'));
+    expect(h.getHistory).toHaveBeenCalledWith('org-1', { limit: 50, ruleId: 'r1' });
+    // Also with a server that does not know the filter.
+    await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(2));
+    await fireEvent.click(screen.getByRole('button', { name: 'Show all alerts' }));
+    expect(h.goto).toHaveBeenLastCalledWith('/dashboard/alerts?tab=history', expect.anything());
+  });
+
+  it('says so when the rule never triggered', async () => {
+    h.getRules.mockResolvedValue({ alertRules: [rule('r1')] });
+    h.getHistory.mockResolvedValue({ history: [], total: 0 });
+    setUrl('?tab=history&rule=r1');
+    mount();
+    expect(await screen.findByText('This rule has not triggered yet')).toBeTruthy();
   });
 });
 

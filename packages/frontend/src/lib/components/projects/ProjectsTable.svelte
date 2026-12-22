@@ -8,6 +8,7 @@
   import type { ProjectStats } from '$lib/api/projects';
   import type { ProjectHealthSummaryEntry } from '$lib/api/project-health';
   import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import MoreActions from '$lib/components/app/MoreActions.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn, DataTableSort } from '$lib/components/app/data-table';
   import Sparkline from '$lib/components/app/Sparkline.svelte';
@@ -138,14 +139,14 @@ import { describeHealth } from './health-pill';
   const asCell = (s: unknown) => s as Snippet<[Project]>;
 
   const columns: DataTableColumn<Project>[] = [
-    { key: 'name', header: 'Project', sortable: true, class: 'min-w-[12rem] max-w-[22rem]', cell: asCell(nameCell) },
-    { key: 'health', header: 'Health', cell: asCell(healthCell) },
-    { key: 'volume', header: 'Volume 24h', class: 'hidden xl:table-cell', cell: asCell(volumeCell) },
-    { key: 'logs', header: 'Logs 24h', sortable: true, class: 'text-right tabular-nums', cell: asCell(logsCell) },
-    { key: 'errorRate', header: 'Error rate', sortable: true, class: 'text-right tabular-nums', cell: asCell(rateCell) },
-    { key: 'incidents', header: 'Incidents', class: 'text-right tabular-nums', cell: asCell(incidentsCell) },
-    { key: 'lastEvent', header: 'Last event', sortable: true, class: 'whitespace-nowrap', cell: asCell(lastEventCell) },
-    { key: 'actions', header: '', class: 'w-[1%] whitespace-nowrap text-right', cell: asCell(actionsCell) },
+    { key: 'name', header: 'Project', sortable: true, main: true, cell: asCell(nameCell) },
+    { key: 'health', header: 'Health', priority: 1, fold: 'plain', cell: asCell(healthCell) },
+    { key: 'volume', header: 'Volume 24h', priority: 6, fold: false, cell: asCell(volumeCell) },
+    { key: 'logs', header: 'Logs 24h', sortable: true, priority: 3, class: 'text-right tabular-nums', cell: asCell(logsCell) },
+    { key: 'errorRate', header: 'Error rate', sortable: true, priority: 4, class: 'text-right tabular-nums', cell: asCell(rateCell) },
+    { key: 'incidents', header: 'Incidents', priority: 2, class: 'text-right tabular-nums', cell: asCell(incidentsCell) },
+    { key: 'lastEvent', header: 'Last event', sortable: true, priority: 5, cell: asCell(lastEventCell) },
+    { key: 'actions', header: '', cell: asCell(actionsCell) },
   ];
 </script>
 
@@ -158,7 +159,7 @@ import { describeHealth } from './health-pill';
       {p.name}
     </a>
     {#if p.description}
-      <p class="line-clamp-1 text-xs text-muted-foreground" title={p.description}>{p.description}</p>
+      <p class="truncate text-xs text-muted-foreground">{p.description}</p>
     {/if}
   </div>
 {/snippet}
@@ -193,7 +194,7 @@ import { describeHealth } from './health-pill';
 {#snippet incidentsCell(p: Project)}
   {@const s = statsOf(p)}
   {#if s}
-    <span class={s.openIncidents > 0 ? 'font-medium text-red-600 dark:text-red-400' : 'text-muted-foreground'}>
+    <span class={s.openIncidents > 0 ? 'font-medium text-destructive-text' : 'text-muted-foreground'}>
       {s.openIncidents.toLocaleString('en-US')}
     </span>
   {:else}
@@ -219,27 +220,18 @@ import { describeHealth } from './health-pill';
         href="/dashboard/projects/{p.id}/settings#connect"
         class="{buttonVariants({ variant: 'default', size: 'sm' })} gap-1"
       >
-        <Plug class="size-4" />
+        <Plug class="size-4" aria-hidden="true" />
         Connect
       </a>
-    {:else}
-      <a
-        href={logsHref(p.id)}
-        aria-label="Logs"
-        title="Open logs"
-        class={buttonVariants({ variant: 'outline', size: 'icon' })}
-      >
-        <FileText class="size-4" />
-      </a>
     {/if}
-    <a
-      href="/dashboard/projects/{p.id}"
-      aria-label="Project settings"
-      title="Project settings"
-      class={buttonVariants({ variant: 'ghost', size: 'icon' })}
-    >
-      <Settings class="size-4" />
-    </a>
+    <MoreActions
+      row
+      label="Actions for {p.name}"
+      actions={[
+        { label: 'Open logs', icon: FileText, href: logsHref(p.id) },
+        { label: 'Project settings', icon: Settings, href: `/dashboard/projects/${p.id}/settings` },
+      ]}
+    />
   </div>
 {/snippet}
 
@@ -254,29 +246,7 @@ import { describeHealth } from './health-pill';
       {#if lastEventAt[p.id]}Last event {formatRelative(lastEventAt[p.id] as string)}{:else if receiving.has(p.id)}Receiving data{:else}No events yet{/if}
       {#if s} - {s.logs24h.toLocaleString('en-US')} logs in 24h{/if}
     </p>
-    <div class="flex items-center gap-1">
-      {#if isNoData(p)}
-        <a
-          href="/dashboard/projects/{p.id}/settings#connect"
-          class="{buttonVariants({ variant: 'default', size: 'sm' })} gap-1"
-        >
-          <Plug class="size-4" />
-          Connect
-        </a>
-      {:else}
-        <a href={logsHref(p.id)} class="{buttonVariants({ variant: 'outline', size: 'sm' })} gap-1">
-          <FileText class="size-4" />
-          Logs
-        </a>
-      {/if}
-      <a
-        href="/dashboard/projects/{p.id}"
-        aria-label="Project settings"
-        class={buttonVariants({ variant: 'ghost', size: 'icon' })}
-      >
-        <Settings class="size-4" />
-      </a>
-    </div>
+    {@render actionsCell(p)}
   </div>
 {/snippet}
 

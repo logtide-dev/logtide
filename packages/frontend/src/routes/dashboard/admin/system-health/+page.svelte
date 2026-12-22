@@ -168,26 +168,26 @@
     });
 
     const tableColumns = $derived<DataTableColumn<TableRow>[]>([
-        { key: "name", header: "Table", sortable: true, cell: asCell(nameCell) },
-        { key: "rows", header: "Rows", sortable: true, class: "text-right", cell: asCell(rowsCell) },
-        { key: "size", header: "Size", sortable: true, class: "text-right", cell: asCell(sizeCell) },
-        { key: "indexes", header: "Index size", sortable: true, class: "text-right", cell: asCell(indexCell) },
+        { key: "name", header: "Table", sortable: true, main: true, cell: asCell(nameCell) },
+        { key: "rows", header: "Rows", sortable: true, priority: 2, class: "text-right", cell: asCell(rowsCell) },
+        { key: "size", header: "Size", sortable: true, priority: 1, class: "text-right", cell: asCell(sizeCell) },
+        { key: "indexes", header: "Index size", sortable: true, priority: 3, class: "text-right", cell: asCell(indexCell) },
     ]);
 
     const activeColumns = $derived<DataTableColumn<ActiveRow>[]>([
-        { key: "pid", header: "PID", sortable: true, class: "w-[70px]", cell: asCell(pidCell) },
-        { key: "query", header: "Query", cell: asCell(activeQueryCell) },
-        { key: "duration", header: "Duration", sortable: true, class: "w-[100px] text-right", cell: asCell(durationCell) },
-        { key: "state", header: "State", sortable: true, class: "w-[100px]", cell: asCell(stateCell) },
-        { key: "wait", header: "Wait event", class: "w-[130px]", cell: asCell(waitCell) },
+        { key: "pid", header: "PID", sortable: true, priority: 4, cell: asCell(pidCell) },
+        { key: "query", header: "Query", main: true, cell: asCell(activeQueryCell) },
+        { key: "duration", header: "Duration", sortable: true, priority: 1, class: "text-right", cell: asCell(durationCell) },
+        { key: "state", header: "State", sortable: true, priority: 2, cell: asCell(stateCell) },
+        { key: "wait", header: "Wait event", priority: 3, cell: asCell(waitCell) },
     ]);
 
     const histColumns = $derived<DataTableColumn<HistRow>[]>([
-        { key: "query", header: "Query", cell: asCell(histQueryCell) },
-        { key: "calls", header: "Calls", sortable: true, class: "w-[90px] text-right", cell: asCell(callsCell) },
-        { key: "avg", header: "Avg", sortable: true, class: "w-[100px] text-right", cell: asCell(avgCell) },
-        { key: "total", header: "Total", sortable: true, class: "w-[100px] text-right", cell: asCell(totalCell) },
-        { key: "rowsPerCall", header: "Rows per call", sortable: true, class: "w-[110px] text-right", cell: asCell(rowsPerCallCell) },
+        { key: "query", header: "Query", main: true, cell: asCell(histQueryCell) },
+        { key: "calls", header: "Calls", sortable: true, priority: 3, class: "text-right", cell: asCell(callsCell) },
+        { key: "avg", header: "Avg", sortable: true, priority: 1, class: "text-right", cell: asCell(avgCell) },
+        { key: "total", header: "Total", sortable: true, priority: 2, class: "text-right", cell: asCell(totalCell) },
+        { key: "rowsPerCall", header: "Rows per call", sortable: true, priority: 4, class: "text-right", cell: asCell(rowsPerCallCell) },
     ]);
 
     // --- Ingestion health ---
@@ -217,7 +217,7 @@
 
 {#snippet nameCell(r: TableRow)}
     {@const isCh = r.name.startsWith("clickhouse.")}
-    <span class="font-mono text-sm">{r.name.replace(/^(clickhouse|public)\./, "")}</span>
+    <span class="break-all font-mono text-sm">{r.name.replace(/^(clickhouse|public)\./, "")}</span>
     {#if isCh}<span class="ml-1 text-xs text-muted-foreground">ClickHouse</span>{/if}
 {/snippet}
 {#snippet rowsCell(r: TableRow)}<span class="tabular-nums">{formatCount(r.rows)}</span>{/snippet}

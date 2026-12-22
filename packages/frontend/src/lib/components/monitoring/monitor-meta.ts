@@ -66,6 +66,11 @@ export function monitorStateTone(status: 'up' | 'down' | 'unknown', enabled: boo
   return stateTone('disabled');
 }
 
+/** Key of the shared state badge. */
+export function monitorStateKey(status: 'up' | 'down' | 'unknown' | undefined, enabled: boolean): string {
+  return enabled ? (status ?? 'unknown') : 'paused';
+}
+
 export function monitorStateLabel(
   status: 'up' | 'down' | 'unknown' | undefined,
   enabled: boolean
@@ -89,6 +94,15 @@ export function domainStateLabel(m: DomainMonitor): string {
   if (phase === 'expired') return 'Expired';
   if (phase === 'warning' || phase === 'critical') return 'Expiring';
   return 'Valid';
+}
+
+/** Key of the shared state badge. */
+export function domainStateKey(m: DomainMonitor): string {
+  if (!m.enabled) return 'paused';
+  if (!m.status || m.status.status === 'unknown') return 'unknown';
+  const phase = m.status.detail?.phase;
+  if (phase === 'expired' || phase === 'critical') return 'down';
+  return phase === 'warning' ? 'warning' : 'up';
 }
 
 export function domainStateTone(m: DomainMonitor): Tone {

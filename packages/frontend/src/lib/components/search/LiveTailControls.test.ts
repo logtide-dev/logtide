@@ -54,7 +54,7 @@ describe('LiveTailControls', () => {
   it.each([
     ['connecting', 'Connecting', 'pending'],
     ['live', 'Live', 'ok'],
-    ['reconnecting', 'Reconnecting', 'acknowledged'],
+    ['reconnecting', 'Reconnecting', 'warning'],
     ['disconnected', 'Disconnected', 'failed'],
   ] as const)('labels the %s state', (state, label, tone) => {
     const utils = setup({ live: true, state });

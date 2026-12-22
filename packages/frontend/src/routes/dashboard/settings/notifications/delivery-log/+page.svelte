@@ -15,7 +15,8 @@
 	import { notificationChannelsStore } from '$lib/stores/notification-channels';
 	import { webhookDeliveriesStore } from '$lib/stores/webhook-deliveries';
 	import { toastStore } from '$lib/stores/toast';
-	import { stateTone } from '$lib/utils/severity';
+	import MoreActions from '$lib/components/app/MoreActions.svelte';
+	import StateBadge from '$lib/components/app/StateBadge.svelte';
 	import Button from '$lib/components/ui/button/button.svelte';
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
@@ -31,6 +32,7 @@
 		WebhookDeliveryStatus,
 	} from '@logtide/shared';
 	import { canManageMembers } from '@logtide/shared';
+	import FileText from '@lucide/svelte/icons/file-text';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 
 	const STATUS_OPTIONS: { value: WebhookDeliveryStatus | ''; label: string }[] = [
@@ -45,7 +47,7 @@
 	const STATUS_VIEW: Record<WebhookDeliveryStatus, { label: string; tone: string }> = {
 		pending: { label: 'Pending', tone: 'pending' },
 		delivered: { label: 'Delivered', tone: 'ok' },
-		failed: { label: 'Retrying', tone: 'pending' },
+		failed: { label: 'Retrying', tone: 'warning' },
 		dead: { label: 'Gave up', tone: 'failed' },
 	};
 
@@ -193,12 +195,10 @@
 	const asCell = (cell: unknown) => cell as Snippet<[WebhookDelivery]>;
 
 	const columns: DataTableColumn<WebhookDelivery>[] = [
-		// The destination takes what is left and truncates; the event and the attempts sit inside
-		// their neighbours, so the table fits beside the settings menu.
-		{ key: 'destination', header: 'Destination', class: 'w-full max-w-0', cell: asCell(destinationCell) },
-		{ key: 'status', header: 'Status', class: 'whitespace-nowrap', cell: asCell(statusCell) },
-		{ key: 'created', header: 'Created', cell: asCell(createdCell) },
-		{ key: 'actions', header: '', class: 'whitespace-nowrap text-right', cell: asCell(actionsCell) },
+		{ key: 'destination', header: 'Destination', main: true, cell: asCell(destinationCell) },
+		{ key: 'status', header: 'Status', priority: 1, fold: 'plain', cell: asCell(statusCell) },
+		{ key: 'created', header: 'Created', priority: 2, fold: 'plain', cell: asCell(createdCell) },
+		{ key: 'actions', header: '', cell: asCell(actionsCell) },
 	];
 
 	// Total is only known as far as the next page, which is all Pagination needs.
@@ -225,11 +225,7 @@
 
 {#snippet statusCell(d: WebhookDelivery)}
 	{@const view = STATUS_VIEW[d.status] ?? { label: d.status, tone: d.status }}
-	<span
-		class="inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium {stateTone(view.tone).badge}"
-	>
-		{view.label}
-	</span>
+	<StateBadge state={view.tone} label={view.label} />
 	<div class="mt-1 text-xs tabular-nums text-muted-foreground">
 		{d.attemptCount.toLocaleString('en-US')}/{d.maxAttempts.toLocaleString('en-US')} attempts
 	</div>
@@ -240,20 +236,23 @@
 {/snippet}
 
 {#snippet actionsCell(d: WebhookDelivery)}
-	<div class="flex justify-end gap-2">
-		<Button variant="ghost" size="sm" onclick={() => (detailId = d.id)}>Details</Button>
-		{#if d.status === 'dead' && canManage}
-			<Button variant="outline" size="sm" disabled={replayingId === d.id} onclick={() => askResend(d)}>
-				<RotateCcw class="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-				Retry
-			</Button>
-		{:else if d.status === 'delivered' && canManage}
-			<Button variant="outline" size="sm" disabled={replayingId === d.id} onclick={() => askResend(d)}>
-				<RotateCcw class="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-				Send again
-			</Button>
-		{/if}
-	</div>
+	<MoreActions
+		row
+		label="Actions for {destinationName(d) ?? hostOf(d.url)}"
+		actions={[
+			{ label: 'Details', icon: FileText, onSelect: () => (detailId = d.id) },
+			...(canManage && (d.status === 'dead' || d.status === 'delivered')
+				? [
+						{
+							label: d.status === 'dead' ? 'Retry' : 'Send again',
+							icon: RotateCcw,
+							disabled: replayingId === d.id,
+							onSelect: () => askResend(d),
+						},
+					]
+				: []),
+		]}
+	/>
 {/snippet}
 
 {#snippet mobileRow(d: WebhookDelivery)}

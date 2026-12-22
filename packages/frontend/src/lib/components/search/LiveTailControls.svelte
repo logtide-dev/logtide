@@ -36,7 +36,7 @@
   const TONES: Record<LiveTailState, string> = {
     connecting: 'pending',
     live: 'ok',
-    reconnecting: 'acknowledged',
+    reconnecting: 'warning',
     disconnected: 'failed',
   };
 

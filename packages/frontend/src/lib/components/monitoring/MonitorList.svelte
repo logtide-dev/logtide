@@ -8,6 +8,8 @@
   import ListPanel from '$lib/components/app/ListPanel.svelte';
   import ListFilters from '$lib/components/app/ListFilters.svelte';
   import ListSearch from '$lib/components/app/ListSearch.svelte';
+  import MoreActions from '$lib/components/app/MoreActions.svelte';
+  import StateBadge from '$lib/components/app/StateBadge.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
@@ -29,12 +31,12 @@
   import { projectLabel } from '$lib/utils/scope-projects';
   import {
     daysLeftLabel,
+    domainStateKey,
     domainStateLabel,
-    domainStateTone,
     filterMonitors,
     formatResponseTime,
+    monitorStateKey,
     monitorStateLabel,
-    monitorStateTone,
     monitorTitle,
     monitorTypeLabel,
     type MonitorStatusFilter,
@@ -138,31 +140,28 @@
   type Cell = DataTableColumn<Monitor>['cell'];
 
   const columns: DataTableColumn<Monitor>[] = [
-    { key: 'status', header: 'Status', cell: statusCell as unknown as Cell },
-    { key: 'name', header: 'Name', class: 'min-w-[9rem]', cell: nameCell as unknown as Cell },
-    { key: 'type', header: 'Type', class: 'hidden sm:table-cell', cell: typeCell as unknown as Cell },
-    { key: 'response', header: 'Response', class: 'hidden md:table-cell', cell: responseCell as unknown as Cell },
-    { key: 'checked', header: 'Last checked', class: 'hidden lg:table-cell', cell: checkedCell as unknown as Cell },
-    { key: 'actions', header: 'Actions', class: 'text-right', cell: actionsCell as unknown as Cell },
+    { key: 'name', header: 'Name', main: true, cell: nameCell as unknown as Cell },
+    { key: 'status', header: 'Status', priority: 1, fold: 'plain', cell: statusCell as unknown as Cell },
+    { key: 'type', header: 'Type', priority: 4, fold: 'plain', cell: typeCell as unknown as Cell },
+    { key: 'response', header: 'Response', priority: 2, cell: responseCell as unknown as Cell },
+    { key: 'checked', header: 'Last checked', priority: 3, cell: checkedCell as unknown as Cell },
+    { key: 'actions', header: 'Actions', cell: actionsCell as unknown as Cell },
   ];
 </script>
 
 {#snippet statusCell(m: Monitor)}
   {@const domain = m.type === 'domain'}
-  {@const tone = domain ? domainStateTone(m) : monitorStateTone(m.status?.status ?? 'unknown', m.enabled)}
-  <span class="inline-flex items-center gap-2">
-    <span class="h-2.5 w-2.5 shrink-0 rounded-full {tone.dot}" aria-hidden="true"></span>
-    <span class="font-medium {tone.text}">
-      {domain ? domainStateLabel(m) : monitorStateLabel(m.status?.status, m.enabled)}
-    </span>
-  </span>
+  <StateBadge
+    state={domain ? domainStateKey(m) : monitorStateKey(m.status?.status, m.enabled)}
+    label={domain ? domainStateLabel(m) : monitorStateLabel(m.status?.status, m.enabled)}
+  />
 {/snippet}
 
 {#snippet nameCell(m: Monitor)}
   <div class="min-w-0">
     <a
       href="/dashboard/uptime/{m.id}"
-      class="font-medium hover:text-primary-text hover:underline"
+      class="block truncate rounded-sm font-medium hover:text-primary-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
       {monitorTitle(m)}
     </a>
@@ -204,7 +203,7 @@
 {#snippet checkedCell(m: Monitor)}
   <span class="text-xs text-muted-foreground">
     {#if m.status?.lastCheckedAt}
-      <Timestamp value={m.status.lastCheckedAt} />
+      <Timestamp value={m.status.lastCheckedAt} relative />
     {:else}
       -
     {/if}
@@ -215,42 +214,34 @@
   <div class="space-y-1.5">
     <div class="flex items-center justify-between gap-2">
       {@render statusCell(m)}
-      <span class="text-sm font-medium tabular-nums">
+      <span class="ml-auto text-sm font-medium tabular-nums">
         {m.type === 'domain'
           ? daysLeftLabel(m.status?.detail?.daysRemaining)
           : formatResponseTime(m.status?.responseTimeMs)}
       </span>
+      {@render actionsCell(m)}
     </div>
-    <div class="break-words">{@render nameCell(m)}</div>
-    {#if canManage}{@render actionsCell(m)}{/if}
+    {@render nameCell(m)}
   </div>
 {/snippet}
 
 {#snippet actionsCell(m: Monitor)}
-  {@const title = monitorTitle(m)}
-  {#if !canManage}
-    <span class="text-muted-foreground">-</span>
-  {:else}
-  <div class="flex items-center justify-end gap-1">
-    <Button
-      variant="ghost"
-      size="sm"
-      onclick={() => requestToggle(m)}
-      disabled={togglingId === m.id}
-      aria-label={m.enabled ? `Pause ${title}` : `Resume ${title}`}
-    >
-      {#if m.enabled}<Pause class="h-4 w-4" />{:else}<Play class="h-4 w-4" />{/if}
-    </Button>
-    <Button variant="ghost" size="sm" onclick={() => onEdit(m)} aria-label="Edit {title}">
-      <Pencil class="h-4 w-4" />
-    </Button>
-    <Button variant="ghost" size="sm" onclick={() => onDuplicate(m)} aria-label="Duplicate {title}">
-      <Copy class="h-4 w-4" />
-    </Button>
-    <Button variant="ghost" size="sm" onclick={() => askDelete(m)} aria-label="Delete {title}">
-      <Trash2 class="h-4 w-4 text-destructive-text" />
-    </Button>
-  </div>
+  {#if canManage}
+    <MoreActions
+      row
+      label="Actions for {monitorTitle(m)}"
+      actions={[
+        {
+          label: m.enabled ? 'Pause' : 'Resume',
+          icon: m.enabled ? Pause : Play,
+          disabled: togglingId === m.id,
+          onSelect: () => void requestToggle(m),
+        },
+        { label: 'Edit', icon: Pencil, onSelect: () => onEdit(m) },
+        { label: 'Duplicate', icon: Copy, onSelect: () => onDuplicate(m) },
+        { label: 'Delete', icon: Trash2, destructive: true, onSelect: () => askDelete(m) },
+      ]}
+    />
   {/if}
 {/snippet}
 

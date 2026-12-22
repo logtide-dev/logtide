@@ -38,6 +38,15 @@ describe('ListKeys', () => {
     await waitFor(() => expect(text(container)).toBeUndefined());
   });
 
+  it('takes no room when there is nothing to say, but keeps it while the rows load', async () => {
+    const el = list('<p>no rows</p>');
+    const { container, rerender } = render(ListKeys, { list: el, loading: true });
+    await new Promise((r) => setTimeout(r, 120));
+    expect(text(container)).toBe('');
+    await rerender({ list: el, loading: false });
+    await waitFor(() => expect(text(container)).toBeUndefined());
+  });
+
   it('shows on one list at a time', async () => {
     const row = '<div data-list-row tabindex="0">a</div>';
     const one = list(row);

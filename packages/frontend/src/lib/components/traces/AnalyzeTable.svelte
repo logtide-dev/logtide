@@ -3,6 +3,7 @@
   import Ban from '@lucide/svelte/icons/ban';
   import List from '@lucide/svelte/icons/list';
   import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import MoreActions from '$lib/components/app/MoreActions.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn, DataTableSort } from '$lib/components/app/data-table';
   import type { SpanAggregateGroup } from '$lib/api/traces';
@@ -115,10 +116,7 @@
     else toastStore.info(reason);
   }
 
-  const ACTION_CLASS =
-    'inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground';
   const NUMBER_CLASS = 'w-px whitespace-nowrap text-right tabular-nums';
-  const TEXT_CLASS = 'w-full max-w-0 min-w-[7rem]';
 
   // Snippets declared in this template are typed by the compiler's own Snippet; the column type wants the public one.
   const asCell = (snippet: unknown) => snippet as DataTableColumn<SpanAggregateGroup>['cell'];
@@ -137,17 +135,21 @@
       key: `dim${i}`,
       header: groupLabel(dim),
       sortable: true,
-      class: TEXT_CLASS,
+      main: i === 0,
+      priority: i === 0 ? undefined : 2,
+      fold: 'plain' as const,
       cell: asCell(i === 0 ? dim0Cell : dim1Cell),
     })),
-    ...MEASURES.map((m) => ({
+    ...MEASURES.map((m, i) => ({
       key: m.id,
       header: headerFor(m.id),
       sortable: true,
+      // The measure on the chart stays longest.
+      priority: m.id === measure ? 1 : 3 + i,
       class: NUMBER_CLASS,
       cell: measureCells[m.id],
     })),
-    { key: 'actions', header: 'Actions', class: 'w-px whitespace-nowrap text-right', cell: asCell(actionsCell) },
+    { key: 'actions', header: 'Actions', cell: asCell(actionsCell) },
   ]);
 
   const footnote = $derived.by(() => {
@@ -202,38 +204,25 @@
 
 {#snippet actionsCell(group: SpanAggregateGroup)}
   {@const name = groupName(group.values)}
-  <span class="-my-0.5 inline-flex items-center gap-0.5">
-    <button
-      type="button"
-      class={ACTION_CLASS}
-      aria-label="Filter to {name}"
-      title={filterReason(group) ?? 'Filter to this'}
-      aria-disabled={filterReason(group) !== null}
-      onclick={() => act(filterReason(group), () => onFilter(group))}
-    >
-      <ListFilter class="size-3.5" aria-hidden="true" />
-    </button>
-    <button
-      type="button"
-      class={ACTION_CLASS}
-      aria-label="Exclude {name}"
-      title={excludeReason(group) ?? 'Exclude'}
-      aria-disabled={excludeReason(group) !== null}
-      onclick={() => act(excludeReason(group), () => onExclude(group))}
-    >
-      <Ban class="size-3.5" aria-hidden="true" />
-    </button>
-    <button
-      type="button"
-      class={ACTION_CLASS}
-      aria-label="View spans of {name}"
-      title={filterReason(group) ?? 'View spans'}
-      aria-disabled={filterReason(group) !== null}
-      onclick={() => openSpans(group)}
-    >
-      <List class="size-3.5" aria-hidden="true" />
-    </button>
-  </span>
+  <MoreActions
+    row
+    label="Actions for {name}"
+    actions={[
+      { label: 'View spans', icon: List, reason: filterReason(group) ?? undefined, onSelect: () => openSpans(group) },
+      {
+        label: 'Filter to this',
+        icon: ListFilter,
+        reason: filterReason(group) ?? undefined,
+        onSelect: () => act(filterReason(group), () => onFilter(group)),
+      },
+      {
+        label: 'Exclude',
+        icon: Ban,
+        reason: excludeReason(group) ?? undefined,
+        onSelect: () => act(excludeReason(group), () => onExclude(group)),
+      },
+    ]}
+  />
 {/snippet}
 
 {#snippet mobileRow(group: SpanAggregateGroup)}

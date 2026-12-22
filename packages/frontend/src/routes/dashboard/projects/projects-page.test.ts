@@ -1,3 +1,4 @@
+import { openRowMenu } from '$lib/test-utils/row-menu';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
@@ -200,15 +201,16 @@ describe('projects page', () => {
   it('has no delete controls in the table', async () => {
     getProjects.mockResolvedValue({ projects: [project('p-1', 'Alpha')] });
     render(ProjectsPage);
-    await screen.findByRole('link', { name: 'Project settings' });
+    await screen.findByRole('button', { name: 'Actions for Alpha' });
     expect(screen.queryByRole('button', { name: /delete|trash/i })).toBeNull();
+    expect(await openRowMenu('Alpha')).toEqual(['Open logs', 'Project settings']);
   });
 
   it('shows the Connect call to action for a project that is waiting for data', async () => {
     getProjects.mockResolvedValue({ projects: [project('p-1', 'Alpha'), project('p-2', 'Beta')] });
     orgState.update((s) => ({ ...s, receiving: new Set(['p-2']) }));
     render(ProjectsPage);
-    await screen.findAllByRole('link', { name: 'Project settings' });
+    await screen.findByRole('button', { name: 'Actions for Alpha' });
     const connect = screen.getAllByRole('link', { name: 'Connect' });
     expect(connect).toHaveLength(1);
     expect(connect[0]).toHaveAttribute('href', '/dashboard/projects/p-1/settings#connect');
@@ -221,7 +223,7 @@ describe('projects page', () => {
     await fireEvent.input(search, { target: { value: 'zzz' } });
     expect(await screen.findByText('No projects found')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
-    expect(await screen.findByRole('link', { name: 'Project settings' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Actions for Alpha' })).toBeInTheDocument();
   });
 
   it('renders rows with dashes when the stats endpoint fails (no error state)', async () => {

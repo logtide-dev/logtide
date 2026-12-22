@@ -1,6 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/svelte';
 import type { SigmaRuleListItem } from '@logtide/shared';
+
+const { goto } = vi.hoisted(() => ({ goto: vi.fn() }));
+vi.mock('$app/navigation', () => ({ goto }));
+
 import SigmaRulesTable from './SigmaRulesTable.svelte';
 
 function rule(over: Partial<SigmaRuleListItem> = {}): SigmaRuleListItem {
@@ -100,11 +104,10 @@ describe('SigmaRulesTable', () => {
     expect(screen.getByText('Custom')).toBeInTheDocument();
   });
 
-  it('opens the rule from anywhere on the row', () => {
+  it('opens the rule from anywhere on the row', async () => {
     render(SigmaRulesTable, { ...base, rules: [rule()] });
-    const links = [...document.querySelectorAll('a[data-row-link]')];
-    expect(links.length).toBeGreaterThan(3);
-    expect(new Set(links.map((a) => a.getAttribute('href')))).toEqual(new Set(['/dashboard/security/rules/r1']));
+    await fireEvent.click(screen.getByText('Custom · Initial Access, Execution, Impact'));
+    expect(goto).toHaveBeenCalledWith('/dashboard/security/rules/r1');
   });
 
   it('names the source', () => {

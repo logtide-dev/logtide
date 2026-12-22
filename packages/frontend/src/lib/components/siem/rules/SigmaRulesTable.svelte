@@ -69,13 +69,13 @@
   const snip = (s: unknown) => s as Snippet<[SigmaRuleListItem]>;
 
   const allColumns = $derived.by<DataTableColumn<SigmaRuleListItem>[]>(() => [
-    { key: 'title', header: 'Name', sortable: true, class: 'w-full max-w-0 min-w-64', cell: snip(nameCell) },
-    { key: 'tags', header: 'Labels', cell: snip(tagsCell) },
-    { key: 'level', header: 'Severity', sortable: true, cell: snip(severityCell) },
-    { key: 'status', header: 'Status', class: 'whitespace-nowrap', cell: snip(statusCell) },
-    { key: 'hits7d', header: 'Hits (7d)', sortable: true, class: 'whitespace-nowrap text-right', cell: snip(hitsCell) },
-    { key: 'lastFiredAt', header: 'Last fired', sortable: true, class: 'whitespace-nowrap', cell: snip(lastFiredCell) },
-    { key: 'actions', header: '', class: 'w-10', cell: snip(actionsCell) },
+    { key: 'title', header: 'Name', sortable: true, main: true, cell: snip(nameCell) },
+    { key: 'tags', header: 'Labels', priority: 5, cell: snip(tagsCell) },
+    { key: 'level', header: 'Severity', sortable: true, priority: 1, fold: 'plain', cell: snip(severityCell) },
+    { key: 'status', header: 'Status', priority: 2, fold: 'plain', cell: snip(statusCell) },
+    { key: 'hits7d', header: 'Hits (7d)', sortable: true, priority: 3, class: 'text-right', cell: snip(hitsCell) },
+    { key: 'lastFiredAt', header: 'Last fired', sortable: true, priority: 4, cell: snip(lastFiredCell) },
+    { key: 'actions', header: '', cell: snip(actionsCell) },
   ]);
   const columns = $derived(allColumns.filter((c) => !hidden.includes(c.key)));
 </script>

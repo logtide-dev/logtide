@@ -20,7 +20,7 @@
   function getRatingColor(rating: string): string {
     switch (rating) {
       case 'good': return stateTone('ok').badge;
-      case 'needs-improvement': return stateTone('acknowledged').badge;
+      case 'needs-improvement': return stateTone('warning').badge;
       case 'poor': return stateTone('down').badge;
       default: return stateTone('disabled').badge;
     }

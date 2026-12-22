@@ -1,3 +1,4 @@
+import { chooseRowAction, openRowMenu } from '$lib/test-utils/row-menu';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
@@ -70,8 +71,7 @@ describe('identifiers page', () => {
     render(Page);
     await screen.findByText('Customer ID');
     expect(screen.getByRole('button', { name: /Add pattern/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Edit Customer ID' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Delete Customer ID' })).toBeInTheDocument();
+    expect(await openRowMenu('Customer ID')).toEqual(['Test', 'Edit', 'Delete']);
   });
 
   it('member sees notice and no write controls', async () => {
@@ -80,10 +80,9 @@ describe('identifiers page', () => {
     await screen.findByText('Customer ID');
     expect(screen.getByTestId('read-only-notice').textContent).toContain('identifier extraction patterns');
     expect(screen.queryByRole('button', { name: /Add pattern/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Edit Customer ID' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Delete Customer ID' })).toBeNull();
     // testing a regex stays available
     expect(screen.getByRole('button', { name: /Test pattern/ })).toBeInTheDocument();
+    expect(await openRowMenu('Customer ID')).toEqual(['Test']);
   });
 
   it('sends the current organization with every call and follows an organization switch', async () => {
@@ -105,7 +104,7 @@ describe('identifiers page', () => {
     h.testPattern.mockResolvedValue({ matches: [], count: 0 });
     render(Page);
     await screen.findByText('Customer ID');
-    await fireEvent.click(screen.getByRole('button', { name: 'Test Customer ID' }));
+    await chooseRowAction('Customer ID', 'Test');
     const text = await screen.findByLabelText('Sample text');
     await fireEvent.input(text, { target: { value: 'nothing here' } });
     expect(screen.queryByText('No matches found')).toBeNull();
@@ -129,7 +128,7 @@ describe('identifiers test dialog, late answers', () => {
     });
     render(Page);
     await screen.findByText('Customer ID');
-    await fireEvent.click(screen.getByRole('button', { name: 'Test Customer ID' }));
+    await chooseRowAction('Customer ID', 'Test');
     const text = await screen.findByLabelText('Sample text');
     await fireEvent.input(text, { target: { value: 'CUS one' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Run test' }));

@@ -20,9 +20,10 @@
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import { projectLabel } from '$lib/utils/scope-projects';
   import { SelectField } from '$lib/components/ui/select';
-  import { stateTone } from '$lib/utils/severity';
   import CalendarClock from '@lucide/svelte/icons/calendar-clock';
   import Plus from '@lucide/svelte/icons/plus';
+  import MoreActions from '$lib/components/app/MoreActions.svelte';
+  import StateBadge from '$lib/components/app/StateBadge.svelte';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import AffectedComponentsPicker from './AffectedComponentsPicker.svelte';
   import { monitorTitle } from './monitor-meta';
@@ -62,7 +63,7 @@
   // Maintenance states reuse the shared state tones.
   const STATUS_TONES: Record<string, string> = {
     scheduled: 'pending',
-    in_progress: 'acknowledged',
+    in_progress: 'in_progress',
     completed: 'resolved',
   };
 
@@ -228,25 +229,17 @@
   {:else}
     <ul class="space-y-2">
       {#each items as m (m.id)}
-        {@const tone = stateTone(STATUS_TONES[m.status] ?? 'pending')}
         <li class="rounded-lg border bg-card px-4 py-3" data-testid="maintenance-row">
           <div class="flex items-center justify-between gap-2">
             <div class="flex min-w-0 flex-wrap items-center gap-2">
-              <span
-                class="inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium {tone.badge}"
-              >
-                {STATUS_LABELS[m.status] ?? m.status}
-              </span>
+              <StateBadge state={STATUS_TONES[m.status] ?? 'pending'} label={STATUS_LABELS[m.status] ?? m.status} />
               <span class="text-sm font-medium">{m.title}</span>
             </div>
-            <Button
-              variant="ghost"
-              size="sm"
-              onclick={() => askDelete(m)}
-              aria-label="Delete {m.title}"
-            >
-              <Trash2 class="h-4 w-4 text-destructive-text" />
-            </Button>
+            <MoreActions
+              row
+              label="Actions for {m.title}"
+              actions={[{ label: 'Delete', icon: Trash2, destructive: true, onSelect: () => askDelete(m) }]}
+            />
           </div>
           {#if projectIds.length > 1}
             <p class="mt-1 text-xs text-muted-foreground" data-testid="row-project">{projectLabel(projects, m.projectId)}</p>

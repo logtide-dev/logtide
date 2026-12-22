@@ -23,6 +23,7 @@
   import ProjectTraceSampling from '$lib/components/projects/ProjectTraceSampling.svelte';
   import DangerZone from '$lib/components/app/DangerZone.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
+  import MoreActions from '$lib/components/app/MoreActions.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn } from '$lib/components/app/data-table';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
@@ -390,21 +391,21 @@
   const asCell = <T,>(snippet: unknown) => snippet as DataTableColumn<T>['cell'];
 
   const keyColumns = $derived<DataTableColumn<ApiKey>[]>([
-    { key: 'name', header: 'Name', cell: asCell<ApiKey>(keyNameCell) },
-    { key: 'prefix', header: 'Prefix', cell: asCell<ApiKey>(keyPrefixCell) },
-    { key: 'type', header: 'Type', cell: asCell<ApiKey>(keyTypeCell) },
-    { key: 'origins', header: 'Origins', cell: asCell<ApiKey>(keyOriginsCell) },
-    { key: 'created', header: 'Created', cell: asCell<ApiKey>(keyCreatedCell) },
-    { key: 'lastUsed', header: 'Last used', cell: asCell<ApiKey>(keyLastUsedCell) },
-    { key: 'actions', header: 'Actions', class: 'text-right', cell: asCell<ApiKey>(keyActionsCell) },
+    { key: 'name', header: 'Name', main: true, cell: asCell<ApiKey>(keyNameCell) },
+    { key: 'prefix', header: 'Prefix', priority: 3, fold: (k) => (k.keyPrefix ? `${k.keyPrefix}...` : null), cell: asCell<ApiKey>(keyPrefixCell) },
+    { key: 'type', header: 'Type', priority: 1, fold: 'plain', cell: asCell<ApiKey>(keyTypeCell) },
+    { key: 'origins', header: 'Origins', priority: 4, cell: asCell<ApiKey>(keyOriginsCell) },
+    { key: 'created', header: 'Created', priority: 5, cell: asCell<ApiKey>(keyCreatedCell) },
+    { key: 'lastUsed', header: 'Last used', priority: 2, cell: asCell<ApiKey>(keyLastUsedCell) },
+    { key: 'actions', header: 'Actions', cell: asCell<ApiKey>(keyActionsCell) },
   ]);
 
   const receiverColumns = $derived<DataTableColumn<Receiver>[]>([
-    { key: 'name', header: 'Name', cell: asCell<Receiver>(receiverNameCell) },
-    { key: 'source', header: 'Source', cell: asCell<Receiver>(receiverSourceCell) },
-    { key: 'enabled', header: 'Enabled', cell: asCell<Receiver>(receiverEnabledCell) },
-    { key: 'lastReceived', header: 'Last received', cell: asCell<Receiver>(receiverLastCell) },
-    { key: 'actions', header: 'Actions', class: 'text-right', cell: asCell<Receiver>(receiverActionsCell) },
+    { key: 'name', header: 'Name', main: true, cell: asCell<Receiver>(receiverNameCell) },
+    { key: 'source', header: 'Source', priority: 1, fold: 'plain', cell: asCell<Receiver>(receiverSourceCell) },
+    { key: 'enabled', header: 'Enabled', controls: true, cell: asCell<Receiver>(receiverEnabledCell) },
+    { key: 'lastReceived', header: 'Last received', priority: 2, cell: asCell<Receiver>(receiverLastCell) },
+    { key: 'actions', header: 'Actions', cell: asCell<Receiver>(receiverActionsCell) },
   ]);
 </script>
 
@@ -413,7 +414,7 @@
 </svelte:head>
 
 {#snippet keyNameCell(k: ApiKey)}
-  <span class="font-medium">{k.name}</span>
+  <span class="block truncate font-medium">{k.name}</span>
 {/snippet}
 
 {#snippet keyPrefixCell(k: ApiKey)}
@@ -447,42 +448,30 @@
 {/snippet}
 
 {#snippet keyCreatedCell(k: ApiKey)}
-  <span class="text-sm text-muted-foreground"><Timestamp value={k.createdAt} /></span>
+  <span class="text-sm text-muted-foreground"><Timestamp value={k.createdAt} relative /></span>
 {/snippet}
 
 {#snippet keyLastUsedCell(k: ApiKey)}
   <span class="text-sm text-muted-foreground">
-    {#if k.lastUsed}<Timestamp value={k.lastUsed} />{:else}Never{/if}
+    {#if k.lastUsed}<Timestamp value={k.lastUsed} relative />{:else}Never{/if}
   </span>
 {/snippet}
 
 {#snippet keyActionsCell(k: ApiKey)}
   {#if canManage}
-    <Button
-      variant="ghost"
-      size="sm"
-      aria-label="Edit API key {k.name}"
-      onclick={() => (apiKeyToEdit = k)}
-      class="gap-2"
-    >
-      <Pencil class="h-4 w-4" aria-hidden="true" />
-      Edit
-    </Button>
-    <Button
-      variant="ghost"
-      size="sm"
-      aria-label="Delete API key {k.name}"
-      onclick={() => (apiKeyToDelete = k)}
-      class="gap-2 text-destructive-text hover:text-destructive-text"
-    >
-      <Trash2 class="h-4 w-4" aria-hidden="true" />
-      Delete
-    </Button>
+    <MoreActions
+      row
+      label="Actions for {k.name}"
+      actions={[
+        { label: 'Edit', icon: Pencil, onSelect: () => (apiKeyToEdit = k) },
+        { label: 'Delete', icon: Trash2, destructive: true, onSelect: () => (apiKeyToDelete = k) },
+      ]}
+    />
   {/if}
 {/snippet}
 
 {#snippet receiverNameCell(r: Receiver)}
-  <span class="font-medium">{r.name}</span>
+  <span class="block truncate font-medium">{r.name}</span>
 {/snippet}
 
 {#snippet receiverSourceCell(r: Receiver)}
@@ -503,39 +492,24 @@
 
 {#snippet receiverLastCell(r: Receiver)}
   <span class="text-sm text-muted-foreground">
-    {#if r.lastReceivedAt}<Timestamp value={r.lastReceivedAt} />{:else}Never{/if}
+    {#if r.lastReceivedAt}<Timestamp value={r.lastReceivedAt} relative />{:else}Never{/if}
   </span>
 {/snippet}
 
 {#snippet receiverActionsCell(r: Receiver)}
-  <div class="flex justify-end gap-1">
-    <Button variant="ghost" size="sm" aria-label="View events for {r.name}" onclick={() => openReceiverEvents(r)} class="gap-2">
-      <ScrollText class="h-4 w-4" aria-hidden="true" />
-      Events
-    </Button>
-    {#if canManage}
-      <Button
-        variant="ghost"
-        size="sm"
-        aria-label="Edit receiver {r.name}"
-        onclick={() => (receiverToEdit = r)}
-        class="gap-2"
-      >
-        <Pencil class="h-4 w-4" aria-hidden="true" />
-        Edit
-      </Button>
-      <Button
-        variant="ghost"
-        size="sm"
-        aria-label="Delete receiver {r.name}"
-        onclick={() => (receiverToDelete = r)}
-        class="gap-2 text-destructive-text hover:text-destructive-text"
-      >
-        <Trash2 class="h-4 w-4" aria-hidden="true" />
-        Delete
-      </Button>
-    {/if}
-  </div>
+  <MoreActions
+    row
+    label="Actions for {r.name}"
+    actions={[
+      { label: 'View events', icon: ScrollText, onSelect: () => openReceiverEvents(r) },
+      ...(canManage
+        ? [
+            { label: 'Edit', icon: Pencil, onSelect: () => (receiverToEdit = r) },
+            { label: 'Delete', icon: Trash2, destructive: true, onSelect: () => (receiverToDelete = r) },
+          ]
+        : []),
+    ]}
+  />
 {/snippet}
 
 <div class="space-y-8">

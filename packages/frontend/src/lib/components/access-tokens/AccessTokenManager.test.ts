@@ -1,3 +1,4 @@
+import { chooseRowAction } from '$lib/test-utils/row-menu';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, within, fireEvent } from '@testing-library/svelte';
 import type { AccessTokenDto } from '@logtide/shared';
@@ -345,7 +346,7 @@ describe('AccessTokenManager', () => {
     api.revokeForOrg.mockResolvedValue(undefined);
     render(AccessTokenManager, { mode: 'organization', organizationId: 'org-1' });
     await screen.findByText('Claude Desktop');
-    await fireEvent.click(screen.getByRole('button', { name: 'Revoke access token Claude Desktop' }));
+    await chooseRowAction('Claude Desktop', 'Revoke');
     expect(api.revokeForOrg).not.toHaveBeenCalled();
     const confirm = await screen.findByRole('alertdialog');
     await fireEvent.click(within(confirm).getByRole('button', { name: 'Revoke token' }));

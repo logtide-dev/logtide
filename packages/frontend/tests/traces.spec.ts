@@ -605,7 +605,8 @@ test.describe('Span analytics journeys', () => {
     }
 
     // Open the spans of the orders group
-    await page.getByRole('button', { name: 'View spans of /api/orders' }).click();
+    await page.getByRole('button', { name: 'Actions for /api/orders' }).click();
+    await page.getByRole('menuitem', { name: 'View spans' }).click();
     const spansSection = page.getByRole('region', { name: 'Spans' });
     await expect(spansSection).toBeVisible({ timeout: 15000 });
     const spanRows = spansSection.locator('[data-span-row][data-span-id]');

@@ -146,9 +146,9 @@
     const asCell = (s: unknown) => s as Snippet<[Membership]>;
 
     const orgColumns: DataTableColumn<Membership>[] = [
-        { key: "name", header: "Organization", class: "min-w-[12rem]", cell: asCell(orgCell) },
-        { key: "role", header: "Role", cell: asCell(roleCell) },
-        { key: "joined", header: "Joined", class: "whitespace-nowrap", cell: asCell(joinedCell) },
+        { key: "name", header: "Organization", main: true, cell: asCell(orgCell) },
+        { key: "role", header: "Role", priority: 1, fold: 'plain', cell: asCell(roleCell) },
+        { key: "joined", header: "Joined", priority: 2, cell: asCell(joinedCell) },
     ];
 
     const displayName = $derived(user?.name || user?.email || "User");

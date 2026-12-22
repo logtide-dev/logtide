@@ -16,7 +16,7 @@
 	import type { DataTableColumn } from '$lib/components/app/data-table';
 	import IncidentStatusBadge from './IncidentStatusBadge.svelte';
 	import IncidentSourceBadge from './IncidentSourceBadge.svelte';
-	import { incidentLastEventAt } from './incident-model';
+	import { INCIDENT_SOURCE_LABEL, incidentLastEventAt } from './incident-model';
 
 	interface Props {
 		incidents: IncidentListItem[];
@@ -70,6 +70,12 @@
 
 	const hrefOf = (i: IncidentListItem) => `/dashboard/incidents/${i.id}`;
 
+	const priorityOf = (i: IncidentListItem) => i.priority ?? suggestedPriority(i.severity);
+
+	function sourceOf(i: IncidentListItem): string {
+		return INCIDENT_SOURCE_LABEL[i.source as keyof typeof INCIDENT_SOURCE_LABEL] ?? i.source;
+	}
+
 	function projectLabel(i: IncidentListItem): string {
 		if (!i.projectId) return 'All projects';
 		return i.project?.name ?? projectNames[i.projectId] ?? 'Unknown project';
@@ -87,17 +93,14 @@
 	const asCell = (s: unknown) => s as Snippet<[IncidentListItem]>;
 
 	const columns: DataTableColumn<IncidentListItem>[] = [
-		// Tight cells: at 1440 the title keeps one line and the chevron stays in view.
-		{ key: 'status', header: 'Status', class: 'md:px-2', cell: asCell(statusCell) },
-		{ key: 'severity', header: 'Severity', sortable: true, class: 'md:px-2', cell: asCell(severityCell) },
-		{ key: 'priority', header: 'Priority', sortable: true, class: 'hidden md:table-cell md:px-2', cell: asCell(priorityCell) },
-		{ key: 'tlp', header: 'TLP', sortable: true, class: 'hidden md:table-cell md:px-2', cell: asCell(tlpCell) },
-		{ key: 'title', header: 'Title', sortable: true, class: 'min-w-[11rem] md:px-2', cell: asCell(titleCell) },
-		{ key: 'source', header: 'Source', class: 'hidden md:table-cell md:px-2', cell: asCell(sourceCell) },
-		{ key: 'project', header: 'Project', class: 'hidden whitespace-nowrap md:table-cell md:px-2', cell: asCell(projectCell) },
-		{ key: 'assignee', header: 'Assignee', class: 'hidden md:table-cell md:px-2', cell: asCell(assigneeCell) },
-		{ key: 'age', header: 'Age', sortable: true, class: 'hidden whitespace-nowrap md:px-2 2xl:table-cell', cell: asCell(ageCell) },
-		{ key: 'lastEvent', header: 'Last event', sortable: true, class: 'hidden whitespace-nowrap md:table-cell md:px-2', cell: asCell(lastEventCell) },
+		{ key: 'title', header: 'Title', sortable: true, main: true, cell: asCell(titleCell) },
+		{ key: 'status', header: 'Status', priority: 2, fold: 'plain', cell: asCell(statusCell) },
+		{ key: 'severity', header: 'Severity', sortable: true, priority: 1, fold: 'plain', cell: asCell(severityCell) },
+		{ key: 'priority', header: 'Priority', sortable: true, priority: 4, fold: priorityOf, cell: asCell(priorityCell) },
+		{ key: 'tlp', header: 'TLP', sortable: true, priority: 6, fold: (i) => (i.tlp ? `TLP ${i.tlp}` : null), cell: asCell(tlpCell) },
+		{ key: 'assignee', header: 'Assignee', priority: 5, fold: (i) => assigneeOf(i)?.name, cell: asCell(assigneeCell) },
+		{ key: 'lastEvent', header: 'Last event', sortable: true, priority: 3, cell: asCell(lastEventCell) },
+		{ key: 'age', header: 'Age', sortable: true, priority: 7, fold: false, cell: asCell(ageCell) },
 	];
 </script>
 
@@ -111,7 +114,7 @@
 		<span class="mt-2 flex flex-wrap items-center gap-1.5">
 			<IncidentStatusBadge status={i.status} size="sm" />
 			<SeverityBadge kind="severity" value={i.severity} />
-			<span class="text-xs font-medium">{i.priority ?? suggestedPriority(i.severity)}</span>
+			<span class="text-xs font-medium">{priorityOf(i)}</span>
 			{#if i.tlp}<TlpBadge tlp={i.tlp} />{/if}
 			<IncidentSourceBadge source={i.source} />
 		</span>
@@ -134,7 +137,7 @@
 {/snippet}
 
 {#snippet priorityCell(i: IncidentListItem)}
-	<span class={i.priority ? 'font-medium' : 'text-muted-foreground'}>{i.priority ?? suggestedPriority(i.severity)}</span>
+	<span class={i.priority ? 'font-medium' : 'text-muted-foreground'}>{priorityOf(i)}</span>
 {/snippet}
 
 {#snippet tlpCell(i: IncidentListItem)}
@@ -146,15 +149,13 @@
 {/snippet}
 
 {#snippet titleCell(i: IncidentListItem)}
-	<a href={hrefOf(i)} class="block max-w-[20rem] truncate font-medium hover:underline" title={i.title}>{i.title}</a>
-{/snippet}
-
-{#snippet sourceCell(i: IncidentListItem)}
-	<IncidentSourceBadge source={i.source} />
-{/snippet}
-
-{#snippet projectCell(i: IncidentListItem)}
-	<span class="block max-w-[9rem] truncate {i.projectId ? '' : 'text-muted-foreground'}" title={projectLabel(i)}>{projectLabel(i)}</span>
+	<a
+		href={hrefOf(i)}
+		class="block truncate rounded-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+	>{i.title}</a>
+	<p class="truncate text-xs text-muted-foreground">
+		<span>{sourceOf(i)}</span><span aria-hidden="true"> · </span><span>{projectLabel(i)}</span>
+	</p>
 {/snippet}
 
 {#snippet assigneeCell(i: IncidentListItem)}
@@ -174,7 +175,7 @@
 {/snippet}
 
 {#snippet lastEventCell(i: IncidentListItem)}
-	<Timestamp value={incidentLastEventAt(i)} precision="minute" showZone />
+	<Timestamp value={incidentLastEventAt(i)} relative />
 {/snippet}
 
 <ListPanel label="Incidents" count={total} noun={['incident', 'incidents']} {loading}>

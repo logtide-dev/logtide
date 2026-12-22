@@ -6,7 +6,7 @@ export function healthState(status: string | null | undefined): { state: string;
     case 'healthy':
       return { state: 'ok', label: 'Healthy' };
     case 'degraded':
-      return { state: 'acknowledged', label: 'Degraded' };
+      return { state: 'warning', label: 'Degraded' };
     case 'down':
       return { state: 'down', label: 'Down' };
     case 'not_configured':

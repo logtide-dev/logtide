@@ -1,5 +1,6 @@
+import { layoutTables, roomAt, tablesFit, WIDTHS } from '$lib/test-utils/table-width';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 import type { ErrorGroup } from '@logtide/shared';
 import { DEFAULT_ERRORS_LIST_STATE, type ErrorsListState } from './errors-url-state';
 
@@ -58,8 +59,8 @@ function setup(over: Record<string, unknown> = {}, state: Partial<ErrorsListStat
     ...handlers,
     ...over,
   };
-  render(ErrorsTable, props);
-  return { handlers, props };
+  const { unmount } = render(ErrorsTable, props);
+  return { handlers, props, unmount };
 }
 
 beforeEach(() => setOption.mockClear());
@@ -159,8 +160,18 @@ describe('ErrorsTable', () => {
     expect(link).toHaveAttribute('href', '/dashboard/errors/g1?range=24h');
     const row = screen.getAllByRole('row')[1];
     expect(within(row).getByRole('link')).toBe(link);
-    // The rest of the row leads to the same page.
-    for (const a of row.querySelectorAll('a[data-row-link]')) expect(a).toHaveAttribute('href', link.getAttribute('href'));
-    expect(row.querySelectorAll('a[data-row-link]').length).toBeGreaterThan(5);
+  });
+
+  it('says the state in colour, shape and word, and never needs more room than its card', async () => {
+    for (const width of WIDTHS.filter((w) => w >= 768)) {
+      const undo = layoutTables(() => roomAt(width));
+      const { unmount } = setup();
+      await waitFor(() => expect(tablesFit(), `at ${width}`).toBe(true));
+      const [badge] = screen.getAllByTestId('state-badge');
+      expect(badge).toHaveTextContent('Open');
+      expect(badge).toHaveClass('text-warning-text');
+      unmount();
+      undo();
+    }
   });
 });

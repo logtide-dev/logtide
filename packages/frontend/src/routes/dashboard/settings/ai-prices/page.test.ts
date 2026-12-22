@@ -1,3 +1,4 @@
+import { chooseRowAction, openRowMenu } from '$lib/test-utils/row-menu';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
@@ -60,8 +61,8 @@ describe('AI prices page', () => {
     render(Page);
     await waitFor(() => expect(row('own')).toBeInTheDocument());
     expect(screen.getByRole('status').textContent).toContain('could not be read');
-    expect(screen.getByRole('button', { name: 'Edit price of own' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /add model/i })).toBeInTheDocument();
+    expect(await openRowMenu('own')).toContain('Edit price');
   });
 
   it('shows every price and action on a phone, without a table', async () => {
@@ -78,7 +79,7 @@ describe('AI prices page', () => {
       expect(screen.queryByRole('table')).not.toBeInTheDocument();
       expect(row('gpt-4o').textContent).toContain('$10');
       expect(screen.getByRole('button', { name: 'Set price for mine' })).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Remove your price of own' })).toBeInTheDocument();
+      expect(await openRowMenu('own')).toEqual(['Edit price', 'Remove your price']);
     } finally {
       window.matchMedia = real;
     }
@@ -141,7 +142,7 @@ describe('AI prices page', () => {
   it('keeps the context tiers of the price it edits', async () => {
     render(Page);
     await waitFor(() => expect(row('gpt-4o')).toBeInTheDocument());
-    await fireEvent.click(screen.getByRole('button', { name: 'Edit price of gpt-4o' }));
+    await chooseRowAction('gpt-4o', 'Edit price');
     await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(h.set).toHaveBeenCalledTimes(1));
     expect(h.set.mock.calls[0][0].tiers).toEqual(models[0].price!.tiers);
@@ -150,7 +151,7 @@ describe('AI prices page', () => {
   it('goes back to the public price', async () => {
     render(Page);
     await waitFor(() => expect(row('own')).toBeInTheDocument());
-    await fireEvent.click(screen.getByRole('button', { name: 'Remove your price of own' }));
+    await chooseRowAction('own', 'Remove your price');
     await fireEvent.click(await screen.findByRole('button', { name: 'Remove price' }));
     await waitFor(() => expect(h.remove).toHaveBeenCalledWith('org-1', 'testco', 'own'));
   });
@@ -214,7 +215,7 @@ describe('AI prices page', () => {
   ])('says where the price of %s comes from and what saving replaces', async (model, text) => {
     render(Page);
     await waitFor(() => expect(row(model)).toBeInTheDocument());
-    await fireEvent.click(screen.getByRole('button', { name: `Edit price of ${model}` }));
+    await chooseRowAction(`${model}`, 'Edit price');
     expect(screen.getByRole('heading', { name: `Price of ${model}` })).toBeInTheDocument();
     expect(screen.getByTestId('price-current').textContent).toMatch(text);
   });

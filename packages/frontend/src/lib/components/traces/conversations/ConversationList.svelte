@@ -171,13 +171,13 @@
   const mobileSnippet = mobileRow as unknown as Snippet<[ConversationRow]>;
 
   const columns: DataTableColumn<ConversationRow>[] = [
-    { key: 'conversation', header: 'Conversation', cell: asCell(conversationCell) },
-    { key: 'turns', header: 'Turns', sortable: true, class: 'w-24 text-right tabular-nums', cell: asCell(turnsCell) },
-    { key: 'calls', header: 'Model calls', sortable: true, class: 'w-28 text-right tabular-nums', cell: asCell(callsCell) },
-    { key: 'tokens', header: 'Tokens', sortable: true, class: 'w-32 text-right tabular-nums', cell: asCell(tokensCell) },
-    { key: 'cost', header: 'Cost', class: 'w-28 text-right tabular-nums', cell: asCell(costCell) },
-    { key: 'errors', header: 'Errors', sortable: true, class: 'w-24 text-right tabular-nums', cell: asCell(errorsCell) },
-    { key: 'lastAt', header: 'Last activity', sortable: true, class: 'w-44 whitespace-nowrap', cell: asCell(lastCell) },
+    { key: 'conversation', header: 'Conversation', main: true, cell: asCell(conversationCell) },
+    { key: 'turns', header: 'Turns', sortable: true, priority: 5, class: 'text-right tabular-nums', cell: asCell(turnsCell) },
+    { key: 'calls', header: 'Model calls', sortable: true, priority: 6, class: 'text-right tabular-nums', cell: asCell(callsCell) },
+    { key: 'tokens', header: 'Tokens', sortable: true, priority: 4, class: 'text-right tabular-nums', cell: asCell(tokensCell) },
+    { key: 'cost', header: 'Cost', priority: 2, class: 'text-right tabular-nums', cell: asCell(costCell) },
+    { key: 'errors', header: 'Errors', sortable: true, priority: 3, class: 'text-right tabular-nums', cell: asCell(errorsCell) },
+    { key: 'lastAt', header: 'Last activity', sortable: true, priority: 1, cell: asCell(lastCell) },
   ];
 
   function asCell(snippet: unknown): DataTableColumn<ConversationRow>['cell'] {
@@ -186,7 +186,7 @@
 </script>
 
 {#snippet conversationCell(row: ConversationRow)}
-  <a href={conversationUrl(page.url, row.id, row.projectIds)} class="block min-w-0 max-w-[18rem] max-md:max-w-none xl:max-w-[24rem] 2xl:max-w-[36rem] rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+  <a href={conversationUrl(page.url, row.id, row.projectIds)} class="block min-w-0 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
     <span class="block truncate text-sm {row.preview ? '' : 'text-muted-foreground'}">{row.preview ?? 'No message recorded'}</span>
     <span class="block truncate font-mono text-[11px] text-muted-foreground" title={row.id}>{row.id}</span>
     {#if showProjects && row.projectIds.length > 0}

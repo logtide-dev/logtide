@@ -6,6 +6,7 @@ import {
   composeAlertQuery,
   countTriggers24h,
   deriveRuleState,
+  describeRule,
   parseAlertPrefill,
   stripPrefillParams,
   summarizeRule,
@@ -335,5 +336,20 @@ describe('composeAlertQuery with a level or service already in the query', () =>
     const { q } = composeAlertQuery({ query: 'service:api', service: 'api', levels: ['error'] });
     expect(q).toBe('service:api level:error');
     expect(validateAlertQuery(q).ok).toBe(true);
+  });
+});
+
+describe('describeRule', () => {
+  const base = { alertType: 'threshold', threshold: 15, timeWindow: 5, deviationMultiplier: null, baselineType: null, service: null, level: ['error'] } as never;
+  const of = (over: Record<string, unknown>, scope = 'checkout-service') => describeRule({ ...(base as object), ...over } as never, scope);
+
+  it.each([
+    [{}, 'checkout-service, 15 or more errors in 5 min'],
+    [{ service: 'cart', level: ['warn', 'critical'], timeWindow: 120 }, 'checkout-service / cart, 15 or more warnings or critical logs in 2 h'],
+    [{ level: [], timeWindow: 1440, threshold: 1000 }, 'checkout-service, 1,000 or more logs in 1 d'],
+    [{ service: 'checkout-service' }, 'checkout-service, 15 or more errors in 5 min'],
+    [{ alertType: 'rate_of_change' }, 'checkout-service, errors 3x above 7-day rolling avg'],
+  ])('%j', (over, text) => {
+    expect(of(over)).toBe(text);
   });
 });

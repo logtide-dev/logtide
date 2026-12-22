@@ -6,13 +6,7 @@
 	import Button from '$lib/components/ui/button/button.svelte';
 	import Badge from '$lib/components/ui/badge/badge.svelte';
 	import { Switch } from '$lib/components/ui/switch';
-	import {
-		DropdownMenu,
-		DropdownMenuContent,
-		DropdownMenuItem,
-		DropdownMenuSeparator,
-		DropdownMenuTrigger,
-	} from '$lib/components/ui/dropdown-menu';
+	import MoreActions from '$lib/components/app/MoreActions.svelte';
 	import ListPanel from '$lib/components/app/ListPanel.svelte';
 	import DataTable from '$lib/components/app/DataTable.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
@@ -33,7 +27,6 @@
 	import { goto } from '$app/navigation';
 	import { untrack, type Snippet } from 'svelte';
 	import Plus from '@lucide/svelte/icons/plus';
-	import MoreHorizontal from '@lucide/svelte/icons/more-horizontal';
 	import Pencil from '@lucide/svelte/icons/pencil';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import TestTube from '@lucide/svelte/icons/test-tube';
@@ -201,19 +194,16 @@
 	// Top-level snippets are typed as plain functions; DataTable wants branded Snippets.
 	const asCell = (cell: unknown) => cell as Snippet<[NotificationChannel]>;
 
-	// Width: with the settings menu beside it the table has about 850px at 1440, so the
-	// target sits under the type, and "Used by" and "Last delivery" wait for wider screens.
 	const baseColumns: DataTableColumn<NotificationChannel>[] = [
-		{ key: 'name', header: 'Name', class: 'min-w-[9rem] px-3', cell: asCell(nameCell) },
-		{ key: 'type', header: 'Type and target', class: 'px-3', cell: asCell(typeCell) },
-		{ key: 'usage', header: 'Used by', class: 'hidden px-3 xl:table-cell', cell: asCell(usageCell) },
-		{ key: 'delivery', header: 'Last delivery', class: 'hidden min-w-[9rem] px-3 min-[1400px]:table-cell', cell: asCell(deliveryCell) },
-		{ key: 'enabled', header: 'Enabled', class: 'w-[90px] px-3', cell: asCell(enabledCell) },
+		{ key: 'name', header: 'Name', main: true, cell: asCell(nameCell) },
+		{ key: 'type', header: 'Type and target', priority: 1, fold: 'plain', cell: asCell(typeCell) },
+		{ key: 'usage', header: 'Used by', priority: 2, cell: asCell(usageCell) },
+		{ key: 'delivery', header: 'Last delivery', priority: 3, cell: asCell(deliveryCell) },
+		{ key: 'enabled', header: 'Enabled', controls: true, cell: asCell(enabledCell) },
 	];
 	const actionColumn: DataTableColumn<NotificationChannel> = {
 		key: 'actions',
 		header: 'Actions',
-		class: 'w-[70px] px-3',
 		cell: asCell(actionsCell),
 	};
 	const columns = $derived(canManage ? [...baseColumns, actionColumn] : baseColumns);
@@ -230,10 +220,10 @@
 			{/if}
 		</div>
 		{#if channel.description}
-			<div class="text-sm text-muted-foreground">{channel.description}</div>
+			<div class="truncate text-xs text-muted-foreground">{channel.description}</div>
 		{/if}
 		{#if usage?.[channel.id]?.lastError}
-			<div class="text-xs text-destructive-text max-md:hidden min-[1400px]:hidden">Last delivery failed</div>
+			<div class="text-xs text-destructive-text max-md:hidden">Last delivery failed</div>
 		{/if}
 	</div>
 {/snippet}
@@ -243,7 +233,7 @@
 		<DestinationTypeIcon type={displayTypeOf(channel)} />
 		<div class="min-w-0">
 			<span class="block text-sm">{destinationLabel(channel)}</span>
-			<span class="block max-w-[14rem] break-words text-sm text-muted-foreground">{getTargetSummary(channel)}</span>
+			<span class="block max-w-[14rem] truncate text-xs text-muted-foreground">{getTargetSummary(channel)}</span>
 		</div>
 	</div>
 {/snippet}
@@ -259,7 +249,7 @@
 			<summary class="cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
 				{usageSummary(used)}
 			</summary>
-			<ul class="mt-1 max-w-xs space-y-0.5 text-xs text-muted-foreground">
+			<ul class="mt-1 max-w-xs whitespace-normal space-y-0.5 text-xs text-muted-foreground">
 				{#each used.defaults as d (d.eventType)}
 					<li>Default for {NOTIFICATION_EVENT_LABELS[d.eventType]}</li>
 				{/each}
@@ -289,7 +279,7 @@
 				{/if}
 			</div>
 			{#if used.lastError}
-				<div class="text-xs text-destructive-text">
+				<div class="truncate text-xs text-destructive-text">
 					Failed <Timestamp value={used.lastError.at} relative />:
 					{explainDeliveryError(used.lastError.message) ?? used.lastError.message}
 				</div>
@@ -339,53 +329,25 @@
 {/snippet}
 
 {#snippet actionsCell(channel: NotificationChannel)}
-	<DropdownMenu>
-		<DropdownMenuTrigger>
-			{#snippet child({ props })}
-				<Button
-					{...props}
-					variant="ghost"
-					size="icon"
-					class="h-8 w-8"
-					aria-label={`Actions for ${channel.name}`}
-				>
-					<MoreHorizontal class="h-4 w-4" aria-hidden="true" />
-				</Button>
-			{/snippet}
-		</DropdownMenuTrigger>
-		<DropdownMenuContent align="end">
-			<DropdownMenuItem onclick={() => (editingChannel = channel)}>
-				<Pencil class="mr-2 h-4 w-4" aria-hidden="true" />
-				Edit
-			</DropdownMenuItem>
-			{#if channel.type !== 'email'}
-				<DropdownMenuItem onclick={() => goto(deliveriesHref(channel))}>
-					<History class="mr-2 h-4 w-4" aria-hidden="true" />
-					View deliveries
-				</DropdownMenuItem>
-			{/if}
-			<DropdownMenuItem onclick={() => handleTest(channel)} disabled={testingId === channel.id}>
-				{#if testingId === channel.id}
-					<Spinner size="sm" className="mr-2" />
-				{:else}
-					<TestTube class="mr-2 h-4 w-4" aria-hidden="true" />
-				{/if}
-				Test
-			</DropdownMenuItem>
-			<DropdownMenuSeparator />
-			<DropdownMenuItem
-				onclick={() => {
+	<MoreActions
+		row
+		label={`Actions for ${channel.name}`}
+		actions={[
+			{ label: 'Edit', icon: Pencil, onSelect: () => (editingChannel = channel) },
+			...(channel.type !== 'email' ? [{ label: 'View deliveries', icon: History, href: deliveriesHref(channel) }] : []),
+			{ label: 'Test', icon: TestTube, disabled: testingId === channel.id, onSelect: () => void handleTest(channel) },
+			{
+				label: 'Delete',
+				icon: Trash2,
+				destructive: true,
+				onSelect: () => {
 					channelToDelete = channel;
 					deleteOpen = true;
 					if (currentOrg) void loadUsage(currentOrg.id);
-				}}
-				class="text-destructive-text focus:text-destructive-text"
-			>
-				<Trash2 class="mr-2 h-4 w-4" aria-hidden="true" />
-				Delete
-			</DropdownMenuItem>
-		</DropdownMenuContent>
-	</DropdownMenu>
+				},
+			},
+		]}
+	/>
 {/snippet}
 
 <div class="space-y-4">

@@ -1,4 +1,4 @@
-<!-- The "..." menu of a page or a panel: everything that is not the one main action. Nothing when it is empty. -->
+<!-- The "..." menu of a page, a panel or a row: everything that is not the one main action. Nothing when it is empty. -->
 <script lang="ts">
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import { Button } from '$lib/components/ui/button';
@@ -8,9 +8,12 @@
   interface Props {
     actions: MoreAction[];
     label?: string;
+    /** At the end of a row: no border, less tall. The label names the row ("Actions for Payments"). */
+    row?: boolean;
+    disabled?: boolean;
   }
 
-  let { actions, label = 'More actions' }: Props = $props();
+  let { actions, label = 'More actions', row = false, disabled = false }: Props = $props();
 
   const groups = $derived([actions.filter((a) => !a.destructive), actions.filter((a) => a.destructive)].filter((g) => g.length > 0));
 </script>
@@ -19,7 +22,14 @@
   <DropdownMenu.Root>
     <DropdownMenu.Trigger>
       {#snippet child({ props })}
-        <Button {...props} variant="outline" size="icon" class="size-9 shrink-0 max-md:size-11" aria-label={label}>
+        <Button
+          {...props}
+          variant={row ? 'ghost' : 'outline'}
+          size="icon"
+          class="{row ? 'size-8' : 'size-9'} shrink-0 max-md:size-11"
+          aria-label={label}
+          {disabled}
+        >
           <Ellipsis aria-hidden="true" />
         </Button>
       {/snippet}
@@ -30,7 +40,8 @@
         {#each group as action (action.label)}
           {@const Icon = action.icon}
           <DropdownMenu.Item
-            class="max-md:min-h-11 {action.destructive ? 'text-destructive-text' : ''}"
+            class="max-md:min-h-11 {action.destructive ? 'text-destructive-text' : ''} {action.reason ? 'text-muted-foreground' : ''}"
+
             disabled={action.disabled}
             onclick={() => action.onSelect?.()}
           >
@@ -43,7 +54,10 @@
               {:else}
                 <div {...props}>
                   {#if Icon}<Icon aria-hidden="true" />{/if}
-                  {action.label}
+                  <span class="min-w-0">
+                    {action.label}
+                    {#if action.reason}<span class="block text-xs">{action.reason}</span>{/if}
+                  </span>
                 </div>
               {/if}
             {/snippet}

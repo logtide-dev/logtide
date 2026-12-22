@@ -41,13 +41,13 @@
   const asCell = (snippet: unknown) => snippet as DataTableColumn<WebVitalRouteRow>['cell'];
 
   const columns = $derived<DataTableColumn<WebVitalRouteRow>[]>([
-    { key: 'route', header: 'Route', sortable: true, class: 'max-w-[320px]', cell: asCell(routeCell) },
-    { key: 'samples', header: 'Samples', sortable: true, class: 'text-right', cell: asCell(samplesCell) },
-    { key: 'LCP', header: 'LCP', sortable: true, cell: asCell(lcpCell) },
-    { key: 'INP', header: 'INP', sortable: true, cell: asCell(inpCell) },
-    { key: 'CLS', header: 'CLS', sortable: true, cell: asCell(clsCell) },
-    { key: 'FCP', header: 'FCP', sortable: true, cell: asCell(fcpCell) },
-    { key: 'TTFB', header: 'TTFB', sortable: true, cell: asCell(ttfbCell) },
+    { key: 'route', header: 'Route', sortable: true, main: true, cell: asCell(routeCell) },
+    { key: 'samples', header: 'Samples', sortable: true, priority: 4, class: 'text-right', cell: asCell(samplesCell) },
+    { key: 'LCP', header: 'LCP', sortable: true, priority: 1, cell: asCell(lcpCell) },
+    { key: 'INP', header: 'INP', sortable: true, priority: 2, cell: asCell(inpCell) },
+    { key: 'CLS', header: 'CLS', sortable: true, priority: 3, cell: asCell(clsCell) },
+    { key: 'FCP', header: 'FCP', sortable: true, priority: 5, cell: asCell(fcpCell) },
+    { key: 'TTFB', header: 'TTFB', sortable: true, priority: 6, cell: asCell(ttfbCell) },
   ]);
 </script>
 

@@ -1,3 +1,4 @@
+import { chooseRowAction } from '$lib/test-utils/row-menu';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 
@@ -410,8 +411,8 @@ describe('AnalyzeTab', () => {
 
     it('view spans of a group filters to it and opens the list', async () => {
       const m = mount('&viz=table&gb=service');
-      const view = await screen.findByRole('button', { name: /view spans/i });
-      await fireEvent.click(view);
+      await screen.findByRole('button', { name: 'Actions for api' });
+      await chooseRowAction('api', 'View spans');
       expect(m.list.patch).toHaveBeenCalledWith({ services: ['api'], spansOpen: true });
     });
 

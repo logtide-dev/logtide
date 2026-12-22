@@ -1,3 +1,4 @@
+import { chooseRowAction, openRowMenu } from '$lib/test-utils/row-menu';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 
@@ -96,7 +97,13 @@ describe('delivery log page', () => {
 		render(Page);
 		await screen.findByText('Gave up');
 
-		expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+		for (const [i, words] of [['Details'], ['Details', 'Retry']].entries()) {
+			const [trigger] = [screen.getAllByRole('button', { name: 'Actions for Ops Slack', hidden: true })[i]];
+			await fireEvent.keyDown(trigger, { key: 'Enter' });
+			await waitFor(() => expect(screen.getAllByRole('menuitem').map((m) => m.textContent?.trim())).toEqual(words));
+			await fireEvent.keyDown(screen.getAllByRole('menuitem')[0], { key: 'Escape' });
+			await waitFor(() => expect(screen.queryByRole('menuitem')).toBeNull());
+		}
 	});
 
 	it('hides Retry from members', async () => {
@@ -105,7 +112,7 @@ describe('delivery log page', () => {
 		render(Page);
 		await screen.findByText('Gave up');
 
-		expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+		expect(await openRowMenu('Ops Slack')).toEqual(['Details']);
 	});
 
 	it('shows the host only and the resolved destination name', async () => {
@@ -177,7 +184,8 @@ describe('delivery log page', () => {
 		organizationStore.setCurrentOrganization({ ...baseOrg });
 		render(Page);
 
-		await fireEvent.click(await screen.findByRole('button', { name: 'Send again' }));
+		await screen.findByRole('button', { name: 'Actions for Ops Slack' });
+		await chooseRowAction('Ops Slack', 'Send again');
 		const dialog = await screen.findByRole('alertdialog');
 		expect(deliveriesApi.replayWebhookDelivery).not.toHaveBeenCalled();
 		await fireEvent.click(within(dialog).getByRole('button', { name: 'Send again' }));
@@ -191,7 +199,8 @@ describe('delivery log page', () => {
 		organizationStore.setCurrentOrganization({ ...baseOrg });
 		render(Page);
 
-		await fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+		await screen.findByRole('button', { name: 'Actions for Ops Slack' });
+		await chooseRowAction('Ops Slack', 'Retry');
 		const dialog = await screen.findByRole('alertdialog');
 		expect(deliveriesApi.replayWebhookDelivery).not.toHaveBeenCalled();
 		await fireEvent.click(within(dialog).getByRole('button', { name: 'Send again' }));
@@ -211,7 +220,8 @@ describe('delivery log page', () => {
 		render(Page);
 		expect(screen.getByText(/Email, in-app notifications and destination tests are not recorded/)).toBeInTheDocument();
 
-		await fireEvent.click(await screen.findByRole('button', { name: 'Details' }));
+		await screen.findByRole('button', { name: 'Actions for Ops Slack' });
+		await chooseRowAction('Ops Slack', 'Details');
 
 		const dialog = await screen.findByRole('dialog');
 		await within(dialog).findByText('Attempt 1: HTTP 404');
@@ -278,8 +288,7 @@ describe('delivery log on a phone', () => {
 			expect(screen.queryByRole('table')).toBeNull();
 			expect(screen.getByText('monitor.status_changed')).toBeTruthy();
 			expect(screen.getByText('2/5 attempts')).toBeTruthy();
-			expect(screen.getByRole('button', { name: 'Details' })).toBeTruthy();
-			expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+			expect(await openRowMenu('hooks.slack.com')).toEqual(['Details', 'Retry']);
 		} finally {
 			window.matchMedia = real;
 		}

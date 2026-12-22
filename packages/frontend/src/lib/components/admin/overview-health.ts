@@ -5,7 +5,7 @@ export type OverallState = 'ok' | 'degraded' | 'down' | 'unknown';
 export interface OverallHealth {
   state: OverallState;
   /** Key for stateTone() in utils/severity.ts. */
-  tone: 'ok' | 'acknowledged' | 'down' | 'pending';
+  tone: 'ok' | 'warning' | 'down' | 'pending';
   label: string;
   /** Components that are not healthy, e.g. "Redis is down". */
   problems: string[];
@@ -34,7 +34,7 @@ export function overallHealth(health: HealthStats | null | undefined): OverallHe
     case 'healthy':
       return { state: 'ok', tone: 'ok', label: 'All systems healthy', problems };
     case 'degraded':
-      return { state: 'degraded', tone: 'acknowledged', label: 'Degraded', problems };
+      return { state: 'degraded', tone: 'warning', label: 'Degraded', problems };
     case 'down':
       return { state: 'down', tone: 'down', label: 'Down', problems };
     default:
@@ -49,7 +49,7 @@ export interface IssueItem {
   window: string;
   count: number;
   /** Tone key for stateTone(): colours the count when it is above zero. */
-  tone: 'down' | 'acknowledged' | 'pending';
+  tone: 'down' | 'warning' | 'pending';
 }
 
 /** Active issues kept apart: summing incidents with failed notifications means nothing. */
@@ -68,7 +68,7 @@ export function activeIssueItems(issues: ActiveIssues): IssueItem[] {
       label: 'Failed notifications',
       window: 'last 24 hours',
       count: issues.failedNotifications24h,
-      tone: 'acknowledged',
+      tone: 'warning',
     },
     { key: 'errors', label: 'Open error groups', window: 'right now', count: issues.openErrorGroups, tone: 'pending' },
   ];
