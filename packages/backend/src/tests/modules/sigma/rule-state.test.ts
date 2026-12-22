@@ -10,6 +10,7 @@ import { countRunningRules, setRuleState } from '../../../modules/sigma/rule-sta
 import { SUPPORT_VERSION } from '../../../modules/sigma/support-check.js';
 import { recheckRuleBatch } from '../../../modules/sigma/support-recheck.js';
 import { duplicateAsCustom } from '../../../modules/sigma/override-service.js';
+import { alertsService } from '../../../modules/alerts/service.js';
 import { capabilities } from '../../../capabilities/facade.js';
 import { getCapabilityUsage } from '../../../modules/metering/capability-usage.js';
 import { createTestAlertRule, createTestContext, createTestSigmaRule } from '../../helpers/factories.js';
@@ -224,6 +225,86 @@ describe('linked alert rule', () => {
     await setRuleState([s.id], 'off', s.actor);
     await setRuleState([s.id], 'production', s.actor);
     expect(await alertOn(s.alertId)).toBe(false);
+  });
+
+  it('the state and the alerts change together or not at all, and asking again works', async () => {
+    const s = await linked('production');
+    const second = await createTestAlertRule({ organizationId: s.orgId });
+    const other = await s.rule('production');
+    await db.updateTable('sigma_rules').set({ alert_rule_id: second.id }).where('id', '=', other).execute();
+    const ids = [s.id, other];
+    const alerts = async () => [await alertOn(s.alertId), await alertOn(second.id)];
+    const states = async () => [await stateOf(s.id), await stateOf(other)];
+    const real = alertsService.switchWithin.bind(alertsService);
+    /** The second alert of the change cannot be written. */
+    const failSecond = () => {
+      let calls = 0;
+      return vi.spyOn(alertsService, 'switchWithin').mockImplementation(async (...args) => {
+        if (++calls === 2) throw new Error('database away');
+        return real(...args);
+      });
+    };
+
+    let broken = failSecond();
+    await expect(setRuleState(ids, 'test', s.actor)).rejects.toThrow('database away');
+    broken.mockRestore();
+    expect([await states(), await alerts()]).toEqual([['production', 'production'], [true, true]]);
+    expect((await setRuleState(ids, 'test', s.actor)).changed).toHaveLength(2);
+    expect([await states(), await alerts()]).toEqual([['test', 'test'], [false, false]]);
+
+    broken = failSecond();
+    await expect(setRuleState(ids, 'production', s.actor)).rejects.toThrow('database away');
+    broken.mockRestore();
+    expect([await states(), await alerts()]).toEqual([['test', 'test'], [false, false]]);
+    await setRuleState(ids, 'production', s.actor);
+    expect([await states(), await alerts()]).toEqual([['production', 'production'], [true, true]]);
+  });
+
+  it('is put right when the rule already has the state', async () => {
+    const s = await linked('production');
+    await setRuleState([s.id], 'test', s.actor);
+    await db.updateTable('alert_rules').set({ enabled: true }).where('id', '=', s.alertId).execute();
+    expect((await setRuleState([s.id], 'test', s.actor)).changed).toEqual([]);
+    expect(await alertOn(s.alertId)).toBe(false);
+
+    await db.updateTable('sigma_rules').set({ state: 'production' }).where('id', '=', s.id).execute();
+    expect((await setRuleState([s.id], 'production', s.actor)).changed).toEqual([]);
+    expect(await alertOn(s.alertId)).toBe(true);
+    expect((await row(s.id)).linked_alert_paused).toBe(false);
+  });
+
+  it('two people at once leave the rule and its alert saying the same', async () => {
+    const s = await linked('production');
+    for (let i = 0; i < 10; i++) {
+      await Promise.all([setRuleState([s.id], 'test', s.actor), setRuleState([s.id], 'production', s.actor)]);
+      expect(await alertOn(s.alertId)).toBe((await stateOf(s.id)) === 'production');
+    }
+  });
+
+  it('a firing alert is closed with its incident, and a close that fails undoes nothing', async () => {
+    const s = await linked('production');
+    const fire = async () => {
+      await db.updateTable('alert_rules').set({ state: 'firing', last_triggered_at: new Date() }).where('id', '=', s.alertId).execute();
+      return (
+        await db
+          .insertInto('incidents')
+          .values({ organization_id: s.orgId, title: 'Linked', severity: 'high', source: 'alert', alert_rule_id: s.alertId, status: 'open' } as never)
+          .returning('id')
+          .executeTakeFirstOrThrow()
+      ).id;
+    };
+    const statusOf = async (id: string) =>
+      (await db.selectFrom('incidents').select('status').where('id', '=', id).executeTakeFirstOrThrow()).status;
+    const first = await fire();
+    await setRuleState([s.id], 'test', s.actor);
+    expect(await statusOf(first)).toBe('resolved');
+
+    await setRuleState([s.id], 'production', s.actor);
+    await fire();
+    const close = vi.spyOn(alertsService, 'closeStopped').mockRejectedValueOnce(new Error('queue away'));
+    expect((await setRuleState([s.id], 'off', s.actor)).changed).toHaveLength(1);
+    close.mockRestore();
+    expect([await stateOf(s.id), await alertOn(s.alertId)]).toEqual(['off', false]);
   });
 
   it('of a rule that was off at the upgrade keeps running', async () => {
