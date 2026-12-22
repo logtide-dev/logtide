@@ -296,7 +296,7 @@ export async function usersRoutes(fastify: FastifyInstance) {
         const { user, session } = await limitSignIn(
           {
             account: credentials.email,
-            ip: request.ip,
+            ip: keyByIp(request),
             isWrong: isWrongSignIn,
             onManyFailures: () => sendSignInNotice(credentials.email),
           },

@@ -36,6 +36,12 @@ describe('sign-in after failures', () => {
     expect((await login(user.email, 'right-password-123', '10.9.0.3')).statusCode).toBe(200);
   });
 
+  it('counts the addresses of one IPv6 /64 as one', async () => {
+    const email = `v6-${Date.now()}@example.com`;
+    for (let i = 1; i <= 5; i++) await login(email, 'wrong-password', `2001:db8:7:7::${i}`);
+    expect((await login(email, 'wrong-password', '2001:db8:7:7::99')).statusCode).toBe(429);
+  });
+
   it('tells the owner once about many failures', async () => {
     const user = await createTestUser({ password: 'right-password-123' });
     for (let i = 0; i < 5; i++) await failures(user.email, `10.8.0.${i}`, 4);
