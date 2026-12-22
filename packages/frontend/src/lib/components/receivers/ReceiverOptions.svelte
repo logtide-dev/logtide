@@ -163,7 +163,7 @@
   {#if adapterType === 'generic'}
     <div class="space-y-2">
       <Label>Incident fields <span class="text-muted-foreground font-normal">(title and key are required)</span></Label>
-      <div class="grid grid-cols-2 gap-3">
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         {#each INCIDENT_FIELDS as field (field.name)}
           <div class="space-y-1">
             <Label for="incident-{field.name}" class="text-xs font-normal text-muted-foreground">{field.label}</Label>
