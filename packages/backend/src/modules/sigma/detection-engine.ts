@@ -180,10 +180,12 @@ class BatchCost {
       const slowest = this.slowest[at];
       const remember = slowest >= SPIKE_MS || this.ms[at] / ran > CHEAP_MS;
       if (!remember && !before) return;
-      // The past counts half, so that a rule that got quicker is seen to.
+      // The past counts half, so that a rule that got quicker is seen to; but
+      // only against a batch it really ran on, not one it was held back from.
+      const past = ran >= JUDGED_RUNS ? 0.5 : 1;
       known.set(key, {
-        ms: ms + (before?.ms ?? 0) / 2,
-        runs: runs + (before?.runs ?? 0) / 2,
+        ms: ms + (before?.ms ?? 0) * past,
+        runs: runs + (before?.runs ?? 0) * past,
         peak: Math.max(slowest, before?.peak ?? 0),
         at: remember ? now : before!.at,
       });

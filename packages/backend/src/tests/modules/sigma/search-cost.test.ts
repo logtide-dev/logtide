@@ -256,6 +256,24 @@ describe('all the time of the rules of an organization counts', () => {
     expect(errors.get('spiky')!.message).toContain('used their share');
   }, 60_000);
 
+  it('does not forget an expensive rule because it was held back', async () => {
+    organizationLimit.costlyMs = 0;
+    rows.rules = [stored('spiky', { s: { message: 'x' }, condition: 's' })];
+    const batchLogs = Array.from({ length: 100 }, (_, i) => ({ message: i === 50 ? 'slow' : 'm' }));
+    let spikes = 0;
+    const real = SigmaDetectionEngine.matchRule.bind(SigmaDetectionEngine);
+    const spy = vi.spyOn(SigmaDetectionEngine, 'matchRule').mockImplementation((...args) => {
+      if (args[1].message === 'slow') {
+        spikes++;
+        for (const until = performance.now() + 120; performance.now() < until; );
+      }
+      return real(...args);
+    });
+    for (let batch = 0; batch < 12; batch++) await SigmaDetectionEngine.evaluateBatch(batchLogs, 'returning');
+    spy.mockRestore();
+    expect(spikes).toBeLessThanOrEqual(2);
+  }, 60_000);
+
   it('never holds back ordinary rules, however much time they take together', async () => {
     organizationLimit.costlyMs = 0;
     rows.rules = Array.from({ length: 500 }, (_, i) => stored(`r${i}`, { s: { 'message|contains': `x${i}x` }, condition: 's' }));
