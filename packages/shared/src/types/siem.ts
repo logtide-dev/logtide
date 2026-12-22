@@ -7,6 +7,13 @@ import type { IncidentPriority, Tlp } from './incident.js';
 /** What a detection comes from: a Sigma rule, a detector or a rule of an external tool. */
 export type DetectionSourceKind = 'sigma' | 'detector' | 'external';
 
+/**
+ * What the Source filter of the detections takes: Sigma rules, detectors, Wazuh,
+ * and the rules of any other receiver.
+ */
+export const DETECTION_SOURCE_FILTERS = ['sigma', 'detector', 'wazuh', 'external'] as const;
+export type DetectionSourceFilter = (typeof DETECTION_SOURCE_FILTERS)[number];
+
 export interface DetectionEvent {
   id: string;
   time: Date | string;

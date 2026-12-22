@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import type { DetectionEntityType, PackCategory, Severity } from '@logtide/shared';
+	import { DETECTION_SOURCE_FILTERS } from '@logtide/shared';
+	import type { DetectionEntityType, DetectionSourceFilter, PackCategory, Severity } from '@logtide/shared';
 	import FilterMultiSelect from '$lib/components/siem/incidents/FilterMultiSelect.svelte';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -14,6 +15,7 @@
 		ENTITY_TYPES,
 		hasFilters,
 		SEVERITY_ORDER,
+		SOURCE_FILTER_LABEL,
 		type DetectionFilterState,
 	} from './detections-model';
 
@@ -54,6 +56,12 @@
 <div class="flex flex-wrap items-center gap-2">
 	<RuleFilter {organizationId} ruleId={filters.ruleId} onChange={(ruleId) => onChange({ ruleId })} />
 	<FilterMultiSelect
+		label="Source"
+		options={DETECTION_SOURCE_FILTERS.map((s) => ({ value: s, label: SOURCE_FILTER_LABEL[s] }))}
+		selected={filters.source}
+		onChange={(next) => onChange({ source: next as DetectionSourceFilter[] })}
+	/>
+	<FilterMultiSelect
 		label="Severity"
 		options={SEVERITY_ORDER.map((s) => ({ value: s, label: severityLabel(s) }))}
 		selected={filters.severity}
@@ -83,9 +91,16 @@
 		/>
 		<Button type="submit" variant="outline" size="sm" class="max-md:h-11">Apply</Button>
 	</form>
+	{#if !filters.test}
+		<!-- A test detection never has an incident. -->
+		<label class="flex items-center gap-2 px-1 text-sm max-md:h-11">
+			<Checkbox checked={filters.withoutIncident} onCheckedChange={(v) => onChange({ withoutIncident: v === true })} />
+			Without incident
+		</label>
+	{/if}
 	<label class="flex items-center gap-2 px-1 text-sm max-md:h-11">
-		<Checkbox checked={filters.withoutIncident} onCheckedChange={(v) => onChange({ withoutIncident: v === true })} />
-		Without incident
+		<Checkbox checked={filters.test} onCheckedChange={(v) => onChange({ test: v === true, withoutIncident: false })} />
+		Rules in test
 	</label>
 	{#if hasFilters(filters)}
 		<Button variant="ghost" size="sm" onclick={onReset}>Reset filters</Button>

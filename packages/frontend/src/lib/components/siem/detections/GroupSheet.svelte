@@ -13,11 +13,13 @@
 		/** The open row, null when closed. */
 		group: DetectionGroup | null;
 		organizationId: string;
+		/** The row is of rules in test: nothing of it can go into an incident. */
+		test?: boolean;
 		onClose: () => void;
 		onAction: (action: 'create' | 'add', group: DetectionGroup) => void;
 	}
 
-	let { group, organizationId, onClose, onAction }: Props = $props();
+	let { group, organizationId, test = false, onClose, onAction }: Props = $props();
 
 	const SIZE = 20;
 	let detections = $state<DetectionEvent[]>([]);
@@ -36,6 +38,7 @@
 			const result = await detectionsAPI.list({
 				organizationId,
 				like: g.latestDetectionId,
+				test,
 				from: g.from,
 				to: rowEnd(g),
 				limit: SIZE,
@@ -66,9 +69,11 @@
 					<SeverityBadge kind="severity" value={group.severity} />
 					<span class="break-all font-mono">{group.service}</span>
 					<span>{count(group.count, 'detection')}</span>
+					{#if test}<span class="rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium">Test</span>{/if}
 				</Sheet.Description>
 			</div>
 			<div class="flex flex-wrap gap-2">
+				{#if !test}
 				{#if group.incidentId}
 					<Button size="sm" href="/dashboard/incidents/{group.incidentId}">Open incident</Button>
 				{/if}
@@ -76,6 +81,7 @@
 					Create incident
 				</Button>
 				<Button size="sm" variant="outline" onclick={() => onAction('add', group)}>Add to incident</Button>
+				{/if}
 				{#if sourceHref(group.sourceKind, group.ruleId)}
 					<Button size="sm" variant="ghost" href={sourceHref(group.sourceKind, group.ruleId)}>{group.sourceKind === 'detector' ? 'Open detector' : 'Open rule'}</Button>
 				{/if}
