@@ -8,7 +8,7 @@
  */
 import { createHash } from 'crypto';
 import { config } from '../../config/index.js';
-import { safeFetch, SsrfBlockedError } from '../../utils/ssrf-guard.js';
+import { safeFetch, SsrfBlockedError, RequestRefusedError } from '../../utils/ssrf-guard.js';
 import { hooks, HookRejectionError } from '../../hooks/index.js';
 import { buildSignatureHeaders } from './signing.js';
 import { formatOutbound } from './formatters/index.js';
@@ -108,7 +108,7 @@ export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnc
         body: bodyString,
         signal: AbortSignal.timeout(config.WEBHOOK_REQUEST_TIMEOUT_MS),
       },
-      { allowPrivate: config.MONITOR_ALLOW_PRIVATE_TARGETS }
+      { allowPrivate: config.MONITOR_ALLOW_PRIVATE_TARGETS, keepPost: true }
     );
 
     const durationMs = Date.now() - started;
@@ -130,6 +130,17 @@ export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnc
     return result;
   } catch (e) {
     const durationMs = Date.now() - started;
+    if (e instanceof RequestRefusedError) {
+      const result: DeliverOnceResult = {
+        success: false,
+        statusCode: e.status,
+        durationMs,
+        error: e.message,
+        retryable: false,
+      };
+      fireAfterDispatch(result);
+      return result;
+    }
     if (e instanceof SsrfBlockedError) {
       const result: DeliverOnceResult = {
         success: false,
@@ -218,6 +229,7 @@ async function sendWire(
       if (e.message.startsWith('Could not resolve')) return fail(`Could not resolve ${host}`, true);
       return fail(`${host} is a private or internal address, which is not allowed`, false);
     }
+    if (e instanceof RequestRefusedError) return fail(e.message, false);
     const timedOut = e instanceof Error && e.name === 'TimeoutError';
     return fail(timedOut ? `${host} did not answer in time` : `Could not reach ${host}`, true);
   }
