@@ -14,6 +14,7 @@ import {
   loadHistory,
   loadKeyFacts,
   loadResets,
+  MAX_HISTORY,
   ownKeys,
   scoredEntities,
   type EntityRef,
@@ -74,8 +75,9 @@ function openIncidentOf(
 
 interface Computed {
   entities: EntitySummary[];
-  /** True when older detections were left out. */
+  /** True when older detections were left out, and since when the others were read. */
   truncated: boolean;
+  readFrom: string | null;
 }
 
 const computed = new Map<string, { key: string; at: number; result: Promise<Computed> }>();
@@ -191,7 +193,8 @@ async function computeEntities(organizationId: string, settings: RiskSettings): 
       (a.value < b.value ? -1 : a.value > b.value ? 1 : 0) ||
       ((a.projectId ?? '') < (b.projectId ?? '') ? -1 : 1)
   );
-  return { entities: summaries, truncated };
+  const readFrom = truncated ? rows[rows.length - 1].detection.recordedAt.toISOString() : null;
+  return { entities: summaries, truncated, readFrom };
 }
 
 export async function listEntities(opts: {
@@ -202,10 +205,10 @@ export async function listEntities(opts: {
   includeExcluded: boolean;
   limit: number;
   offset: number;
-}): Promise<{ entities: EntitySummary[]; total: number; truncated: boolean }> {
+}): Promise<{ entities: EntitySummary[]; total: number; truncated: boolean; readFrom: string | null }> {
   const settings = await loadRiskSettings(db, opts.organizationId);
   const types = new Set(opts.types.filter((type) => scoredSince(settings, type)));
-  if (types.size === 0) return { entities: [], total: 0, truncated: false };
+  if (types.size === 0) return { entities: [], total: 0, truncated: false, readFrom: null };
 
   const all = await allEntities(opts.organizationId, settings);
   const projects = opts.projectIds && new Set(opts.projectIds);
@@ -221,6 +224,7 @@ export async function listEntities(opts: {
     entities: found.slice(opts.offset, opts.offset + opts.limit),
     total: found.length,
     truncated: all.truncated,
+    readFrom: all.readFrom,
   };
 }
 
@@ -235,6 +239,10 @@ export interface EntityDetail {
   multiplier: number;
   tactics: string[];
   countingFrom: string;
+  /** Only the newest detections could be read: the score is not exact and opens nothing by itself. */
+  partial: boolean;
+  /** Points that sit in open incidents about somebody else, and do not count towards opening. */
+  pointsElsewhere: number;
   /** Largest first. With `otherPoints` they add up to `score`. */
   contributions: {
     detectionId: string;
@@ -326,6 +334,11 @@ export async function entityDetail(opts: {
     multiplier: current.multiplier,
     tactics: current.tactics,
     countingFrom: since.toISOString(),
+    partial: rows.length >= MAX_HISTORY && rows[rows.length - 1].detection.recordedAt.getTime() > now.getTime() - HISTORY_HOURS * HOUR_MS,
+    pointsElsewhere: current.contributions.reduce((sum, c) => {
+      const incident = byId.get(c.detectionId)!;
+      return incident.incidentId && !history.own.has(incident.incidentId) ? sum + c.points : sum;
+    }, 0),
     contributions: shown.map((c) => {
       const row = byId.get(c.detectionId)!;
       return {

@@ -817,7 +817,16 @@ async function refreshedDescription(trx: Trx, scope: Scope, incident: IncidentDb
     .selectFrom('incident_history')
     .select('id')
     .where('incident_id', '=', incident.id)
-    .where((eb) => eb.or([eb('action', '=', 'description_change'), eb.and([eb('action', '=', 'created'), eb('user_id', 'is not', null)])]))
+    .where((eb) =>
+      eb.or([
+        eb('action', '=', 'description_change'),
+        // Written by hand, or by the score, whose explanation stays.
+        eb.and([
+          eb('action', '=', 'created'),
+          eb.or([eb('user_id', 'is not', null), sql<boolean>`metadata ->> 'reason' = 'risk_score'`]),
+        ]),
+      ])
+    )
     .limit(1)
     .executeTakeFirst();
   if (edited) return null;

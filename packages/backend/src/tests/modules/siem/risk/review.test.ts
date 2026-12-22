@@ -3,16 +3,23 @@
  * incident resets, what is kept of a user's name and what may leave LogTide.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sql } from 'kysely';
 import { db } from '../../../../database/index.js';
 import { incidentsService } from '../../../../modules/incidents/service.js';
 import { flushNotices } from '../../../../modules/siem/grouping/notify.js';
+import { createFromDetections } from '../../../../modules/siem/incident-actions.js';
+import { entitiesOf } from '../../../../modules/siem/grouping/entity.js';
+import { groupDetections } from '../../../../modules/siem/grouping/group.js';
+import { recordDetections } from '../../../../modules/siem/grouping/record.js';
+import { MAX_HISTORY } from '../../../../modules/siem/risk/history.js';
+import { MAX_PER_JOB, sweepRisk } from '../../../../modules/siem/risk/open.js';
 import { notificationChannelsService } from '../../../../modules/notification-channels/service.js';
 import { listEntities, forgetEntities, resetEntity } from '../../../../modules/siem/risk/entities.js';
 import { cleanRiskData } from '../../../../modules/siem/risk/retention.js';
 import { webhookDispatcher } from '../../../../modules/webhooks/index.js';
 import { incidentNotificationQueue, processIncidentNotification } from '../../../../queue/jobs/incident-notification.js';
-import { DAY, incidentsOf, invariants, quietConsole, setup, times, type Setup } from '../grouping/helpers.js';
-import { batch, enable, riskIncidents, score } from './helpers.js';
+import { DAY, incidentsOf, invariants, quietConsole, record, setup, times, type Setup } from '../grouping/helpers.js';
+import { batch, enable, evaluateRisk, riskIncidents, score } from './helpers.js';
 
 const host = { metadata: { host: 'web-1' } };
 const close = (s: Setup, id: string, status: 'resolved' | 'false_positive') =>
@@ -63,6 +70,154 @@ describe('risk score beside rule grouping', () => {
       expect((await score(s, 'host', 'web-1')).score).toBe(18);
     }
   );
+
+  it('closing an incident that only names a host takes away what is inside it, no more', async () => {
+    for (const status of ['resolved', 'false_positive'] as const) {
+      const s = await setup();
+      await enable(s);
+      for (let i = 0; i < 6; i++) await batch(s, [{ rule: await s.rule('medium'), ip: `81.2.72.${10 + i}`, ...host }]);
+      const noise = await batch(s, [{ rule: await s.rule('low'), ip: '81.2.73.1', ...host }]);
+      const id = await createFromDetections({ organizationId: s.orgId, detectionIds: noise }, { userId: s.user.id });
+      await close(s, id, status);
+      expect((await score(s, 'host', 'web-1')).score).toBe(90);
+      await batch(s, [{ rule: await s.rule('medium'), ip: '81.2.72.30', ...host }]);
+      expect((await riskIncidents(s.orgId)).map((i) => i.title)).toEqual(['High risk host: web-1']);
+    }
+  });
+
+  it('signals without an address, on a host somebody else is being told about, open and tell as with the score off', async () => {
+    const seen: unknown[] = [];
+    for (const on of [false, true]) {
+      const s = await setup();
+      if (on) await enable(s);
+      await batch(s, [{ rule: await s.rule('critical', 'Old'), ip: '81.2.69.10', ...host }]);
+      const [first] = await incidentsOf(s.orgId);
+      await incidentsService.update(first.id, s.orgId, { status: 'investigating' }, s.user.id);
+      const malware = await s.rule('medium', 'New malware');
+      for (let i = 0; i < 12; i++) await batch(s, [{ rule: malware, ...host }]);
+      seen.push((await incidentsOf(s.orgId)).map((i) => [i.title, i.detection_count, i.pending_notice?.kind ?? null]));
+    }
+    expect(seen[0]).toHaveLength(2);
+    expect(seen[1]).toEqual(seen[0]);
+  });
+
+  it('an incident that holds no detection says what it stands for', async () => {
+    const s = await setup();
+    await enable(s);
+    for (let i = 0; i < 9; i++) {
+      await batch(s, [{ rule: await s.rule('medium', `Probe ${i}`), ip: `81.2.71.${10 + i}`, ...host }]);
+    }
+    const [incident] = await riskIncidents(s.orgId);
+    expect(incident).toMatchObject({ detection_count: 0, affected_services: ['api'] });
+    expect(incident.time_window_start).not.toBeNull();
+    expect(incident.description).toMatch(/detections from \d addresses, between .+ and .+ UTC\./);
+    expect(incident.description).toContain('/dashboard/security/entities/detail?type=host&value=web-1&projectId=');
+    await flushNotices(s.orgId);
+    const job = vi.mocked(incidentNotificationQueue.add).mock.calls.map((c) => c[1] as any).find((j) => j.incidentId === incident.id);
+    expect(job.description).toBe(incident.description);
+  });
+
+  it('a score read only in part opens nothing, except for a critical', async () => {
+    const s = await setup();
+    await enable(s);
+    await sql`
+      INSERT INTO detection_events (time, organization_id, project_id, sigma_rule_id, log_id, severity, rule_title,
+        service, log_level, log_message, category, entities, primary_entity_type, primary_entity_value,
+        grouping_state, grouping_key)
+      SELECT now() - make_interval(secs => i), ${s.orgId}, ${s.projectId}, md5('noise')::uuid, gen_random_uuid(), 'low',
+        'Noise', 'api', 'info', 'x', 'security',
+        jsonb_build_array(jsonb_build_object('type', 'host', 'value', 'web-1', 'isPublicIp', false)),
+        'host', 'web-1', 'apart', 'rule:x:host:web-1'
+      FROM generate_series(1, ${sql.lit(MAX_HISTORY)}) i`.execute(db);
+    const strong = [await s.rule('high'), await s.rule('high'), await s.rule('high')];
+    const ids = await record(s, strong.map((rule) => ({ rule, ...host })));
+    await db.updateTable('detection_events').set({ grouping_state: 'apart' }).where('id', 'in', ids).execute();
+    await evaluateRisk(s.orgId, ids, { sweep: true });
+    expect(await riskIncidents(s.orgId)).toEqual([]);
+    expect(await score(s, 'host', 'web-1')).toMatchObject({ partial: true });
+    const critical = await record(s, [{ rule: await s.rule('critical'), ...host }]);
+    await db.updateTable('detection_events').set({ grouping_state: 'apart' }).where('id', 'in', critical).execute();
+    await evaluateRisk(s.orgId, critical, { sweep: true });
+    expect(await riskIncidents(s.orgId)).toHaveLength(1);
+  }, 120_000);
+
+  it('file changes below high count as one rule, however many Wazuh reports', async () => {
+    const s = await setup();
+    await enable(s);
+    const receiver = await db
+      .insertInto('receivers')
+      .values({ project_id: s.projectId, name: 'w', adapter_type: 'wazuh', token_hash: crypto.randomUUID() })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const changed = [];
+    for (const externalId of ['550', '553', '554']) {
+      changed.push(
+        await db
+          .insertInto('external_rules')
+          .values({ organization_id: s.orgId, project_id: s.projectId, receiver_id: receiver.id, external_id: externalId, title: `File ${externalId}`, severity: 'medium' })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+      );
+    }
+    const log = { id: crypto.randomUUID(), service: 'wazuh', level: 'warn', message: 'changed', metadata: { host: 'web-1' }, time: new Date() };
+    const { ids } = await recordDetections({
+      organizationId: s.orgId,
+      projectId: s.projectId,
+      logs: [log],
+      matches: times(60, (i) => ({
+        logIndex: 0,
+        source: { kind: 'external' as const, externalRuleId: changed[i % 3].id },
+        ruleTitle: 'File changed',
+        ruleLevel: 'medium',
+        matchedFields: { wazuh_group: 'syscheck' },
+      })),
+      entities: () => entitiesOf(log, { proxies: [] }),
+    });
+    await groupDetections(ids as string[], s.orgId);
+    expect((await score(s, 'host', 'web-1')).score).toBe(70);
+    expect(await riskIncidents(s.orgId)).toEqual([]);
+  });
+
+  it('a large job evaluates only so many entities and leaves the rest to the recovery job', async () => {
+    const s = await setup();
+    await enable(s);
+    const rule = await s.rule('critical');
+    const ids = await record(s, times(1_000, (i) => ({ rule, ip: `93.0.${i >> 8}.${i & 255}`, metadata: { host: `h${i}` } })));
+    await db.updateTable('detection_events').set({ grouping_state: 'apart' }).where('organization_id', '=', s.orgId).execute();
+    const outcome = await evaluateRisk(s.orgId, ids);
+    expect(outcome.evaluated).toBeGreaterThan(0);
+    expect(outcome.evaluated).toBeLessThanOrEqual(MAX_PER_JOB);
+    expect(outcome.deferred).toBe(2_000 - outcome.evaluated);
+    // The most severe and the attackers first.
+    expect((await riskIncidents(s.orgId)).every((i) => i.title.startsWith('High risk address'))).toBe(true);
+  }, 120_000);
+
+  it('the recovery job goes on from where it stopped, through more than one pass', async () => {
+    const s = await setup();
+    await enable(s);
+    const at = (seconds: number) => sql`now() - make_interval(secs => ${seconds}::float8)`;
+    const weak = (from: number, rows: number) => sql`
+      INSERT INTO detection_events (time, organization_id, project_id, sigma_rule_id, log_id, severity, rule_title,
+        service, log_level, log_message, category, entities, primary_entity_type, primary_entity_value,
+        grouping_state, grouping_key)
+      SELECT ${at(from)} + make_interval(secs => i * 0.000002), ${s.orgId}, ${s.projectId}, md5('weak')::uuid,
+        gen_random_uuid(), 'informational', 'Weak', 'api', 'info', 'x', 'security',
+        jsonb_build_array(jsonb_build_object('type', 'host', 'value', 'quiet-' || (i % 3), 'isPublicIp', false)),
+        'host', 'quiet-' || (i % 3), 'apart', 'rule:x:host:quiet-' || (i % 3)
+      FROM generate_series(1, ${sql.lit(rows)}) i`.execute(db);
+    // 6,000 weak ones wait in front of what should open.
+    await weak(300, 6_000);
+    const strong = [await s.rule('high'), await s.rule('high'), await s.rule('high')];
+    const ids = await record(s, strong.map((rule) => ({ rule, ...host })), { ago: 200_000 });
+    await db.updateTable('detection_events').set({ grouping_state: 'apart' }).where('id', 'in', ids).execute();
+    const pass = () => sweepRisk(new Date(Date.now() - 60_000), { pages: 2 });
+    await pass();
+    await pass();
+    await pass();
+    expect(await riskIncidents(s.orgId)).toEqual([]);
+    await pass();
+    expect((await riskIncidents(s.orgId)).map((i) => i.title)).toEqual(['High risk host: web-1']);
+  }, 120_000);
 
   it('forgets a reset, and the name in it, after 21 days', async () => {
     const s = await setup();

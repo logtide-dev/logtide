@@ -12,7 +12,7 @@
 import { sql, type Kysely } from 'kysely';
 import type { IncidentStatus, Severity } from '@logtide/shared';
 import type { Database, DetectionEntityRow } from '../../../database/types.js';
-import { sourceIdOf, sourceOf, type DetectionSource } from '../detection-source.js';
+import { sourceId, sourceIdOf, sourceOf, type DetectionSource } from '../detection-source.js';
 import { publicAddressKey, riskKey } from '../grouping/key.js';
 import { MUTE_MS } from '../grouping/thresholds.js';
 import { HISTORY_HOURS } from './score.js';
@@ -45,6 +45,8 @@ export interface HistoryRow {
   source: DetectionSource;
   groupingKey: string | null;
   primary: string;
+  /** A file change Wazuh reported below high: all of them count as one rule. */
+  fileChange: boolean;
   entities: DetectionEntityRow[] | null;
   incidentId: string | null;
   incident: IncidentFacts | null;
@@ -65,6 +67,17 @@ const DISMISSED_AT = sql<Date | null>`CASE WHEN i.status = 'false_positive' THEN
   (SELECT max(h.created_at) FROM incident_history h
    WHERE h.incident_id = i.id AND h.action = 'status_change' AND h.new_value = 'false_positive'),
   i.updated_at) END`;
+
+/** The score opened it, or one that was merged into it. */
+const BY_SCORE = sql<boolean>`EXISTS (
+  SELECT 1 FROM incidents a JOIN incident_history h ON h.incident_id = a.id
+  WHERE a.organization_id = i.organization_id AND (a.id = i.id OR a.merged_into_incident_id = i.id)
+    AND h.action = 'created' AND h.metadata ->> 'reason' = 'risk_score')`;
+
+/** One rule for the score, whatever Wazuh calls them: a package update changes hundreds of files. */
+const FILE_CHANGE_RULE = 'wazuh-file-change';
+const FILE_CHANGE = sql<boolean>`d.external_rule_id IS NOT NULL AND d.severity IN ('medium', 'low', 'informational')
+  AND coalesce(d.matched_fields ->> 'wazuh_group' = 'syscheck', false)`;
 
 /**
  * Detections of the window, newest first. With `entities`, only the ones that
@@ -95,7 +108,7 @@ export async function loadHistory(
       'i.status as incident_status', 'i.source as incident_source', 'i.created_at as incident_created_at',
       'i.resolved_at as incident_resolved_at', 'i.merged_into_incident_id as incident_merged',
     ])
-    .select(DISMISSED_AT.as('incident_dismissed_at'))
+    .select([DISMISSED_AT.as('incident_dismissed_at'), FILE_CHANGE.as('file_change')])
     .where('d.organization_id', '=', opts.organizationId)
     .where('d.time', '>', new Date(opts.at.getTime() - (opts.windowMs ?? HISTORY_HOURS * HOUR_MS)))
     .where('d.category', '=', 'security')
@@ -129,7 +142,7 @@ export async function loadHistory(
     projectId: r.project_id,
     detection: {
       id: r.id,
-      ruleId: sourceIdOf(r),
+      ruleId: r.file_change ? FILE_CHANGE_RULE : sourceIdOf(r),
       severity: r.severity as Severity,
       occurredAt: new Date(r.log_time ?? r.time),
       recordedAt: new Date(r.time),
@@ -141,6 +154,7 @@ export async function loadHistory(
     source: sourceOf(r),
     groupingKey: r.grouping_key,
     primary: `${r.primary_entity_type}:${r.primary_entity_value}`,
+    fileChange: r.file_change,
     entities: r.entities,
     incidentId: r.incident_status ? r.incident_id : null,
     incident: r.incident_status
@@ -165,13 +179,15 @@ export function ownKeys(entity: EntityRef): string[] {
   return keys;
 }
 
-/** What the keys of the entities say, by project and key: closings, mutes and the live incident. */
+/** What the keys of the entities say, by project and key: their incidents, mutes and the live one. */
 export interface KeyFacts {
-  closedAt: Date[];
-  dismissedAt: Date[];
+  /** Every incident that holds or held the key. */
+  incidents: KeyIncident[];
   mutes: { ruleIds: string[] | null; from: number; until: number }[];
-  live: (IncidentFacts & { id: string }) | null;
+  live: KeyIncident | null;
 }
+
+export type KeyIncident = IncidentFacts & { id: string; byScore: boolean };
 
 export const factsId = (projectId: string | null, key: string) => `${projectId ?? 'none'}|${key}`;
 
@@ -188,7 +204,7 @@ export async function loadKeyFacts(
       'k.project_id', 'k.grouping_key', 'k.released_at', 'k.muted_until', 'k.muted_rule_ids',
       'i.id', 'i.status', 'i.source', 'i.created_at', 'i.resolved_at', 'i.merged_into_incident_id',
     ])
-    .select(DISMISSED_AT.as('dismissed_at'))
+    .select([DISMISSED_AT.as('dismissed_at'), BY_SCORE.as('by_score')])
     .where('k.organization_id', '=', organizationId)
     .where('i.organization_id', '=', organizationId);
   query = keys
@@ -198,7 +214,7 @@ export async function loadKeyFacts(
   const facts = new Map<string, KeyFacts>();
   for (const row of await query.execute()) {
     const id = factsId(row.project_id, row.grouping_key);
-    const known = facts.get(id) ?? { closedAt: [], dismissedAt: [], mutes: [], live: null };
+    const known = facts.get(id) ?? { incidents: [], mutes: [], live: null };
     facts.set(id, known);
     const incident = {
       id: row.id,
@@ -208,10 +224,9 @@ export async function loadKeyFacts(
       resolvedAt: row.resolved_at ? new Date(row.resolved_at) : null,
       dismissedAt: row.dismissed_at ? new Date(row.dismissed_at) : null,
       merged: row.merged_into_incident_id !== null,
+      byScore: row.by_score,
     };
-    const closed = closedAt(incident);
-    if (closed) known.closedAt.push(closed);
-    if (incident.dismissedAt) known.dismissedAt.push(incident.dismissedAt);
+    known.incidents.push(incident);
     if (!row.released_at && isActive(incident)) known.live = incident;
     if (row.muted_until) {
       const until = new Date(row.muted_until).getTime();
@@ -262,13 +277,23 @@ export interface EntityHistory {
   projectId: string | null;
   entity: EntityRef;
   rows: HistoryRow[];
+  /** What the score shows. */
   detections: ScoredDetection[];
+  /** What counts towards opening: not what sits in an open incident about somebody else. */
+  opening: ScoredDetection[];
+  /** Incidents of the entity itself: only these it joins, and only closing these resets it. */
+  own: Set<string>;
   /** Manual resets, closings, and the moment the score was turned on. */
   resets: Date[];
   manual: ManualReset[];
 }
 
-/** Puts the rows of one entity, newest first, together with what resets and mutes it. */
+/**
+ * Puts the rows of one entity, newest first, together with what resets and
+ * mutes it. An incident is the entity's own when the score opened it for the
+ * entity, when it holds the key of its address, or when one of its detections
+ * is mainly about the entity. Any other only names it.
+ */
 export function entityHistory(
   projectId: string | null,
   entity: EntityRef,
@@ -278,27 +303,48 @@ export function entityHistory(
   since: Date
 ): EntityHistory {
   const id = entityId(entity);
-  const own = ownKeys(entity).flatMap((key) => keys.get(factsId(projectId, key)) ?? []);
+  const [risk, address] = ownKeys(entity).map((key) => keys.get(factsId(projectId, key)));
   const mine = manual.get(factsId(projectId, id)) ?? [];
-  const resets = [since, ...mine.map((r) => r.at), ...own.flatMap((k) => k.closedAt)];
-  // Closing an incident closes it for every entity it holds, not only the one it was opened for.
-  let dismissed = Math.max(-Infinity, ...own.flatMap((k) => k.dismissedAt.map((d) => d.getTime())));
-  for (const row of rows) {
-    if (!row.incident) continue;
-    const closed = closedAt(row.incident);
+
+  const owned: { id: string; facts: IncidentFacts }[] = [
+    ...(risk?.incidents.filter((i) => i.byScore) ?? []).map((i) => ({ id: i.id, facts: i })),
+    ...(address?.incidents ?? []).map((i) => ({ id: i.id, facts: i })),
+    ...rows.flatMap((r) => (r.primary === id && r.incidentId ? [{ id: r.incidentId, facts: r.incident! }] : [])),
+  ];
+  const own = new Set(owned.map((o) => o.id));
+  const resets = [since, ...mine.map((r) => r.at)];
+  let dismissed = -Infinity;
+  for (const { facts } of owned) {
+    const closed = closedAt(facts);
     if (closed) resets.push(closed);
-    if (row.incident.dismissedAt) dismissed = Math.max(dismissed, row.incident.dismissedAt.getTime());
+    if (facts.dismissedAt) dismissed = Math.max(dismissed, facts.dismissedAt.getTime());
   }
-  const mutes = own.flatMap((k) => k.mutes);
-  // Silenced after a false positive: like the rules of its incident, they count nothing.
-  const detections = rows.map(({ detection }) => {
+
+  const mutes = [...(risk?.mutes ?? []), ...(address?.mutes ?? [])];
+  const counts = rows.map((row) => {
+    const { detection, incident, incidentId } = row;
     const at = detection.recordedAt.getTime();
     const muted = mutes.some(
-      (m) => at > m.from && at <= m.until && (m.ruleIds === null || m.ruleIds.includes(detection.ruleId))
+      (m) => at > m.from && at <= m.until && (m.ruleIds === null || m.ruleIds.includes(sourceId(row.source)))
     );
-    return muted || at <= dismissed ? { ...detection, falsePositive: true } : detection;
+    const somebodyElses = incident !== null && !own.has(incidentId!);
+    // Closing somebody else's incident takes away what is inside it and nothing more.
+    const gone = muted || at <= dismissed || (somebodyElses && !isActive(incident));
+    return {
+      shown: gone ? { ...detection, falsePositive: true } : detection,
+      opening: gone || somebodyElses ? { ...detection, falsePositive: true } : detection,
+    };
   });
-  return { projectId, entity, rows, detections, resets, manual: mine };
+  return {
+    projectId,
+    entity,
+    rows,
+    detections: counts.map((c) => c.shown),
+    opening: counts.map((c) => c.opening),
+    own,
+    resets,
+    manual: mine,
+  };
 }
 
 /** The time scores are computed at: the database clock, never before the newest detection read. */
