@@ -169,7 +169,10 @@ async function withoutRestricted(job: IncidentNotificationJob): Promise<{ job: I
   };
 }
 
-/** The texts without the names a RED incident is about: rules of external tools can spell them. */
+/**
+ * The texts without the names a RED incident is about: rules of external tools
+ * can spell them. Services and severity stay: other systems route on them.
+ */
 function withoutHidden(job: IncidentNotificationJob, names: string[]): IncidentNotificationJob {
   if (names.length === 0) return job;
   const cut = (text: string) => withoutNames(text, names);
@@ -177,7 +180,6 @@ function withoutHidden(job: IncidentNotificationJob, names: string[]): IncidentN
     ...job,
     title: cut(job.title),
     description: job.description && cut(job.description),
-    affectedServices: job.affectedServices?.map(cut) ?? null,
     ...(job.incidents && { incidents: job.incidents.map((i) => ({ ...i, title: cut(i.title) })) }),
   };
 }
@@ -189,7 +191,8 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
   console.log(`[IncidentNotification] Processing notification for ${job.data.incidentId ? `incident ${job.data.incidentId}` : 'a summary'}`);
   // What members see in the app, and what leaves LogTide.
   const { job: inside, about } = await withoutRestricted(job.data);
-  const data = withoutHidden(inside, await hiddenNames(inside.organizationId));
+  const said = [inside.title, inside.description, ...(inside.incidents ?? []).map((i) => i.title)];
+  const data = withoutHidden(inside, await hiddenNames(inside.organizationId, said));
 
   // Get organization details
   const org = await db

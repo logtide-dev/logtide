@@ -815,6 +815,9 @@ describe('first notice of an incident that goes on from a labelled one', () => {
     expect(sent()).not.toContain(opened[0]);
     // It is an ordinary notice all the same.
     expect(sent()).toContain('[name withheld]');
+    // What other systems route on is as it was.
+    const webhook = net.requests.find((r) => r.url === 'https://hooks.example.test/generic')!;
+    expect(JSON.parse(webhook.body).data).toMatchObject({ severity: 'critical', affected_services: ['wazuh'] });
     expect(sent()).toContain(other);
     const told = await db.selectFrom('notifications').select('message').where('organization_id', '=', orgId).execute();
     expect(JSON.stringify(told)).toContain(host);
@@ -825,10 +828,12 @@ describe('first notice of an incident that goes on from a labelled one', () => {
     expect(await digest()).not.toMatch(LEAKS);
 
     // Another organization is not concerned, and lowering the label ends it.
-    expect((await hiddenNames(orgId)).sort()).toEqual([ADDRESS, host].sort());
-    expect(await hiddenNames((await createTestContext()).organization.id)).toEqual([]);
+    const said = [`${host.toUpperCase()} and ${ADDRESS} and ${other}`];
+    expect((await hiddenNames(orgId, said)).sort()).toEqual([ADDRESS, host].sort());
+    expect(await hiddenNames(orgId, ['Port scan', null])).toEqual([]);
+    expect(await hiddenNames((await createTestContext()).organization.id, said)).toEqual([]);
     await incidentsService.update(opened[0], orgId, { tlp: 'AMBER' }, ctx.user.id);
-    expect(await hiddenNames(orgId)).toEqual([]);
+    expect(await hiddenNames(orgId, said)).toEqual([]);
   });
 
   it('a monitor that goes down again', async () => {

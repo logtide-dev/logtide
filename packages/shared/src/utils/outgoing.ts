@@ -83,15 +83,24 @@ export function outgoingView(incident: OutgoingIncident, audience: OutgoingAudie
 /** What stands in a message for the name of somebody a TLP:RED incident is about. */
 export const WITHHELD_NAME = '[name withheld]';
 
-/** The text without these names, wherever they stand on their own ("web-1", not "web-10"). */
+/** Letters, digits, "_" and "-": "db" is no part of "mongodb", nor "api" of "api-gateway". */
+const WORD = '[\\p{L}\\p{N}_-]';
+
+function patternFor(name: string): string {
+  const literal = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Addresses, as addresses: 10.0.0.1 is not in 10.0.0.12, and is in 10.0.0.1:443.
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(name)) return `(?<![\\p{L}\\p{N}]|\\d\\.)${literal}(?![\\p{L}\\p{N}]|\\.\\d)`;
+  if (/^[0-9a-f:.]*:[0-9a-f:.]*$/i.test(name)) return `(?<![\\p{L}\\p{N}:])${literal}(?![\\p{L}\\p{N}]|:[0-9a-f:])`;
+  // A host with its domain, or a user with theirs, goes as a whole: no piece of it stays.
+  return `(?<!${WORD}|${WORD}[.@])${literal}(?:[.@]${WORD}+)*(?!${WORD})`;
+}
+
+/** The text without these names, wherever they stand whole, in any case. */
 export function withoutNames(text: string, names: readonly string[]): string {
   const lower = text.toLowerCase();
-  const found = names.filter((name) => name.length > 1 && lower.includes(name.toLowerCase()));
-  // The longest first: one name can be a part of another.
-  return found
+  return names
+    .filter((name) => name.length > 1 && lower.includes(name.toLowerCase()))
+    // The longest first: one name can be a part of another.
     .sort((a, b) => b.length - a.length)
-    .reduce((out, name) => {
-      const literal = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      return out.replace(new RegExp(`(?<![\\p{L}\\p{N}_-])${literal}(?![\\p{L}\\p{N}_-])`, 'giu'), WITHHELD_NAME);
-    }, text);
+    .reduce((out, name) => out.replace(new RegExp(patternFor(name), 'giu'), WITHHELD_NAME), text);
 }

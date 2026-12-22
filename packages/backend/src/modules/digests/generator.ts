@@ -500,7 +500,7 @@ export class DigestGeneratorService {
       .executeTakeFirst();
 
     // The title of a rule of an external tool can spell whom a RED incident is about.
-    const names = await hiddenNames(organizationId);
+    const names = await hiddenNames(organizationId, topRules.map((r) => r.rule_title));
     return {
       totalDetections: Number(totalRow?.count ?? 0),
       topRules: topRules.map((r) => ({

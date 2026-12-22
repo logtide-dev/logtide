@@ -559,7 +559,7 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
       );
 
       const text = `${incident.title}\n${incident.description ?? ''}`;
-      const withheldNames = (await hiddenNames(organizationId)).filter((name) => withoutNames(text, [name]) !== text);
+      const withheldNames = (await hiddenNames(organizationId, [text])).filter((name) => withoutNames(text, [name]) !== text);
 
       const response: IncidentDetailResponse = {
         incident,

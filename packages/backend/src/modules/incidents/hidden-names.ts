@@ -7,28 +7,35 @@
 import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
 
+/** RED incidents looked at, the latest first, and detections of each. */
+const RED_INCIDENTS = 100;
+const DETECTIONS_EACH = 1_000;
+
 /**
- * The names in RED incidents of the organization, without those a newer
- * incident of their own (they are what it is grouped by) shows without a label.
+ * The names in these texts that a RED incident of the organization is about,
+ * without those a newer incident of their own (they are what it is grouped by)
+ * shows without a label. One read, whatever the number of names.
  */
-export async function hiddenNames(organizationId: string): Promise<string[]> {
-  const red = await db
-    .selectFrom('incidents')
-    .select('id')
-    .where('organization_id', '=', organizationId)
-    .where('tlp', '=', 'RED')
-    .execute();
-  // Nearly every organization, nearly always.
-  if (red.length === 0) return [];
+export async function hiddenNames(organizationId: string, texts: (string | null | undefined)[]): Promise<string[]> {
+  const text = texts.filter(Boolean).join('\n').toLowerCase();
+  if (!text) return [];
   const { rows } = await sql<{ value: string }>`
-    WITH named AS (
-      SELECT e.type, e.value, max(i.created_at) AS at
-      FROM detection_events d
-      JOIN incidents i ON i.id = d.incident_id AND i.organization_id = d.organization_id
-      CROSS JOIN LATERAL jsonb_to_recordset(d.entities) AS e(type text, value text)
-      WHERE d.organization_id = ${organizationId}
-        AND d.incident_id = ANY(${red.map((i) => i.id)}::uuid[])
-        AND d.entities IS NOT NULL AND e.type IN ('ip', 'user', 'host')
+    WITH red AS (
+      SELECT id, created_at FROM incidents
+      WHERE organization_id = ${organizationId} AND tlp = 'RED'
+      ORDER BY last_event_at DESC LIMIT ${RED_INCIDENTS}
+    ), named AS (
+      SELECT e.type, e.value, max(red.created_at) AS at
+      FROM red
+      CROSS JOIN LATERAL (
+        SELECT d.entities FROM detection_events d
+        WHERE d.organization_id = ${organizationId} AND d.incident_id = red.id AND d.entities IS NOT NULL
+        ORDER BY d.time DESC LIMIT ${DETECTIONS_EACH}
+      ) found
+      CROSS JOIN LATERAL jsonb_to_recordset(found.entities) AS e(type text, value text)
+      WHERE e.type IN ('ip', 'user', 'host') AND length(e.value) > 1
+        -- Only what the message says: nearly always nothing.
+        AND strpos(${text}, lower(e.value)) > 0
       GROUP BY e.type, e.value
     )
     SELECT DISTINCT n.value FROM named n

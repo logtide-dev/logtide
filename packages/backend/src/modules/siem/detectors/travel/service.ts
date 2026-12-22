@@ -543,7 +543,7 @@ async function tellChannels(detector: ActiveDetector, organizationId: string, ra
     .select('name')
     .where('id', '=', organizationId)
     .executeTakeFirst();
-  const names = await hiddenNames(organizationId);
+  const names = await hiddenNames(organizationId, raised.map((r) => r.alert.userKey));
   for (const { id, alert, address, newProposal } of raised) {
     if (address && !newProposal) continue;
     const from = alert.from.place!;
