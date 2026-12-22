@@ -63,6 +63,42 @@ describe('IncidentsService source lifecycle', () => {
     vi.restoreAllMocks();
   });
 
+  it('starts with the label of the last incident of the same source, for 14 days, as people left it', async () => {
+    const s = await setup();
+    const again = async (input = s.alertInput()) => {
+      const { incident } = await incidentsService.openOrUpdateFromSource(input);
+      return db.selectFrom('incidents').selectAll().where('id', '=', incident.id).executeTakeFirstOrThrow();
+    };
+    const close = (id: string, tlp: 'RED' | 'GREEN' | null) =>
+      incidentsService.update(id, s.orgId, { status: 'resolved', tlp }, s.user.id);
+
+    const first = await again();
+    expect(first.tlp).toBeNull();
+    // An active one keeps its own label, and gets no second note.
+    await incidentsService.update(first.id, s.orgId, { tlp: 'RED' }, s.user.id);
+    expect(await again()).toMatchObject({ id: first.id, tlp: 'RED' });
+    await close(first.id, 'RED');
+
+    // Another source of the organization has nothing to do with it.
+    expect((await again(s.monitorInput())).tlp).toBeNull();
+
+    const second = await again();
+    expect(second).toMatchObject({ tlp: 'RED' });
+    await close(second.id, null);
+    const third = await again();
+    expect(third.tlp).toBeNull();
+
+    await close(third.id, 'GREEN');
+    const old = new Date(Date.now() - 15 * 86_400_000);
+    await db
+      .updateTable('incidents')
+      .set({ created_at: old, resolved_at: old, last_event_at: old } as never)
+      .where('id', '=', third.id)
+      .execute();
+    await db.updateTable('incidents').set({ created_at: new Date(old.getTime() - 86_400_000) } as never).where('id', 'in', [first.id, second.id]).execute();
+    expect((await again()).tlp).toBeNull();
+  });
+
   it('opens an alert incident with created true and a created history row', async () => {
     const s = await setup();
     const r = await incidentsService.openOrUpdateFromSource(s.alertInput({ occurredAt: t1, metadata: { logCount: 12 } }));

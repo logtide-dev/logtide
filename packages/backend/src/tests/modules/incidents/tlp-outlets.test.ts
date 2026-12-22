@@ -736,6 +736,30 @@ describe('first notice of an incident that goes on from a labelled one', () => {
     await expectRestricted(risk.id, { hosts: ALL_HOSTS });
   });
 
+  it('a monitor that goes down again', async () => {
+    const monitor = await createTestMonitor({ organizationId: orgId, projectId: ctx.project.id, name: `${CANARY} api` });
+    const down = async () =>
+      (
+        await incidentsService.openOrUpdateFromSource({
+          organizationId: orgId, projectId: ctx.project.id, source: 'monitor', sourceId: monitor.id,
+          title: `${CANARY} api is down`, severity: 'critical', occurredAt: new Date(),
+        })
+      ).incident.id;
+    const first = await down();
+    await close(first);
+    const id = await down();
+    expect(id).not.toBe(first);
+    expect(await row(id)).toMatchObject({ tlp: 'RED' });
+    expect(await labelNotes(id)).toMatchObject([{ metadata: { from: 'previous', fromIncidentId: first } }]);
+    await processMonitorNotification(
+      job({
+        monitorId: monitor.id, monitorName: `${CANARY} api`, organizationId: orgId, projectId: ctx.project.id,
+        status: 'down', severity: 'critical', target: `https://${CANARY}.example.test`, incidentId: id,
+      })
+    );
+    await expectRestricted(id);
+  });
+
   it('takes the strictest, also through a merge, and never from another organization', async () => {
     const amber = await incident('AMBER');
     const red = await incident('RED');

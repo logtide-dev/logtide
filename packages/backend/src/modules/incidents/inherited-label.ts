@@ -4,7 +4,7 @@
  * would send out the address the other one was hiding. The label is written
  * with the incident, before any notice exists; people can change it as usual.
  */
-import type { Kysely, Transaction } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 import { stricterTlp, type Tlp } from '@logtide/shared';
 import type { Database } from '../../database/types.js';
 
@@ -45,6 +45,33 @@ export async function inheritedLabel(
     }
   }
   return found;
+}
+
+/** How long after its last incident a source still passes the label on. */
+const SOURCE_LABEL_DAYS = 14;
+
+/**
+ * The latest incident of an alert rule, monitor or host, unless it ended long
+ * ago. These have no `previous_incident_id`: the source itself is the link.
+ */
+export async function latestIncidentOfSource(
+  executor: Kysely<Database> | Transaction<Database>,
+  organizationId: string,
+  column: 'alert_rule_id' | 'monitor_id' | 'hardware_host_id',
+  sourceId: string
+): Promise<string | null> {
+  const row = await executor
+    .selectFrom('incidents')
+    .select([
+      'id',
+      sql<boolean>`greatest(created_at, last_event_at, resolved_at) > now() - make_interval(days => ${SOURCE_LABEL_DAYS}::int)`.as('recent'),
+    ])
+    .where('organization_id', '=', organizationId)
+    .where(column, '=', sourceId)
+    .orderBy('created_at', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  return row?.recent ? row.id : null;
 }
 
 /** The history of the new incident says where its label comes from. */
