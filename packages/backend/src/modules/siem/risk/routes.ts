@@ -19,6 +19,12 @@ const organizationsService = new OrganizationsService();
 
 const TYPES = ['ip', 'host', 'user'] as const;
 const MAX_MEMBERS = 500;
+const MAX_WILDCARDS = 5;
+const MAX_GROUPS = 100;
+/** Members with a `*`, over all the groups of an organization: each is tried on every entity. */
+const MAX_PATTERNS = 500;
+
+const patterns = (members: string[]) => members.filter((m) => m.includes('*')).length;
 
 const READ = { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } };
 const COSTLY = { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } };
@@ -65,6 +71,11 @@ const groupSchema = orgSchema
     if (!group.excluded && group.threshold === null) {
       ctx.addIssue({ code: 'custom', path: ['threshold'], message: 'Set a threshold or exclude the group' });
     }
+    group.members.forEach((member, i) => {
+      if (member.split('*').length - 1 > MAX_WILDCARDS) {
+        ctx.addIssue({ code: 'custom', path: ['members', i], message: `At most ${MAX_WILDCARDS} * in one member` });
+      }
+    });
     if (group.entityType !== 'ip') return;
     group.members.forEach((member, i) => {
       if (!member.includes('*') && !parseRange(member)) {
@@ -108,6 +119,16 @@ export async function riskRoutes(fastify: FastifyInstance): Promise<void> {
       actor: { type: 'user', id: request.user!.id, label: request.user!.email },
       metadata,
     });
+
+  /** Why the organization cannot hold this group too, or null. `replacing` is the group being edited. */
+  async function overLimit(organizationId: string, members: string[], replacing?: string): Promise<string | null> {
+    const others = (await listGroups(organizationId)).filter((g) => g.id !== replacing);
+    if (!replacing && others.length >= MAX_GROUPS) return `At most ${MAX_GROUPS} groups`;
+    const used = others.reduce((sum, g) => sum + patterns(g.members), 0);
+    return patterns(members) > 0 && used + patterns(members) > MAX_PATTERNS
+      ? `At most ${MAX_PATTERNS} members with * over all groups`
+      : null;
+  }
 
   async function ownsProject(organizationId: string, projectId: string): Promise<boolean> {
     const found = await db
@@ -240,6 +261,8 @@ export async function riskRoutes(fastify: FastifyInstance): Promise<void> {
   fastify.post('/api/v1/siem/risk/groups', WRITE, async (request, reply) => {
     const { organizationId, ...input } = groupSchema.parse(request.body);
     if (!(await roleOf(request, reply, organizationId, ['owner', 'admin']))) return reply;
+    const full = await overLimit(organizationId, input.members);
+    if (full) return reply.status(400).send({ error: full });
     const group = await createGroup(organizationId, input, request.user!.id);
     forgetEntities(organizationId);
     await audit(request, organizationId, 'risk.group_created', { type: 'entity_group', id: group.id });
@@ -250,6 +273,8 @@ export async function riskRoutes(fastify: FastifyInstance): Promise<void> {
     const { id } = idSchema.parse(request.params);
     const { organizationId, ...input } = groupSchema.parse(request.body);
     if (!(await roleOf(request, reply, organizationId, ['owner', 'admin']))) return reply;
+    const full = await overLimit(organizationId, input.members, id);
+    if (full) return reply.status(400).send({ error: full });
     const group = await updateGroup(organizationId, id, input);
     if (!group) return reply.status(404).send({ error: 'Group not found' });
     forgetEntities(organizationId);
