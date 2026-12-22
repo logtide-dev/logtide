@@ -2,8 +2,8 @@ import pg from 'pg';
 import { randomUUID } from 'crypto';
 import { currentOrNull } from '@logtide/shared/context';
 import { StorageEngine } from '../../core/storage-engine.js';
-import { findRefused, notStored, storedExcept } from '../../core/ingest-outcome.js';
-import { cleanJson, inspectJson, storableText } from '../../core/storable.js';
+import { findRefused, notStored, RefusedRows, storedExcept } from '../../core/ingest-outcome.js';
+import { cleanJson, inspectJson, mayBeUuid, storableText } from '../../core/storable.js';
 import { collapseTraceSummaries, mergeTraceSummaries } from '../../core/trace-merge.js';
 import { readSpanDurationMs, spanDurationUs } from '../../core/span-duration.js';
 
@@ -47,7 +47,11 @@ import type {
   SpanConversationsParams,
   SpanConversationsResult,
   SpanConversationTurnsParams,
-  SpanConversationTurnsResult,
+SpanConversationTurnsResult,
+  SpanModel,
+  SpanModelsParams,
+  SpanTokenUsage,
+  SpanTokenUsageParams,
   SpanAggregateParams,
   SpanAggregateResult,
   SpanHeatmapParams,
@@ -122,6 +126,8 @@ import {
   normalizeTraceVolumeParams,
   normalizeSpanConversationsParams,
   normalizeSpanConversationTurnsParams,
+  normalizeSpanModelsParams,
+  normalizeSpanTokenUsageParams,
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
@@ -204,6 +210,10 @@ import {
 } from './apm-queries.js';
 import {
   spanConversationsSql,
+  spanTokenUsageSql,
+  spanModelsSql,
+  toSpanTokenUsage,
+  toSpanModel,
   spanConversationTurnsSql,
   toSpanConversation,
   toSpanConversationSummary,
@@ -401,9 +411,19 @@ const isRepeated = (err: unknown): boolean => sqlState(err) === '23505' && !isSp
 /** Looks at the spans that are there: once for the batch, and again when others arrive meanwhile. */
 const MAX_CONFLICT_ROUNDS = 4;
 
-// The rules the database is known to refuse a row for. They are asked only
-// about a batch it refused, and spare the search for the rows (findRefused).
-type KnownRule<T> = (record: T, code: unknown) => boolean;
+// What is known about the rows the database refuses. It is asked only about a
+// batch it refused, and spares the search for the rows (findRefused).
+interface RowRules<T> {
+  /** The database refuses the row in any case. */
+  bad: (record: T, code: unknown) => boolean;
+  /** It may well: the row has a text an index entry may be too small for, or of a size only the database can judge. */
+  suspect: (record: T) => boolean;
+}
+
+/** An entry of a btree index holds 2,704 bytes. A longer text fits when it compresses. */
+const long = (...texts: unknown[]): boolean => texts.some((text) => typeof text === 'string' && Buffer.byteLength(text) > 2_600);
+/** The words of a message can be more than the 1 MB of a tsvector. */
+const HUGE_MESSAGE = 256 * 1024;
 
 /** 4713 BC and 294276 AD are the ends of timestamptz; a Date ends before the second. */
 const FIRST_TIME = Date.UTC(-4712, 0, 1);
@@ -418,30 +438,45 @@ const notJson = (value: unknown): boolean => {
     return true;
   }
 };
-/** Any other way to write one that PostgreSQL knows only adds braces and hyphens. */
-const notUuid = (id: string | null | undefined): boolean => !/^[0-9a-f]{32}$/i.test(String(id).replace(/[{}-]/g, ''));
+const notUuid = (id: string | null | undefined): boolean => !mayBeUuid(id);
 
 /** The backend creates `service` and `level` with these lengths (22001); a table of initialize() has none. */
 const tooLong = (log: LogRecord, code: unknown): boolean => code === '22001' && ([...(log.service ?? '')].length > 100 || (log.level ?? '').length > 20);
 
-const badLog = (uuidProjects: boolean): KnownRule<LogRecord> => (log, code) =>
-  noTime(log.time) || tooLong(log, code) || notJson(log.metadata) || (uuidProjects && notUuid(log.projectId)) || (log.id != null && notUuid(log.id));
+const logRules = (uuidProjects: boolean): RowRules<LogRecord> => ({
+  bad: (log, code) =>
+    noTime(log.time) || tooLong(log, code) || notJson(log.metadata) || (uuidProjects && notUuid(log.projectId)) || (log.id != null && notUuid(log.id)),
+  suspect: (log) =>
+    (log.message?.length ?? 0) > HUGE_MESSAGE || long(log.service, log.traceId, log.spanId, log.sessionId, log.metadata?.hostname),
+});
 
-const badSpan = (uuidProjects: boolean): KnownRule<SpanRecord> => (span) =>
-  noTime(span.time) || noTime(span.startTime) || noTime(span.endTime) || Number.isNaN(span.durationMs) ||
-  [span.attributes, span.events, span.links, span.resourceAttributes].some(notJson) ||
-  (uuidProjects && notUuid(span.projectId)) || (span.organizationId != null && notUuid(span.organizationId));
+const spanRules = (uuidProjects: boolean): RowRules<SpanRecord> => ({
+  bad: (span) =>
+    noTime(span.time) || noTime(span.startTime) || noTime(span.endTime) || Number.isNaN(span.durationMs) ||
+    [span.attributes, span.events, span.links, span.resourceAttributes].some(notJson) ||
+    (uuidProjects && notUuid(span.projectId)) || (span.organizationId != null && notUuid(span.organizationId)),
+  suspect: (span) => long(span.spanId, span.traceId, span.parentSpanId, span.serviceName, span.operationName, span.statusCode),
+});
 
-const badMetric: KnownRule<MetricRecord> = (m) =>
-  noTime(m.time) || notUuid(m.organizationId) || notUuid(m.projectId) ||
-  [m.attributes, m.resourceAttributes, m.histogramData].some(notJson) ||
-  (m.exemplars ?? []).some((ex) => notJson(ex.attributes) || (ex.exemplarTime != null && noTime(ex.exemplarTime)));
+const metricRules: RowRules<MetricRecord> = {
+  bad: (m) =>
+    noTime(m.time) || notUuid(m.organizationId) || notUuid(m.projectId) ||
+    [m.attributes, m.resourceAttributes, m.histogramData].some(notJson) ||
+    (m.exemplars ?? []).some((ex) => notJson(ex.attributes) || (ex.exemplarTime != null && noTime(ex.exemplarTime))),
+  suspect: (m) => long(m.metricName, m.serviceName, ...(m.exemplars ?? []).map((ex) => ex.traceId)),
+};
+
+const traceRules: RowRules<TraceRecord> = {
+  bad: (trace) => noTime(trace.startTime) || noTime(trace.endTime),
+  suspect: (trace) => long(trace.traceId, trace.serviceName, trace.rootServiceName, trace.rootOperationName),
+};
 
 export class TimescaleEngine extends StorageEngine {
   private pool: pg.Pool | null = null;
   private ownsPool: boolean;
   private translator: TimescaleQueryTranslator;
   private options: TimescaleEngineOptions;
+  private readonly refusedRows = new RefusedRows();
   /** Hours the next piece of the span totals history may have (SPAN_TOTALS_FAST_PIECE_MS). */
   private spanTotalsPieceHours = 1;
   /** Time the last check took per hour, to size the next one. */
@@ -730,7 +765,7 @@ export class TimescaleEngine extends StorageEngine {
 
     const start = Date.now();
     try {
-      const { unstored } = await this.writeRows(logs, badLog(this.uuidProjects), async (run, part) => {
+      const { unstored } = await this.writeRows(logs, logRules(this.uuidProjects), async (run, part) => {
         const { query, values } = this.buildInsertQuery(part);
         return (await run(query, values)).rows;
       });
@@ -747,7 +782,7 @@ export class TimescaleEngine extends StorageEngine {
 
     const start = Date.now();
     try {
-      const { rows, unstored } = await this.writeRows(logs, badLog(this.uuidProjects), async (run, part) => {
+      const { rows, unstored } = await this.writeRows(logs, logRules(this.uuidProjects), async (run, part) => {
         const { query, values } = this.buildInsertQuery(part, true);
         return (await run(query, values)).rows;
       });
@@ -1203,14 +1238,14 @@ export class TimescaleEngine extends StorageEngine {
    * Writes a batch, all of it or none: rejects when nothing was stored. When
    * the database refuses the batch for what a row contains, the rows known to
    * be refused are left out and the others written again; when it still
-   * refuses it, the guilty rows are looked for. `unstored` lists the ones left
+   * refuses it, the guilty rows are looked for, the suspects apart. `unstored` lists the ones left
    * out, `rows` are those of the others in the order of the batch. Whatever is
    * stored is stored in one transaction, so that an error halfway leaves
    * nothing behind that a second try would store twice.
    */
-  private async writeRows<T>(
+  private async writeRows<T extends object>(
     records: T[],
-    known: KnownRule<T>,
+    rules: RowRules<T>,
     write: (run: Run, records: T[]) => Promise<any[]>,
     /** The write is more than one statement. */
     inTransaction = false,
@@ -1239,7 +1274,7 @@ export class TimescaleEngine extends StorageEngine {
           continue;
         }
         if (!isRefusedRow(err)) throw err;
-        const guilty = new Set(open.length === 1 ? open : open.filter((i) => known(records[i], code)));
+        const guilty = new Set(open.length === 1 ? open : open.filter((i) => rules.bad(records[i], code) || this.refusedRows.has(records[i])));
         if (guilty.size === 0) break;
         for (const index of guilty) unstored.push({ index, refused: true });
         open = open.filter((i) => !guilty.has(i));
@@ -1247,12 +1282,16 @@ export class TimescaleEngine extends StorageEngine {
       }
     }
 
+    const suspects = new Set(open.filter((i) => rules.suspect(records[i])));
+    const order = [...open.filter((i) => !suspects.has(i)), ...suspects];
     return transaction(async (run) => {
-      const written: Array<{ from: number; rows: any[] }> = [];
-      const found = await findRefused(open.length, async (from, to) => {
+      const written: Array<{ position: number; row: any }> = [];
+      const accepts = async (from: number, to: number): Promise<boolean> => {
+        const positions = order.slice(from, to);
         await run('SAVEPOINT part');
         try {
-          written.push({ from, rows: await write(run, open.slice(from, to).map((i) => records[i])) });
+          const rows = await write(run, positions.map((i) => records[i]));
+          rows.forEach((row, n) => written.push({ position: positions[n], row }));
         } catch (err) {
           if (!isRefusedRow(err)) throw err;
           await run('ROLLBACK TO SAVEPOINT part');
@@ -1260,10 +1299,14 @@ export class TimescaleEngine extends StorageEngine {
         }
         await run('RELEASE SAVEPOINT part');
         return true;
+      };
+      const found = await findRefused(order.length, accepts, {
+        suspectsFrom: order.length - suspects.size,
+        onRefused: (n) => this.refusedRows.add(records[order[n]]),
       });
       return {
-        rows: written.sort((a, b) => a.from - b.from).flatMap((part) => part.rows),
-        unstored: [...unstored, ...found.map((row) => ({ ...row, index: open[row.index] }))],
+        rows: written.sort((a, b) => a.position - b.position).map(({ row }) => row),
+        unstored: [...unstored, ...found.map((row) => ({ ...row, index: order[row.index] }))],
       };
     });
   }
@@ -1369,7 +1412,7 @@ export class TimescaleEngine extends StorageEngine {
    * there for another project is left out with the reason `id_taken`.
    */
   async ingestSpans(spans: SpanRecord[]): Promise<IngestSpansResult> {
-    if (spans.length === 0) return { ingested: 0, failed: 0, durationMs: 0 };
+    if (spans.length === 0) return { ingested: 0, failed: 0, durationMs: 0, repeated: [] };
 
     const start = Date.now();
     const left: UnstoredRow[] = [];
@@ -1381,7 +1424,7 @@ export class TimescaleEngine extends StorageEngine {
       for (let round = 1; open.length > 0; round++) {
         const part = open.length === spans.length ? spans : open.map((i) => spans[i]);
         try {
-          const { unstored } = await this.writeRows(part, badSpan(this.uuidProjects), async (run, records) => {
+          const { unstored } = await this.writeRows(part, spanRules(this.uuidProjects), async (run, records) => {
             const { query, values } = this.buildSpanInsert(records, mark);
             return (await run(query, values)).rows;
           });
@@ -1403,10 +1446,7 @@ export class TimescaleEngine extends StorageEngine {
           open = open.filter((_, i) => !there.has(i));
         }
       }
-      return {
-        ...storedExcept(spans.length, left, start),
-        ...(repeated.length > 0 ? { repeated: repeated.sort((a, b) => a - b) } : {}),
-      };
+      return { ...storedExcept(spans.length, left, start), repeated: repeated.sort((a, b) => a - b) };
     } catch (err) {
       return notStored(spans.length, err, start);
     }
@@ -1535,7 +1575,7 @@ export class TimescaleEngine extends StorageEngine {
       // A summary the table cannot hold costs only itself: its spans are stored already.
       const { unstored } = await this.writeRows(
         chunk,
-        (trace) => noTime(trace.startTime) || noTime(trace.endTime),
+        traceRules,
         async (run, part) => (await run(...this.buildTraceUpsert(part))).rows,
       );
       refused += unstored.length;
@@ -1771,6 +1811,18 @@ export class TimescaleEngine extends StorageEngine {
       const [count] = (await query(total.query as string, total.parameters ?? [])).rows;
       return { conversations: rows.map((row) => toSpanConversation(row, scope.projectId)), total: Number(count?.n ?? 0) };
     });
+  }
+
+  async getSpanTokenUsage(params: SpanTokenUsageParams): Promise<SpanTokenUsage[]> {
+    const scope = normalizeSpanTokenUsageParams(params);
+    if (scope.conversationIds.length === 0) return [];
+    const { query: sql, parameters } = spanTokenUsageSql(this.schema, scope);
+    return this.withTimedClient(async (query) => (await query(sql as string, parameters ?? [])).rows.map(toSpanTokenUsage));
+  }
+
+  async getSpanModels(params: SpanModelsParams): Promise<SpanModel[]> {
+    const { query: sql, parameters } = spanModelsSql(this.schema, normalizeSpanModelsParams(params));
+    return this.withTimedClient(async (query) => (await query(sql as string, parameters ?? [])).rows.map(toSpanModel));
   }
 
   /** The turns of one conversation under the analytics time limit (withTimedClient); filters on `time`. */
@@ -2292,7 +2344,7 @@ export class TimescaleEngine extends StorageEngine {
     try {
       // Together with their exemplars: points alone would be stored again by a second try.
       const hasExemplars = metrics.some((m) => (m.exemplars?.length ?? 0) > 0);
-      const { unstored } = await this.writeRows(metrics, badMetric, (run, part) => this.insertMetrics(run, part), hasExemplars);
+      const { unstored } = await this.writeRows(metrics, metricRules, (run, part) => this.insertMetrics(run, part), hasExemplars);
       return storedExcept(metrics.length, unstored, start);
     } catch (err) {
       return notStored(metrics.length, err, start);

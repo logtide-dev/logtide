@@ -34,7 +34,10 @@
   import UptimeBars from '$lib/components/monitoring/UptimeBars.svelte';
   import UptimeWindows from '$lib/components/monitoring/UptimeWindows.svelte';
   import { buildDaySlots, weightedUptime } from '$lib/components/monitoring/uptime-bars';
+  import DomainExpiryCard from '$lib/components/monitoring/DomainExpiryCard.svelte';
   import {
+    domainStateLabel,
+    domainStateTone,
     errorCodeLabel,
     formatResponseTime,
     monitorStateLabel,
@@ -84,8 +87,14 @@
   });
 
   const title = $derived(monitor ? monitorTitle(monitor) : 'Monitor');
+  // A domain has an expiry instead of checks: no response time, no uptime.
+  const isDomain = $derived(monitor?.type === 'domain');
   const tone = $derived(
-    monitor ? monitorStateTone(monitor.status?.status ?? 'unknown', monitor.enabled) : null
+    !monitor
+      ? null
+      : isDomain
+        ? domainStateTone(monitor)
+        : monitorStateTone(monitor.status?.status ?? 'unknown', monitor.enabled)
   );
   const slots = $derived(buildDaySlots(uptime, 90));
   const overall90 = $derived(weightedUptime(slots));
@@ -113,7 +122,7 @@
 
   /** Pausing a monitor that is down needs a confirmation: it closes the incident and stops the checks. */
   function requestToggle() {
-    if (monitor?.enabled && monitor.status?.status === 'down') {
+    if (monitor?.enabled && monitor.type !== 'domain' && monitor.status?.status === 'down') {
       pauseOpen = true;
       return;
     }
@@ -198,7 +207,7 @@
           <div class="mt-2 flex items-center gap-2">
             <span class="h-3 w-3 rounded-full {tone.dot}" aria-hidden="true"></span>
             <span class="text-lg font-semibold {tone.text}">
-              {monitorStateLabel(monitor.status?.status, monitor.enabled)}
+              {isDomain ? domainStateLabel(monitor) : monitorStateLabel(monitor.status?.status, monitor.enabled)}
             </span>
           </div>
           {#if monitor.status?.incidentId}
@@ -210,10 +219,12 @@
             </a>
           {/if}
         </div>
-        <div class="rounded-lg border bg-card p-4">
-          <p class="text-xs font-medium uppercase tracking-wider text-muted-foreground">Response time</p>
-          <p class="mt-2 text-lg font-semibold">{formatResponseTime(monitor.status?.responseTimeMs)}</p>
-        </div>
+        {#if !isDomain}
+          <div class="rounded-lg border bg-card p-4">
+            <p class="text-xs font-medium uppercase tracking-wider text-muted-foreground">Response time</p>
+            <p class="mt-2 text-lg font-semibold">{formatResponseTime(monitor.status?.responseTimeMs)}</p>
+          </div>
+        {/if}
         <div class="rounded-lg border bg-card p-4">
           <p class="text-xs font-medium uppercase tracking-wider text-muted-foreground">Last checked</p>
           <p class="mt-2 text-sm font-semibold">
@@ -224,6 +235,7 @@
             {/if}
           </p>
         </div>
+        {#if !isDomain}
         <div class="rounded-lg border bg-card p-4">
           <p class="text-xs font-medium uppercase tracking-wider text-muted-foreground">Last error</p>
           <p class="mt-2 text-sm font-semibold">
@@ -232,9 +244,12 @@
               : 'None'}
           </p>
         </div>
+        {/if}
       </div>
 
-      {#if monitor.type === 'ssl' && detail}
+      {#if isDomain}
+        <DomainExpiryCard {detail} onEnterDate={canManage ? () => (editOpen = true) : undefined} />
+      {:else if monitor.type === 'ssl' && detail}
         <div class="rounded-lg border bg-card p-4 text-sm" data-testid="ssl-detail">
           <p class="font-medium">
             {#if typeof detail.daysRemaining === 'number'}
@@ -281,6 +296,7 @@
         </div>
       {/if}
 
+      {#if !isDomain}
       <!-- Uptime -->
       {#if summary}
         <UptimeWindows windows={summary.windows} />
@@ -306,6 +322,7 @@
         <h2 class="mb-3 text-sm font-medium">Outages</h2>
         <OutagesList {outages} />
       </div>
+      {/if}
 
       <!-- Configuration and recent checks -->
       <div class="grid grid-cols-1 gap-4 lg:grid-cols-3">
@@ -330,24 +347,30 @@
               <dt class="text-muted-foreground">Interval</dt>
               <dd class="font-medium">{monitor.intervalSeconds.toLocaleString('en-US')} s</dd>
             </div>
-            {#if monitor.type !== 'heartbeat' && monitor.type !== 'log_heartbeat'}
+            {#if monitor.type !== 'heartbeat' && monitor.type !== 'log_heartbeat' && !isDomain}
               <div class="flex justify-between gap-2">
                 <dt class="text-muted-foreground">Timeout</dt>
                 <dd class="font-medium">{monitor.timeoutSeconds.toLocaleString('en-US')} s</dd>
               </div>
             {/if}
+            {#if !isDomain}
             <div class="flex justify-between gap-2">
               <dt class="text-muted-foreground">Failure threshold</dt>
               <dd class="font-medium">{monitor.failureThreshold.toLocaleString('en-US')}</dd>
             </div>
+            {/if}
+            {#if !isDomain}
             <div class="flex justify-between gap-2">
               <dt class="text-muted-foreground">Auto-resolve</dt>
               <dd class="font-medium">{monitor.autoResolve ? 'Yes' : 'No'}</dd>
             </div>
+            {/if}
+            {#if !isDomain}
             <div class="flex justify-between gap-2">
               <dt class="text-muted-foreground">Severity</dt>
               <dd class="font-medium capitalize">{monitor.severity}</dd>
             </div>
+            {/if}
             {#if monitor.groupName}
               <div class="flex justify-between gap-2">
                 <dt class="text-muted-foreground">Group</dt>
@@ -364,6 +387,16 @@
               <div class="flex justify-between gap-2">
                 <dt class="text-muted-foreground">Expected status</dt>
                 <dd class="font-medium">{monitor.httpConfig.expectedStatus ?? 'Any 2xx'}</dd>
+              </div>
+            {/if}
+            {#if isDomain && monitor.checkConfig && 'warningDays' in monitor.checkConfig}
+              <div class="flex justify-between gap-2">
+                <dt class="text-muted-foreground">First notice</dt>
+                <dd class="font-medium">{monitor.checkConfig.warningDays.toLocaleString('en-US')} days before</dd>
+              </div>
+              <div class="flex justify-between gap-2">
+                <dt class="text-muted-foreground">Incident</dt>
+                <dd class="font-medium">{monitor.checkConfig.criticalDays.toLocaleString('en-US')} days before</dd>
               </div>
             {/if}
             {#if monitor.type === 'ssl' && monitor.checkConfig && 'warnDays' in monitor.checkConfig}
@@ -427,6 +460,7 @@
           {/if}
         </div>
 
+        {#if !isDomain}
         <div class="rounded-lg border bg-card p-4 lg:col-span-2">
           <h2 class="mb-3 text-sm font-medium">Recent checks</h2>
           {#if results.length === 0}
@@ -464,6 +498,7 @@
             </ul>
           {/if}
         </div>
+        {/if}
       </div>
     </div>
   {/if}

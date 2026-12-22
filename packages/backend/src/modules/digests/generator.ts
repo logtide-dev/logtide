@@ -501,6 +501,8 @@ export class DigestGeneratorService {
       .select(['id', 'name'])
       .where('organization_id', '=', organizationId)
       .where('enabled', '=', true)
+      // Domain expiry monitors have no uptime.
+      .where('type', '!=', 'domain')
       .execute();
 
     if (monitors.length === 0) {

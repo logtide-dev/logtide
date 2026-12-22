@@ -1,0 +1,39 @@
+%%
+%% This is the AFNIC Whois server.
+%%
+%% complete date format: YYYY-MM-DDThh:mm:ssZ
+%%
+%% Rights restricted by copyright.
+%% See https://www.afnic.fr/en/domain-names-and-support/everything-there-is-to-know-about-domain-names/find-a-domain-name-or-a-holder-using-whois/
+%%
+%%
+
+domain:                        google.fr
+status:                        ACTIVE
+eppstatus:                     serverUpdateProhibited
+eppstatus:                     serverTransferProhibited
+eppstatus:                     serverDeleteProhibited
+eppstatus:                     serverRecoverProhibited
+hold:                          NO
+holder-c:                      GIHU100-FRNIC
+admin-c:                       GIHU101-FRNIC
+tech-c:                        MI3669-FRNIC
+registrar:                     MARKMONITOR Inc.
+Expiry Date:                   2027-12-30T17:16:48Z
+created:                       2000-07-26T22:00:00Z
+last-update:                   2026-12-03T10:12:01.297506Z
+source:                        FRNIC
+
+nserver:                       ns1.google.com
+nserver:                       ns2.google.com
+nserver:                       ns3.google.com
+nserver:                       ns4.google.com
+source:                        FRNIC
+
+registrar:                     MARKMONITOR Inc.
+country:                       US
+website:                       http://www.markmonitor.com
+anonymous:                     No
+registered:                    2002-01-07T00:00:00Z
+source:                        FRNIC
+

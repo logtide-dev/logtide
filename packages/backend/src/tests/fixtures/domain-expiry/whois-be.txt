@@ -1,0 +1,24 @@
+
+Domain:	google.be
+Status:	NOT AVAILABLE
+Registered:	Tue Dec 12 2000
+
+Registrant:
+	Not shown, please visit www.dnsbelgium.be for webbased whois.
+
+Registrar Technical Contacts:
+
+Registrar:
+
+Nameservers:
+	ns3.google.com
+	ns1.google.com
+	ns2.google.com
+	ns4.google.com
+
+Keys:
+
+Flags:
+	clientTransferProhibited
+
+Please visit www.dnsbelgium.be for more info.

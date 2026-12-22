@@ -14,7 +14,14 @@ import { buildSignatureHeaders } from './signing.js';
 import { formatOutbound } from './formatters/index.js';
 import { createQueue } from '../../queue/connection.js';
 import { webhookDeliveryService } from './service.js';
-import type { DeliverOnceParams, DeliverOnceResult, EnqueueParams, WebhookDeliveryJobData } from './types.js';
+import { WEBHOOK_DELIVERY_QUEUE, WEBHOOK_RENDERED_QUEUE } from './queues.js';
+import type {
+  DeliverOnceParams,
+  DeliverOnceResult,
+  EnqueueParams,
+  MessagingKind,
+  WebhookDeliveryJobData,
+} from './types.js';
 
 const RESPONSE_EXCERPT_MAX = 500;
 
@@ -71,6 +78,12 @@ export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnc
       fireAfterDispatch(result);
       return result;
     }
+  }
+
+  if (params.wire) {
+    const result = await sendWire(params.wire, headers, params.body, started);
+    fireAfterDispatch(result);
+    return result;
   }
 
   // Serialize and sign AFTER the hook so mutations are included.
@@ -139,11 +152,97 @@ export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnc
   }
 }
 
-export const WEBHOOK_DELIVERY_QUEUE = 'webhook-delivery';
+function scrub(text: string, secrets: string[]): string {
+  return secrets
+    .filter(Boolean)
+    .reduce((out, s) => out.split(s).join('***').split(encodeURIComponent(s)).join('***'), text);
+}
+
+/**
+ * The attempt of a request that carries secrets. Nothing of it is kept except
+ * the status and the explanation, scrubbed: no response body, no raw network
+ * error (it can quote the URL), and no redirect that would hand the secret on.
+ */
+async function sendWire(
+  wire: NonNullable<DeliverOnceParams['wire']>,
+  hookHeaders: Record<string, string>,
+  hookBody: unknown,
+  started: number
+): Promise<DeliverOnceResult> {
+  const elapsed = () => Date.now() - started;
+  const fail = (error: string, retryable: boolean): DeliverOnceResult => ({
+    success: false,
+    durationMs: elapsed(),
+    error,
+    retryable,
+  });
+
+  let request;
+  try {
+    request = wire.build(hookBody);
+  } catch {
+    // The error could quote the config, so it is not passed on.
+    return fail('Invalid destination configuration', false);
+  }
+
+  try {
+    const response = await safeFetch(
+      request.url,
+      {
+        method: request.method,
+        headers: { ...hookHeaders, ...request.headers },
+        body: JSON.stringify(request.body),
+        signal: AbortSignal.timeout(config.WEBHOOK_REQUEST_TIMEOUT_MS),
+      },
+      { allowPrivate: config.MONITOR_ALLOW_PRIVATE_TARGETS, maxRedirects: 0 }
+    );
+    if (response.ok) {
+      return { success: true, statusCode: response.status, durationMs: elapsed(), retryable: false };
+    }
+    const body = await response.text().catch(() => '');
+    const explained = scrub(wire.explainError(response.status, scrub(body, wire.secrets)), wire.secrets);
+    return {
+      ...fail(
+        `HTTP ${response.status}: ${explained}`.slice(0, RESPONSE_EXCERPT_MAX),
+        wire.retryable?.(response.status) ?? (response.status >= 500 || response.status === 429)
+      ),
+      statusCode: response.status,
+      retryDelayMs: wire.retryDelayMs?.(response.status, body),
+    };
+  } catch (e) {
+    const host = new URL(request.url).host;
+    if (e instanceof SsrfBlockedError) {
+      if (e.message === 'Too many redirects') {
+        return fail(`${host} answered with a redirect; check the server address`, false);
+      }
+      if (e.message.startsWith('Could not resolve')) return fail(`Could not resolve ${host}`, true);
+      return fail(`${host} is a private or internal address, which is not allowed`, false);
+    }
+    const timedOut = e instanceof Error && e.name === 'TimeoutError';
+    return fail(timedOut ? `${host} did not answer in time` : `Could not reach ${host}`, true);
+  }
+}
+
+export { WEBHOOK_DELIVERY_QUEUE };
 const webhookQueue = createQueue<WebhookDeliveryJobData>(WEBHOOK_DELIVERY_QUEUE);
+const renderedQueue = createQueue<WebhookDeliveryJobData>(WEBHOOK_RENDERED_QUEUE);
+
+/** Delivery log address of a rendered message when the caller gives none. */
+const RENDERED_DESTINATIONS: Record<MessagingKind, string> = {
+  telegram: 'https://api.telegram.org',
+  pushover: 'https://api.pushover.net',
+  ntfy: 'https://ntfy.invalid',
+  jsm: 'https://api.atlassian.com',
+};
 
 function deriveEventId(params: EnqueueParams): string {
   if (params.eventId) return params.eventId;
+  if (params.render) {
+    return createHash('sha256')
+      .update(`${params.channelId}\n${JSON.stringify(params.render.message)}`)
+      .digest('hex')
+      .slice(0, 32);
+  }
   // When the payload is a webhook envelope its id is already globally unique
   // and stable; use it directly so the jobKey deduplicates on the envelope id.
   // Fall back to a content hash for non-envelope payloads.
@@ -196,19 +295,25 @@ export const webhookDispatcher = {
       organizationId: params.organizationId,
       eventType: params.eventType,
       eventId,
-      url: params.url,
+      url: params.render
+        ? (params.render.destination ?? RENDERED_DESTINATIONS[params.render.kind])
+        : params.url,
       maxAttempts: params.maxAttempts ?? config.WEBHOOK_MAX_ATTEMPTS,
       metadata: {
-        payload: params.payload as Record<string, unknown>,
-        signingSecret: params.signingSecret ?? null,
-        headers: params.headers ?? null,
-        method: params.method ?? null,
+        ...(params.render
+          ? { render: { kind: params.render.kind, message: params.render.message } }
+          : {
+              payload: params.payload as Record<string, unknown>,
+              signingSecret: params.signingSecret ?? null,
+              headers: params.headers ?? null,
+              method: params.method ?? null,
+            }),
         channelId: params.channelId ?? null,
         ruleId: params.ruleId ?? null,
         ...(params.metadata ?? {}),
       },
     });
-    await webhookQueue.add('deliver', { deliveryId: delivery.id }, {
+    await (params.render ? renderedQueue : webhookQueue).add('deliver', { deliveryId: delivery.id }, {
       jobKey: `webhook-${delivery.id}`,
       maxAttempts: 1,
       removeOnComplete: true,
@@ -224,7 +329,9 @@ export const webhookDispatcher = {
    * delivery can be replayed again later.
    */
   async enqueueExisting(deliveryId: string): Promise<void> {
-    await webhookQueue.add('deliver', { deliveryId }, {
+    const delivery = await webhookDeliveryService.getDelivery(deliveryId);
+    const rendered = !!(delivery?.metadata as { render?: unknown } | null | undefined)?.render;
+    await (rendered ? renderedQueue : webhookQueue).add('deliver', { deliveryId }, {
       jobKey: `webhook-replay-${deliveryId}`,
       maxAttempts: 1,
       removeOnComplete: true,

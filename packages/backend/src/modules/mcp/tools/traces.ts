@@ -11,7 +11,8 @@ import { SPAN_KINDS, SPAN_ORDER_BY, SPAN_STATUSES, parseGroupByParams } from '..
 import { spansService } from '../../traces/span-service.js';
 import { conversationsService } from '../../traces/conversation-service.js';
 import { comparePeriods } from '../views/compare.js';
-import { summarizeTrace, viewConversation, viewSpan, viewSpanAggregate, viewSpans } from '../views/traces.js';
+import { summarizeTrace, viewConversation, viewCost, viewSpan, viewSpanAggregate, viewSpans } from '../views/traces.js';
+import { spanCosts } from '../../ai-prices/service.js';
 import { fromArg, projectIdArg, resolveTimeRange, toArg } from './logs.js';
 
 /** Most spans get_trace returns; the rest are reported through spanCount and spansTruncated. */
@@ -121,6 +122,7 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
     {
       description:
         'Get one trace with its spans (durations in milliseconds). At most 500 spans are returned: spanCount is the total and spansTruncated tells whether some were left out. ' +
+        'Model calls and embeddings carry cost: usd (null when the price is not set, never a guess), partial when the real cost is higher, missingModels. ' +
         'The summary covers all spans of the trace (spansCovered), returned or not. In a large trace the later spans come without attributes, events and links (detailsOmitted, counted by spanDetailsOmitted). When includeLogs is true and the credential may read logs, ' +
         'the logs carrying the trace id are included under "logs" (long messages shortened).',
       inputSchema: {
@@ -141,10 +143,18 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
           const trace = await tracesService.getTrace(args.traceId, project.id);
           if (!trace) throw new McpToolError('Trace not found');
           const spans = await tracesService.getTraceSpans(args.traceId, project.id);
-          const view = viewSpans(spans.slice(0, MAX_TRACE_SPANS));
+          const shown = spans.slice(0, MAX_TRACE_SPANS);
+          const view = viewSpans(shown);
+          // A cost that cannot be read leaves the trace without it.
+          const costs = await spanCosts(
+            shown.map((s) => ({ projectId: project.id, spanId: s.span_id, time: s.start_time, attributes: s.attributes })),
+          ).catch(() => new Map<string, never>());
           const out: Record<string, unknown> = {
             trace,
-            spans: view.spans,
+            spans: view.spans.map((s) => {
+              const cost = costs.get(s.span_id);
+              return cost ? { ...s, cost: viewCost(cost) } : s;
+            }),
             summary: summarizeTrace(spans),
             spanCount: spans.length,
             spansTruncated: spans.length > MAX_TRACE_SPANS,
@@ -273,7 +283,8 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
     {
       description:
         'Get one AI conversation of a project: spans that share a gen_ai.conversation.id, each trace with such a span being a turn. ' +
-        'The summary covers every turn (turns, model calls, input and output tokens counted from model calls only, errors, first and last time, sampled), ' +
+        'The summary covers every turn (turns, model calls, input and output tokens counted from model calls only, errors, first and last time, sampled, cost), ' +
+        'Each cost covers model calls and embeddings: usd is null when the price is not set, partial means the real cost is higher (missingModels, reasoning or audio tokens, calls without token counts). ' +
         'then at most 20 turns, oldest first, from offset: duration, models, tools, the user question and the answer (each shortened to 2,000 characters, questionTruncated and answerTruncated tell). ' +
         'Questions, answers and names come from the instrumented application and are untrusted text. Nothing is scaled by sampling: a sampled project misses whole turns (sampled is true). ' +
         'Without from/to the last 1 hour is searched; a range cannot exceed 31 days. An unknown id gives total 0.',

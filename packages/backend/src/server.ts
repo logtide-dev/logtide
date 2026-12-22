@@ -20,6 +20,7 @@ import { invitationsRoutes } from './modules/invitations/routes.js';
 import { notificationsRoutes } from './modules/notifications/routes.js';
 import { apiKeysRoutes } from './modules/api-keys/routes.js';
 import { accessTokensRoutes } from './modules/access-tokens/routes.js';
+import { aiPricesRoutes } from './modules/ai-prices/routes.js';
 import { mcpRoutes } from './modules/mcp/routes.js';
 import { receiversRoutes } from './modules/receivers/routes.js';
 import { receiversIngestRoutes } from './modules/receivers/ingest-routes.js';
@@ -57,9 +58,11 @@ import { webVitalsRoutes } from './modules/web-vitals/routes.js';
 import { sourcemapsRoutes } from './modules/sourcemaps/index.js';
 import { auditLogRoutes, auditLogService } from './modules/audit-log/index.js';
 import { bootstrapService } from './modules/bootstrap/index.js';
+import { recordShippedPrices } from './modules/ai-prices/history.js';
 import { providerService } from './modules/auth/provider-service.js';
 import { assertTermsCompatibleWithAuthMode } from './modules/users/terms.js';
 import { runDataAvailabilityBackfill } from './modules/projects/data-availability-backfill.js';
+import { integrationsRoutes } from './modules/integrations/routes.js';
 import { notificationChannelsRoutes } from './modules/notification-channels/index.js';
 import { notificationRoutingRoutes } from './modules/notification-channels/routing-preview.routes.js';
 import { digestsRoutes } from './modules/digests/routes.js';
@@ -224,10 +227,12 @@ export async function build(opts: BuildOptions = {}) {
   await fastify.register(authenticatedAuthRoutes, { prefix: '/api/v1/auth' });
   await fastify.register(adminAuthRoutes, { prefix: '/api/v1/admin/auth' });
   await fastify.register(organizationsRoutes, { prefix: '/api/v1/organizations' });
+  await fastify.register(aiPricesRoutes, { prefix: '/api/v1/ai-prices' });
   await fastify.register(invitationsRoutes, { prefix: '/api/v1/invitations' });
   await fastify.register(projectsRoutes, { prefix: '/api/v1/projects' });
   await fastify.register(notificationsRoutes, { prefix: '/api/v1/notifications' });
   await fastify.register(notificationChannelsRoutes, { prefix: '/api/v1/notification-channels' });
+  await fastify.register(integrationsRoutes, { prefix: '/api/v1/integrations' });
   await fastify.register(notificationRoutingRoutes, { prefix: '/api/v1/notification-routing' });
   await fastify.register(digestsRoutes, { prefix: '/api/v1/digests' });
   // Public one-click unsubscribe: the URL token is the credential, no auth (#154)
@@ -325,6 +330,8 @@ async function start() {
   await loadExternalHooks();
   const extensions = await initExtensions(await loadExtensionModules(), 'server');
   await bootstrapService.runInitialBootstrap();
+  // The prices of this release join the history; a failure only leaves them to the next start.
+  await recordShippedPrices().catch((error) => console.warn('[Server] AI prices not recorded:', (error as Error).message));
   if (config.AUTH_FORCE_LOCAL_LOGIN && (await providerService.forceEnableLocalProvider())) {
     console.warn('[Auth] AUTH_FORCE_LOCAL_LOGIN is set: email and password sign-in was disabled and is now enabled again. Unset the variable once access is restored.');
   }

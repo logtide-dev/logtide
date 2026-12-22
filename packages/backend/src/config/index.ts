@@ -121,6 +121,17 @@ const configSchema = z.object({
   // API
   API_KEY_SECRET: z.string().min(32),
 
+  // Key for the secrets LogTide stores (32 bytes in base64, `openssl rand -base64 32`).
+  // Unset or empty = new channels store their secrets like the older ones do
+  // and integrations cannot be connected. Any other value = boot failure.
+  LOGTIDE_ENCRYPTION_KEY: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z
+      .string()
+      .regex(/^[A-Za-z0-9+/]{43}=?$/, 'LOGTIDE_ENCRYPTION_KEY must be 32 bytes in base64 (openssl rand -base64 32)')
+      .optional()
+  ),
+
   // SMTP
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.string().default('587').transform(Number),
@@ -248,6 +259,9 @@ const configSchema = z.object({
   // SIEM IP reputation: the NetAPI honeypot attackers list (CC BY 4.0, https://netapi.com/compromised-ips/),
   // a second source next to IPsum, refreshed hourly. Set to false to turn it off: nothing is downloaded or looked up.
   NETAPI_REPUTATION_ENABLED: z.string().default('true').transform((val) => val === 'true'),
+
+  // AI call cost: the daily download of model prices from https://models.dev. Nothing is sent.
+  AI_PRICES_DOWNLOAD_ENABLED: z.string().default('true').transform((val) => val === 'true'),
 
   // Storage snapshot job (#212 follow-up). Periodic per-project stored-bytes estimate.
   STORAGE_SNAPSHOT_ENABLED: z.string().default('true').transform((val) => val === 'true'),

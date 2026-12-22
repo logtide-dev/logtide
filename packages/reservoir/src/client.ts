@@ -72,6 +72,10 @@ import type {
   SpanConversationsParams,
   SpanConversationsResult,
   SpanConversationTurnsParams,
+  SpanModel,
+  SpanModelsParams,
+  SpanTokenUsage,
+  SpanTokenUsageParams,
   SpanConversationTurnsResult,
   SpanAggregateParams,
   SpanAggregateResult,
@@ -104,6 +108,8 @@ import {
   normalizeListSessionsParams,
   normalizeSpanConversationsParams,
   normalizeSpanConversationTurnsParams,
+  normalizeSpanModelsParams,
+  normalizeSpanTokenUsageParams,
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
@@ -372,6 +378,17 @@ export class Reservoir implements IReservoir {
   async getSpanConversations(params: SpanConversationsParams): Promise<SpanConversationsResult> {
     this.ensureInitialized();
     return this.engine.getSpanConversations(normalizeSpanConversationsParams(params));
+  }
+
+  async getSpanTokenUsage(params: SpanTokenUsageParams): Promise<SpanTokenUsage[]> {
+    this.ensureInitialized();
+    const scope = normalizeSpanTokenUsageParams(params);
+    return scope.conversationIds.length === 0 ? [] : this.engine.getSpanTokenUsage(scope);
+  }
+
+  async getSpanModels(params: SpanModelsParams): Promise<SpanModel[]> {
+    this.ensureInitialized();
+    return this.engine.getSpanModels(normalizeSpanModelsParams(params));
   }
 
   async getSpanConversationTurns(params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult> {

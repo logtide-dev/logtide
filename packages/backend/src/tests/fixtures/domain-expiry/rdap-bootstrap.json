@@ -1,0 +1,31 @@
+{
+  "description": "RDAP bootstrap file for Domain Name System registrations",
+  "publication": "2026-12-02T20:00:03Z",
+  "services": [
+    [
+      [
+        "fr"
+      ],
+      [
+        "https://rdap.nic.fr/"
+      ]
+    ],
+    [
+      [
+        "uk"
+      ],
+      [
+        "https://rdap.nominet.uk/uk/"
+      ]
+    ],
+    [
+      [
+        "com"
+      ],
+      [
+        "https://rdap.verisign.com/com/v1/"
+      ]
+    ]
+  ],
+  "version": "1.0"
+}

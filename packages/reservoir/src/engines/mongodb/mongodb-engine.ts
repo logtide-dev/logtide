@@ -1,8 +1,8 @@
-import { MongoClient, type Db, type Collection, type Document, BSON, MongoBulkWriteError, MongoInvalidArgumentError, MongoServerError, type WriteError } from 'mongodb';
+import { MongoClient, type BulkWriteOptions, type Db, type Collection, type Document, BSON, MongoBulkWriteError, MongoInvalidArgumentError, MongoServerError, type WriteError } from 'mongodb';
 import { randomUUID } from 'crypto';
 import { currentOrNull } from '@logtide/shared/context';
 import { StorageEngine } from '../../core/storage-engine.js';
-import { notStored, storedExcept } from '../../core/ingest-outcome.js';
+import { MAX_ROW_CHECKS, notStored, storedExcept } from '../../core/ingest-outcome.js';
 import { cleanJson, inspectJson } from '../../core/storable.js';
 import type {
   LogRecord,
@@ -44,7 +44,11 @@ import type {
   SpanConversationsParams,
   SpanConversationsResult,
   SpanConversationTurnsParams,
-  SpanConversationTurnsResult,
+SpanConversationTurnsResult,
+  SpanModel,
+  SpanModelsParams,
+  SpanTokenUsage,
+  SpanTokenUsageParams,
   SpanAggregateParams,
   SpanAggregateResult,
   SpanFilterParams,
@@ -140,6 +144,8 @@ import {
   normalizeTraceVolumeParams,
   normalizeSpanConversationsParams,
   normalizeSpanConversationTurnsParams,
+  normalizeSpanModelsParams,
+  normalizeSpanTokenUsageParams,
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
@@ -217,6 +223,10 @@ import {
 } from './apm-queries.js';
 import {
   spanConversationsPipeline,
+  spanTokenUsagePipeline,
+  spanModelsPipeline,
+  toSpanTokenUsage,
+  toSpanModel,
   spanConversationTurnsPipeline,
   toSpanConversation,
   toSpanConversationSummary,
@@ -338,6 +348,9 @@ function inRange(from: Date | undefined, to: Date): Document {
   return from ? { $gte: from, $lte: to } : { $lte: to };
 }
 
+/** See MongoDBEngine.durable. */
+export type DurableOptions = Pick<BulkWriteOptions, 'writeConcern'>;
+
 export class MongoDBEngine extends StorageEngine {
   private mongoClient: MongoClient | null = null;
   private ownsClient: boolean;
@@ -406,6 +419,26 @@ export class MongoDBEngine extends StorageEngine {
     });
 
     await this.mongoClient.connect();
+  }
+
+  /**
+   * For the writes a sender is told are stored: they wait for the journal. By
+   * default a standalone server answers before it, and loses up to 100 ms of
+   * confirmed writes when it is killed. Nothing is said about `w`: the server
+   * keeps its own default then (majority on a replica set, 1 on a standalone),
+   * where `w: 1` would lower it. What the connection string sets is kept, a
+   * `journal=false` or `w=0` included.
+   */
+  private get durable(): DurableOptions {
+    const own = this.mongoClient?.writeConcern;
+    if (own?.w === 0 || own?.journal === false) return {};
+    return {
+      writeConcern: {
+        ...(own?.w !== undefined ? { w: own.w } : {}),
+        ...(own?.wtimeoutMS !== undefined ? { wtimeoutMS: own.wtimeoutMS } : {}),
+        journal: true,
+      },
+    };
   }
 
   async disconnect(): Promise<void> {
@@ -515,7 +548,7 @@ export class MongoDBEngine extends StorageEngine {
     }
 
     try {
-      const unstored = await insertDocs(col, logs.map((log) => toMongoLogDoc(log, log.id ?? randomUUID())));
+      const unstored = await insertLogDocs(col, logs.map((log) => toMongoLogDoc(log, log.id ?? randomUUID())), this.durable);
       await this.afterVolumeInsert(logs, token);
       return storedExcept(logs.length, unstored, start);
     } catch (err) {
@@ -550,7 +583,7 @@ export class MongoDBEngine extends StorageEngine {
       return { ...notStored(logs.length, token, start), rows: [] };
     }
     try {
-      const unstored = await insertDocs(col, logsWithIds.map((log) => toMongoLogDoc(log, log.id)));
+      const unstored = await insertLogDocs(col, logsWithIds.map((log) => toMongoLogDoc(log, log.id)), this.durable);
       await this.afterVolumeInsert(logsWithIds, token);
 
       // Only the rows that landed, so that what comes after the storage runs for these.
@@ -1038,7 +1071,7 @@ export class MongoDBEngine extends StorageEngine {
     const write = (await totals?.beforeInsert(spans)) ?? NOTHING_ANNOUNCED;
     let unstored: UnstoredRow[];
     try {
-      unstored = await insertDocs(col, spans.map(toMongoSpanDoc));
+      unstored = await insertDocs(col, spans.map(toMongoSpanDoc), this.durable);
     } catch (err) {
       await totals?.uncertain(write);
       return notStored(spans.length, err, start);
@@ -1086,8 +1119,8 @@ export class MongoDBEngine extends StorageEngine {
       },
     });
     try {
-      if (totals) await totals.upsert(rows, op);
-      else await this.tracesCol().bulkWrite(rows.map((trace) => op(trace, false)), { ordered: false });
+      if (totals) await totals.upsert(rows, op, this.durable);
+      else await this.tracesCol().bulkWrite(rows.map((trace) => op(trace, false)), { ...this.durable, ordered: false });
       return { refused: 0 };
     } catch (err) {
       if (!(err instanceof MongoBulkWriteError)) throw err;
@@ -1369,6 +1402,20 @@ export class MongoDBEngine extends StorageEngine {
     const run = (pipeline: Document[]) => this.runTimed(() => this.spansCol().aggregate(pipeline, opts).toArray());
     const [rows, [count]] = await Promise.all([run(list), run(total)]);
     return { conversations: rows.map((row) => toSpanConversation(row, scope.projectId)), total: toNumber(count?.n ?? 0) };
+  }
+
+  async getSpanTokenUsage(params: SpanTokenUsageParams): Promise<SpanTokenUsage[]> {
+    const scope = normalizeSpanTokenUsageParams(params);
+    if (scope.conversationIds.length === 0) return [];
+    const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true };
+    const docs = await this.runTimed(() => this.spansCol().aggregate(spanTokenUsagePipeline(scope), opts).toArray());
+    return docs.map(toSpanTokenUsage);
+  }
+
+  async getSpanModels(params: SpanModelsParams): Promise<SpanModel[]> {
+    const pipeline = spanModelsPipeline(normalizeSpanModelsParams(params));
+    const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true };
+    return (await this.runTimed(() => this.spansCol().aggregate(pipeline, opts).toArray())).map(toSpanModel);
   }
 
   /** The turns of one conversation and their count in parallel under the analytics time limit (maxTimeMS); filters on `time`. */
@@ -1843,12 +1890,12 @@ export class MongoDBEngine extends StorageEngine {
       // Exemplars first: when they fail no point is stored yet, and a second
       // try stores each point once. Exemplars without a point are never read.
       const refused = new Set<number>();
-      for (const row of await insertDocs(db.collection('metric_exemplars'), exemplarDocs)) {
+      for (const row of await insertDocs(db.collection('metric_exemplars'), exemplarDocs, this.durable)) {
         if (!row.refused) throw new Error('Not every exemplar could be stored');
         refused.add(exemplarOf[row.index]);
       }
       const kept = metricDocs.map((_, i) => i).filter((i) => !refused.has(i));
-      const missing = await insertDocs(db.collection('metrics'), kept.map((i) => metricDocs[i]));
+      const missing = await insertDocs(db.collection('metrics'), kept.map((i) => metricDocs[i]), this.durable);
       const unstored = [
         ...[...refused].map((index) => ({ index, refused: true })),
         ...missing.map((row) => ({ ...row, index: kept[row.index] })),
@@ -3173,10 +3220,10 @@ const MAX_DOC_BYTES = 16 * 1024 * 1024;
  * Inserts documents and returns the ones that are not stored. Rejects when it
  * is not known which are: the server could not be reached, for instance.
  */
-async function insertDocs(col: Collection<Document>, docs: Document[]): Promise<UnstoredRow[]> {
+async function insertDocs(col: Collection<Document>, docs: Document[], durable: DurableOptions): Promise<UnstoredRow[]> {
   if (docs.length === 0) return [];
   try {
-    await col.insertMany(docs, { ...ctxOpts(), ordered: false });
+    await col.insertMany(docs, { ...ctxOpts(), ...durable, ordered: false });
     return [];
   } catch (err) {
     // The driver also wraps a message refused as a whole, without a word on the documents.
@@ -3198,12 +3245,60 @@ async function insertDocs(col: Collection<Document>, docs: Document[]): Promise<
       return fixed;
     });
     if (refused.length === 0 && !cleaned) throw err;
-    const missing = await insertDocs(col, sendable.map((i) => ready[i]));
+    const missing = await insertDocs(col, sendable.map((i) => ready[i]), durable);
     return [
       ...refused.map((index) => ({ index, refused: true })),
       ...missing.map((row) => ({ ...row, index: sendable[row.index] })),
     ].sort((x, y) => x.index - y.index);
   }
+}
+
+/** A document this large or this deep is likely to be the refused one. */
+const SUSPECT_BYTES = 1024 * 1024;
+function isSuspect(doc: Document): boolean {
+  if (Object.values(doc).some((value) => inspectJson(value) === 'too_deep')) return true;
+  return BSON.calculateObjectSize(doc) > SUSPECT_BYTES;
+}
+
+/**
+ * insertDocs for the logs, a time-series collection: one log its bucket cannot
+ * hold (from about 16 MB, or nested too deep) is reported, and every log after
+ * it in the bucket with it. So only a log that is refused first, or alone, is
+ * refused; the others are inserted again.
+ */
+async function insertLogDocs(col: Collection<Document>, docs: Document[], durable: DurableOptions): Promise<UnstoredRow[]> {
+  const first = await insertDocs(col, docs, durable);
+  let open = first.filter((row) => row.refused).map((row) => row.index);
+  if (open.length < 2) return first;
+
+  const unstored = first.filter((row) => !row.refused);
+  let tries = 0;
+  /** Inserts the logs at these positions and returns the ones reported as refused. */
+  const again = async (positions: number[]): Promise<number[]> => {
+    tries++;
+    try {
+      const rows = await insertDocs(col, positions.map((i) => docs[i]), durable);
+      for (const row of rows) if (!row.refused) unstored.push({ index: positions[row.index], refused: false });
+      return rows.filter((row) => row.refused).map((row) => positions[row.index]);
+    } catch {
+      // The rest of the batch is stored: these are reported one by one, not asked for again with it.
+      unstored.push(...positions.map((index) => ({ index, refused: false })));
+      return [];
+    }
+  };
+
+  const suspects = open.filter((i) => isSuspect(docs[i]));
+  open = open.filter((i) => !suspects.includes(i));
+  while (open.length > 0 && tries < MAX_ROW_CHECKS) {
+    const [guilty, ...after] = await again(open);
+    if (guilty !== undefined) unstored.push({ index: guilty, refused: true });
+    open = after;
+  }
+  while (suspects.length > 0 && tries < MAX_ROW_CHECKS) {
+    for (const index of await again([suspects.shift()!])) unstored.push({ index, refused: true });
+  }
+  for (const index of [...open, ...suspects]) unstored.push({ index, refused: false, reason: 'unsearched' });
+  return unstored.sort((x, y) => x.index - y.index);
 }
 
 function reportedErrors(err: MongoServerError): WriteError[] {

@@ -149,6 +149,9 @@ importers:
       source-map:
         specifier: ^0.7.6
         version: 0.7.6
+      tldts:
+        specifier: ^7.4.2
+        version: 7.4.2
       tsx:
         specifier: ^4.21.0
         version: 4.21.0

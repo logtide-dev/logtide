@@ -150,8 +150,27 @@ const normalizeLevel = (level: any): string => {
   return 'info';
 };
 
+/**
+ * The trace, span and session a log belongs to, as the batch route takes them.
+ * There an id with another form refuses the request. Here it never did
+ * (Fluent Bit and the like forward what they find), so it is kept, readable, in
+ * the metadata, and the log goes in.
+ */
+const correlationOf = (logData: any): { ids: Record<string, string>; metadata: Record<string, unknown> } => {
+  const ids: Record<string, string> = {};
+  const metadata: Record<string, unknown> = {};
+  for (const field of ['trace_id', 'span_id', 'session_id'] as const) {
+    const value = logData[field];
+    if (value === undefined || value === null || value === '') continue;
+    if (logSchema.shape[field].safeParse(value).success) ids[field] = value;
+    else metadata[field] = value;
+  }
+  return { ids, metadata };
+};
+
 // Normalize raw log data from Fluent Bit to LogTide format
 const normalizeLogData = (logData: any) => {
+  const correlation = correlationOf(logData);
   if (isJournaldFormat(logData)) {
     const journaldMetadata = extractJournaldMetadata(logData);
     const level = logData.PRIORITY !== undefined
@@ -168,7 +187,9 @@ const normalizeLogData = (logData: any) => {
       service: logData.service || extractJournaldService(logData),
       level,
       message: extractJournaldMessage(logData),
+      ...correlation.ids,
       metadata: {
+        ...correlation.metadata,
         ...logData.metadata,
         ...journaldMetadata,
         ...(hostname && { hostname }),
@@ -195,7 +216,9 @@ const normalizeLogData = (logData: any) => {
     service,
     level: normalizeLevel(logData.level),
     message: logData.message || logData.log || '',
+    ...correlation.ids,
     metadata: {
+      ...correlation.metadata,
       ...logData.metadata,
       ...(hostname && { hostname }),
       container_id: logData.container_id || k8s.container_id,

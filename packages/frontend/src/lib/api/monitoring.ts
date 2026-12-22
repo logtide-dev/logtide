@@ -3,7 +3,7 @@ import { getAuthToken } from '$lib/utils/auth';
 import { apiErrorWithCode } from '$lib/utils/capability-error';
 import { projectIdsParam } from '$lib/utils/scope-ids';
 
-export type MonitorType = 'http' | 'tcp' | 'heartbeat' | 'log_heartbeat' | 'ssl' | 'dns';
+export type MonitorType = 'http' | 'tcp' | 'heartbeat' | 'log_heartbeat' | 'ssl' | 'dns' | 'domain';
 export type MonitorStatus = 'up' | 'down' | 'unknown';
 
 export interface HttpConfig {
@@ -24,7 +24,24 @@ export interface DnsCheckConfig {
   expectedValue?: string;
 }
 
-export type CheckConfig = SslCheckConfig | DnsCheckConfig;
+export interface DomainCheckConfig {
+  warningDays: number;
+  criticalDays: number;
+  /** YYYY-MM-DD, used where the registry publishes no expiry. */
+  manualExpiresAt?: string;
+}
+
+export type CheckConfig = SslCheckConfig | DnsCheckConfig | DomainCheckConfig;
+
+export type DomainPhase = 'ok' | 'warning' | 'critical' | 'expired';
+
+export interface DomainPreview {
+  domain: string;
+  unicode: string;
+  /** True when a subdomain was reduced to its registrable domain. */
+  reduced: boolean;
+  manualDateRequired: boolean;
+}
 
 export type MonitorSeverity = 'critical' | 'high' | 'medium' | 'low' | 'informational';
 
@@ -36,6 +53,12 @@ export interface MonitorDetail {
   subject?: string;
   /** dns */
   records?: string[];
+  /** domain (with expiresAt and daysRemaining above) */
+  domain?: string;
+  source?: 'rdap' | 'whois' | 'manual' | null;
+  readAt?: string | null;
+  phase?: DomainPhase | null;
+  lookup?: 'ok' | 'not_published' | 'not_found' | 'unavailable';
 }
 
 export interface Monitor {
@@ -211,6 +234,10 @@ export async function getMonitor(
 ): Promise<{ monitor: Monitor }> {
   const params = new URLSearchParams({ organizationId });
   return request(`/api/v1/monitors/${id}?${params}`);
+}
+
+export async function previewDomain(domain: string): Promise<DomainPreview> {
+  return request(`/api/v1/monitors/domain-preview?${new URLSearchParams({ domain })}`);
 }
 
 export async function createMonitor(input: CreateMonitorInput): Promise<{ monitor: Monitor }> {
