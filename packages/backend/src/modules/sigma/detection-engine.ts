@@ -142,8 +142,11 @@ export class SigmaDetectionEngine {
     onError?: OnRuleError,
     mapped?: MappedLog
   ): MatchedRule | null {
-    const issues: string[] = [];
     try {
+      // Nearly every rule stops here on nearly every log: keep it cheap.
+      if (!mapped && !matchesLogsource(rule.logsource, log)) return null;
+
+      const issues: string[] = [];
       let flat = flattened;
       const run = (context?: LogsourceContext): Record<string, any> | null => {
         if (!matchesLogsource(rule.logsource, log, context?.mappings)) return null;

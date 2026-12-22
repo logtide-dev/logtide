@@ -199,6 +199,36 @@ export interface LogsourceLog {
   [key: string]: any;
 }
 
+const matchers = new Map<string, (value: string) => boolean>();
+
+/** `pattern` and `value` in lower case. Run for every rule on every log: no allocation. */
+function fits(pattern: string, value: string): boolean {
+  if (!pattern.includes('*')) return pattern === value;
+  let matches = matchers.get(pattern);
+  if (!matches) {
+    matches = patternMatcher(pattern);
+    if (matchers.size >= 5000) matchers.clear();
+    matchers.set(pattern, matches);
+  }
+  return matches(value);
+}
+
+function holds(
+  part: 'service' | 'product' | 'category',
+  wanted: string,
+  own: unknown,
+  targets: LogsourceTarget[]
+): boolean {
+  const value = String(own || '').toLowerCase();
+  // A log that says "unknown" is checked against every rule.
+  if (value === 'unknown' || fits(wanted, value)) return true;
+  for (const target of targets) {
+    const stated = target[part];
+    if (stated !== undefined && fits(wanted, stated.toLowerCase())) return true;
+  }
+  return false;
+}
+
 /**
  * Whether a rule's logsource applies to a log. Each of service, product and
  * category holds when the log itself says so, as it always did, or when a
@@ -209,22 +239,21 @@ export function matchesLogsource(
   log: LogsourceLog,
   mappings: LogsourceTarget[] = []
 ): boolean {
-  if (!logsource || Object.keys(logsource).length === 0) return true;
+  if (!logsource) return true;
+  const { service, product, category } = logsource;
+  if (!service && !product && !category) return true;
   const targets = mappings.length > 0 ? targetsFor(mappings, log.metadata ?? {}) : mappings;
 
-  const holds = (part: 'service' | 'product' | 'category', own: unknown): boolean => {
-    const pattern = String(logsource[part]).toLowerCase();
-    const value = String(own || '').toLowerCase();
-    // A log that says "unknown" is checked against every rule.
-    if (value === 'unknown') return true;
-    const matches = patternMatcher(pattern);
-    return matches(value) || targets.some((t) => t[part] !== undefined && matches(t[part]!));
-  };
-
-  if (logsource.service && !holds('service', log.service)) return false;
-  if (logsource.product && String(logsource.product).toLowerCase() !== 'any') {
-    if (!holds('product', log.metadata?.product || log.product)) return false;
+  if (service && !holds('service', String(service).toLowerCase(), log.service, targets)) return false;
+  if (product) {
+    const wanted = String(product).toLowerCase();
+    if (wanted !== 'any' && !holds('product', wanted, log.metadata?.product || log.product, targets)) return false;
   }
-  if (logsource.category && !holds('category', log.metadata?.category || log.category || log.service)) return false;
+  if (
+    category &&
+    !holds('category', String(category).toLowerCase(), log.metadata?.category || log.category || log.service, targets)
+  ) {
+    return false;
+  }
   return true;
 }
