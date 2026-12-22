@@ -26,7 +26,7 @@ import { afterWrite, asIngestError, recordNotStored, writeToStorage } from './st
 import { storable, storableBatch } from './storable.js';
 import { runPipeline, maskPipelineFields } from '../log-pipeline/ingest-stage.js';
 import type { ExtractedFields } from '../log-pipeline/types.js';
-import { exportCost, ingestMemory } from '../otlp/memory-budget.js';
+import { exportCost, ingestMemory, SMALL_COST, valuesCost } from '../otlp/memory-budget.js';
 
 export interface IngestRejection {
   /** Index of the record in the submitted batch, null for one that a hook made. */
@@ -44,8 +44,6 @@ export interface IngestResult {
   rejected: IngestRejection[];
 }
 
-/** Smaller batches are not worth counting. */
-const LARGE_BATCH = 1000;
 const BACKGROUND_WAIT_MS = 10_000;
 
 /** A log on its way to the storage. */
@@ -380,10 +378,14 @@ export class IngestionService {
 
   /** Counts the batch against the memory of the exports until the work on it ends. */
   private holdUntil(after: Promise<unknown>[], entries: IngestEntry[]): void {
-    if (entries.length < LARGE_BATCH) return;
     const bytes = entries.reduce((sum, { received }) => sum + received.message.length, 0);
     // The logs as they are, without the copies it took to store them.
-    const free = ingestMemory.hold(exportCost(bytes, { records: entries.length, messages: 0 }) / 3);
+    const cost =
+      exportCost(bytes, { records: entries.length, messages: 0 }) / 3 +
+      entries.reduce((sum, { received }) => sum + (received.metadata ? valuesCost(received.metadata) : 0), 0);
+    // Smaller ones are not worth counting.
+    if (cost < SMALL_COST) return;
+    const free = ingestMemory.hold(cost);
     // A queue that never answers must not keep the room for ever.
     const giveUp = setTimeout(free, BACKGROUND_WAIT_MS);
     giveUp.unref();

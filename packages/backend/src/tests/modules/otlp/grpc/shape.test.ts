@@ -40,6 +40,18 @@ describe('shape of an export', () => {
     expect(measureExport('metrics', bytes, NONE).records).toBe(5);
   });
 
+  it('counts the integers of histogram buckets, half a message each', () => {
+    const count = (metric: object) =>
+      measureExport('metrics', encode(collector.metrics.v1.ExportMetricsServiceRequest, {
+        resourceMetrics: [{ scopeMetrics: [{ metrics: [metric] }] }],
+      }), NONE).messages;
+    const bucketCounts = new Array(1000).fill(1);
+    const exponential = (positive: object) => count({ exponentialHistogram: { dataPoints: [{ positive }] } });
+    expect(exponential({ bucketCounts }) - exponential({})).toBe(500);
+    const histogram = (point: object) => count({ histogram: { dataPoints: [point] } });
+    expect(histogram({ bucketCounts }) - histogram({})).toBe(500);
+  });
+
   it('stops at a limit and at bytes that are not protobuf', () => {
     const bytes = encode(collector.logs.v1.ExportLogsServiceRequest, {
       resourceLogs: [{ scopeLogs: [{ logRecords: [{}, {}, {}, {}] }] }],

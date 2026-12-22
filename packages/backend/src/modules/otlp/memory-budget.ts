@@ -1,10 +1,11 @@
 /**
- * How much the exports in hand may take of the heap, over gRPC and HTTP
- * together. Past the limit of V8 the process dies for every tenant, so an
- * export waits for room, is asked to come again, or is refused for good when
+ * How much the requests in hand may take of the heap, over gRPC and HTTP
+ * together. Past the limit of V8 the process dies for every tenant, so a
+ * request waits for room, is asked to come again, or is refused for good when
  * this server could never hold it.
  */
 import v8 from 'node:v8';
+import type { JsonShape } from '../../utils/json-bounds.js';
 import type { Shape } from './grpc/shape.js';
 import { Turns } from './grpc/turns.js';
 
@@ -18,21 +19,60 @@ const MIN_BUDGET_BYTES = 32 * 1024 * 1024;
  */
 const PER_BYTE = 4;
 const PER_RECORD = 1536;
-const PER_MESSAGE = 128;
+const PER_MESSAGE = 160;
+/*
+ * The same for what a JSON body holds, by the smallest heap that a body of one
+ * kind of value survives: 80 bytes for each empty object, 20 for a number,
+ * 85 for a short text, 125 for a field with a name of its own, and 10 for each
+ * byte of a text outside Latin-1.
+ */
+const PER_OPENING = 96;
+const PER_FIELD = 128;
+const PER_TEXT = 64;
+const PER_SEPARATOR = 24;
+const PER_WIDE_BYTE = 6;
+/** What the values of an ordinary record come to: they are not counted twice. */
+const PER_JSON_RECORD = 2048;
 /** Told to the sender of an export refused for good, over gRPC and HTTP. */
 export const TOO_LARGE_MESSAGE = 'Too much in one export for the memory of this server: send smaller batches';
 /** Bodies this small are not worth making anyone wait for. */
 export const SMALL_BYTES = 256 * 1024;
 const MIN_BYTES_BUDGET = 32 * 1024 * 1024;
+const SMALL_SHARE = 8;
+const STRANGERS_SHARE = 4;
 
 export function exportCost(bytes: number, shape: Shape = { records: 0, messages: 0 }): number {
   return bytes * PER_BYTE + shape.records * PER_RECORD + shape.messages * PER_MESSAGE;
 }
 
+/** What a JSON body of so many bytes costs, from its text to the stored records. */
+export function jsonCost(bytes: number, { openings, fields, strings, separators, wide, records }: JsonShape): number {
+  const values =
+    openings * PER_OPENING + fields * PER_FIELD + Math.max(0, strings - fields) * PER_TEXT + separators * PER_SEPARATOR;
+  return bytes * PER_BYTE + wide * PER_WIDE_BYTE + Math.max(values, records * PER_JSON_RECORD);
+}
+
+/** What parsed values take as they are, at most 100 levels deep. */
+export function valuesCost(value: unknown): number {
+  if (typeof value === 'string') return PER_TEXT + value.length;
+  if (value === null || typeof value !== 'object') return PER_SEPARATOR;
+  let cost = PER_OPENING;
+  if (Array.isArray(value)) for (const item of value) cost += valuesCost(item);
+  else for (const key in value) cost += PER_FIELD + valuesCost((value as Record<string, unknown>)[key]);
+  return cost;
+}
+
+/** A cost this small does not wait behind the large ones. */
+export const SMALL_COST = 1024 * 1024;
+
 export class IngestMemory {
   private readonly turns: Turns;
+  /** Kept for the small ones, on top of the budget. */
+  private readonly small: Turns;
   /** The bytes as they are on the wire or inflated: buffers, outside the heap. */
   private readonly buffers: Turns;
+  /** The same for senders not known yet, who cannot take the room of the others. */
+  private readonly strangers: Turns;
 
   constructor(
     /** What the exports processed at once may cost together. */
@@ -42,19 +82,23 @@ export class IngestMemory {
     private readonly ceiling = budget
   ) {
     this.turns = new Turns(budget);
+    this.small = new Turns(budget / SMALL_SHARE);
     this.buffers = new Turns(bytesBudget);
+    this.strangers = new Turns(bytesBudget / STRANGERS_SHARE);
   }
 
-  /** Room for a body about to be read: its sender waits until there is some. */
-  async takeBytes(bytes: number, waitMs: number): Promise<(() => void) | null> {
-    if (bytes <= SMALL_BYTES) return this.buffers.hold(bytes);
-    return this.buffers.take(bytes, waitMs);
+  /** Room for a body about to be read: its sender waits until there is some. One over the budget is read alone. */
+  async takeBytes(bytes: number, waitMs: number, known = true): Promise<(() => void) | null> {
+    const lane = known ? this.buffers : this.strangers;
+    if (bytes <= SMALL_BYTES) return lane.hold(bytes);
+    return lane.take(bytes, waitMs);
   }
 
   /** Room for bytes that are here already, or null: they are then let go of. */
-  tryBytes(bytes: number): (() => void) | null {
-    if (bytes > SMALL_BYTES && !this.buffers.fits(bytes)) return null;
-    return this.buffers.hold(bytes);
+  tryBytes(bytes: number, known = true): (() => void) | null {
+    const lane = known ? this.buffers : this.strangers;
+    if (bytes > SMALL_BYTES && !lane.fits(bytes)) return null;
+    return lane.hold(bytes);
   }
 
   /** It would not fit even with nothing else in hand. */
@@ -63,7 +107,8 @@ export class IngestMemory {
   }
 
   /** Resolves with what gives the room back, or null if there was none within `waitMs`. */
-  take(cost: number, waitMs: number): Promise<(() => void) | null> {
+  async take(cost: number, waitMs: number): Promise<(() => void) | null> {
+    if (cost <= SMALL_COST && this.small.fits(cost)) return this.small.hold(cost);
     return this.turns.take(cost, waitMs);
   }
 
@@ -75,13 +120,15 @@ export class IngestMemory {
 
 /*
  * The costs are estimates, and a heap that runs out takes the process down: the
- * exports in hand together get 60% of the room, one alone may use all of it.
+ * requests in hand together get 60% of the room, one alone may use all of it but
+ * the part of the small ones.
  */
 const room = v8.getHeapStatistics().heap_size_limit - BASELINE_BYTES;
+const together = (room * 0.6 * SMALL_SHARE) / (SMALL_SHARE + 1);
 
 /** Follows the heap limit, which Node takes from the memory of the container. */
 export const ingestMemory = new IngestMemory(
-  Math.max(MIN_BUDGET_BYTES, room * 0.6),
+  Math.max(MIN_BUDGET_BYTES, together),
   undefined,
-  Math.max(MIN_BUDGET_BYTES, room)
+  Math.max(MIN_BUDGET_BYTES, room - together / SMALL_SHARE)
 );

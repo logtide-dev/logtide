@@ -14,8 +14,7 @@ import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { parseOtlpTracesJson, parseOtlpTracesProtobuf } from './trace-transformer.js';
 import { detectContentType, isGzipCompressed, decompressGzip, PayloadTooLargeError } from './parser.js';
 import { answerProtobufClients } from './replies.js';
-import { boundMemory } from './bound.js';
-import { assertParseable, needsCounting } from '../../utils/json-bounds.js';
+import { boundMemory, jsonText } from './bound.js';
 import { ingestOtlpTraces } from './ingest-traces.js';
 import { config } from '../../config/index.js';
 import { getIngestProject } from '../projects/trace-sampling.js';
@@ -56,9 +55,7 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       // Parse JSON
-      const text = buffer.toString('utf-8');
-      // What parsing costs follows the number of objects: counted first.
-      if (needsCounting(text)) await assertParseable(text);
+      const text = await jsonText(request, buffer);
 
       try {
         return JSON.parse(text);

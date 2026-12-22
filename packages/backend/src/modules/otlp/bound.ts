@@ -1,102 +1,123 @@
 /**
- * The OTLP/HTTP side of the memory budget (memory-budget.ts): room is taken for
- * the body before it is read, then for what it holds before it is processed,
- * and given back when the answer is written.
+ * The HTTP side of the memory budget (memory-budget.ts), for every route with a
+ * body: room is taken for the bytes before they are read, then for what they
+ * become before they are parsed or decoded, and given back with the answer.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { decompressGzip, isGzipCompressed, PayloadTooLargeError } from './parser.js';
-import { measureExport, type Shape } from './grpc/shape.js';
-import { exportCost, ingestMemory, SMALL_BYTES, TOO_LARGE_MESSAGE, type IngestMemory } from './memory-budget.js';
+import { measureExport } from './grpc/shape.js';
+import { exportCost, ingestMemory, jsonCost, SMALL_BYTES, TOO_LARGE_MESSAGE, type IngestMemory } from './memory-budget.js';
+import { measureJson } from '../../utils/json-bounds.js';
 import type { OtlpSignal } from './wire.js';
 
+declare module 'fastify' {
+  interface FastifyInstance {
+    boundBodies?: true;
+  }
+}
+
 const WAIT_MS = 5000;
-/** Time a large body has to arrive: until then it holds room. */
-const RECEIVE_MS = 30_000;
-const RETRY_AFTER = '5';
+export const RETRY_AFTER_SECONDS = 5;
 /** Room taken for a body that does not say its length. */
 const UNKNOWN_LENGTH = 1024 * 1024;
+/** For a handler that never answers a client that is gone. */
+const ABANDONED_MS = 120_000;
 const ALL = { records: Infinity, messages: Infinity };
 
-/** Records of a JSON export, whatever its spelling of the field names. */
-function countJson(value: unknown, shape: Shape, depth = 0): Shape {
-  if (depth > 6 || !value || typeof value !== 'object') return shape;
-  for (const [key, child] of Object.entries(value)) {
-    if (!Array.isArray(child)) {
-      countJson(child, shape, depth + 1);
-      continue;
-    }
-    if (/^(logRecords|log_records|spans|dataPoints|data_points)$/.test(key)) {
-      shape.records += child.length;
-      shape.messages += child.length * 4;
-      continue;
-    }
-    for (const item of child) countJson(item, shape, depth + 1);
+/** A large body gets the time it needs at 100 KB a second, within two minutes: until then it holds room. */
+const receiveMs = (length: number) => Math.min(Math.max(30_000, length / 100), 120_000);
+
+/** No room in time: the sender keeps what it sent and comes again. */
+export class ServerBusyError extends Error {
+  readonly statusCode = 503;
+  readonly code = 'server.busy';
+  readonly retryAfterSeconds = RETRY_AFTER_SECONDS;
+  constructor() {
+    super('Server busy, send again later');
+    this.name = 'ServerBusyError';
   }
-  return shape;
 }
 
-function busy(reply: FastifyReply) {
-  return reply.code(503).header('Retry-After', RETRY_AFTER).send({ error: 'Server busy, send again later' });
+class TooLargeForMemoryError extends Error {
+  readonly statusCode = 413;
+  constructor() {
+    super(TOO_LARGE_MESSAGE);
+    this.name = 'TooLargeForMemoryError';
+  }
 }
 
-function tooLarge(reply: FastifyReply) {
-  return reply.code(413).send({ error: TOO_LARGE_MESSAGE });
+interface Held {
+  memory: IngestMemory;
+  reply: FastifyReply;
+  /** Its sender is known: signed in, or with a valid key. */
+  known: boolean;
+  charged: number;
+  bytes?: () => void;
+  heap?: () => void;
+  slow?: NodeJS.Timeout;
+  /** The handler was called: it answers, also when the client is gone. */
+  handled: boolean;
+  closed: boolean;
 }
 
-/** For the OTLP routes registered in the plugin that calls it. */
-export function boundMemory(fastify: FastifyInstance, signal: OtlpSignal, memory: IngestMemory = ingestMemory): void {
-  boundBodies(fastify, (request, body) => {
-    if (Buffer.isBuffer(body)) return exportCost(body.length, measureExport(signal, body, ALL));
-    const shape = countJson(body, { records: 0, messages: 0 });
-    return exportCost(Number(request.headers['content-length']) || 0, shape);
-  }, { memory });
+const requests = new WeakMap<FastifyRequest, Held>();
+
+function give(held: Held): void {
+  clearTimeout(held.slow);
+  held.bytes?.();
+  held.heap?.();
+  held.bytes = held.heap = undefined;
+}
+
+function busy(held: Held): ServerBusyError {
+  held.reply.header('Retry-After', String(RETRY_AFTER_SECONDS));
+  return new ServerBusyError();
+}
+
+/** Counts a body that is here at its real length, when that is more than was said. */
+function recount(held: Held, length: number): void {
+  if (length <= held.charged) return;
+  held.bytes?.();
+  held.bytes = held.memory.tryBytes(length, held.known) ?? undefined;
+  if (!held.bytes) throw busy(held);
+  held.charged = length;
+}
+
+async function takeHeap(held: Held, cost: number): Promise<void> {
+  if (held.memory.tooLarge(cost)) throw new TooLargeForMemoryError();
+  const heap = await held.memory.take(cost, WAIT_MS);
+  if (!heap) throw busy(held);
+  held.heap?.();
+  held.heap = heap;
+  // Nobody waits for the answer: its sender will send it again.
+  if (held.closed) {
+    give(held);
+    throw busy(held);
+  }
 }
 
 /**
- * The same for any route with large bodies: `costOf` says what a parsed body
- * takes, `receiveMs` how long one of a given size may take to arrive.
+ * The text of a JSON body, once there is room for what it holds. Every JSON
+ * parser reads its body through this, so none is parsed unmeasured.
  */
-export function boundBodies(
-  fastify: FastifyInstance,
-  costOf: (request: FastifyRequest, body: unknown) => number,
-  { memory = ingestMemory, receiveMs = () => RECEIVE_MS }: { memory?: IngestMemory; receiveMs?: (length: number) => number } = {}
-): void {
-  interface Held {
-    bytes?: () => void;
-    heap?: () => void;
-    slow?: NodeJS.Timeout;
+export async function jsonText(request: FastifyRequest, bytes: Buffer): Promise<string> {
+  const shape = await measureJson(bytes);
+  const held = requests.get(request);
+  if (held) {
+    recount(held, bytes.length);
+    await takeHeap(held, jsonCost(bytes.length, shape));
   }
-  const taken = new WeakMap<FastifyRequest, Held>();
-  const give = (request: FastifyRequest) => {
-    const held = taken.get(request);
-    if (!held) return;
-    clearTimeout(held.slow);
-    held.bytes?.();
-    held.heap?.();
-    taken.delete(request);
-  };
+  return bytes.toString('utf8');
+}
 
-  fastify.addHook('preParsing', async (request, reply, payload) => {
-    if (request.method === 'GET' || request.method === 'HEAD') return payload;
-    const length = Number(request.headers['content-length'] ?? UNKNOWN_LENGTH) || UNKNOWN_LENGTH;
-    // Its sender is not read until there is room for it.
-    const bytes = await memory.takeBytes(Math.min(length, memory.bytesBudget), WAIT_MS);
-    if (!bytes) return busy(reply);
-    const held: Held = { bytes };
-    if (length > SMALL_BYTES) {
-      held.slow = setTimeout(() => request.raw.destroy(), receiveMs(length));
-      held.slow.unref();
-    }
-    taken.set(request, held);
-    return payload;
-  });
-
-  fastify.addHook('preHandler', async (request, reply) => {
-    const held = taken.get(request) ?? {};
-    taken.set(request, held);
-    clearTimeout(held.slow);
+/** For the OTLP routes registered in the plugin that calls it: the bodies that are not parsed as JSON. */
+export function boundMemory(fastify: FastifyInstance, signal: OtlpSignal, memory: IngestMemory = ingestMemory): void {
+  boundBodies(fastify, memory);
+  fastify.addHook('preHandler', async (request) => {
     let body = request.body as unknown;
-    if (Buffer.isBuffer(body) && isGzipCompressed(body)) {
+    const held = requests.get(request);
+    if (!held || !Buffer.isBuffer(body)) return;
+    if (isGzipCompressed(body)) {
       try {
         // Inflated here to be measured; the route then finds it plain.
         body = request.body = await decompressGzip(body);
@@ -107,26 +128,74 @@ export function boundBodies(
         if (error instanceof PayloadTooLargeError) throw error;
         return;
       }
-      const inflated = memory.tryBytes((body as Buffer).length);
-      if (!inflated) return busy(reply);
-      const compressed = held.bytes;
-      held.bytes = () => {
-        compressed?.();
-        inflated();
-      };
     }
-    if (request.method === 'GET' || request.method === 'HEAD') return;
-    const cost = costOf(request, body);
-    if (memory.tooLarge(cost)) return tooLarge(reply);
-    const heap = await memory.take(cost, WAIT_MS);
-    if (!heap) return busy(reply);
-    held.heap = heap;
+    const bytes = body as Buffer;
+    recount(held, bytes.length);
+    // The routes take JSON under any content type.
+    const isJson = bytes[0] === 0x7b || bytes[0] === 0x5b;
+    await takeHeap(
+      held,
+      isJson ? jsonCost(bytes.length, await measureJson(bytes)) : exportCost(bytes.length, measureExport(signal, bytes, ALL))
+    );
+  });
+}
+
+/** For all the routes registered after it. A second call inside changes nothing. */
+export function boundBodies(fastify: FastifyInstance, memory: IngestMemory = ingestMemory): void {
+  if (fastify.hasDecorator('boundBodies')) return;
+  fastify.decorate('boundBodies', true);
+
+  fastify.removeContentTypeParser('text/plain');
+  fastify.addContentTypeParser('text/plain', { parseAs: 'buffer' }, (request: FastifyRequest, body: Buffer) =>
+    jsonText(request, body)
+  );
+
+  fastify.addHook('onRoute', (route) => {
+    const { handler } = route;
+    route.handler = function (request, reply) {
+      const held = requests.get(request);
+      if (held) held.handled = true;
+      return handler.call(this, request, reply);
+    };
   });
 
-  // The answer is built: nothing of the export is processed any more.
-  fastify.addHook('onSend', async (request, _reply, payload) => {
-    give(request);
+  fastify.addHook('preParsing', async (request, reply, payload) => {
+    const { headers } = request;
+    if (headers['content-length'] === undefined && headers['transfer-encoding'] === undefined) return payload;
+    const length = Number(headers['content-length'] ?? UNKNOWN_LENGTH) || 0;
+    const multipart = /^multipart\//i.test(headers['content-type'] ?? '');
+    // Refused by its length before any of it is read.
+    if (length > request.routeOptions.bodyLimit! && !multipart) return payload;
+
+    const { authenticated, user } = request as { authenticated?: boolean; user?: unknown };
+    const known = Boolean(authenticated || user);
+    const held: Held = { memory, reply, known, charged: length, handled: false, closed: false };
+    requests.set(request, held);
+    reply.raw.once('close', () => {
+      held.closed = true;
+      // What the handler works on is in memory until it ends, and it ends in onSend.
+      if (!held.handled || reply.sent) return give(held);
+      setTimeout(give, ABANDONED_MS, held).unref();
+    });
+    // Its sender is not read until there is room for it.
+    held.bytes = (await memory.takeBytes(length, WAIT_MS, known)) ?? undefined;
+    if (!held.bytes) throw busy(held);
+    if (held.closed) {
+      give(held);
+      throw busy(held);
+    }
+    if (length > SMALL_BYTES && !multipart) {
+      held.slow = setTimeout(() => request.raw.destroy(), receiveMs(length));
+      held.slow.unref();
+      payload.once('end', () => clearTimeout(held.slow));
+    }
     return payload;
   });
-  fastify.addHook('onRequestAbort', async (request) => give(request));
+
+  // The answer is built: nothing of the body is processed any more.
+  fastify.addHook('onSend', async (request, _reply, payload) => {
+    const held = requests.get(request);
+    if (held) give(held);
+    return payload;
+  });
 }
