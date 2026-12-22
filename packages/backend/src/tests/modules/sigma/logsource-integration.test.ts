@@ -224,9 +224,9 @@ describe('logsource mappings', () => {
     expect((await state()).get(s.rule.id)).toMatchObject({ state: 'no_logs' });
 
     await createMapping(s);
-    expect(await runDueReadiness({ pauseMs: 0 })).toBeGreaterThan(0);
+    expect(await runDueReadiness({ pauseMs: 0, maxProjects: 1000 })).toBeGreaterThan(0);
     expect((await state()).get(s.rule.id)).toMatchObject({ state: 'missing_fields', missing: ['cs-user-agent'] });
-    expect(await runDueReadiness({ pauseMs: 0 })).toBe(0);
+    expect(await runDueReadiness({ pauseMs: 0, maxProjects: 1000 })).toBe(0);
     expect((await readinessForProject(s.orgId, second.id)).map((r) => r.state)).toEqual(['no_logs', 'no_logs']);
 
     const all = (await app.inject({ method: 'GET', url: `/api/v1/sigma/readiness?organizationId=${s.orgId}`, headers: s.headers })).json();
