@@ -18,6 +18,16 @@ describe('prices of models the list stopped carrying', () => {
     }
   });
 
+  it.each([
+    ['anthropic', 'claude-opus-4-1', 15, 75],
+    ['google', 'gemini-2.0-flash', 0.1, 0.4],
+    ['openai', 'o1-mini', 1.1, 4.4],
+    ['xai', 'grok-3', 3, 15],
+    ['deepseek', 'deepseek-chat', 0.14, 0.28],
+  ])('costs a call to %s %s', (provider, model, input, output) => {
+    expect(matchModel(provider, model, catalog)?.priceOn('2026-12-22')?.tiers[0]).toMatchObject({ input, output });
+  });
+
   it('names each model once', () => {
     const names = bundledPrices().map((r) => `${r.provider} ${r.model}`);
     expect(new Set(names).size).toBe(names.length);
