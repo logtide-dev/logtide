@@ -15,7 +15,12 @@ describe('nav-items', () => {
       NAV_SECTIONS.find((s) => s.id === section)!.items.map((i) => i.id);
     expect(ids('explore')).toEqual(['logs', 'traces', 'metrics', 'errors', 'sessions', 'web-vitals']);
     expect(ids('monitor')).toEqual(['incidents', 'alerts', 'uptime', 'hardware']);
-    expect(ids('security')).toEqual(['security-overview', 'security-rules']);
+    expect(ids('security')).toEqual([
+      'security-overview',
+      'security-rules',
+      'security-coverage',
+      'security-compliance',
+    ]);
     expect(ids('manage')).toEqual(['projects', 'settings']);
   });
 

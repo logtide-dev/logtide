@@ -10,6 +10,8 @@ import Siren from '@lucide/svelte/icons/siren';
 import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 import Activity from '@lucide/svelte/icons/activity';
 import Shield from '@lucide/svelte/icons/shield';
+import Grid3x3 from '@lucide/svelte/icons/grid-3x3';
+import ClipboardCheck from '@lucide/svelte/icons/clipboard-check';
 import ShieldCheck from '@lucide/svelte/icons/shield-check';
 import FolderKanban from '@lucide/svelte/icons/folder-kanban';
 import Settings from '@lucide/svelte/icons/settings';
@@ -37,6 +39,8 @@ const ICONS: Record<string, Component<any>> = {
   hardware: Cpu as unknown as Component<any>,
   'security-overview': Shield as unknown as Component<any>,
   'security-rules': ShieldCheck as unknown as Component<any>,
+  'security-coverage': Grid3x3 as unknown as Component<any>,
+  'security-compliance': ClipboardCheck as unknown as Component<any>,
   projects: FolderKanban as unknown as Component<any>,
   settings: Settings as unknown as Component<any>,
   docs: Book as unknown as Component<any>,
