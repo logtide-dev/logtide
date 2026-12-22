@@ -2,7 +2,7 @@ import { SigmaDetectionEngine, type LogEntry } from '../../modules/sigma/detecti
 import { db } from '../../database/connection.js';
 import { createQueue } from '../connection.js';
 import { sql } from 'kysely';
-import { ruleAuthor } from '@logtide/shared';
+import { authorOf } from '../../modules/sigma/rule-authors.js';
 import { sigmaExceptionsService } from '../../modules/sigma/exceptions-service.js';
 import { partitionMatches } from '../../modules/sigma/exceptions.js';
 import { notificationChannelsService } from '../../modules/notification-channels/service.js';
@@ -238,7 +238,7 @@ export async function processSigmaDetection(job: any) {
         // Find the Sigma rule in database
         const sigmaRule = await db
           .selectFrom('sigma_rules')
-          .select(['id', 'title', 'level', 'author', 'email_recipients', 'webhook_url'])
+          .select(['id', 'title', 'level', 'author', 'raw_yaml', 'email_recipients', 'webhook_url'])
           .where('id', '=', sigmaRuleId)
           .where('organization_id', '=', data.organizationId)
           .executeTakeFirst();
@@ -297,7 +297,7 @@ export async function processSigmaDetection(job: any) {
         // the worker use the 1.6 path (channels, org defaults, fallback);
         // `event_type` tells it which org defaults apply.
         const notificationQueue = createQueue('alert-notifications');
-        const author = ruleAuthor(sigmaRule.author);
+        const author = authorOf(sigmaRule);
 
         const notice = {
           historyId: null, // No alert history for Sigma rules
