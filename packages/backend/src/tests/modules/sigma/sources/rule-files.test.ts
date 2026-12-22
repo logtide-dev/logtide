@@ -26,6 +26,12 @@ describe('rule files', () => {
     expect(invalid[0].message).toMatch(/^It is not valid YAML at line/);
   });
 
+  it('takes the ids of repositories that number their rules', () => {
+    const { rules, invalid } = read(file('a.yml', rule('N', 'id: 200113\n')));
+    expect(invalid).toEqual([]);
+    expect(rules[0].sigmaId).toBe('200113');
+  });
+
   it('is not misled by separators inside a value, at the end, or by directives', () => {
     const text = `${rule('One')}description: |\n  before\n  ---\n  after\n`;
     expect(splitDocuments(text)).toEqual([text]);
@@ -48,7 +54,7 @@ describe('rule files', () => {
     const { rules, invalid, otherFiles } = read(
       file('compose.yml', 'services: {}\n'), file('list.yml', '- a\n'), file('empty.yml', ''),
       file('correlation.yml', 'title: c\ncorrelation: {}\n'), file('nodetection.yml', 'title: x\nlogsource: {}\n'),
-      file('pack.yml', rule('P', 'id: pack-auth-security-x\n')), file('number.yml', rule('N', 'id: 12\n')), file('tags.yml', rule('T', 'tags: {a: 1}\n')),
+      file('pack.yml', rule('P', 'id: pack-auth-security-x\n')), file('number.yml', rule('N', 'id: [12]\n')), file('tags.yml', rule('T', 'tags: {a: 1}\n')),
       file('global.yml', `action: global\n${rule('G')}`)
     );
     expect(rules).toEqual([]);

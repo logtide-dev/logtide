@@ -176,7 +176,7 @@ function readDocuments(path: string, documents: string[]): FileContent {
       continue;
     }
     if (!looksLikeRule(raw)) continue;
-    const sigmaId = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : null;
+    const sigmaId = idOf(raw.id);
     const title = typeof raw.title === 'string' ? raw.title.slice(0, 300) : null;
     const message = problemOf(raw, sigmaId);
     if (message) {
@@ -197,6 +197,12 @@ function readDocuments(path: string, documents: string[]): FileContent {
     });
   }
   return found;
+}
+
+/** Some repositories number their rules, and YAML reads those ids as numbers. */
+function idOf(id: unknown): string | null {
+  const text = typeof id === 'string' || Number.isSafeInteger(id) ? String(id).trim() : '';
+  return text || null;
 }
 
 /** Repositories hold other YAML too: pipelines, compose files, settings. */
