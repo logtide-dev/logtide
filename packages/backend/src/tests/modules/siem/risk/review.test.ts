@@ -12,7 +12,7 @@ import { entitiesOf } from '../../../../modules/siem/grouping/entity.js';
 import { groupDetections } from '../../../../modules/siem/grouping/group.js';
 import { recordDetections } from '../../../../modules/siem/grouping/record.js';
 import { MAX_HISTORY } from '../../../../modules/siem/risk/history.js';
-import { MAX_PER_JOB } from '../../../../modules/siem/risk/open.js';
+import { MAX_PER_JOB, sweepRisk } from '../../../../modules/siem/risk/open.js';
 import { notificationChannelsService } from '../../../../modules/notification-channels/service.js';
 import { listEntities, forgetEntities, resetEntity } from '../../../../modules/siem/risk/entities.js';
 import { cleanRiskData } from '../../../../modules/siem/risk/retention.js';
@@ -190,6 +190,33 @@ describe('risk score beside rule grouping', () => {
     expect(outcome.deferred).toBe(2_000 - outcome.evaluated);
     // The most severe and the attackers first.
     expect((await riskIncidents(s.orgId)).every((i) => i.title.startsWith('High risk address'))).toBe(true);
+  }, 120_000);
+
+  it('the recovery job goes on from where it stopped, through more than one pass', async () => {
+    const s = await setup();
+    await enable(s);
+    const at = (seconds: number) => sql`now() - make_interval(secs => ${seconds}::float8)`;
+    const weak = (from: number, rows: number) => sql`
+      INSERT INTO detection_events (time, organization_id, project_id, sigma_rule_id, log_id, severity, rule_title,
+        service, log_level, log_message, category, entities, primary_entity_type, primary_entity_value,
+        grouping_state, grouping_key)
+      SELECT ${at(from)} + make_interval(secs => i * 0.000002), ${s.orgId}, ${s.projectId}, md5('weak')::uuid,
+        gen_random_uuid(), 'informational', 'Weak', 'api', 'info', 'x', 'security',
+        jsonb_build_array(jsonb_build_object('type', 'host', 'value', 'quiet-' || (i % 3), 'isPublicIp', false)),
+        'host', 'quiet-' || (i % 3), 'apart', 'rule:x:host:quiet-' || (i % 3)
+      FROM generate_series(1, ${sql.lit(rows)}) i`.execute(db);
+    // 6,000 weak ones wait in front of what should open.
+    await weak(300, 6_000);
+    const strong = [await s.rule('high'), await s.rule('high'), await s.rule('high')];
+    const ids = await record(s, strong.map((rule) => ({ rule, ...host })), { ago: 200_000 });
+    await db.updateTable('detection_events').set({ grouping_state: 'apart' }).where('id', 'in', ids).execute();
+    const pass = () => sweepRisk(new Date(Date.now() - 60_000), { pages: 2 });
+    await pass();
+    await pass();
+    await pass();
+    expect(await riskIncidents(s.orgId)).toEqual([]);
+    await pass();
+    expect((await riskIncidents(s.orgId)).map((i) => i.title)).toEqual(['High risk host: web-1']);
   }, 120_000);
 
   it('forgets a reset, and the name in it, after 21 days', async () => {

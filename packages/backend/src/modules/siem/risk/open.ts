@@ -102,8 +102,10 @@ export async function evaluateRisk(
       const since = scoredSince(settings, entity.type);
       if (!since || new Date(row.time) <= since) continue;
       const id = factsId(row.project_id, entityId(entity));
-      const known = wanted.get(id) ?? { projectId: row.project_id, entity, ids: [], urgent: false, rank: 0 };
+      const at = new Date(row.time).getTime();
+      const known = wanted.get(id) ?? { projectId: row.project_id, entity, ids: [], urgent: false, rank: 0, since: at };
       known.ids.push(row.id);
+      known.since = Math.min(known.since, at);
       known.rank = Math.max(known.rank, POINTS[row.severity]);
       // A critical one opens at once, whatever the computation costs.
       known.urgent ||= row.severity === 'critical';
@@ -124,7 +126,9 @@ export async function evaluateRisk(
   for (const [position, { projectId, entity, ids, urgent }] of ordered.entries()) {
     // The recovery job reads the same detections again and has no such limit.
     if (!opts.sweep && (outcome.evaluated >= MAX_PER_JOB || Date.now() - started > JOB_BUDGET_MS)) {
-      outcome.deferred = ordered.length - position;
+      const left = ordered.slice(position);
+      outcome.deferred = left.length;
+      comeBackTo(organizationId, Math.min(...left.map((w) => w.since)));
       break;
     }
     const standing = standingOf(entity.type, entity.value);
@@ -153,6 +157,8 @@ interface Wanted {
   urgent: boolean;
   /** Points of its most severe detection in this job. */
   rank: number;
+  /** When the oldest of them was stored. */
+  since: number;
 }
 
 async function read(
@@ -487,16 +493,45 @@ async function openIncident(
   return id;
 }
 
-/** Detections this recent are looked at again, in case a worker stopped before evaluating them. */
+/** Where the recovery job starts when it has nothing to go on from: a worker stopped, or has just started. */
 const SWEEP_MS = 15 * 60_000;
-const SWEEP_PAGE = 5_000;
-const SWEEP_PAGES = 20;
-/** Kept between two sweeps, for detections stored while one was running. */
+/** However far behind, older ones are left to their next detection. */
+const SWEEP_REACH_MS = 24 * 3_600_000;
+/** One step, and how long one pass keeps taking steps for one organization. */
+const SWEEP_PAGE = 1_000;
+const SWEEP_PAGES = 50;
+const SWEEP_BUDGET_MS = 30_000;
+/** Read again after catching up, for detections stored while the pass was running. */
 const SWEEP_OVERLAP_MS = 60_000;
-/** Up to when this process has looked, by organization. */
-const sweptUntil = new Map<string, number>();
+const FIRST_ID = '00000000-0000-0000-0000-000000000000';
 
-export async function sweepRisk(before: Date): Promise<{ organizationId: string; outcome: RiskOutcome }[]> {
+/** The last detection the recovery job has looked at, by organization. */
+interface Cursor {
+  /** As the database writes it: a JavaScript date would lose its microseconds. */
+  time: string;
+  id: string;
+}
+const cursors = new Map<string, Cursor>();
+
+const cursorAt = (time: number): Cursor => ({ time: new Date(time).toISOString(), id: FIRST_ID });
+
+/** Makes the recovery job read again from a detection a job had no time for. */
+function comeBackTo(organizationId: string, time: number): void {
+  const known = cursors.get(organizationId);
+  if (known && Date.parse(known.time) < time) return;
+  // Without a cursor the job starts SWEEP_MS ago: only something older needs one.
+  if (!known && Date.now() - time < SWEEP_MS / 2) return;
+  cursors.set(organizationId, cursorAt(time - 1));
+}
+
+/**
+ * Looks again at what was stored, oldest first, from where the last pass
+ * stopped: whatever a job left behind, or a worker stopped before evaluating.
+ */
+export async function sweepRisk(
+  before: Date,
+  opts: { pages?: number } = {}
+): Promise<{ organizationId: string; outcome: RiskOutcome }[]> {
   // tenant-scope-ok: finds the organizations that turned the score on, each one is then handled on its own
   const orgs = await sql<{ organization_id: string }>`
     SELECT s.organization_id FROM organization_detection_settings s
@@ -506,32 +541,47 @@ export async function sweepRisk(before: Date): Promise<{ organizationId: string;
   const outcomes: { organizationId: string; outcome: RiskOutcome }[] = [];
   for (const { organization_id: organizationId } of orgs.rows) {
     try {
-      const from = Math.max(before.getTime() - SWEEP_MS, (sweptUntil.get(organizationId) ?? 0) - SWEEP_OVERLAP_MS);
-      let failed = 0;
-      // Oldest first, a page at a time, to the end of the window.
-      for (let page = 0; page < SWEEP_PAGES; page++) {
-        const recent = await db
-          .selectFrom('detection_events')
-          .select('id')
-          .where('organization_id', '=', organizationId)
-          .where('time', '>', new Date(from))
-          .where('time', '<', before)
-          .where('grouping_state', 'in', ['apart', 'grouped'])
-          .orderBy('time')
-          .orderBy('id')
-          .limit(SWEEP_PAGE)
-          .offset(page * SWEEP_PAGE)
-          .execute();
-        const outcome = await evaluateRisk(organizationId, recent.map((r) => r.id), { sweep: true });
-        failed += outcome.failed;
-        outcomes.push({ organizationId, outcome });
-        if (recent.length < SWEEP_PAGE) break;
-      }
-      // What failed is looked at again.
-      if (failed === 0) sweptUntil.set(organizationId, before.getTime());
+      await sweepOrganization(organizationId, before, opts.pages ?? SWEEP_PAGES, outcomes);
     } catch (error) {
       console.error(`[RiskScore] Organization ${organizationId} left for the next run:`, error);
     }
   }
   return outcomes;
+}
+
+async function sweepOrganization(
+  organizationId: string,
+  before: Date,
+  pages: number,
+  outcomes: { organizationId: string; outcome: RiskOutcome }[]
+): Promise<void> {
+  const started = Date.now();
+  let cursor = cursors.get(organizationId);
+  if (!cursor || Date.parse(cursor.time) < before.getTime() - SWEEP_REACH_MS) {
+    cursor = cursorAt(before.getTime() - (cursor ? SWEEP_REACH_MS : SWEEP_MS));
+    cursors.set(organizationId, cursor);
+  }
+  for (let page = 0; page < pages && Date.now() - started < SWEEP_BUDGET_MS; page++) {
+    const recent = await db
+      .selectFrom('detection_events')
+      .select(['id', sql<string>`time::text`.as('at')])
+      .where('organization_id', '=', organizationId)
+      .where('time', '>=', sql<Date>`${cursor.time}::timestamptz`)
+      .where(sql<boolean>`(time, id) > (${cursor.time}::timestamptz, ${cursor.id}::uuid)`)
+      .where('time', '<', before)
+      .where('grouping_state', 'in', ['apart', 'grouped'])
+      .orderBy('time')
+      .orderBy('id')
+      .limit(SWEEP_PAGE)
+      .execute();
+    const outcome = await evaluateRisk(organizationId, recent.map((r) => r.id), { sweep: true });
+    outcomes.push({ organizationId, outcome });
+    // What failed is read again. So is everything a job asked to come back to meanwhile.
+    if (outcome.failed > 0 || cursors.get(organizationId) !== cursor) return;
+    const last = recent[recent.length - 1];
+    const caughtUp = recent.length < SWEEP_PAGE;
+    cursor = caughtUp ? cursorAt(before.getTime() - SWEEP_OVERLAP_MS) : { time: last.at, id: last.id };
+    cursors.set(organizationId, cursor);
+    if (caughtUp) return;
+  }
 }
