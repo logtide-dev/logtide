@@ -8,6 +8,7 @@ import { db } from '../../../../database/connection.js';
 import { config, isSmtpConfigured } from '../../../../config/index.js';
 import { getMailer } from '../../../../lib/mailer.js';
 import { escapeHtml, getFrontendUrl } from '../../../../lib/email/util.js';
+import { generateRestrictedIncidentEmail } from '../../../../lib/email-templates.js';
 import { restrictedIncident, restrictedNotice, type IncidentRefs } from '../../../incidents/outgoing.js';
 import { notificationsService } from '../../../notifications/service.js';
 import {
@@ -85,13 +86,23 @@ export const notifyVolume: Notify = async (notice) => {
   const mailer = getMailer();
   if (mailer && isSmtpConfigured() && emails.length > 0) {
     const held = await restrictedIncident(organizationId, about);
-    const mail = held ? restrictedNotice(held.incidentId) : { title, message, link };
-    const url = escapeHtml(mail.link);
-    const html = `<p>${escapeHtml(mail.message)}</p><p><a href="${url}">${url}</a></p>`;
+    let mail: { subject: string; html: string; text: string };
+    if (held) {
+      const cut = restrictedNotice(held.incidentId);
+      const organization = await db.selectFrom('organizations').select('name').where('id', '=', organizationId).executeTakeFirst();
+      mail = generateRestrictedIncidentEmail({ organizationName: organization?.name ?? '', message: cut.message, url: cut.link });
+    } else {
+      const url = escapeHtml(link);
+      mail = {
+        subject: title,
+        html: `<p>${escapeHtml(message)}</p><p><a href="${url}">${url}</a></p>`,
+        text: `${message}\n\n${link}`,
+      };
+    }
     await settle(
       'email',
       emails.map((to) =>
-        mailer.sendMail({ from: config.SMTP_FROM, to, subject: mail.title, html, text: `${mail.message}\n\n${mail.link}` }),
+        mailer.sendMail({ from: config.SMTP_FROM, to, ...mail }),
       ),
     );
   }
