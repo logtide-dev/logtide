@@ -871,6 +871,22 @@ describe('first notice of an incident that goes on from a labelled one', () => {
     expect(await digest()).toContain('Port scan');
     expect(await digest()).not.toMatch(LEAKS);
 
+    // A rule that cannot be checked is not about the incident, but its name can spell the host.
+    net.requests.length = 0;
+    net.mails.length = 0;
+    const alert = await createTestAlertRule({ organizationId: orgId, projectId: ctx.project.id, name: `Errors of ${host}` });
+    await processAlertNotification(
+      job({
+        kind: 'checks_failing', rule_id: alert.id, rule_name: alert.name, organization_id: orgId, at: new Date().toISOString(), still_failing: 1,
+        rules: [{ id: alert.id, name: alert.name, project_id: null, alert_type: 'threshold', firing: false, since: null, error: `no field ${host}` }],
+      })
+    );
+    await deliver();
+    expect(net.requests.length).toBeGreaterThan(0);
+    expect(net.mails.length).toBeGreaterThan(0);
+    expect(sent()).toContain('Errors of [name withheld]');
+    expect(sent()).not.toMatch(LEAKS);
+
     // Another organization is not concerned, and lowering the label ends it.
     const said = [`${host.toUpperCase()} and ${ADDRESS} and ${other}`];
     expect((await hiddenNames(orgId, said)).sort()).toEqual([ADDRESS, host.toLowerCase()].sort());
