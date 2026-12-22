@@ -166,6 +166,8 @@ export interface OrganizationsTable {
   audit_retention_days: number | null;
   // Set when the organization is deleted; the purge worker removes the row (migration 098).
   deleted_at: Generated<Timestamp | null>;
+  /** Proxy and NAT addresses that never identify an attacker (migration 107). */
+  siem_proxy_ips: Generated<string[] | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
 }
@@ -351,8 +353,120 @@ export interface SigmaRulesTable {
   // W10: original rule text and last time the rule produced a kept match
   raw_yaml: string | null;
   last_fired_at: Timestamp | null;
+  // Migration 107: quiet period, support check and evaluation errors
+  quiet_until: Generated<Timestamp | null>;
+  support_version: Generated<number | null>;
+  support_problems: ColumnType<SigmaSupportProblemRow[] | null, string | null | undefined, string | null>;
+  support_notice: Generated<'disabled' | 'quiet' | null>;
+  eval_error_count: Generated<number>;
+  eval_error_message: Generated<string | null>;
+  eval_error_at: Generated<Timestamp | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
+}
+
+// ============================================================================
+// SIEM foundations (migration 107)
+// ============================================================================
+
+export interface SigmaSupportProblemRow {
+  code: string;
+  message: string;
+  path: string;
+}
+
+export type DetectionEntityType = 'ip' | 'user' | 'host' | 'service';
+export type DetectionGroupingState = 'pending' | 'grouped' | 'apart';
+
+export interface DetectionEntityRow {
+  type: DetectionEntityType;
+  value: string;
+  isPublicIp: boolean;
+}
+
+export interface IncidentGroupingKeysTable {
+  id: Generated<string>;
+  organization_id: string;
+  project_id: string | null;
+  grouping_key: string;
+  incident_id: string | null;
+  last_detection_at: Generated<Timestamp>;
+  muted_until: Generated<Timestamp | null>;
+  muted_rule_ids: Generated<string[] | null>;
+  created_at: Generated<Timestamp>;
+}
+
+export interface SigmaLogsourceMappingsTable {
+  id: Generated<string>;
+  organization_id: string;
+  project_id: string | null;
+  service_pattern: string;
+  product: Generated<string | null>;
+  category: Generated<string | null>;
+  service: Generated<string | null>;
+  created_by: Generated<string | null>;
+  created_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface SigmaFieldAliasesTable {
+  id: Generated<string>;
+  organization_id: string;
+  project_id: string | null;
+  service_pattern: Generated<string | null>;
+  field: string;
+  aliases: Generated<string[]>;
+  created_by: Generated<string | null>;
+  created_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface SigmaRuleOverridesTable {
+  sigma_rule_id: string;
+  organization_id: string;
+  level: Generated<Severity | null>;
+  source_level: Generated<string | null>;
+  project_ids: Generated<string[] | null>;
+  notes: Generated<string | null>;
+  email_recipients: Generated<string[] | null>;
+  channel_ids: Generated<string[] | null>;
+  updated_by: Generated<string | null>;
+  created_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface SigmaSyncRunsTable {
+  id: Generated<string>;
+  organization_id: string;
+  project_id: string | null;
+  commit_hash: string | null;
+  success: boolean;
+  imported: Generated<number>;
+  failed: Generated<number>;
+  skipped: Generated<number>;
+  unsupported: Generated<number>;
+  started_at: Generated<Timestamp>;
+  finished_at: Generated<Timestamp>;
+}
+
+export interface SigmaSyncEntriesTable {
+  id: Generated<string>;
+  run_id: string;
+  organization_id: string;
+  status: 'error' | 'warning' | 'unsupported';
+  rule: string;
+  title: string | null;
+  sigma_rule_id: string | null;
+  message: string;
+}
+
+export interface SigmaRuleReadinessTable {
+  sigma_rule_id: string;
+  project_id: string;
+  organization_id: string;
+  state: 'can_match' | 'missing_fields' | 'no_logs' | 'not_supported';
+  missing: Generated<string[]>;
+  checked_at: Generated<Timestamp>;
 }
 
 // SpanKind and SpanStatusCode are imported from @logtide/shared
@@ -532,6 +646,12 @@ export interface DetectionEventsTable {
   matched_fields: ColumnType<Record<string, unknown> | null, Record<string, unknown> | null, Record<string, unknown> | null>;
   incident_id: string | null;
   category: Generated<PackCategory>;
+  // Migration 107. NULL on detections written before the upgrade.
+  entities: ColumnType<DetectionEntityRow[] | null, string | null | undefined, string | null>;
+  primary_entity_type: Generated<DetectionEntityType | null>;
+  primary_entity_value: Generated<string | null>;
+  grouping_state: Generated<DetectionGroupingState | null>;
+  grouping_key: Generated<string | null>;
 }
 
 export interface IncidentsTable {
@@ -563,6 +683,11 @@ export interface IncidentsTable {
   // --- end F4 ---
   /** Host behind a `hardware` incident (migration 079); null for every other source or after the host was deleted. */
   hardware_host_id: string | null;
+  // Migration 107
+  previous_incident_id: Generated<string | null>;
+  merged_into_incident_id: Generated<string | null>;
+  manual_severity: Generated<Severity | null>;
+  notified_at: Generated<Timestamp | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
   resolved_at: Timestamp | null;
@@ -1452,6 +1577,14 @@ export interface Database {
   incident_alerts: IncidentAlertsTable;
   incident_comments: IncidentCommentsTable;
   incident_history: IncidentHistoryTable;
+  // SIEM foundations (migration 107)
+  incident_grouping_keys: IncidentGroupingKeysTable;
+  sigma_logsource_mappings: SigmaLogsourceMappingsTable;
+  sigma_field_aliases: SigmaFieldAliasesTable;
+  sigma_rule_overrides: SigmaRuleOverridesTable;
+  sigma_sync_runs: SigmaSyncRunsTable;
+  sigma_sync_entries: SigmaSyncEntriesTable;
+  sigma_rule_readiness: SigmaRuleReadinessTable;
   // Continuous aggregates (TimescaleDB materialized views)
   logs_hourly_stats: LogsHourlyStatsTable;
   logs_daily_stats: LogsDailyStatsTable;

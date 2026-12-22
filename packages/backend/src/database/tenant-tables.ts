@@ -18,6 +18,8 @@ export const TENANT_TABLES = new Set<string>([
   'saved_searches', 'sigma_rule_exceptions', 'status_page_config', 'status_page_subscribers',
   'project_health_issues', 'project_notification_settings', 'project_health_state',
   'hardware_hosts', 'metric_catalog', 'metric_sources', 'access_tokens',
+  'incident_grouping_keys', 'sigma_logsource_mappings', 'sigma_field_aliases',
+  'sigma_rule_overrides', 'sigma_sync_runs', 'sigma_sync_entries', 'sigma_rule_readiness',
 ]);
 
 /**
