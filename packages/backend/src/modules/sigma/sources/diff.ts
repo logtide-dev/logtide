@@ -6,7 +6,8 @@
  * the file has moved, then by its text or its title in the same file. Its place
  * in the file says who it is only when the file holds as many rules as before.
  * When in doubt it is a new rule: nobody's state goes to a rule it was not
- * given to. What cannot be read is never a removal.
+ * given to. What cannot be read is never a removal, and what would stop a rule
+ * in production, or make it another one, is marked to wait for a person.
  */
 
 import type { SigmaRuleState } from '@logtide/shared';
@@ -52,6 +53,8 @@ export interface SourceChange {
   beforeYaml: string | null;
   afterYaml: string | null;
   message: string | null;
+  /** It would stop a rule in production, or give its state to another: it waits for a person, also when the others do not. */
+  hold?: boolean;
 }
 
 export interface DiffOptions {
@@ -65,9 +68,7 @@ export interface SourceDiff {
   changes: SourceChange[];
   /** Rules found as they were. */
   unchanged: string[];
-  /** Someone has to accept it, whatever the source is set to. */
-  needsConfirmation: boolean;
-  /** Bytes of the detections of the source, written out. */
+  /** Bytes the engine loads for the rules of the source, written out. */
   bytes: number;
 }
 
@@ -78,9 +79,19 @@ export type WhyItWouldStop = (stored: StoredRule, next: SourceRule) => string | 
 const FEW_REMOVALS = 5;
 /** So is a share of the rules of the source up to this. */
 const SMALL_SHARE = 0.2;
+/** A message keeps its end, which says what happens to the rule. */
+const MAX_REASON = 1000;
 
 export function goesOnAsItWas(reason: string): string {
-  return `The engine cannot run its new text: ${reason}. The rule goes on with the text it had.`;
+  return `The engine cannot run its new text: ${reason.slice(0, MAX_REASON)}. The rule goes on with the text it had.`;
+}
+/** The same for a rule in production, where a person decides. */
+function stopsIfAccepted(reason: string): string {
+  return `The engine cannot run its new text: ${reason.slice(0, MAX_REASON)}. The rule goes on with the text it had. Accepting this turns it off.`;
+}
+/** Whoever accepted this change was told that it turns the rule off. */
+export function turnsOff(change: Pick<SourceChange, 'message'>): boolean {
+  return !!change.message?.endsWith('Accepting this turns it off.');
 }
 /** A change that left a running rule with the text it had. */
 export function isKept(change: Pick<SourceChange, 'ruleId' | 'message'>): boolean {
@@ -97,7 +108,7 @@ export function diffSource(
 ): SourceDiff {
   const { addNew, elsewhere = new Map() } = options;
   const unreadable = new Set(source.unreadable);
-  const pairs = matchRules(stored, source.rules, unreadable);
+  const { pairs, doubtful } = matchRules(stored, source.rules, unreadable, addNew);
   const matched = new Set([...pairs.values()].map((rule) => rule.id));
 
   const changes: SourceChange[] = [];
@@ -129,13 +140,20 @@ export function diffSource(
       });
     } else if (before.hash !== next.hash) {
       const reason = isRunning(before.state) ? whyItWouldStop(before, next) : null;
-      if (reason) {
+      const change = { ...base(next), kind: 'changed' as const, previousPath, ruleId: before.id, afterYaml: next.yaml };
+      if (reason && before.state === 'production') {
+        changes.push({ ...change, title: before.title, message: stopsIfAccepted(reason), hold: true });
+      } else if (reason) {
         changes.push({
           ...base(next), kind: placed ? 'invalid' : 'moved', title: before.title, previousPath, ruleId: before.id,
           afterYaml: null, message: goesOnAsItWas(reason),
         });
       } else {
-        changes.push({ ...base(next), kind: 'changed', previousPath, ruleId: before.id, afterYaml: next.yaml, message: null });
+        changes.push(
+          before.state === 'production' && doubtful.has(next)
+            ? { ...change, message: `It may not be the same rule as "${before.title}", which is in production. If this is another rule, dismiss the change: the old one goes on as it is.`, hold: true }
+            : { ...change, message: null }
+        );
       }
     } else if (!placed) {
       changes.push({ ...base(next), kind: 'moved', previousPath, ruleId: before.id, afterYaml: null, message: null });
@@ -151,14 +169,13 @@ export function diffSource(
     else invalidOf.set(invalid.path, [invalid]);
   }
   const otherFiles = new Set(source.otherFiles);
-  const present = new Set(source.rules.map((rule) => `${rule.path}\0${rule.sigmaId ?? ''}`));
+  const twins = new Set([...pairs.values()].map((rule) => `${rule.path}\0${rule.sigmaId ?? ''}\0${rule.title}`));
   const keptBy = new Map<InvalidRule, StoredRule>();
-  let removed = 0;
-  let fromProduction = 0;
+  const removed: SourceChange[] = [];
   for (const rule of stored) {
     if (matched.has(rule.id) || rule.removed || rule.newerThanSource) continue;
     // Taken twice, by two requests at once in earlier versions: not a removal.
-    if (rule.sigmaId && present.has(`${rule.path}\0${rule.sigmaId}`)) continue;
+    if (rule.sigmaId && twins.has(`${rule.path}\0${rule.sigmaId}\0${rule.title}`)) continue;
     if (unreadable.has(rule.path)) {
       // The file is there and something in it cannot be used: its rules stay.
       const own = invalidOf.get(rule.path)?.find((r) => (r.position === null || r.position === rule.position) && !keptBy.has(r));
@@ -171,10 +188,9 @@ export function diffSource(
       });
       continue;
     }
-    removed++;
-    if (rule.state === 'production') fromProduction++;
-    changes.push({ ...ofStored(rule), kind: 'removed', message: null });
+    removed.push({ ...ofStored(rule), kind: 'removed', message: null, ...(rule.state === 'production' ? { hold: true } : {}) });
   }
+  changes.push(...(tooMany(removed.length, stored) ? removed.map((change) => ({ ...change, hold: true })) : removed));
 
   let more = source.invalidMore;
   for (const invalid of source.invalid) {
@@ -195,24 +211,23 @@ export function diffSource(
       message: `${more} more files or rules cannot be used. Correct the ones listed to see the others.`,
     });
   }
-  return { changes, unchanged, needsConfirmation: asks(removed, fromProduction, stored), bytes };
+  return { changes, unchanged, bytes };
 }
 
-/**
- * A rule in production never stops without someone agreeing, and removing many
- * at once is what an emptied folder, a wrong branch or a rewritten history
- * looks like.
- */
-function asks(removed: number, fromProduction: number, stored: StoredRule[]): boolean {
+/** Removing many rules at once is what an emptied folder, a wrong branch or a rewritten history looks like. */
+function tooMany(removed: number, stored: StoredRule[]): boolean {
   if (removed === 0) return false;
-  if (fromProduction > 0) return true;
   const present = stored.filter((rule) => !rule.removed).length;
   return removed === present || (removed >= FEW_REMOVALS && removed > present * SMALL_SHARE);
 }
 
-function matchRules(stored: StoredRule[], rules: SourceRule[], unreadable: Set<string>): Map<SourceRule, StoredRule> {
+function matchRules(
+  stored: StoredRule[], rules: SourceRule[], unreadable: Set<string>, addNew: boolean
+): { pairs: Map<SourceRule, StoredRule>; doubtful: Set<SourceRule> } {
   const pairs = new Map<SourceRule, StoredRule>();
   const taken = new Set<string>();
+  /** Paired by something that other rules shared, or by place alone. */
+  const doubtful = new Set<SourceRule>();
 
   /** Pairs what is left by a key that only one rule has on each side. */
   const pairBy = (
@@ -220,6 +235,8 @@ function matchRules(stored: StoredRule[], rules: SourceRule[], unreadable: Set<s
     ofSourceRule: (rule: SourceRule) => string | null,
     allowed: (rule: StoredRule, next: SourceRule) => boolean = () => true
   ) => {
+    const allStored = group(stored, ofStoredRule);
+    const allRules = group(rules, ofSourceRule);
     const known = group(stored.filter((rule) => !taken.has(rule.id)), ofStoredRule);
     const wanted = group(rules.filter((rule) => !pairs.has(rule)), ofSourceRule);
     for (const [key, next] of wanted) {
@@ -227,6 +244,7 @@ function matchRules(stored: StoredRule[], rules: SourceRule[], unreadable: Set<s
       if (next.length !== 1 || rule?.length !== 1 || !allowed(rule[0], next[0])) continue;
       pairs.set(next[0], rule[0]);
       taken.add(rule[0].id);
+      if (allStored.get(key)!.length > 1 || allRules.get(key)!.length > 1) doubtful.add(next[0]);
     }
   };
   /** The same for keys several rules may share: in order, as long as there are some. */
@@ -243,7 +261,12 @@ function matchRules(stored: StoredRule[], rules: SourceRule[], unreadable: Set<s
   };
 
   const inFile = (path: string, what: string | null) => (what === null ? null : `${path}\0${what}`);
-  pairInOrder((r) => inFile(r.path, r.sigmaId), (r) => inFile(r.path, r.sigmaId));
+  const withId = (r: { sigmaId: string | null }, what: string) => (r.sigmaId === null ? null : `${r.sigmaId}\0${what}`);
+  // An id may be used twice in a file: then the text and the title say which is which.
+  pairInOrder((r) => inFile(r.path, withId(r, r.hash)), (r) => inFile(r.path, withId(r, r.hash)));
+  // Only SigmaHQ rules can be stored twice (see `twins`): there the first one follows.
+  (addNew ? pairBy : pairInOrder)((r) => inFile(r.path, withId(r, r.title)), (r) => inFile(r.path, withId(r, r.title)));
+  pairBy((r) => inFile(r.path, r.sigmaId), (r) => inFile(r.path, r.sigmaId));
   pairBy((r) => r.sigmaId, (r) => r.sigmaId);
   // The same text, copied or not, is the same rule: any of the copies will do.
   pairInOrder((r) => inFile(r.path, r.hash), (r) => inFile(r.path, r.hash));
@@ -253,6 +276,8 @@ function matchRules(stored: StoredRule[], rules: SourceRule[], unreadable: Set<s
   // By place, where nothing was added or taken out.
   const before = count(stored.filter((rule) => !rule.removed).map((rule) => rule.path));
   const now = count(rules.map((rule) => rule.path));
+  const known = new Set(pairs.keys());
+  const titles = count(rules.map((rule) => `${rule.path}\0${rule.title}`));
   pairBy(
     (r) => (r.removed || r.position < 0 ? null : inFile(r.path, String(r.position))),
     (r) => inFile(r.path, String(r.position)),
@@ -261,7 +286,11 @@ function matchRules(stored: StoredRule[], rules: SourceRule[], unreadable: Set<s
       // Another id and another title: another rule.
       !(rule.sigmaId && next.sigmaId && rule.title !== next.title)
   );
-  return pairs;
+  for (const [next, rule] of pairs) {
+    // By place, and the title does not say that it is the same rule.
+    if (!known.has(next) && (rule.title !== next.title || titles.get(`${next.path}\0${next.title}`)! > 1)) doubtful.add(next);
+  }
+  return { pairs, doubtful };
 }
 
 function group<T>(items: T[], keyOf: (item: T) => string | null): Map<string, T[]> {

@@ -94,6 +94,9 @@ describe('rule files', () => {
     expect(read(file('ok.yml', aliased(300))).rules[0].bytes).toBeGreaterThan(240_000);
     const many = Array.from({ length: 80 }, (_, i) => file(`r${i}.yml`, aliased(300)));
     expect(readRuleFiles(many).tooMuch).toBe('bytes');
+    // Wherever the aliases are.
+    const elsewhere = (field: string) => `title: T\nx: &a "${'q'.repeat(800)}"\n${field === 'tags' ? '' : `${field}\n`}logsource:\n  product: linux\n${field === 'logsource' ? `  definition: [${Array(300).fill('*a').join(',')}]\n` : ''}detection:\n  s:\n    f: z\n  condition: s\n`;
+    expect(read(file('ls.yml', elsewhere('logsource').replace('logsource\n', ''))).rules[0].bytes).toBeGreaterThan(240_000);
     // The editor and the API give the same answer.
     expect(SigmaParser.parse(aliased(4900)).errors.join()).toMatch(/too large once its YAML aliases are written out/);
     expect(SigmaParser.parse(aliased(300)).errors).toEqual([]);

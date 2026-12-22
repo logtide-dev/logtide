@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import yaml from 'js-yaml';
 import { isReservedPackSigmaId, SigmaParser } from '../parser.js';
-import { MAX_RULE_BYTES, MAX_SOURCE_BYTES, writtenOutBytes } from '../rule-size.js';
+import { loadedBytes, MAX_RULE_BYTES, MAX_SOURCE_BYTES, writtenOutBytes } from '../rule-size.js';
 import { isTooLarge } from '../support-check.js';
 import type { SigmaRule } from '../types.js';
 
@@ -26,7 +26,7 @@ export interface SourceRule {
   level: string | null;
   tags: string[];
   description: string | null;
-  /** Its detection, written out. */
+  /** What the engine loads of it, written out. */
   bytes: number;
 }
 
@@ -193,7 +193,7 @@ function readDocuments(path: string, documents: string[]): FileContent {
       level: raw.level ?? null,
       tags: Array.isArray(raw.tags) ? raw.tags.filter((t): t is string => typeof t === 'string') : [],
       description: typeof raw.description === 'string' ? raw.description.slice(0, 1000) : null,
-      bytes: writtenOutBytes(raw.detection),
+      bytes: loadedBytes(raw),
     });
   }
   return found;

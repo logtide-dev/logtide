@@ -18,7 +18,8 @@ import { SigmaDetectionEngine } from '../../../../modules/sigma/detection-engine
 import { notificationChannelsService } from '../../../../modules/notification-channels/service.js';
 import { runDueSources } from '../../../../modules/sigma/sources/sync.js';
 import { createTestSession } from '../../../helpers/auth.js';
-import { createTestContext } from '../../../helpers/factories.js';
+import { createTestContext, createTestProject } from '../../../helpers/factories.js';
+import { SigmaParser } from '../../../../modules/sigma/parser.js';
 import { createOrgMemberWithSession } from '../../../helpers/roles.js';
 
 const TOKEN = 'ghp_SECRETTOKENthatMustNeverAppear';
@@ -182,6 +183,31 @@ describe('rule repositories API', () => {
     expect((await call('PATCH', `/rules/${rule.id}`, { yaml: RULE.replace('level: high', 'level: critical'), channelIds: [wanted], state: 'production' })).status).toBe(200);
     expect(await channels()).toEqual([wanted]);
     expect((await SigmaDetectionEngine.loadActiveRules(orgId)).find((x) => x.id === rule.id)?.level).toBe('critical');
+  });
+
+  it('can always be removed, whatever its rules were tuned to', async () => {
+    const { repository } = (await create()).body;
+    const json = '{"title": "flow", "id": "F", "level": "high", "logsource": {"product": "linux"}, "detection": {"s": {"m": "x"}, "condition": "s"}}\n';
+    const files = { 'a.yml': json, 'b.yml': RULE, 'c.yml': RULE.replace('id: A', 'id: C').replace('boom', 'gone') };
+    await runDueSources('git', { reader: async () => ({ commit: 'c1', rules: readRuleFiles(Object.entries(files).map(([path, c]) => ({ path, content: Buffer.from(c) }))) }) });
+    const found = (await call('GET', '/rules?source=repository')).body.rules as { id: string; sigmaId: string }[];
+    const id = (sigmaId: string) => found.find((x) => x.sigmaId === sigmaId)!.id;
+    const [one, two, gone] = await Promise.all([1, 2, 3].map(() => createTestProject({ organizationId: orgId })));
+    expect((await call('PUT', `/rules/${id('F')}/override`, { level: 'low' })).status).toBe(200);
+    expect((await call('PUT', `/rules/${id('A')}/override`, { projectIds: [one.id, two.id], level: 'medium' })).status).toBe(200);
+    expect((await call('PUT', `/rules/${id('C')}/override`, { projectIds: [gone.id] })).status).toBe(200);
+    await db.deleteFrom('projects').where('id', '=', gone.id).execute();
+
+    expect((await call('DELETE', `/repositories/${repository.id}`)).body).toEqual({ success: true, rules: 3 });
+    const now = async (sigmaId: string) => (await call('GET', `/rules/${id(sigmaId)}`)).body.rule;
+    expect(await now('F')).toMatchObject({ level: 'low', override: null });
+    expect(SigmaParser.parse((await now('F')).yaml).rule).toMatchObject({ title: 'flow', level: 'low' });
+    // It ran nowhere: it does not start to run everywhere.
+    expect(await now('C')).toMatchObject({ state: 'off', override: null });
+    expect(await now('A')).toMatchObject({ level: 'medium', override: { level: null, projectIds: [one.id, two.id] } });
+    expect((await call('PUT', `/rules/${id('A')}/override`, { level: 'low' })).status).toBe(409);
+    expect((await call('PUT', `/rules/${id('A')}/override`, { projectIds: [one.id] })).status).toBe(200);
+    expect(await now('A')).toMatchObject({ projectId: one.id, override: null });
   });
 
   it('shows the changes of a run and takes the decision', async () => {

@@ -6,11 +6,19 @@
 
 /** One rule. The largest SigmaHQ rule, a list of drivers, takes 233 KB. */
 export const MAX_RULE_BYTES = 256 * 1024;
-/** The detections of one source, and of all the rules of an organization. */
+/** What the engine loads for the rules of one source, and for all those of an organization. */
 export const MAX_SOURCE_BYTES = 16 * 2 ** 20;
 export const MAX_ORGANIZATION_BYTES = 32 * 2 ** 20;
 
 const MAX_DEPTH = 32;
+
+/** The parts of a rule the engine keeps in memory, whoever wrote them. */
+export function loadedBytes(rule: {
+  title?: unknown; description?: unknown; logsource?: unknown; detection?: unknown; tags?: unknown;
+}): number {
+  const { title, description, logsource, detection, tags } = rule;
+  return writtenOutBytes([title ?? null, description ?? null, logsource ?? null, detection ?? null, tags ?? null], Infinity);
+}
 
 /** Bytes as JSON. Infinity past `stopAt` or when nested too deeply: it stops looking there. */
 export function writtenOutBytes(value: unknown, stopAt: number = MAX_RULE_BYTES): number {

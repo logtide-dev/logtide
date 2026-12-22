@@ -64,10 +64,11 @@ export async function startOver(row: SourceKey, executor?: Executor): Promise<vo
 
 /** Due now. A waiting run stays, a dismissed one is proposed again. */
 export async function requestCheck(row: SourceKey): Promise<void> {
-  await reconsiderDismissed(row);
+  const dismissed = await reconsiderDismissed(row);
   await db
     .updateTable('sigma_repositories')
-    .set({ next_check_at: new Date() })
+    // The commit is one already dealt with: without this it would not be read again.
+    .set({ next_check_at: new Date(), ...(dismissed ? { current_commit: null } : {}) })
     .where('id', '=', row.id)
     .where('organization_id', '=', row.organization_id)
     .execute();
@@ -85,22 +86,26 @@ export async function decideRun(
   accept: boolean
 ): Promise<{ sourceId: string; repositoryId: string | null; name: string; commit: string | null } | 'decided' | 'paused' | null> {
   return db.transaction().execute(async (trx) => {
-    const run = await trx
-      .selectFrom('sigma_sync_runs')
-      .select(['id', 'repository_id', 'commit_hash', 'state', 'decided_at'])
-      .where('organization_id', '=', organizationId)
-      .where('id', '=', runId)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!run) return null;
-    if (run.state !== 'waiting' || run.decided_at !== null) return 'decided';
+    const found = () =>
+      trx
+        .selectFrom('sigma_sync_runs')
+        .select(['id', 'repository_id', 'commit_hash', 'state', 'decided_at'])
+        .where('organization_id', '=', organizationId)
+        .where('id', '=', runId);
+    const asked = await found().executeTakeFirst();
+    if (!asked) return null;
+    // The source first and its runs after, like whoever changes the source.
     const source = await trx
       .selectFrom('sigma_repositories')
       .select(['id', 'name', 'enabled'])
       .where('organization_id', '=', organizationId)
-      .where((eb) => (run.repository_id ? eb('id', '=', run.repository_id) : eb('kind', '=', 'sigmahq')))
+      .where((eb) => (asked.repository_id ? eb('id', '=', asked.repository_id) : eb('kind', '=', 'sigmahq')))
+      .forUpdate()
       .executeTakeFirst();
     if (!source) return null;
+    const run = await found().forUpdate().executeTakeFirst();
+    if (!run) return null;
+    if (run.state !== 'waiting' || run.decided_at !== null) return 'decided';
     if (accept && !source.enabled) return 'paused';
     await trx
       .updateTable('sigma_sync_runs')

@@ -205,6 +205,17 @@ describe('SigmaHQ as a source', () => {
     expect((await rules())[0].title).toBe('Finds alpha two');
   });
 
+  it('updates the other rules when one in production is dropped, and asks only about that one', async () => {
+    github(JULY);
+    await take('a', 'b', 'c');
+    await db.updateTable('sigma_rules').set({ state: 'production' }).where('organization_id', '=', orgId).execute();
+    github(OCTOBER, JULY);
+    await night();
+    expect((await rules()).map((r) => [r.sigma_id, r.title, r.state])).toEqual([['A', 'Finds alpha two', 'production'], ['B', 'Finds beta', 'production'], ['C', 'Finds gamma', 'production']]);
+    expect((await runs())[0]).toMatchObject({ state: 'waiting', removed: 1, changed: 0 });
+    expect(await sigmahqView(orgId)).toMatchObject({ currentRelease: 'r2026-10-01' });
+  });
+
   it('does not go back to an older proposal after a newer import', async () => {
     github(JULY);
     await take('a');

@@ -24,7 +24,7 @@ import { checkRuleSupport, type SupportResult } from '../support-check.js';
 import { canRun, planSourceUpdate, supportColumns, unsupportedNotes } from '../support-state.js';
 import type { SyncEntry } from '../sync-results.js';
 import { isRunning, type ParsedSigmaRule } from '../types.js';
-import { goesOnAsItWas, isKept, type SourceChange } from './diff.js';
+import { goesOnAsItWas, isKept, turnsOff, type SourceChange } from './diff.js';
 import { textHash } from './rule-files.js';
 
 export interface ApplyTarget {
@@ -364,13 +364,13 @@ async function updateRule(
         .execute();
     if (!parsed) {
       await write({});
-      return { kept: null, support: null };
+      return { kept: null, support: null, stops: false };
     }
 
     const { rule, yaml } = parsed;
     const { support, switchOff, quiet, startsIgnoring } = planSourceUpdate(existing, rule);
-    // The state changed after the differences were worked out: never stop a rule that detects.
-    if (switchOff) return { kept: support.problems.map((p) => p.message).join('; '), support };
+    // Never stop a rule that detects, unless whoever accepted this was told so.
+    if (switchOff && !(target.reviewed && turnsOff(change))) return { kept: support.problems.map((p) => p.message).join('; '), support, stops: false };
     await write({
       ...definitionColumns(rule, change.sigmaId, yaml, support),
       eval_error_count: 0,
@@ -384,11 +384,12 @@ async function updateRule(
       organizationId, ruleId, yaml, origin: 'synced', sourceCommit: target.commit, userId: target.userId,
       previous: { yaml: yamlOf(existing), updatedAt: existing.updated_at },
     });
-    return { kept: null, support };
+    return { kept: null, support, stops: switchOff };
   });
   if (!outcome) return null;
   if (outcome.kept !== null) return { kept: outcome.kept };
-  if (change.message) {
+  if (outcome.stops) await setRuleState([ruleId], 'off', { organizationId, userId: target.userId });
+  if (change.message && !target.reviewed) {
     entries.push({ status: 'warning', rule: change.path, title: change.title, sigmaRuleId: ruleId, message: change.message });
   }
   if (!outcome.support) return 'updated';

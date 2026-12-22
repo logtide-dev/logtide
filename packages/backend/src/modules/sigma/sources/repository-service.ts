@@ -1,7 +1,7 @@
 /** Git repositories of rules: what owners and admins connect, change and remove. */
 
 import { randomUUID } from 'node:crypto';
-import type { Transaction } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import type { SigmaRepository, SigmaRuleState, SourceUpdateMode } from '@logtide/shared';
 import { assertWithinLimit, withLimitLock } from '../../../capabilities/index.js';
 import { context } from '@logtide/shared/context';
@@ -270,7 +270,18 @@ export class RepositoryService {
       if (ids.length > 0) await ruleManagementService.deleteMany(organizationId, ids, { withRepository: true });
     }
     await db.transaction().execute(async (trx) => {
-      if (rules === 'keep') await writeOverridesIntoRules(trx, organizationId, own.map((rule) => rule.id), userId);
+      const tuning = rules === 'keep'
+        ? await writeOverridesIntoRules(trx, organizationId, own.map((rule) => rule.id), userId)
+        : { nowhere: [] };
+      // They ran nowhere, and without the tuning they would run everywhere.
+      if (tuning.nowhere.length > 0) {
+        await trx
+          .updateTable('sigma_rules')
+          .set({ state: 'off', state_changed_at: new Date(), state_changed_by: userId })
+          .where('organization_id', '=', organizationId)
+          .where('id', '=', sql<string>`ANY(${tuning.nowhere}::uuid[])`)
+          .execute();
+      }
       await trx
         .updateTable('sigma_rules')
         .set({

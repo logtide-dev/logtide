@@ -13,9 +13,9 @@ import { db } from '../../database/connection.js';
 import type { Database } from '../../database/types.js';
 import { notificationChannelsService } from '../notification-channels/service.js';
 import { requestReadiness } from './logsource/readiness-queue.js';
-import { assertRoomForDetections } from './organization-size.js';
+import { assertRoomForRuleBytes } from './organization-size.js';
 import { SigmaParser } from './parser.js';
-import { writtenOutBytes } from './rule-size.js';
+import { loadedBytes } from './rule-size.js';
 import { keepAttribution } from './attribution.js';
 import { classifySource, reconstructYaml } from './yaml.js';
 import { recordVersion } from './rule-versions.js';
@@ -93,7 +93,10 @@ export async function setOverride(
   userId: string
 ): Promise<SigmaRuleOverride | null> {
   const rule = await ownRule(ruleId, organizationId);
-  if (classifySource(rule) === 'custom') {
+  const custom = classifySource(rule) === 'custom';
+  // Projects are all that is left of the tuning of a rule whose repository was removed.
+  const projectsOnly = [input.level, input.notes, input.emailRecipients, input.channelIds].every((value) => value === undefined || value === null);
+  if (custom && !(projectsOnly && (await loadOverrides(organizationId, [ruleId])).has(ruleId))) {
     throw new OverrideError('Only synchronized and pack rules are tuned this way: edit a custom rule directly', 409);
   }
 
@@ -108,6 +111,17 @@ export async function setOverride(
       .where('id', 'in', projectIds)
       .execute();
     if (found.length !== projectIds.length) throw new OverrideError('Project not found', 404);
+  }
+  if (custom && projectIds?.length === 1) {
+    // A custom rule can say this by itself.
+    await db
+      .updateTable('sigma_rules')
+      .set({ project_id: projectIds[0], updated_at: new Date() })
+      .where('id', '=', ruleId)
+      .where('organization_id', '=', organizationId)
+      .execute();
+    await resetOverride(ruleId, organizationId);
+    return null;
   }
   const channelIds = input.channelIds ? [...new Set(input.channelIds)] : null;
   if (channelIds?.length && !(await notificationChannelsService.channelsBelongToOrg(channelIds, organizationId))) {
@@ -183,15 +197,22 @@ export async function resetOverride(ruleId: string, organizationId: string): Pro
  * synchronized: a custom rule is edited directly, and tuning left behind would
  * go on winning over what people write. Projects stay in the override when they
  * are several, because a rule has one project or all of them, and all of them
- * would alert on logs nobody asked for.
+ * would alert on logs nobody asked for. `nowhere`: rules tuned only to projects
+ * that no longer exist, which ran nowhere and must not start to run everywhere.
  */
 export async function writeOverridesIntoRules(
   trx: Transaction<Database>,
   organizationId: string,
   ruleIds: string[],
   userId: string | null
-): Promise<void> {
-  if (ruleIds.length === 0) return;
+): Promise<{ nowhere: string[] }> {
+  const nowhere: string[] = [];
+  if (ruleIds.length === 0) return { nowhere };
+  const projects = new Set(
+    (
+      await trx.selectFrom('projects').select('id').where('organization_id', '=', organizationId).where('deleted_at', 'is', null).execute()
+    ).map((project) => project.id)
+  );
   const rows = await trx
     .selectFrom('sigma_rule_overrides')
     .selectAll()
@@ -207,23 +228,21 @@ export async function writeOverridesIntoRules(
       .executeTakeFirst();
     if (!rule) continue;
     const before = rule.raw_yaml ?? reconstructYaml(rule);
-    let text = before;
-    if (override.level && override.level !== rule.level) {
-      const line = `level: ${override.level}`;
-      text = /^level:.*$/m.test(text) ? text.replace(/^level:.*$/m, line) : `${text.trimEnd()}\n${line}\n`;
-    }
+    let text = override.level && override.level !== rule.level ? withLevel(before, override.level) : before;
     if (override.notes) {
       const notes = override.notes.split(/\r?\n/).map((note) => `# ${note}`.trimEnd()).join('\n');
       text = `# Notes kept from when it was synchronized:\n${notes}\n${text}`;
     }
-    const several = (override.project_ids?.length ?? 0) > 1;
+    const scope = override.project_ids?.filter((id) => projects.has(id)) ?? null;
+    const several = (scope?.length ?? 0) > 1;
+    if (scope?.length === 0) nowhere.push(rule.id);
     await trx
       .updateTable('sigma_rules')
       .set({
         level: override.level ?? rule.level,
         raw_yaml: text,
         ...(override.email_recipients ? { email_recipients: override.email_recipients } : {}),
-        ...(override.project_ids?.length === 1 ? { project_id: override.project_ids[0] } : {}),
+        ...(scope?.length === 1 ? { project_id: scope[0] } : {}),
         updated_at: new Date(),
       })
       .where('organization_id', '=', organizationId)
@@ -253,7 +272,7 @@ export async function writeOverridesIntoRules(
     const tuning = trx.updateTable('sigma_rule_overrides').where('organization_id', '=', organizationId).where('sigma_rule_id', '=', rule.id);
     if (several) {
       await tuning
-        .set({ level: null, source_level: null, notes: null, email_recipients: null, channel_ids: null, updated_at: new Date() })
+        .set({ project_ids: scope, level: null, source_level: null, notes: null, email_recipients: null, channel_ids: null, updated_at: new Date() })
         .execute();
     } else {
       await trx
@@ -263,6 +282,16 @@ export async function writeOverridesIntoRules(
         .execute();
     }
   }
+  return { nowhere };
+}
+
+/** The rule text with another level, whatever way it is written. */
+function withLevel(text: string, level: SigmaLevel): string {
+  const line = `level: ${level}`;
+  const edited = /^level:.*$/m.test(text) ? text.replace(/^level:.*$/m, line) : `${text.trimEnd()}\n${line}\n`;
+  if (SigmaParser.parse(edited).rule?.level === level) return edited;
+  // Written as JSON, or with the level on more lines.
+  return yaml.dump({ ...(yaml.load(text) as object), level }, { lineWidth: -1, noRefs: true });
 }
 
 /** The source text with a new id, title and level. */
@@ -307,7 +336,7 @@ export async function duplicateAsCustom(
     level: override?.level ?? rule.level,
   };
   const scope = override?.project_ids;
-  await assertRoomForDetections(organizationId, writtenOutBytes(detection));
+  await assertRoomForRuleBytes(organizationId, loadedBytes({ ...rule, detection }));
 
   const text = keepAttribution(copyYaml(copy), rule);
   return db.transaction().execute(async (trx) => {
