@@ -167,13 +167,13 @@ describe.each([['log', logAlert], ['metric', metricAlert], ['span', spanAlert]] 
     const alert = await make();
     await alert.breach(true);
     await alert.pass(0, deliver);
-    await sql`UPDATE alert_rules SET renotify_minutes = 1 WHERE id = ${alert.id}`.execute(db);
-    expect((await alert.pass(1, refuse)).map((r) => r.kind)).toEqual(Array(alert.notices).fill('renotify'));
+    await sql`UPDATE alert_rules SET renotify_minutes = 5 WHERE id = ${alert.id}`.execute(db);
+    expect((await alert.pass(5, refuse)).map((r) => r.kind)).toEqual(Array(alert.notices).fill('renotify'));
     add.mockRejectedValue(new Error('queue down'));
     await alertsService.updateAlertRule(alert.id, alert.organizationId, { enabled: false });
     sent = [];
     await leaseOver();
-    await alert.pass(2, deliver);
+    await alert.pass(6, deliver);
     expect(sent.map((r) => r.kind)).toEqual(Array(alert.notices).fill('resolved'));
     expect(sent[0]).toMatchObject({ incident_id: expect.any(String) });
     expect(await saved()).toEqual([]);
