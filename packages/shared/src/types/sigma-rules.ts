@@ -72,7 +72,7 @@ export interface SigmaRuleListItem {
   /** Until then detections are recorded but open nothing and notify nobody. */
   quietUntil: string | null;
   /** Null until computed. With a project filter, that project's. */
-  readiness: SigmaRuleReadinessSummary | null;
+  readiness?: SigmaRuleReadinessSummary | null;
 }
 
 export interface SigmaRuleDetail extends SigmaRuleListItem {
