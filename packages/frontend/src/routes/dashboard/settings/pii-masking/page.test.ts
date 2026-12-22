@@ -251,4 +251,63 @@ describe('PII masking page', () => {
       expect(screen.queryByText('Email org')).toBeNull();
     });
   });
+
+  const fieldRule = (over: Record<string, unknown> = {}) =>
+    rule({ id: 'f1', displayName: 'My tokens', patternType: 'field_name', regexPattern: null, fieldNames: ['my_token'], isBuiltIn: true, ...over });
+
+  it('edits a field name rule, and says stored logs do not change', async () => {
+    h.listRules.mockResolvedValue([fieldRule()]);
+    render(Page);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Edit My tokens' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('Logs already stored do not change');
+    await fireEvent.input(screen.getByLabelText('Field names'), { target: { value: 'my_token, other' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(h.updateRule).toHaveBeenCalledTimes(1));
+    expect(h.updateRule.mock.calls[0].slice(0, 2)).toEqual(['org-1', 'f1']);
+    expect(h.updateRule.mock.calls[0][2].fieldNames).toEqual(['my_token', 'other']);
+  });
+
+  it('does not save a field name rule with no field names', async () => {
+    h.listRules.mockResolvedValue([fieldRule()]);
+    render(Page);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Edit My tokens' }));
+    await fireEvent.input(await screen.findByLabelText('Field names'), { target: { value: ' ' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(h.updateRule).not.toHaveBeenCalled();
+    expect(h.toast.error).toHaveBeenCalledWith('Enter at least one field name');
+  });
+
+  it('deletes a field name rule, and says stored logs do not change', async () => {
+    h.listRules.mockResolvedValue([fieldRule()]);
+    render(Page);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Delete My tokens' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('Logs already stored do not change');
+    const confirm = Array.from(dialog.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Delete rule')!;
+    await fireEvent.click(confirm);
+    await waitFor(() => expect(h.deleteRule).toHaveBeenCalledWith('org-1', 'f1'));
+  });
+
+  it('offers no delete on a built-in field rule that has no settings of its own', async () => {
+    h.listRules.mockResolvedValue([fieldRule({ id: 'builtin:secrets' })]);
+    render(Page);
+    await screen.findByRole('button', { name: 'Edit My tokens' });
+    expect(screen.queryByRole('button', { name: 'Delete My tokens' })).toBeNull();
+  });
+
+  it('keeps the list of the last project chosen when an older answer arrives later', async () => {
+    render(Page);
+    await screen.findByText('Custom ID');
+    let answerFirst: (rules: unknown[]) => void = () => {};
+    h.listRules.mockImplementationOnce(() => new Promise((resolve) => (answerFirst = resolve)));
+    h.listRules.mockResolvedValueOnce([rule({ id: 'b', displayName: 'Billing rule', projectId: 'p2' })]);
+    await chooseSelectOption(screen.getByLabelText('Applies to:'), 'Checkout');
+    await chooseSelectOption(screen.getByLabelText('Applies to:'), 'Billing');
+    await screen.findByText('Billing rule');
+    answerFirst([rule({ id: 'a', displayName: 'Checkout rule', projectId: 'p1' })]);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByText('Checkout rule')).toBeNull();
+    expect(screen.getByText('Billing rule')).toBeInTheDocument();
+  });
 });

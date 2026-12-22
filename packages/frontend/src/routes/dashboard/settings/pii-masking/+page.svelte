@@ -168,18 +168,25 @@
     void loadRules();
   });
 
+  // Only the newest load may write: an older answer (another project or
+  // organization, chosen since) is dropped.
+  let loadSeq = 0;
+
   async function loadRules() {
     const orgId = currentOrgId;
     if (!orgId) return;
+    const seq = ++loadSeq;
     loading = true;
     try {
       const loaded = await piiMaskingAPI.listRules(orgId, selectedProjectId || undefined);
-      if (currentOrgId === orgId) rules = loaded;
+      if (seq === loadSeq) rules = loaded;
     } catch (e) {
+      if (seq !== loadSeq) return;
       console.error('Failed to load PII masking rules:', e);
+      rules = [];
       toastStore.error('Could not load PII masking rules');
     } finally {
-      if (currentOrgId === orgId) loading = false;
+      if (seq === loadSeq) loading = false;
     }
   }
 
@@ -296,6 +303,12 @@
         });
         toastStore.success('Rule created');
       } else if (editingRule) {
+        if (formPatternType === 'field_name' && fieldNames.length === 0) {
+          toastStore.error('Enter at least one field name');
+          saving = false;
+          return;
+        }
+
         // Built-ins have no row yet, and inherited organization rows must not be rewritten
         // from a project view: both create a new row (a project row when a project is selected).
         if (needsOverride(editingRule)) {
@@ -705,6 +718,32 @@
                 aria-label={`Enable ${rule.displayName}`}
                 onCheckedChange={() => handleToggleEnabled(rule)}
               />
+              {#if canEdit}
+                <div class="flex items-center gap-1">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    class="h-8 w-8"
+                    onclick={() => openEditDialog(rule)}
+                    title="Edit rule"
+                    aria-label={`Edit ${rule.displayName}`}
+                  >
+                    <Pencil class="w-4 h-4" />
+                  </Button>
+                  {#if !rule.id.startsWith('builtin:') && !isInherited(rule)}
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      class="h-8 w-8 text-destructive hover:text-destructive"
+                      onclick={() => openDeleteDialog(rule)}
+                      title="Delete rule"
+                      aria-label={`Delete ${rule.displayName}`}
+                    >
+                      <Trash2 class="w-4 h-4" />
+                    </Button>
+                  {/if}
+                </div>
+              {/if}
             </div>
           </div>
         {/each}
@@ -799,7 +838,7 @@
       <DialogDescription>
         {isCreating
           ? 'Define a custom PII masking rule with a regex pattern or field names.'
-          : 'Update the rule configuration.'}
+          : 'Changes apply to new data only. Logs already stored do not change.'}
       </DialogDescription>
     </DialogHeader>
 
@@ -948,7 +987,7 @@
 <ConfirmDialog
   bind:open={deleteDialogOpen}
   title="Delete rule"
-  description={`Delete ${editingRule?.displayName ?? 'this rule'}? New data will no longer be masked by it. This cannot be undone.`}
+  description={`Delete ${editingRule?.displayName ?? 'this rule'}? New data will no longer be masked by it. Logs already stored do not change. A built-in rule goes back to its default, off. This cannot be undone.`}
   confirmLabel="Delete rule"
   busy={deleting}
   onConfirm={handleDelete}
