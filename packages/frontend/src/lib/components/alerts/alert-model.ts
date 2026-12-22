@@ -16,7 +16,7 @@ export const RULE_STATE_LABEL: Record<RuleState, string> = {
   firing: 'Firing',
   ok: 'OK',
   snoozed: 'Snoozed',
-  disabled: 'Disabled',
+  disabled: 'Off',
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -74,6 +74,38 @@ const BASELINE_TEXT: Record<string, string> = {
   rolling_7d_avg: '7-day rolling avg',
   percentile_p95: '7-day p95',
 };
+
+const LEVEL_WORDS: Record<string, string> = {
+  debug: 'debug logs',
+  info: 'info logs',
+  warn: 'warnings',
+  error: 'errors',
+  critical: 'critical logs',
+};
+
+function shortWindow(minutes: number): string {
+  if (minutes % 1440 === 0) return `${(minutes / 1440).toLocaleString('en-US')} d`;
+  if (minutes % 60 === 0) return `${(minutes / 60).toLocaleString('en-US')} h`;
+  return `${minutes.toLocaleString('en-US')} min`;
+}
+
+/** What a rule watches, in one quiet line: "checkout-service, 15 or more errors in 5 min". */
+export function describeRule(
+  rule: Parameters<typeof summarizeRule>[0] & Pick<AlertRule, 'service' | 'level'>,
+  scope: string
+): string {
+  const where = rule.service && rule.service !== scope ? `${scope} / ${rule.service}` : scope;
+  if (rule.alertType === 'metric' || rule.alertType === 'span') return `${where}, ${summarizeRule(rule)}`;
+  const levels = (rule.level ?? []).filter((l) => LEVEL_WORDS[l]);
+  // All levels, or none, is any log.
+  const what =
+    levels.length === 0 || levels.length === VALID_LEVELS.length
+      ? 'logs'
+      : levels.map((l) => LEVEL_WORDS[l]).join(' or ');
+  if (rule.alertType === 'rate_of_change') return `${where}, ${what} ${summarizeRule(rule)}`;
+  const count = rule.threshold.toLocaleString('en-US');
+  return `${where}, ${count} or more ${what} in ${shortWindow(rule.timeWindow)}`;
+}
 
 export function summarizeRule(
   rule: Pick<

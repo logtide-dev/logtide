@@ -3,7 +3,7 @@
 	import { tick, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import type { DetectionEvent } from '@logtide/shared';
+	import type { ChannelDisplayType, DetectionEvent } from '@logtide/shared';
 	import { currentOrganization } from '$lib/stores/organization';
 	import { scopeStore, readScopeFromUrl } from '$lib/stores/scope';
 	import { toastStore } from '$lib/stores/toast';
@@ -16,6 +16,7 @@
 	import { getRecentDetections } from '$lib/api/siem';
 	import { projectsAPI } from '$lib/api/projects';
 	import { notificationChannelsAPI } from '$lib/api/notification-channels';
+	import { displayTypeOf } from '$lib/components/notification-channels/destination-types';
 	import { parseAlertPrefill, stripPrefillParams } from '$lib/components/alerts/alert-model';
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
 	import MoreActions from '$lib/components/app/MoreActions.svelte';
@@ -63,12 +64,14 @@
 	let detectionsError = $state(false);
 	const historyFailed = $derived(historyError || detectionsError);
 	let projects = $state<{ id: string; name: string }[]>([]);
-	let channelNames = $state<Record<string, string>>({});
+	let channels = $state<Record<string, { name: string; type: ChannelDisplayType }>>({});
 	let loading = $state(true);
 	let loadingMore = $state(false);
+	let historyLoading = $state(false);
 	let loadError = $state('');
 	let loadedOrg = $state<string | null>(null);
 	let loadedProject = $state<string | null>(null);
+	let loadedRule = $state<string | null>(null);
 	let busyIds = $state<string[]>([]);
 
 	let showCreate = $state(false);
@@ -127,9 +130,29 @@
 	// so a quiet project is not buried under a busy one's newest 50 rows.
 	const serverProjectId = $derived(scopeIds.length === 1 ? scopeIds[0] : null);
 
+	// ?tab=history&rule=<id>: the history of one rule. The server filters it, so old triggers are found too.
+	const historyRuleId = $derived(page.url.searchParams.get('tab') === 'history' ? page.url.searchParams.get('rule') : null);
+	const historyRule = $derived(rules.find((r) => r.id === historyRuleId) ?? null);
+	const historyRuleName = $derived(historyRule?.name ?? history.find((h) => h.ruleId === historyRuleId)?.ruleName ?? null);
+
+	function historyHref(rule: AlertRule): string {
+		const url = new URL(page.url);
+		for (const name of ['q', 'state', 'type']) url.searchParams.delete(name);
+		url.searchParams.set('tab', 'history');
+		url.searchParams.set('rule', rule.id);
+		return `${url.pathname}${url.search}`;
+	}
+
+	/** The query of the history, shared by every load. */
+	const historyOptions = (pid: string | null, ruleId: string | null) => ({
+		limit: HISTORY_PAGE,
+		...(pid ? { projectId: pid } : {}),
+		...(ruleId ? { ruleId } : {}),
+	});
+
 	const visibleRules = $derived(rules.filter((r) => inScope(r.projectId)));
-	const visibleHistory = $derived(history.filter((h) => inScope(h.projectId)));
-	const visibleDetections = $derived(detections.filter((d) => inScope(d.projectId)));
+	const visibleHistory = $derived(history.filter((h) => inScope(h.projectId) && (!historyRuleId || h.ruleId === historyRuleId)));
+	const visibleDetections = $derived(historyRuleId ? [] : detections.filter((d) => inScope(d.projectId)));
 	const projectNames = $derived(Object.fromEntries(projects.map((p) => [p.id, p.name])));
 	// Tab, search and filters live in the URL, so a view can be linked to.
 	let tab = $state('rules');
@@ -148,6 +171,16 @@
 		const url = new URL(page.url);
 		if (value) url.searchParams.set(name, value);
 		else url.searchParams.delete(name);
+		void goto(`${url.pathname}${url.search}`, { replaceState: true, keepFocus: true, noScroll: true });
+	}
+
+	function chooseTab(value: string) {
+		tab = value;
+		const url = new URL(page.url);
+		// One rule is chosen from its row; the tab itself shows all of them.
+		url.searchParams.delete('rule');
+		if (value === 'history') url.searchParams.set('tab', value);
+		else url.searchParams.delete('tab');
 		void goto(`${url.pathname}${url.search}`, { replaceState: true, keepFocus: true, noScroll: true });
 	}
 
@@ -190,7 +223,7 @@
 		}
 		bulkBusy = false;
 		if (failed > 0) toastStore.error(`${countRules(failed)} could not be changed`);
-		const message = `${countRules(done.length)} ${enabled ? 'enabled' : 'disabled'}`;
+		const message = `${countRules(done.length)} turned ${enabled ? 'on' : 'off'}`;
 		if (undoable && done.length > 0) {
 			toastStore.successWithAction(
 				message,
@@ -255,7 +288,9 @@
 	/** A tick (`quiet`) keeps what is on screen: no loading state, and what failed to load stays as it was. */
 	async function loadAll(id: string, quiet = false) {
 		const mine = ++seq;
+		historyLoading = false;
 		const pid = serverProjectId;
+		const ruleId = historyRuleId;
 		if (!quiet) {
 			loading = true;
 			loadError = '';
@@ -263,7 +298,7 @@
 		try {
 			const [rulesRes, historyRes, detectionsRes, projectsRes, channelsRes] = await Promise.allSettled([
 				alertsAPI.getAlertRules(id),
-				alertsAPI.getAlertHistory(id, { limit: HISTORY_PAGE, ...(pid ? { projectId: pid } : {}) }),
+				alertsAPI.getAlertHistory(id, historyOptions(pid, ruleId)),
 				getRecentDetections({
 					organizationId: id,
 					...(pid ? { projectId: pid } : {}),
@@ -303,23 +338,26 @@
 			if (projectsRes.status === 'fulfilled') projects = projectsRes.value.projects.map((p) => ({ id: p.id, name: p.name }));
 			else if (!quiet) projects = [];
 			if (channelsRes.status === 'fulfilled') {
-				channelNames = Object.fromEntries(channelsRes.value.map((c) => [c.id, `${c.type}: ${c.name}`]));
+				channels = Object.fromEntries(channelsRes.value.map((c) => [c.id, { name: c.name, type: displayTypeOf(c) }]));
 			} else if (!quiet) {
-				channelNames = {};
+				channels = {};
 			}
 			loadedOrg = id;
 			loadedProject = pid;
+			loadedRule = ruleId;
 		} finally {
 			if (mine === seq) loading = false;
 		}
 	}
 
-	// The scope narrowed to (or away from) one project: reload what the server filters.
-	async function reloadScoped(id: string, pid: string | null) {
+	// The scope narrowed to (or away from) one project or one rule: reload what the server filters.
+	async function reloadScoped(id: string, pid: string | null, ruleId: string | null) {
 		const mine = ++seq;
 		loadedProject = pid;
+		loadedRule = ruleId;
+		historyLoading = true;
 		const [historyRes, detectionsRes] = await Promise.allSettled([
-			alertsAPI.getAlertHistory(id, { limit: HISTORY_PAGE, ...(pid ? { projectId: pid } : {}) }),
+			alertsAPI.getAlertHistory(id, historyOptions(pid, ruleId)),
 			getRecentDetections({
 				organizationId: id,
 				...(pid ? { projectId: pid } : {}),
@@ -328,6 +366,7 @@
 			}),
 		]);
 		if (mine !== seq) return;
+		historyLoading = false;
 		if (historyRes.status === 'fulfilled') {
 			history = historyRes.value.history ?? [];
 			historyTotal = historyRes.value.total ?? history.length;
@@ -342,9 +381,11 @@
 
 	$effect(() => {
 		const pid = serverProjectId;
+		const ruleId = historyRuleId;
 		const id = orgId;
-		if (!id || id !== loadedOrg || pid === untrack(() => loadedProject)) return;
-		untrack(() => void reloadScoped(id, pid));
+		if (!id || id !== loadedOrg) return;
+		if (pid === untrack(() => loadedProject) && ruleId === untrack(() => loadedRule)) return;
+		untrack(() => void reloadScoped(id, pid, ruleId));
 	});
 
 	$effect(() => {
@@ -368,14 +409,14 @@
 	async function loadMoreHistory() {
 		if (!orgId || loadingMore) return;
 		const id = orgId;
+		const forRule = loadedRule;
 		loadingMore = true;
 		try {
 			const res = await alertsAPI.getAlertHistory(id, {
-				limit: HISTORY_PAGE,
+				...historyOptions(loadedProject, loadedRule),
 				offset: history.length,
-				...(loadedProject ? { projectId: loadedProject } : {}),
 			});
-			if (id !== orgId) return;
+			if (id !== orgId || forRule !== loadedRule) return;
 			history = [...history, ...(res.history ?? [])];
 			historyTotal = res.total ?? historyTotal;
 		} catch (e) {
@@ -500,7 +541,7 @@
 			try {
 				const res = await alertsAPI.updateAlertRule(id, rule.id, { enabled: !rule.enabled });
 				patchRow(res.alertRule);
-				toastStore.success(rule.enabled ? 'Alert disabled' : 'Alert enabled');
+				toastStore.success(rule.enabled ? 'Alert turned off' : 'Alert turned on');
 			} catch (e) {
 				toastStore.error(e instanceof Error ? e.message : 'Could not update the alert');
 			}
@@ -580,7 +621,7 @@
 			{/snippet}
 		</EmptyState>
 	{:else}
-		<Tabs value={tab} onValueChange={(v) => { tab = v; setParam('tab', v === 'history' ? v : ''); }} class="space-y-4">
+		<Tabs value={tab} onValueChange={chooseTab} class="space-y-4">
 			<TabsList>
 				<TabsTrigger value="rules">Rules</TabsTrigger>
 				<TabsTrigger value="history">History</TabsTrigger>
@@ -631,8 +672,8 @@
 						aria-label="Bulk actions"
 					>
 						<span class="text-sm" role="status">{chosen.length.toLocaleString('en-US')} selected</span>
-						<Button size="sm" variant="outline" disabled={bulkBusy} onclick={() => bulkToggle(true)}>Enable</Button>
-						<Button size="sm" variant="outline" disabled={bulkBusy} onclick={() => bulkToggle(false)}>Disable</Button>
+						<Button size="sm" variant="outline" disabled={bulkBusy} onclick={() => bulkToggle(true)}>Turn on</Button>
+						<Button size="sm" variant="outline" disabled={bulkBusy} onclick={() => bulkToggle(false)}>Turn off</Button>
 						<Button size="sm" variant="destructive" disabled={bulkBusy} onclick={() => (showBulkDelete = true)}>Delete</Button>
 						<Button size="sm" variant="ghost" onclick={() => (selectedIds = [])}>Clear selection</Button>
 					</div>
@@ -644,7 +685,8 @@
 					{history}
 					historyUnknown={historyError}
 					{projectNames}
-					{channelNames}
+					{channels}
+					{historyHref}
 					{highlightRuleId}
 					{loading}
 					{busyIds}
@@ -684,6 +726,23 @@
 			</TabsContent>
 
 			<TabsContent value="history" class="space-y-4">
+				{#if historyRuleId}
+					<div class="flex flex-wrap items-center gap-2" data-testid="history-of-rule">
+						<p class="min-w-0 flex-1 truncate text-sm">
+							{#if historyRuleName}
+								History of <span class="font-medium">{historyRuleName}</span>
+							{:else if loading || historyLoading}
+								History of one rule
+							{:else}
+								This rule no longer exists
+							{/if}
+						</p>
+						{#if canManage && historyRule}
+							<Button variant="outline" size="sm" onclick={() => historyRule && edit(historyRule)}>Edit rule</Button>
+						{/if}
+						<Button variant="ghost" size="sm" onclick={() => chooseTab('history')}>Show all alerts</Button>
+					</div>
+				{/if}
 				{#if historyFailed && !loading}
 					<LoadError message={historyError ? 'Could not load alert history' : 'Could not load detections'} onRetry={reloadRules} />
 				{/if}
@@ -693,10 +752,17 @@
 						detections={shownDetections}
 						{rules}
 						{projectNames}
-						{loading}
+						loading={loading || historyLoading}
 						hasMore={hasMoreHistory && !loadingMore}
 						onLoadMore={loadMoreHistory}
-					/>
+					>
+						{#snippet empty()}
+							<EmptyState
+								variant={filtering ? 'no-results' : 'no-data'}
+								title={filtering ? 'No alerts match this search' : historyRuleId ? 'This rule has not triggered yet' : 'No alerts yet'}
+							/>
+						{/snippet}
+					</AlertHistoryTable>
 				{/if}
 			</TabsContent>
 		</Tabs>

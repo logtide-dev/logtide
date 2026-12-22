@@ -13,7 +13,7 @@ export const STATE_OPTIONS = [
 	{ value: 'firing', label: 'Firing' },
 	{ value: 'ok', label: 'OK' },
 	{ value: 'snoozed', label: 'Snoozed' },
-	{ value: 'disabled', label: 'Disabled' },
+	{ value: 'disabled', label: 'Off' },
 ];
 
 export const TYPE_OPTIONS = [

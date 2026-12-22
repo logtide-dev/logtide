@@ -242,7 +242,7 @@
         {:else}
           <span class="inline-flex min-w-0 max-w-full items-center gap-1" data-fold={col.key}>
             {#if col.header && col.fold !== 'plain'}<span class="shrink-0">{col.header}:</span>{/if}
-            <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap" data-cut>{@render col.cell(row)}</span>
+            <span class="-mx-0.5 min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap px-0.5" data-cut>{@render col.cell(row)}</span>
           </span>
         {/if}
       {/each}

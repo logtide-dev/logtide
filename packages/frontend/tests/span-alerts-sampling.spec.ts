@@ -207,7 +207,8 @@ test.describe('Span alerts journey', () => {
     await page.goto(`${TEST_FRONTEND_URL}/dashboard/alerts?project=${ctx.projectId}`);
     const row = page.getByRole('row').filter({ hasText: name });
     await expect(row.getByTestId('span-summary')).toContainText('700', { timeout: 20000 });
-    await row.getByRole('button', { name: `Edit alert ${name}` }).click();
+    await row.getByRole('button', { name: `Actions for ${name}` }).click();
+    await page.getByRole('menuitem', { name: 'Edit' }).click();
 
     const dialog = page.getByTestId('span-alert-dialog');
     await expect(dialog).toBeVisible();

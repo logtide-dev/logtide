@@ -18,7 +18,7 @@
 	import { markEstimated } from '$lib/components/traces/estimated';
 	import EstimatedHint from '$lib/components/traces/EstimatedHint.svelte';
 	import { buildTraceUrl } from '$lib/components/siem/incidents/incident-model';
-	import { stateTone } from '$lib/utils/severity';
+	import StateBadge from '$lib/components/app/StateBadge.svelte';
 	import Button from '$lib/components/ui/button/button.svelte';
 
 	interface Props {
@@ -137,12 +137,12 @@
 	const asCell = (s: unknown) => s as Snippet<[Row]>;
 
 	const columns: DataTableColumn<Row>[] = [
-		{ key: 'time', header: 'Time', cell: asCell(timeCell) },
-		{ key: 'source', header: 'Source', cell: asCell(sourceCell) },
-		{ key: 'name', header: 'Name', class: 'min-w-[12rem]', cell: asCell(nameCell) },
-		{ key: 'project', header: 'Project', cell: asCell(projectCell) },
-		{ key: 'result', header: 'Result', cell: asCell(resultCell) },
-		{ key: 'links', header: 'Links', cell: asCell(linksCell) },
+		{ key: 'name', header: 'Name', main: true, cell: asCell(nameCell) },
+		{ key: 'time', header: 'Time', priority: 1, fold: 'plain', cell: asCell(timeCell) },
+		{ key: 'result', header: 'Result', priority: 2, fold: 'plain', cell: asCell(resultCell) },
+		{ key: 'source', header: 'Source', priority: 5, fold: sourceLabel, cell: asCell(sourceCell) },
+		{ key: 'project', header: 'Project', priority: 4, fold: projectOf, cell: asCell(projectCell) },
+		{ key: 'links', header: 'Links', priority: 3, fold: 'plain', cell: asCell(linksCell) },
 	];
 </script>
 
@@ -155,7 +155,7 @@
 {/snippet}
 
 {#snippet nameCell(r: Row)}
-	<span class="font-medium">{nameOf(r)}</span>
+	<span class="block truncate font-medium">{nameOf(r)}</span>
 	{#if r.kind === 'alert' && r.data.metricMetadata}
 		<span class="block text-xs text-muted-foreground tabular-nums" data-testid="metric-value">{metricValueOf(r.data)}</span>
 		{@const span = r.data.metricMetadata?.span}
@@ -178,18 +178,10 @@
 	{#if r.kind === 'detection'}
 		<SeverityBadge kind="severity" value={r.data.severity} />
 	{:else if r.data.notified}
-		{@const tone = stateTone('ok')}
-		<span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium {tone.badge}" data-testid="result-notified">
-			<span class="size-1.5 rounded-full {tone.dot}" aria-hidden="true"></span>
-			Notified
-		</span>
+		<StateBadge state="ok" label="Notified" testid="result-notified" />
 	{:else if r.data.error}
-		{@const tone = stateTone('failed')}
 		<span class="inline-flex flex-col items-start gap-1">
-			<span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium {tone.badge}" data-testid="result-failed">
-				<span class="size-1.5 rounded-full {tone.dot}" aria-hidden="true"></span>
-				Failed
-			</span>
+			<StateBadge state="failed" label="Failed" testid="result-failed" />
 			<button
 				type="button"
 				class="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
@@ -199,20 +191,16 @@
 				{expandedErrors.has(r.key) ? 'Hide error' : 'Show error'}
 			</button>
 			{#if expandedErrors.has(r.key)}
-				<span class="max-w-xs break-all font-mono text-xs text-destructive-text">{r.data.error}</span>
+				<span class="max-w-xs whitespace-normal break-all font-mono text-xs text-destructive-text">{r.data.error}</span>
 			{/if}
 		</span>
 	{:else}
-		{@const tone = stateTone('pending')}
-		<span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium {tone.badge}" data-testid="result-pending">
-			<span class="size-1.5 rounded-full {tone.dot}" aria-hidden="true"></span>
-			Pending
-		</span>
+		<StateBadge state="pending" label="Pending" testid="result-pending" />
 	{/if}
 {/snippet}
 
 {#snippet linksCell(r: Row)}
-	<span class="inline-flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+	<span class="inline-flex items-center gap-x-3">
 		{#if r.kind === 'alert' && r.data.alertType === 'span'}
 			<!-- Alerts stored before 1.9.2 still name the view in the query. -->
 			{@const query = r.data.metricMetadata?.span?.analyze_query?.replace(/^tab=analyze&?/, '')}
