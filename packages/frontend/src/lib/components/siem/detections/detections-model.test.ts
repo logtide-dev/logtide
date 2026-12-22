@@ -1,14 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import {
-  detectionsHref,
-  entityText,
-  groupKey,
-  groupRef,
-  parseFilters,
-  periodOf,
-  rowEnd,
-  serializeFilters,
-} from './detections-model';
+import { detectionsHref, entityText, entityTypeOf, groupKey, groupRef, markMatches, openDetection, parseFilters, periodOf, rowEnd, serializeFilters, withDetection } from './detections-model';
 
 const ref = {
   sigmaRuleId: 'r1', projectId: null, service: 'api', severity: 'high' as const,
@@ -67,5 +58,49 @@ describe('rows', () => {
   it('shortens hidden values', () => {
     expect(entityText('[HASH:0123456789abcdef]')).toBe('hidden value 01234567');
     expect(entityText('bob')).toBe('bob');
+  });
+});
+
+describe('the open detection', () => {
+  it('is in the address, next to the filters, and other filters close it', () => {
+    const list = new URL('http://x/dashboard/security/detections?project=p1&severity=high');
+    const open = withDetection(list, 'd1');
+    expect(open).toBe('/dashboard/security/detections?project=p1&severity=high&detection=d1');
+    const url = new URL(open, 'http://x');
+    expect(openDetection(url)).toBe('d1');
+    expect(withDetection(url, null)).toBe('/dashboard/security/detections?project=p1&severity=high');
+    expect(openDetection(serializeFilters({ ...parseFilters(url), page: 2 }, url))).toBeNull();
+  });
+});
+
+describe('entityTypeOf', () => {
+  it.each([
+    ['203.0.113.7', 'user', 'ip'],
+    ['2001:db8::1', 'host', 'ip'],
+    ['ada@example.com', 'ip', 'user'],
+    ['web-1', 'host', 'host'],
+    ['[HASH:abc123]', 'ip', 'ip'],
+  ] as const)('%s with %s chosen is %s', (value, chosen, type) => {
+    expect(entityTypeOf(value, chosen)).toBe(type);
+  });
+});
+
+describe('markMatches', () => {
+  const marked = (text: string, fields: Record<string, unknown> | null) => markMatches(text, fields).filter((p) => p.match).map((p) => p.text);
+
+  it('marks the matched values wherever they are, and loses no text', () => {
+    const text = 'Failed password for root from 203.0.113.7 port 22 (root)';
+    const fields = { user: 'root', src: '203.0.113.7', port: 22 };
+    expect(marked(text, fields)).toEqual(['root', '203.0.113.7', 'root']);
+    expect(markMatches(text, fields).map((p) => p.text).join('')).toBe(text);
+  });
+
+  it('takes values as text, never as a pattern', () => {
+    expect(marked('GET /a.*(b)?c', { path: '/a.*(b)?c' })).toEqual(['/a.*(b)?c']);
+  });
+
+  it('marks nothing when the whole message is the match, or there are no fields', () => {
+    expect(marked('all of it', { message: 'all of it' })).toEqual([]);
+    expect(marked('all of it', null)).toEqual([]);
   });
 });
