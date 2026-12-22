@@ -30,13 +30,13 @@ export const KIND_TEXT: Record<DetectorType, KindText> = {
     needs: 'At least 14 days of logs for the service. You choose the services one by one and try each on its own past first.',
     cannotSee: [
       'Anything written inside the logs: only how many there are, and how many are errors.',
-      'Changes shorter than 30 minutes: two 15 minute windows in a row must be out of line.',
-      'Small numbers: a few dozen logs more are never an alert.',
-      'Slow growth, or a new level that lasts several days: it becomes the usual.',
+      'A change has to fill two 15 minute windows in a row, so short ones are missed. A notice comes about 40 minutes or more after the change starts, later for a sender whose logs arrive late.',
+      'Small numbers: under 50 to 200 logs, or 10 to 50 errors, in 15 minutes (by sensitivity) is never too many. A steady service has to write about twice its usual to be told.',
+      'Slow growth (about 10 percent a week), or a new level seen on 3 days out of 7: it becomes the usual.',
       'Services that write in irregular bursts would raise too many alerts and are marked "too irregular".',
-      'The silence of a service that does not write around the clock. A "log heartbeat" monitor is made for that.',
+      'The silence of a quiet or part time service. It is told only for services that write in at least 9 of 10 windows, at hours where they always wrote and usually write 10 logs or more in 15 minutes (20 on Low). For a job that runs now and then, a "log heartbeat" monitor is made for that.',
     ],
-    fires: 'Tells your channels. It never opens a security incident.',
+    fires: 'Tells your channels. It never opens a security incident. In test, nothing is sent.',
   },
 };
 
@@ -79,8 +79,8 @@ export function productionActions(detector: {
 
 export const SENSITIVITY_TEXT: Record<Sensitivity, string> = {
   low: 'Low: fewer alerts. At least 200 logs or 50 errors in 15 minutes, and far above usual.',
-  medium: 'Medium: at least 100 logs or 20 errors in 15 minutes.',
-  high: 'High: more alerts. At least 50 logs or 10 errors in 15 minutes.',
+  medium: 'Medium: at least 100 logs or 20 errors in 15 minutes, and far above usual.',
+  high: 'High: more alerts. At least 50 logs or 10 errors in 15 minutes, and above usual.',
 };
 
 export const ANOMALY_LABELS = { high: 'Too many logs', errors: 'Too many errors', silent: 'No logs' } as const;
