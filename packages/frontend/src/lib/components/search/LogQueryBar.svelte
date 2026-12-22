@@ -69,7 +69,10 @@
   const reading = $derived(
     parsed.ok && !shownError ? queryReading(value, parsed.tokens, parsed.query) : null,
   );
-  const underline = $derived(shownError ? errorRange(value, parsed.tokens, shownError.position) : null);
+  // A position below zero: the server did not say where.
+  const underline = $derived(
+    shownError && shownError.position >= 0 ? errorRange(value, parsed.tokens, shownError.position) : null,
+  );
   const segments = $derived(splitAtRange(tokenSegments(value, parsed.tokens), underline));
   const context = $derived(getCompletionContext(value, caret));
   const suggestions = $derived(open && !disabled ? suggest(context, { fields, valuesFor }) : []);
@@ -147,6 +150,8 @@
   function acceptChangesNothing(index: number): boolean {
     const s = suggestions[index];
     if (!s || context.kind === "none") return true;
+    // A bare `~` typed as free text is a search of its own: only Tab or a click completes it.
+    if (s.kind === "regex" && context.kind === "field") return true;
     return value.slice(context.start, context.end) === s.insert;
   }
 
@@ -166,7 +171,8 @@
   }
 
   function handleKeydown(event: KeyboardEvent) {
-    if (disabled) return;
+    // Keys that drive an input method (Japanese, Chinese) belong to it; 229 is Safari.
+    if (disabled || event.isComposing || event.keyCode === 229) return;
     switch (event.key) {
       case "ArrowDown":
         event.preventDefault();
@@ -296,12 +302,14 @@
   <div aria-live="polite">
     {#if shownError}
       <p id={ERROR_ID} role={assertive ? "alert" : undefined} class="mt-1 text-xs text-destructive-text">
-        {shownError.message} (position {shownError.position + 1})
-      </p>
-    {:else if reading}
-      <p id={READING_ID} class="mt-1 break-words text-xs text-muted-foreground">
-        Read as: <code class="font-mono text-foreground">{reading}</code>
+        {shownError.message}{shownError.position >= 0 ? ` (position ${shownError.position + 1})` : ""}
       </p>
     {/if}
   </div>
+  <!-- Outside the live region: heard when the input is focused, not on every keystroke. -->
+  {#if reading}
+    <p id={READING_ID} class="mt-1 line-clamp-2 break-words text-xs text-muted-foreground" title={reading}>
+      Read as: <code class="font-mono text-foreground">{reading}</code>
+    </p>
+  {/if}
 </div>

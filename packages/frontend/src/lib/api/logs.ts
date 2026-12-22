@@ -21,7 +21,7 @@ export interface LogEntry {
   hostname?: string | null;
 }
 
-/** A `q` the server could not parse: `position` is the 0-based character index. */
+/** A `q` the server could not run: `position` is the 0-based character index, -1 when unknown. */
 export class LogQueryError extends Error {
   readonly position: number;
 
@@ -167,9 +167,10 @@ async function throwForResponse(response: Response, fallback: string, q?: string
       } else if (typeof position === 'number') {
         throw new LogQueryError(typeof error === 'string' ? error : 'Invalid query', position);
       } else {
-        const regexAt = q?.search(/~i?\(/) ?? -1;
-        if (regexAt >= 0 && code === undefined && typeof error === 'string') {
-          throw new LogQueryError(error, regexAt);
+        const regexes = [...(q ?? '').matchAll(/~i?\(/g)];
+        if (regexes.length > 0 && code === undefined && typeof error === 'string') {
+          // With several, the server does not say which one it refused.
+          throw new LogQueryError(error, regexes.length === 1 ? regexes[0].index : -1);
         }
       }
     }

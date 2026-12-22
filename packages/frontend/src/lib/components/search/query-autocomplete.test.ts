@@ -92,6 +92,7 @@ describe('getCompletionContext', () => {
       start: 8,
       end: 14,
       inList: false,
+      quoted: true,
     }));
 
   it('extends the end to the rest of the token under the caret', () => {
@@ -223,4 +224,13 @@ describe('groups and regex', () => {
     expect(getCompletionContext('~("se', 5)).toEqual({ kind: 'none' });
     expect(getCompletionContext('~("(a|se', 8)).toEqual({ kind: 'none' });
   });
+});
+
+describe('regex form only where a regex can go', () => {
+  const sources = { fields: [] as string[], valuesFor: () => [] as string[] };
+
+  it.each(['status:(~', 'status:(500 OR ~', 'status:(~i', 'path:"~', 'path:"~i', '(env:(a OR ~'])(
+    'offers nothing for %j',
+    (input) => expect(suggest(getCompletionContext(input, input.length), sources)).toEqual([]),
+  );
 });

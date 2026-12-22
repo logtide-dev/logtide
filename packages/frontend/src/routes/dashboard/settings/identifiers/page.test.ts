@@ -115,3 +115,26 @@ describe('identifiers page', () => {
     await waitFor(() => expect(screen.queryByText('No matches found')).toBeNull());
   });
 });
+
+describe('identifiers test dialog, late answers', () => {
+  it('drops the answer for an input that changed meanwhile', async () => {
+    let answer!: (r: { matches: string[]; count: number }) => void;
+    h.testPattern.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    h.listPatterns.mockResolvedValue({
+      custom: [
+        { id: 'p1', name: 'c', displayName: 'Customer ID', pattern: 'CUS', fieldNames: [], priority: 50, enabled: true },
+      ],
+      defaults: [],
+    });
+    render(Page);
+    await screen.findByText('Customer ID');
+    await fireEvent.click(screen.getByRole('button', { name: 'Test Customer ID' }));
+    const text = await screen.findByLabelText('Sample text');
+    await fireEvent.input(text, { target: { value: 'CUS one' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Run test' }));
+    await fireEvent.input(text, { target: { value: 'something else' } });
+    answer({ matches: ['CUS'], count: 1 });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Run test' })).toBeEnabled());
+    expect(screen.queryByText('Matches (1)')).toBeNull();
+  });
+});

@@ -823,6 +823,8 @@
 
   function handleSubmit(next: string) {
     q = next.trim();
+    // Server error positions count in the text sent: show that one.
+    draftQ = q;
     const parsed = parseLogQuery(q);
     if (parsed.ok) recorder.submit(toSavedState(currentState(), customColumns));
     if (live) startLive([]);
@@ -1641,6 +1643,8 @@
             title="Waiting for new logs"
             description="Logs that match the query appear here as they arrive."
           />
+        {:else if queryError && rows.length === 0 && !loading}
+          <EmptyState variant="no-results" title="Could not run this query" description="Fix the query above and search again." />
         {:else if resultsState === "loading"}
           <SkeletonTable rows={8} columns={6} />
         {:else if resultsState === "error"}

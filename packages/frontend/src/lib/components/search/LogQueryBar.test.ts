@@ -188,7 +188,9 @@ describe('LogQueryBar with groups and regex', () => {
     const { input } = setup();
     await type(input, 'a OR b c');
     const line = screen.getByText('c AND (a OR b)');
-    expect(line.closest('[aria-live="polite"]')).not.toBeNull();
+    // Read on focus through aria-describedby, not announced again on every keystroke.
+    expect(line.closest('[aria-live]')).toBeNull();
+    expect(line.closest('p')?.className).toContain('line-clamp-2');
     expect(input.getAttribute('aria-describedby')).toBe(line.closest('p')?.id);
     await type(input, 'a OR b');
     expect(screen.queryByText(/Read as/)).toBeNull();
@@ -203,5 +205,40 @@ describe('LogQueryBar with groups and regex', () => {
     }
     expect(onSubmit).not.toHaveBeenCalled();
     expect(screen.getByRole('alert').textContent).toContain('position');
+  });
+});
+
+describe('LogQueryBar keys', () => {
+  it.each(['~', 'timeout ~i'])('searches on Enter for a bare tilde in %j', async (value) => {
+    const { input, onSubmit } = setup();
+    await type(input, value);
+    await key(input, 'Enter');
+    expect(onSubmit).toHaveBeenCalledWith(value);
+    expect(input.value).toBe(value);
+  });
+
+  it('still completes the regex form of a field with Enter', async () => {
+    const { input, onSubmit } = setup();
+    await type(input, 'path:~');
+    await key(input, 'Enter');
+    expect(input.value).toBe('path:~("")');
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])('leaves the Enter of a composition alone (%o)', async (init) => {
+    const { input, onSubmit } = setup();
+    await type(input, 'lev');
+    await fireEvent.keyDown(input, { key: 'Enter', ...init });
+    expect(input.value).toBe('lev');
+    expect(onSubmit).not.toHaveBeenCalled();
+    await type(input, 'timeout');
+    await fireEvent.keyDown(input, { key: 'Enter', ...init });
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('points nowhere for a server error without a position', () => {
+    const { container } = setup({ value: 'a', serverError: { message: 'Regex refused', position: -1 } });
+    expect(screen.getByRole('alert').textContent?.trim()).toBe('Regex refused');
+    expect(container.querySelector('.decoration-wavy')).toBeNull();
   });
 });
