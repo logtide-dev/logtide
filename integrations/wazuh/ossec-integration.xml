@@ -1,0 +1,16 @@
+<!--
+  Add to /var/ossec/etc/ossec.conf on the Wazuh manager (Wazuh 4.x).
+  A first configuration assessment (SCA) of an agent raises well over a hundred
+  level 7 alerts. Raise <level>, or switch SCA off, if you do not want them.
+-->
+<ossec_config>
+  <integration>
+    <name>custom-logtide</name>
+    <hook_url>https://logtide.example.com/api/v1/receivers/RECEIVER_ID/TOKEN</hook_url>
+    <level>7</level>
+    <alert_format>json</alert_format>
+    <!-- seconds per attempt and extra attempts for one alert -->
+    <timeout>5</timeout>
+    <retries>2</retries>
+  </integration>
+</ossec_config>
