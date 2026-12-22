@@ -78,10 +78,16 @@ describe('large ingestion requests', () => {
     expect(res.json().rejectedCount).toBe(30_000);
   });
 
-  it('does not read the rest of a request that is nearly all invalid', async () => {
-    const res = await post('/api/v1/ingest', [good, ...many(20_000, {}), good]);
-    expect(res.json().received).toBe(1);
-    expect(res.json().rejectedCount).toBe(20_001);
+  it('keeps the good logs that come after many bad ones', async () => {
+    const res = await post('/api/v1/ingest', [good, ...many(20_000, {}), ...many(40_000, good)]);
+    expect(res.json().received).toBe(40_001);
+    expect(res.json().rejectedCount).toBe(20_000);
+  });
+
+  it('does not read the rest of a request that starts with nothing valid', async () => {
+    const res = await post('/api/v1/ingest', [...many(10_000, {}), good]);
+    expect(res.statusCode).toBe(400);
+    expect(ingestLogs).not.toHaveBeenCalled();
   });
 
   it('refuses an oversized {"logs": []} without reading its items', async () => {

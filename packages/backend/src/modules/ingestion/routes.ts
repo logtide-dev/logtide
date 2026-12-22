@@ -18,7 +18,7 @@ export const MAX_LOGS_PER_REQUEST = 100_000;
 const MAX_BATCH_LOGS = 1000;
 /** Rejected logs listed one by one in an answer; the others are only counted. */
 const MAX_LISTED_INVALID = 100;
-/** With this many invalid logs, and nine in ten invalid, the rest of a request is not read. */
+/** A request whose first this many logs are all invalid is not read further. */
 const INVALID_BEFORE_GIVING_UP = 10_000;
 /** Longest stretch a long request keeps the others waiting while its logs are read. */
 const SLICE_MS = 10;
@@ -336,7 +336,8 @@ const readLogs = async (rawLogs: unknown[]) => {
   const turn = takingTurns();
   for (let index = 0; index < rawLogs.length; index++) {
     if (index % 64 === 63) await turn();
-    if (invalidCount >= INVALID_BEFORE_GIVING_UP && invalidCount > 9 * logs.length) {
+    // Once anything was valid the request is read to its end: good logs are never left behind.
+    if (index === INVALID_BEFORE_GIVING_UP && logs.length === 0) {
       invalidCount += rawLogs.length - index;
       break;
     }
