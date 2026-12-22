@@ -12,7 +12,7 @@ import { afterGrouping } from '../../grouping/after.js';
 import { groupDetections } from '../../grouping/group.js';
 import { recordDetections, type RecordedMatch } from '../../grouping/record.js';
 import type { DetectionEntity } from '../../grouping/entity.js';
-import { travelConfigSchema, type TravelConfig } from '../types.js';
+import { travelConfigSchema, type TravelConfig } from './config.js';
 import { evaluateTravel } from './evaluate.js';
 import { comparableIp, ipMatcher, isNotPublic, pairKey, userKey } from './places.js';
 import { signInReader, type ExtractedSignIn, type PlaceLookup, type SignInLog } from './signins.js';

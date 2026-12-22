@@ -5,12 +5,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { db } from '../../../database/index.js';
 import { reservoir } from '../../../database/reservoir.js';
 import { build } from '../../../server.js';
-import { previewTravel } from '../../../modules/siem/detectors/service.js';
+import { previewTravel } from '../../../modules/siem/detectors/travel/analyst.js';
 import { SIGN_IN_DEFINITIONS } from '../../../modules/siem/detectors/travel/definitions.js';
 import { cleanTravelData } from '../../../modules/siem/detectors/travel/retention.js';
 import { processSignIns } from '../../../modules/siem/detectors/travel/service.js';
 import type { PlaceLookup, SignInLog } from '../../../modules/siem/detectors/travel/signins.js';
-import { travelConfigSchema } from '../../../modules/siem/detectors/types.js';
+import { travelConfigSchema } from '../../../modules/siem/detectors/travel/config.js';
 import { createTestSession } from '../../helpers/auth.js';
 import { createTestUser } from '../../helpers/factories.js';
 import { addOrgMember } from '../incidents/fixtures.js';

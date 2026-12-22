@@ -1,6 +1,6 @@
 /** Ready made sources of sign-ins, with the pipeline that gives their fields. */
 import type { PipelineStep } from '../../../log-pipeline/types.js';
-import type { SignInSource } from '../types.js';
+import type { SignInSource } from './config.js';
 
 export interface SignInDefinition {
   id: 'sshd' | 'cloudtrail';

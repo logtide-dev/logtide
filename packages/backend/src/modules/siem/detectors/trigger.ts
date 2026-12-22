@@ -4,7 +4,7 @@
  */
 import { db } from '../../../database/connection.js';
 import { createQueue } from '../../../queue/connection.js';
-import { travelConfigSchema } from './types.js';
+import { travelConfigSchema } from './travel/config.js';
 import { compileMatcher, type SignInLog } from './travel/signins.js';
 import type { SignInBatch } from './travel/service.js';
 

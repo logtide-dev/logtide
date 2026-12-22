@@ -4,7 +4,7 @@ import { containsMaskingLabel, isMaskingLabel } from '../../../pii-masking/maske
 import type { LogEntry } from '../../../sigma/detection-engine.js';
 import { normalizeIp } from '../../../auth/origin-allowlist.js';
 import { isIP } from 'node:net';
-import type { SignInSource } from '../types.js';
+import type { SignInSource } from './config.js';
 import { userKey } from './places.js';
 import type { GeoPlace } from './types.js';
 

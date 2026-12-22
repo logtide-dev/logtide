@@ -1,107 +1,87 @@
-/** Detectors: what is stored in `detectors.config` and what the API takes and gives. */
-import { z } from 'zod';
-import { parseLogQuery, type Severity } from '@logtide/shared';
-import { parseRange } from '../grouping/address.js';
+/** What every kind of detector shares. */
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { Severity } from '@logtide/shared';
 
-const MAX_RANGES = 200;
-const MAX_EXCLUDED = 200;
-
-const rangeSchema = z
-  .string()
-  .trim()
-  .max(60)
-  .refine((v) => parseRange(v) !== null, { message: 'Not an IP address or range' });
-
-const fieldSchema = z.string().trim().min(1).max(100);
-
-/** Where sign-ins are read from: a search, and the fields that say who and from where. */
-export const signInSourceSchema = z.object({
-  name: z.string().trim().min(1).max(100).optional(),
-  query: z
-    .string()
-    .trim()
-    .min(1)
-    .max(2000)
-    .superRefine((q, ctx) => {
-      const parsed = parseLogQuery(q);
-      if (!parsed.ok) ctx.addIssue({ code: 'custom', message: parsed.error.message });
-    }),
-  /** Metadata paths, the first with a value wins. */
-  userFields: z.array(fieldSchema).min(1).max(5),
-  ipFields: z.array(fieldSchema).min(1).max(5),
-  /** Where a geoip pipeline step left the place, used when the address is masked. */
-  geoField: fieldSchema.default('geo'),
-});
-
-export const travelConfigSchema = z.object({
-  signIns: z.array(signInSourceSchema).min(1).max(5),
-  maxSpeedKmh: z.number().int().min(100).max(5000).default(900),
-  minDistanceKm: z.number().int().min(50).max(5000).default(500),
-  /** Shared accounts such as root, never judged and never stored. */
-  excludedUsers: z.array(z.string().trim().min(1).max(256)).max(MAX_EXCLUDED).default([]),
-  vpnRanges: z.array(rangeSchema).max(MAX_RANGES).default([]),
-  officeRanges: z.array(rangeSchema).max(MAX_RANGES).default([]),
-});
-
-export type SignInSource = z.infer<typeof signInSourceSchema>;
-export type TravelConfig = z.infer<typeof travelConfigSchema>;
-
-export type AddressStatus = 'pending' | 'office' | 'vpn' | 'attack';
+export type DetectorType = 'impossible_travel' | 'log_volume';
+export type DetectorState = 'draft' | 'test' | 'production' | 'off';
 
 export interface DetectorView {
   id: string;
-  type: 'impossible_travel' | 'log_volume';
+  type: DetectorType;
   name: string;
   projectId: string | null;
-  state: 'draft' | 'test' | 'production' | 'off';
+  state: DetectorState;
   severity: Severity;
   config: Record<string, unknown>;
   opensIncident: boolean;
   channelIds: string[];
+  emailRecipients: string[];
   lastFiredAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
-export interface KnownPlaceView {
-  id: string;
-  userKey: string;
-  places: [string, string];
-  /** `proposed`: seen on three days or more and never impossible. */
-  status: 'proposed' | 'confirmed';
-  seenDays: string[];
-  confirmedBy: string | null;
-  confirmedAt: string | null;
-  expiresAt: string | null;
+/** A row of the list: the detector and what its kind has to say about it. */
+export interface DetectorListItem extends DetectorView {
+  summary: Record<string, unknown> | null;
 }
 
-export interface AddressView {
-  id: string;
-  ip: string;
-  status: AddressStatus;
-  users: number;
-  incidentId: string | null;
-  proposedAt: string;
-  decidedBy: string | null;
-  decidedAt: string | null;
+/** A request that cannot be done; the message is for the user. */
+export class DetectorError extends Error {
+  constructor(
+    message: string,
+    readonly statusCode: 400 | 404 | 409 = 400,
+  ) {
+    super(message);
+    this.name = 'DetectorError';
+  }
 }
 
-export interface PreviewAlert {
-  userKey: string;
-  day: string;
-  from: { place: string; ip: string | null; time: string };
-  to: { place: string; ip: string | null; time: string };
-  distanceKm: number;
-  speedKmh: number | null;
+export interface ConfigContext {
+  organizationId: string;
+  projectId: string | null;
 }
 
-export interface PreviewResult {
-  logs: number;
-  signIns: number;
-  users: number;
-  alerts: PreviewAlert[];
-  /** More logs matched than were read: the oldest were judged. */
-  truncated: boolean;
-  /** Matching logs without a user or a place. */
-  unreadable: { noUser: number; noPlace: number };
+/** What the routes of a kind get, to check the caller and write the audit log the same way. */
+export interface DetectorRouteTools {
+  /** Sends the refusal and returns false when the caller is not allowed. Writing is for owners and admins. */
+  allow(request: FastifyRequest, reply: FastifyReply, organizationId: string, write?: boolean): Promise<boolean>;
+  audit(
+    request: FastifyRequest,
+    organizationId: string,
+    action: AuditActionName,
+    detectorId: string,
+    metadata?: Record<string, unknown>,
+  ): Promise<void>;
+  /** Turns a DetectorError into its answer. */
+  answer<T>(reply: FastifyReply, run: () => Promise<T>): Promise<T | FastifyReply>;
+}
+
+export type AuditActionName = import('../../audit-log/actions.js').AuditAction;
+
+/** One kind of detector. Registered in kinds.ts. */
+export interface DetectorKind {
+  type: DetectorType;
+  defaults: { severity: Severity; opensIncident: boolean };
+  /** False when detections of this kind never open incidents. */
+  canOpenIncidents: boolean;
+  /** Whether it sends to email addresses of its own, besides channels. */
+  takesEmailRecipients: boolean;
+  /**
+   * The configuration as it is stored, with defaults filled. Throws a ZodError
+   * or a DetectorError for one that cannot be used.
+   */
+  parseConfig(config: unknown, context: ConfigContext): Record<string, unknown> | Promise<Record<string, unknown>>;
+  /** What the configuration would have raised lately. Stores nothing. */
+  preview(context: ConfigContext, config: Record<string, unknown>): Promise<unknown>;
+  /** It starts looking: the state became test or production from draft or off. */
+  onActivate?(detector: DetectorView, organizationId: string): Promise<void>;
+  /** Before the row goes; rows that reference it cascade by themselves. */
+  onDelete?(detector: DetectorView, organizationId: string): Promise<void>;
+  /** After any create, change or delete, for caches. */
+  onChange?(): void;
+  /** For the list, by detector id. */
+  summarize?(organizationId: string, ids: string[]): Promise<Map<string, Record<string, unknown>>>;
+  /** Routes of its own, under /api/v1/siem/detectors. */
+  routes?(fastify: FastifyInstance, tools: DetectorRouteTools): void;
 }

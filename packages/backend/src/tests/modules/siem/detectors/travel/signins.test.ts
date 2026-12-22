@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { parsePipelineYaml } from '../../../../../modules/log-pipeline/yaml.js';
 import { SIGN_IN_DEFINITIONS, SSHD_PATTERN } from '../../../../../modules/siem/detectors/travel/definitions.js';
 import { signInReader, type PlaceLookup, type SignInLog } from '../../../../../modules/siem/detectors/travel/signins.js';
-import { signInSourceSchema, travelConfigSchema } from '../../../../../modules/siem/detectors/types.js';
+import { signInSourceSchema, travelConfigSchema } from '../../../../../modules/siem/detectors/travel/config.js';
 
 const [sshd, cloudtrail] = SIGN_IN_DEFINITIONS;
 const regex = new RegExp(expandGrok(SSHD_PATTERN).source);
