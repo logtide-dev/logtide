@@ -1334,8 +1334,11 @@ describe('ClickHouse traces by hour (integration)', { timeout: slow(30_000) }, (
 
   it('an audit costs what arrived, not the table', async () => {
     const engine = await start({ tracesByHourOptions: NO_TOTALS });
+    (engine as any).tracesByHour.stop(); // only the statements of the audits are counted
     await fill();
     await audit();
+    // What arrives stays in parts of its own: merged with the old rows it would be read with them, which a slow server makes likely.
+    await command('SYSTEM STOP MERGES traces');
     await engine.upsertTraces(Array.from({ length: 100 }, (_, i) => partial(`new-${i}`, 10 * DAY + i, 10 * DAY + i + 5)));
     for (const table of ['traces', HOURLY]) {
       const read = await rowsRead(table, async () => {
