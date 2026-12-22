@@ -9,7 +9,7 @@ const h = vi.hoisted(() => ({
   deleteRule: vi.fn(),
   testMasking: vi.fn(),
   getProjects: vi.fn(),
-  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
 }));
 
 vi.mock('$app/navigation', () => ({ goto: h.goto }));
@@ -67,6 +67,7 @@ describe('PII masking page', () => {
     });
     h.toast.success.mockReset();
     h.toast.error.mockReset();
+    h.toast.warning.mockReset();
     h.listRules.mockResolvedValue([rule()]);
     h.getProjects.mockResolvedValue({
       projects: [
@@ -309,5 +310,71 @@ describe('PII masking page', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(screen.queryByText('Checkout rule')).toBeNull();
     expect(screen.getByText('Billing rule')).toBeInTheDocument();
+  });
+
+  const names = (over: Record<string, unknown> = {}) =>
+    rule({ id: 'f1', name: 'tokens', displayName: 'My tokens', patternType: 'field_name', regexPattern: null, fieldNames: ['a_token', 'b_token'], ...over });
+
+  it('warns when names are removed from a rule', async () => {
+    h.listRules.mockResolvedValue([names()]);
+    render(Page);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Edit My tokens' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).not.toContain('will be stored unmasked');
+    await fireEvent.input(screen.getByLabelText('Field names'), { target: { value: 'a_token' } });
+    expect(dialog.textContent).toContain('b_token will be stored unmasked');
+  });
+
+  it('warns when a rule is switched off', async () => {
+    h.listRules.mockResolvedValue([names()]);
+    render(Page);
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Enable My tokens' }));
+    await waitFor(() => expect(h.toast.warning).toHaveBeenCalledWith(expect.stringContaining('no longer masked')));
+  });
+
+  it('says how soon a change applies', async () => {
+    render(Page);
+    await screen.findByText('Custom ID');
+    expect(screen.getByTestId('pii-callouts').textContent).toContain('within 5 minutes');
+  });
+
+  it('shows a failed load as an error, never as no rules', async () => {
+    h.listRules.mockRejectedValue(new Error('down'));
+    render(Page);
+    expect((await screen.findAllByRole('alert'))[0].textContent).toContain('Could not load');
+    expect(screen.queryByText('No field name rules configured.')).toBeNull();
+    h.listRules.mockResolvedValue([rule()]);
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Retry' })[0]);
+    expect(await screen.findByText('Custom ID')).toBeInTheDocument();
+  });
+
+  describe('a project override of an organization rule', () => {
+    const org = () => names({ id: 'o1', enabled: true });
+    const override = (over: Record<string, unknown> = {}) => names({ id: 'p1r', projectId: 'p1', ...over });
+
+    async function openProject(rules: unknown[]) {
+      // Under All projects the API returns the organization rows only.
+      h.listRules.mockImplementation(async (_org: string, project?: string) => (project ? rules : [org()]));
+      render(Page);
+      await screen.findByText('My tokens');
+      await chooseSelectOption(screen.getByLabelText('Applies to:'), 'Checkout');
+      await waitFor(() => expect(h.listRules).toHaveBeenLastCalledWith('org-1', 'p1'));
+      await screen.findByRole('button', { name: 'Edit My tokens' });
+    }
+
+    it('says that switching it off leaves the organization rule masking', async () => {
+      await openProject([org(), override({ enabled: false })]);
+      expect(await screen.findByText(/still masked by the organization rule/i)).toBeInTheDocument();
+      await fireEvent.click(screen.getByRole('button', { name: 'Edit My tokens' }));
+      expect((await screen.findByRole('dialog')).textContent).toContain('the organization rule still masks this project');
+    });
+
+    it('says what deleting it does', async () => {
+      await openProject([org(), override()]);
+      await fireEvent.click(await screen.findByRole('button', { name: 'Delete My tokens' }));
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog.textContent).toContain('goes back to the organization rule');
+      expect(dialog.textContent).not.toContain('no longer be masked');
+    });
   });
 });

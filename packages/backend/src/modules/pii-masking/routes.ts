@@ -262,13 +262,32 @@ export default async function piiMaskingRoutes(fastify: FastifyInstance) {
       }
 
       try {
-        const rule = await piiMaskingService.updateRule(
-          request.params.id,
-          organizationId,
-          request.body
-        );
+        const update = () => piiMaskingService.updateRule(request.params.id, organizationId, request.body);
+        const stored = await piiMaskingService.findRule(request.params.id, organizationId);
+        // A built-in rule given its own field names counts as a custom one from
+        // then on, so it goes through the same limit as creating one.
+        const turnsCustom =
+          !!stored &&
+          piiMaskingService.isBuiltinRule(stored) &&
+          !piiMaskingService.isBuiltinRule({ ...stored, fieldNames: request.body.fieldNames ?? stored.fieldNames });
+        const rule = turnsCustom
+          ? await withLimitLockWhenCapped(organizationId, 'pii.max_custom_rules', async () => {
+              await context.runAsSystem('pii:update-limit-check', async () => {
+                await context.with({ organizationId }, async () => {
+                  const count = await piiMaskingService.countCustomRules(organizationId);
+                  await assertWithinLimit('pii.max_custom_rules', count);
+                });
+              });
+              return update();
+            })
+          : await update();
 
-        const piiAction = request.body.enabled === true ? 'rule.enabled' as const : request.body.enabled === false ? 'rule.disabled' as const : 'rule.updated' as const;
+        const onlySwitched = Object.keys(request.body).every((key) => key === 'enabled');
+        const piiAction = !onlySwitched
+          ? ('rule.updated' as const)
+          : request.body.enabled
+            ? ('rule.enabled' as const)
+            : ('rule.disabled' as const);
         await auditLogService.record({
           action: piiAction,
           target: { type: 'pii_masking_rule', id: request.params.id },
@@ -278,6 +297,7 @@ export default async function piiMaskingRoutes(fastify: FastifyInstance) {
 
         return reply.send({ success: true, data: rule });
       } catch (error) {
+        if (error instanceof CapabilityError) throw error;
         const msg = error instanceof Error ? error.message : 'Failed to update rule';
         console.error('[PiiMasking] Error updating rule:', error);
         return reply.status(400).send({ success: false, error: msg });

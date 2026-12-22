@@ -171,12 +171,49 @@
   // Only the newest load may write: an older answer (another project or
   // organization, chosen since) is dropped.
   let loadSeq = 0;
+  let loadFailed = $state(false);
+
+  // The organization rule a project row of the same name sits on top of.
+  function organizationRule(rule: PiiMaskingRule): PiiMaskingRule | undefined {
+    return rules.find((r) => r.projectId === null && r.name === rule.name && r.id !== rule.id);
+  }
+
+  // Ingestion skips a disabled project row, so the organization rule keeps applying.
+  function stillMaskedByOrganization(rule: PiiMaskingRule): boolean {
+    return !!rule.projectId && !rule.enabled && !!organizationRule(rule)?.enabled;
+  }
+
+  const removedNames = $derived.by(() => {
+    if (isCreating || !editingRule || formPatternType !== 'field_name') return [];
+    const kept = new Set(formFieldNames.split(',').map((f) => f.trim().toLowerCase()));
+    return editingRule.fieldNames.filter((f) => !kept.has(f.toLowerCase()));
+  });
+
+  // Saving the dialog with the switch off, in a project whose organization has the rule on.
+  const offButOrganizationMasks = $derived(
+    !formEnabled &&
+      !isCreating &&
+      !!selectedProjectId &&
+      rules.some((r) => r.projectId === null && r.name === editingRule?.name && r.enabled)
+  );
+
+  const deleteDescription = $derived.by(() => {
+    const name = editingRule?.displayName ?? 'this rule';
+    const behind = editingRule?.projectId ? organizationRule(editingRule) : undefined;
+    const effect = behind
+      ? `This project goes back to the organization rule, which is ${behind.enabled ? 'on' : 'off'}.`
+      : editingRule?.projectId
+        ? 'New data of this project will no longer be masked by it.'
+        : 'New data will no longer be masked by it. A built-in rule goes back to its default, off.';
+    return `Delete ${name}? ${effect} Logs already stored do not change. This cannot be undone.`;
+  });
 
   async function loadRules() {
     const orgId = currentOrgId;
     if (!orgId) return;
     const seq = ++loadSeq;
     loading = true;
+    loadFailed = false;
     try {
       const loaded = await piiMaskingAPI.listRules(orgId, selectedProjectId || undefined);
       if (seq === loadSeq) rules = loaded;
@@ -184,6 +221,7 @@
       if (seq !== loadSeq) return;
       console.error('Failed to load PII masking rules:', e);
       rules = [];
+      loadFailed = true;
       toastStore.error('Could not load PII masking rules');
     } finally {
       if (seq === loadSeq) loading = false;
@@ -377,7 +415,15 @@
         // Update locally to avoid full page refresh
         rules = rules.map((r) => r.id === rule.id ? { ...r, enabled: !r.enabled } : r);
       }
-      toastStore.success(!rule.enabled ? `${rule.displayName} enabled` : `${rule.displayName} disabled`);
+      if (!rule.enabled) {
+        toastStore.success(`${rule.displayName} enabled`);
+      } else if (selectedProjectId && rules.some((r) => r.projectId === null && r.name === rule.name && r.enabled)) {
+        toastStore.warning(
+          `${rule.displayName} is off for this project, but the organization rule still masks it. Turn it off under All projects to stop that.`
+        );
+      } else {
+        toastStore.warning(`${rule.displayName} disabled. New data is no longer masked by it.`);
+      }
     } catch (e) {
       const msg = describeApiError(e, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Could not update rule');
       toastStore.error(msg);
@@ -471,6 +517,13 @@
   <title>PII masking - LogTide</title>
 </svelte:head>
 
+{#snippet loadError()}
+  <div class="flex flex-wrap items-center gap-3 py-4" role="alert">
+    <p class="text-sm text-destructive-text">Could not load the masking rules.</p>
+    <Button variant="outline" size="sm" onclick={() => loadRules()}>Retry</Button>
+  </div>
+{/snippet}
+
 <PageHeader
   title="PII masking"
   appliesTo="organization"
@@ -493,6 +546,7 @@
     <ul class="list-disc space-y-1 pl-5 text-muted-foreground">
       <li>Rules apply to new data only. Existing logs are not changed.</li>
       <li>Rules also cover trace spans.</li>
+      <li>A change usually applies at once, and always within 5 minutes.</li>
       <li>
         Records whose masking fails are rejected and reported in the ingest response
         (<code class="font-mono text-xs">rejected</code>), never stored unmasked.
@@ -537,6 +591,8 @@
           <Spinner size="md" />
           <span class="ml-2 text-sm text-muted-foreground">Loading rules...</span>
         </div>
+      {:else if loadFailed}
+        {@render loadError()}
       {:else}
         <div class="rounded-md border">
           <Table>
@@ -568,6 +624,9 @@
                       </div>
                       {#if rule.description}
                         <div class="text-xs text-muted-foreground mt-0.5">{rule.description}</div>
+                      {/if}
+                      {#if stillMaskedByOrganization(rule)}
+                        <div class="text-xs text-warning-text mt-0.5">Off here, but still masked by the organization rule.</div>
                       {/if}
                     </div>
                   </TableCell>
@@ -663,6 +722,8 @@
         <div class="flex items-center justify-center py-8">
           <Spinner size="md" />
         </div>
+      {:else if loadFailed}
+        {@render loadError()}
       {:else if fieldRules.length === 0}
         <p class="text-sm text-muted-foreground py-4">No field name rules configured.</p>
       {:else}
@@ -677,6 +738,9 @@
               </div>
               {#if rule.description}
                 <p class="text-xs text-muted-foreground mt-1">{rule.description}</p>
+              {/if}
+              {#if stillMaskedByOrganization(rule)}
+                <p class="text-xs text-warning-text mt-1">Off here, but still masked by the organization rule.</p>
               {/if}
               <div class="flex flex-wrap gap-1 mt-2">
                 {#each expandedFieldRules.has(rule.id) ? rule.fieldNames : rule.fieldNames.slice(0, 10) as field}
@@ -929,6 +993,11 @@
           <p class="text-xs text-muted-foreground">
             Comma-separated list of metadata field names to mask.
           </p>
+          {#if removedNames.length > 0}
+            <p class="text-sm text-warning-text" role="status">
+              New values of {removedNames.join(', ')} will be stored unmasked, unless another rule covers them.
+            </p>
+          {/if}
         </div>
       {/if}
 
@@ -969,6 +1038,16 @@
           <Switch bind:checked={formEnabled} disabled={saving} />
           <span class="text-sm">{formEnabled ? 'Active' : 'Disabled'}</span>
         </div>
+        {#if offButOrganizationMasks}
+          <p class="text-sm text-warning-text" role="status">
+            Off for this project has no effect: the organization rule still masks this project. Turn it off
+            under All projects to stop that.
+          </p>
+        {:else if !formEnabled && editingRule?.enabled && !isCreating}
+          <p class="text-sm text-warning-text" role="status">
+            With this rule off, new data it covered is stored unmasked.
+          </p>
+        {/if}
       </div>
 
       <DialogFooter>
@@ -987,7 +1066,7 @@
 <ConfirmDialog
   bind:open={deleteDialogOpen}
   title="Delete rule"
-  description={`Delete ${editingRule?.displayName ?? 'this rule'}? New data will no longer be masked by it. Logs already stored do not change. A built-in rule goes back to its default, off. This cannot be undone.`}
+  description={deleteDescription}
   confirmLabel="Delete rule"
   busy={deleting}
   onConfirm={handleDelete}
