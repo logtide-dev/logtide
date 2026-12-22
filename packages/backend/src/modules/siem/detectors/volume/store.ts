@@ -25,6 +25,10 @@ export interface ServiceState {
   silence: boolean;
   /** When there will be enough history, while there is not. */
   readyAt: string | null;
+  /** Start of the oldest window kept. */
+  first?: string | null;
+  /** Per local day: windows kept and those with a log, so they need not be read again. */
+  days?: Record<string, [number, number]>;
 }
 
 export interface StateRow extends WatchedService {
@@ -111,9 +115,27 @@ export async function forgetServices(organizationId: string, detectorId: string,
   }
 }
 
-/** The stored windows of a detector since `from`, per service, oldest first. */
-export async function loadWindows(organizationId: string, detectorId: string, from: Date): Promise<Map<string, StoredWindow[]>> {
-  // One row per service: hundreds of thousands of rows of their own would be slow to read.
+/** Ranges of window starts to read, ms, half open. Overlaps are merged. */
+export function mergeRanges(ranges: [number, number][]): [number, number][] {
+  const merged: [number, number][] = [];
+  for (const [from, to] of [...ranges].sort((a, b) => a[0] - b[0])) {
+    const last = merged[merged.length - 1];
+    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
+    else merged.push([from, to]);
+  }
+  return merged;
+}
+
+/** The stored windows of these services within the ranges, per service, oldest first. */
+export async function loadWindows(
+  organizationId: string,
+  detectorId: string,
+  services: WatchedService[],
+  ranges: [number, number][],
+): Promise<Map<string, StoredWindow[]>> {
+  const merged = mergeRanges(ranges);
+  if (services.length === 0 || merged.length === 0) return new Map();
+  // One index probe per service and range, one row per service back.
   const result = await sql<{
     project_id: string;
     service: string;
@@ -123,16 +145,25 @@ export async function loadWindows(organizationId: string, detectorId: string, fr
     firsts: number[];
     flags: number[];
   }>`
-    SELECT project_id, service,
-           array_agg(extract(epoch FROM window_start)::float8 ORDER BY window_start) AS starts,
-           array_agg(total::float8 ORDER BY window_start) AS totals,
-           array_agg(errors::float8 ORDER BY window_start) AS errors,
-           array_agg(COALESCE(first_total, total)::float8 ORDER BY window_start) AS firsts,
-           array_agg(anomalous::int + 2 * in_incident::int ORDER BY window_start) AS flags
-    FROM service_volume_windows
-    WHERE organization_id = ${organizationId}::uuid AND detector_id = ${detectorId}::uuid
-      AND window_start >= ${from}
-    GROUP BY project_id, service`.execute(db);
+    SELECT s.project_id, s.service,
+           array_agg(extract(epoch FROM w.window_start)::float8 ORDER BY w.window_start) AS starts,
+           array_agg(w.total::float8 ORDER BY w.window_start) AS totals,
+           array_agg(w.errors::float8 ORDER BY w.window_start) AS errors,
+           array_agg(COALESCE(w.first_total, w.total)::float8 ORDER BY w.window_start) AS firsts,
+           array_agg(w.anomalous::int + 2 * w.in_incident::int ORDER BY w.window_start) AS flags
+    FROM unnest(${services.map((s) => s.projectId)}::uuid[], ${services.map((s) => s.service)}::text[])
+           AS s(project_id, service)
+    CROSS JOIN unnest(${merged.map((r) => new Date(r[0]))}::timestamptz[], ${merged.map((r) => new Date(r[1]))}::timestamptz[])
+           AS r(from_at, to_at)
+    CROSS JOIN LATERAL (
+      SELECT window_start, total, errors, first_total, anomalous, in_incident
+      FROM service_volume_windows
+      WHERE organization_id = ${organizationId}::uuid AND detector_id = ${detectorId}::uuid
+        AND project_id = s.project_id AND service = s.service
+        AND window_start >= r.from_at AND window_start < r.to_at
+      OFFSET 0
+    ) w
+    GROUP BY s.project_id, s.service`.execute(db);
   return new Map(
     result.rows.map((r) => [
       serviceKey({ projectId: r.project_id, service: r.service }),

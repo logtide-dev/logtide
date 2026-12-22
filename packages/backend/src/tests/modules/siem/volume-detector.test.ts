@@ -1,12 +1,25 @@
 /** Log volume detectors from stored logs to notices, detections and the API. */
 import type { FastifyInstance } from 'fastify';
 import { sql } from 'kysely';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { config } from '../../../config/index.js';
 import { db } from '../../../database/index.js';
 import { build } from '../../../server.js';
+import { localSlot } from '../../../modules/anomaly/baseline.js';
 import { WINDOW_MS } from '../../../modules/anomaly/types.js';
-import { runVolumePass } from '../../../modules/siem/detectors/volume/job.js';
-import type { VolumeNotice } from '../../../modules/siem/detectors/volume/notify.js';
+import { notificationChannelsService } from '../../../modules/notification-channels/index.js';
+import { updateDetector } from '../../../modules/siem/detectors/service.js';
+import { runVolumePass, type PassOptions } from '../../../modules/siem/detectors/volume/job.js';
+import {
+  deliverVolumeNotice,
+  VOLUME_NOTICE_QUEUE,
+  type VolumeNotice,
+} from '../../../modules/siem/detectors/volume/notify.js';
+import { WEBHOOK_DELIVERY_QUEUE } from '../../../modules/webhooks/queues.js';
+import { createWorker } from '../../../queue/connection.js';
+import { processWebhookDelivery } from '../../../queue/jobs/webhook-delivery.js';
 import { createTestSession } from '../../helpers/auth.js';
 import { createTestProject, createTestUser } from '../../helpers/factories.js';
 import { addOrgMember } from '../incidents/fixtures.js';
@@ -24,12 +37,12 @@ const at = (n: number) => new Date(BASE + n * WINDOW_MS + 8 * MINUTE);
 const window = (n: number) => BASE + n * WINDOW_MS;
 
 /** `perWindow` logs in every window of [from, to). */
-async function logs(projectId: string, service: string, from: number, to: number, perWindow = PER_WINDOW) {
+async function logs(projectId: string, service: string, from: number, to: number, perWindow = PER_WINDOW, level = 'info') {
   const step = WINDOW_MS / perWindow;
   const count = Math.round((to - from) / step);
   await sql`
     INSERT INTO logs (time, project_id, service, level, message)
-    SELECT ${new Date(from)}::timestamptz + i * ${`${step} milliseconds`}::interval, ${projectId}::uuid, ${service}, 'info', 'm'
+    SELECT ${new Date(from)}::timestamptz + i * ${`${step} milliseconds`}::interval, ${projectId}::uuid, ${service}, ${level}, 'm'
     FROM generate_series(0, ${sql.lit(count - 1)}) i`.execute(db);
 }
 
@@ -62,8 +75,14 @@ function recorder() {
 }
 
 /** Runs the passes of windows `from` to `to`. */
-async function passes(s: Setup, notify: (n: VolumeNotice) => Promise<void>, from: number, to: number) {
-  for (let n = from; n <= to; n++) await runVolumePass({ now: at(n), notify, organizationIds: [s.orgId] });
+async function passes(
+  s: Setup,
+  notify: (n: VolumeNotice) => Promise<void>,
+  from: number,
+  to: number,
+  extra: PassOptions = {},
+) {
+  for (let n = from; n <= to; n++) await runVolumePass({ ...extra, now: at(n), notify, organizationIds: [s.orgId] });
 }
 
 const statesOf = (orgId: string) =>
@@ -137,6 +156,229 @@ describe('volume detector job', () => {
     const { last_fired_at } = await db.selectFrom('detectors').select('last_fired_at').where('id', '=', d.id).executeTakeFirstOrThrow();
     expect(last_fired_at).not.toBeNull();
   });
+
+  it('once promoted does not tell what began in test, and tells what comes next', async () => {
+    const s = await setup();
+    await logs(s.projectId, 'api', HISTORY_FROM, window(1));
+    await logs(s.projectId, 'api', window(10), window(16));
+    await settle();
+    const d = await detector(s, ['api'], { state: 'test' });
+    const out = recorder();
+
+    await passes(s, out.notify, 0, 4);
+    await updateDetector(s.orgId, d.id, { state: 'production' });
+    await passes(s, out.notify, 5, 15);
+    expect(out.sent).toEqual([]);
+    await passes(s, out.notify, 16, 20);
+    expect(out.sent).toMatchObject([{ action: 'trigger', title: expect.stringContaining('No logs') }]);
+  });
+
+  it('tells a rise of errors, and that it is over after four quiet hours', async () => {
+    const s = await setup();
+    await logs(s.projectId, 'api', HISTORY_FROM, window(26));
+    await logs(s.projectId, 'api', window(1), window(5), 60, 'error');
+    await settle();
+    await detector(s, ['api']);
+    const out = recorder();
+
+    await passes(s, out.notify, 0, 20);
+    expect(out.sent).toMatchObject([{ action: 'trigger', title: expect.stringContaining('Unusually many errors') }]);
+    await passes(s, out.notify, 21, 24);
+    expect(out.sent).toMatchObject([{ action: 'trigger' }, { action: 'resolve' }]);
+  });
+
+  it('waits for a sender that is late instead of calling it silent, and still sees it stop', async () => {
+    const s = await setup();
+    // 45 minutes late: at each pass the three newest windows have not arrived
+    await logs(s.projectId, 'api', HISTORY_FROM, window(-3));
+    await settle();
+    await detector(s, ['api']);
+    const out = recorder();
+
+    await passes(s, out.notify, 0, 0);
+    for (let n = 1; n <= 12; n++) {
+      await logs(s.projectId, 'api', window(n - 4), window(n - 3));
+      await settle();
+      await passes(s, out.notify, n, n);
+    }
+    expect(out.sent).toEqual([]);
+    expect((await statesOf(s.orgId))[0].delay_windows).toBe(3);
+
+    await passes(s, out.notify, 13, 20);
+    expect(out.sent).toMatchObject([{ action: 'trigger', title: expect.stringContaining('No logs') }]);
+  });
+
+  it('says nothing about what an exception takes', async () => {
+    const s = await setup();
+    await logs(s.projectId, 'api', HISTORY_FROM, window(1));
+    await settle();
+    const d = await detector(s, ['api']);
+    await db
+      .insertInto('sigma_rule_exceptions')
+      .values({
+        organization_id: s.orgId,
+        sigma_rule_id: null,
+        detector_id: d.id,
+        conditions: JSON.stringify([{ field: 'service', operator: 'equals', values: ['api'] }]),
+        reason: 'maintenance',
+        expires_at: null,
+        created_by: s.user.id,
+      } as never)
+      .execute();
+    const out = recorder();
+
+    await passes(s, out.notify, 0, 6);
+    expect(out.sent).toEqual([]);
+    expect(await detectionsOf(s.orgId)).toHaveLength(0);
+  });
+
+  it('holds silences while the ingestion buffer is behind', async () => {
+    const s = await setup();
+    await logs(s.projectId, 'api', HISTORY_FROM, window(1));
+    await settle();
+    await detector(s, ['api']);
+    const out = recorder();
+
+    await passes(s, out.notify, 0, 4, { backlog: async () => 10 * MINUTE });
+    expect(out.sent).toMatchObject([{ action: 'trigger', title: 'Log ingestion had trouble' }]);
+  });
+
+  it('says once that logs cannot be counted for an hour, and once that they can again', async () => {
+    const s = await setup();
+    await logs(s.projectId, 'api', HISTORY_FROM, window(12));
+    await settle();
+    await detector(s, ['api']);
+    const out = recorder();
+    const broken: PassOptions = {
+      source: {
+        engine: 'clickhouse',
+        db,
+        reservoir: {
+          histogram: async () => {
+            throw new Error('storage down');
+          },
+        },
+      },
+    };
+
+    await passes(s, out.notify, 0, 0);
+    await passes(s, out.notify, 1, 4, broken);
+    expect(out.sent).toEqual([]);
+    await passes(s, out.notify, 5, 7, broken);
+    expect(out.sent).toMatchObject([{ action: 'trigger', title: 'Log volume cannot be checked' }]);
+    await passes(s, out.notify, 8, 10);
+    expect(out.sent).toMatchObject([{ action: 'trigger' }, { action: 'resolve' }]);
+    expect(out.sent[1].key).toBe(out.sent[0].key);
+  });
+
+  it('delivers to a webhook and an email address through the queue', async () => {
+    const received: string[] = [];
+    const server = createServer((request, response) => {
+      let body = '';
+      request.on('data', (chunk) => (body += chunk));
+      request.on('end', () => {
+        received.push(body);
+        response.end('ok');
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const allowed = config.MONITOR_ALLOW_PRIVATE_TARGETS;
+    config.MONITOR_ALLOW_PRIVATE_TARGETS = true;
+    const workers = [
+      createWorker<VolumeNotice>(VOLUME_NOTICE_QUEUE, async (job) => deliverVolumeNotice(job.data)),
+      createWorker(WEBHOOK_DELIVERY_QUEUE, async (job) => processWebhookDelivery(job as never)),
+    ];
+    try {
+      const s = await setup();
+      const address = `ops-${s.orgId}@example.com`;
+      const port = (server.address() as AddressInfo).port;
+      const hook = await notificationChannelsService.createChannel(s.orgId, {
+        name: 'Hook',
+        type: 'webhook',
+        config: { url: `http://127.0.0.1:${port}/volume` },
+      });
+      const mail = await notificationChannelsService.createChannel(s.orgId, {
+        name: 'Ops',
+        type: 'email',
+        config: { recipients: [address] },
+      });
+      await logs(s.projectId, 'api', HISTORY_FROM, window(1));
+      await settle();
+      await detector(s, ['api'], { channel_ids: [hook.id, mail.id] });
+
+      // The real path: the pass queues, the workers deliver.
+      for (let n = 0; n <= 4; n++) await runVolumePass({ now: at(n), organizationIds: [s.orgId] });
+
+      const mails = async () => {
+        const res = await fetch(`http://localhost:8025/api/v2/search?kind=to&query=${encodeURIComponent(address)}`);
+        return ((await res.json()) as { items: { Content: { Headers: Record<string, string[]> } }[] }).items;
+      };
+      await vi.waitFor(
+        async () => {
+          expect(received).toHaveLength(1);
+          expect(await mails()).toHaveLength(1);
+        },
+        { timeout: 20_000, interval: 250 },
+      );
+      expect(JSON.parse(received[0])).toMatchObject({
+        type: 'channel.notification',
+        data: { title: expect.stringContaining('No logs: api'), metadata: { category: 'reliability', status: 'open' } },
+      });
+      expect((await mails())[0].Content.Headers.Subject[0]).toContain('No logs: api');
+    } finally {
+      config.MONITOR_ALLOW_PRIVATE_TARGETS = allowed;
+      await Promise.all(workers.map((w) => w.close()));
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('reads a small part of what it keeps to judge 200 services', async () => {
+    const s = await setup();
+    const services = Array.from({ length: 200 }, (_, i) => `svc-${i}`);
+    const d = await detector(s, services);
+    const first = window(-35 * 96);
+    await sql`
+      INSERT INTO service_volume_windows (organization_id, project_id, detector_id, service, window_start, total, errors, first_total)
+      SELECT ${s.orgId}::uuid, ${s.projectId}::uuid, ${d.id}::uuid, 'svc-' || n, ${new Date(first)}::timestamptz + i * interval '15 minutes', 1, 0, 1
+      FROM generate_series(0, 199) n, generate_series(0, ${sql.lit(35 * 96 - 1)}) i`.execute(db);
+    // the newest hours of logs, one per window and service
+    await sql`
+      INSERT INTO logs (time, project_id, service, level, message)
+      SELECT ${new Date(window(-12))}::timestamptz + i * interval '15 minutes' + interval '1 second', ${s.projectId}::uuid, 'svc-' || n, 'info', 'm'
+      FROM generate_series(0, 199) n, generate_series(0, 12) i`.execute(db);
+    await settle();
+    const days: Record<string, [number, number]> = {};
+    for (let t = first; t < window(0); t += WINDOW_MS) {
+      const day = String(localSlot(new Date(t), 'Europe/Rome').day);
+      days[day] = [(days[day]?.[0] ?? 0) + 1, (days[day]?.[1] ?? 0) + 1];
+    }
+    await db
+      .insertInto('service_volume_states')
+      .values(
+        services.map((service) => ({
+          organization_id: s.orgId,
+          project_id: s.projectId,
+          detector_id: d.id,
+          service,
+          watched_since: new Date(window(-96)),
+          judged_until: new Date(window(0)),
+          episodes: JSON.stringify({ open: {}, ready: true, silence: true, readyAt: null, first: new Date(first).toISOString(), days }),
+        })),
+      )
+      .execute();
+
+    const kept = await sql<{ n: number }>`
+      SELECT count(*)::int AS n FROM service_volume_windows WHERE detector_id = ${d.id}::uuid`.execute(db);
+    const result = await runVolumePass({ now: at(1), notify: recorder().notify, organizationIds: [s.orgId] });
+
+    // Before, a pass read everything kept: 200 services times 3,360 windows.
+    expect(kept.rows[0].n).toBeGreaterThanOrEqual(672_000);
+    // Now the same one or two hours of each of 36 days, and the last windows.
+    expect(result.windowsRead).toBeGreaterThan(200 * 36 * 3);
+    expect(result.windowsRead).toBeLessThanOrEqual(200 * (36 * 8 + 12));
+    const [state] = await statesOf(s.orgId);
+    expect(state.episodes).toMatchObject({ ready: true, open: {} });
+  }, 240_000);
 
   it('after a stop tells what still holds, not what is past', async () => {
     const s = await setup();

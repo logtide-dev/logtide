@@ -17,6 +17,7 @@ import {
 } from '../../../notification-channels/resolver.js';
 import { notifyMessagingTargets, notifyOnCallTargets } from '../../../notification-channels/dispatch.js';
 import { buildEnvelope, webhookDispatcher } from '../../../webhooks/index.js';
+import { createQueue } from '../../../../queue/connection.js';
 
 export interface VolumeNotice {
   organizationId: string;
@@ -35,6 +36,16 @@ export interface VolumeNotice {
 
 export type Notify = (notice: VolumeNotice) => Promise<void>;
 
+export const VOLUME_NOTICE_QUEUE = 'volume-notices';
+
+/**
+ * The pass only queues: a slow mail server must not hold it, and a notice that
+ * fails is tried again.
+ */
+export const queueVolumeNotice: Notify = async (notice) => {
+  await createQueue<VolumeNotice>(VOLUME_NOTICE_QUEUE).add('deliver', notice);
+};
+
 const LINK = '/dashboard/security/detectors';
 
 const settle = async (what: string, tasks: Promise<unknown>[]) => {
@@ -45,7 +56,8 @@ const settle = async (what: string, tasks: Promise<unknown>[]) => {
   }
 };
 
-export const notifyVolume: Notify = async (notice) => {
+/** Run by the worker of the queue. */
+export const deliverVolumeNotice: Notify = async (notice) => {
   const { organizationId, action, title, message } = notice;
   const eventKey = `volume:${notice.key}:${action}`;
   const routing = await resolveChannelsForEvent({
