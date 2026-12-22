@@ -226,6 +226,8 @@ describe('SigmaDetectionEngine (unit)', () => {
 
         it('keeps arrays and nulls as leaf values when flattening metadata', async () => {
             dbState.rows = [row({
+                // a rule checked by this version, so it reads as the specification says
+                support_version: 1,
                 detection: {
                     selection: { 'metadata.tags': '*admin*' },
                     filter: { 'metadata.extra|exists': true },

@@ -14,6 +14,9 @@ import { requestReadiness } from './logsource/readiness-queue.js';
 import { SigmaParser } from './parser.js';
 import { classifySource, reconstructYaml } from './yaml.js';
 import { storedRuleSupport, supportColumns, unsupportedNotes } from './support-state.js';
+import { checkRuleSupport } from './support-check.js';
+import { ignoresCount, isStale, planRuleUpgrade } from './rule-upgrade.js';
+import type { ParsedSigmaRule } from './types.js';
 
 export class OverrideError extends Error {
   constructor(message: string, readonly statusCode: 400 | 404 | 409 = 400) {
@@ -164,13 +167,21 @@ function copyYaml(row: Parameters<typeof reconstructYaml>[0] & { raw_yaml: strin
 export async function duplicateAsCustom(ruleId: string, organizationId: string): Promise<string> {
   const rule = await ownRule(ruleId, organizationId);
   const override = (await loadOverrides(organizationId, [ruleId])).get(ruleId);
+  // A rule from before the upgrade is copied as the upgrade would leave it.
+  const plan = isStale(rule) ? planRuleUpgrade(rule) : null;
+  const detection = (plan?.detection ?? rule.detection) as typeof rule.detection;
+  // A copy is a new rule: it cannot keep a count that is not applied.
+  const support = ignoresCount(plan?.support.problems ?? rule.support_problems)
+    ? checkRuleSupport({ logsource: rule.logsource, detection } as unknown as ParsedSigmaRule)
+    : (plan?.support ?? storedRuleSupport(rule));
   const copy = {
     ...rule,
+    detection,
+    raw_yaml: plan?.rawYaml ?? rule.raw_yaml,
     sigma_id: crypto.randomUUID(),
     title: `${rule.title} (custom)`,
     level: override?.level ?? rule.level,
   };
-  const support = storedRuleSupport(rule);
   const scope = override?.project_ids;
 
   return db.transaction().execute(async (trx) => {
@@ -188,7 +199,7 @@ export async function duplicateAsCustom(ruleId: string, organizationId: string):
         level: copy.level,
         status: rule.status,
         logsource: rule.logsource,
-        detection: rule.detection,
+        detection,
         email_recipients: override?.email_recipients ?? rule.email_recipients,
         webhook_url: rule.webhook_url,
         alert_rule_id: null,

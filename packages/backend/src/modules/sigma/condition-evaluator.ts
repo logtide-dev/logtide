@@ -21,6 +21,19 @@ interface EvaluationContext {
   detectionBlock: Record<string, any>;
   caseSensitive?: boolean;
   issues?: MatchIssues;
+  /** Each selection is evaluated once per log, however often the condition names it. */
+  results?: Map<string, boolean>;
+}
+
+/** The selections each "of" pattern stands for, per detection block. */
+const matchingNames = new WeakMap<object, Map<string, string[]>>();
+
+function namesFor(pattern: string, block: Record<string, unknown>): string[] {
+  let patterns = matchingNames.get(block);
+  if (!patterns) matchingNames.set(block, (patterns = new Map()));
+  let names = patterns.get(pattern);
+  if (!names) patterns.set(pattern, (names = selectionsMatching(pattern, selectionNames(block))));
+  return names;
 }
 
 const parsed = new Map<string, ConditionNode>();
@@ -51,7 +64,7 @@ export class SigmaConditionEvaluator {
         const name = Object.prototype.hasOwnProperty.call(block, node.name)
           ? node.name
           : resolveSelectionName(node.name, selectionNames(block));
-        return name !== null && this.evaluateSelection(block[name], context);
+        return name !== null && this.named(name, context);
       }
       case 'not':
         return !this.evaluateNode(node.node, context);
@@ -60,12 +73,26 @@ export class SigmaConditionEvaluator {
       case 'or':
         return node.nodes.some((n) => this.evaluateNode(n, context));
       case 'of': {
-        const matching = selectionsMatching(node.pattern, selectionNames(context.detectionBlock));
+        const matching = namesFor(node.pattern, context.detectionBlock);
         if (matching.length === 0) return false;
-        const hits = matching.filter((n) => this.evaluateSelection(context.detectionBlock[n], context)).length;
-        return hits >= (node.count ?? matching.length);
+        let missing = matching.length - (node.count ?? matching.length);
+        if (missing < 0) return false;
+        for (const name of matching) {
+          if (!this.named(name, context) && missing-- === 0) return false;
+        }
+        return true;
       }
     }
+  }
+
+  private static named(name: string, context: EvaluationContext): boolean {
+    const results = (context.results ??= new Map());
+    let result = results.get(name);
+    if (result === undefined) {
+      result = this.evaluateSelection(context.detectionBlock[name], context);
+      results.set(name, result);
+    }
+    return result;
   }
 
   private static evaluateSelection(selection: unknown, context: EvaluationContext): boolean {
@@ -96,7 +123,7 @@ export class SigmaConditionEvaluator {
     issues?: MatchIssues
   ): boolean {
     const conditions: unknown[] = [].concat(detectionBlock.condition ?? []);
-    const context = { logData, detectionBlock, caseSensitive, issues };
+    const context: EvaluationContext = { logData, detectionBlock, caseSensitive, issues, results: new Map() };
     return conditions.some(
       (condition) => typeof condition === 'string' && condition !== '' && this.evaluate(condition, context)
     );

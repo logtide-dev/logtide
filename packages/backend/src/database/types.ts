@@ -359,7 +359,7 @@ export interface SigmaRulesTable {
   quiet_until: Generated<Timestamp | null>;
   support_version: Generated<number | null>;
   support_problems: ColumnType<SigmaSupportProblemRow[] | null, string | null | undefined, string | null>;
-  support_notice: Generated<'disabled' | 'quiet' | null>;
+  support_notice: Generated<'disabled' | 'quiet' | 'ignores_count' | null>;
   eval_error_count: Generated<number>;
   eval_error_message: Generated<string | null>;
   eval_error_at: Generated<Timestamp | null>;

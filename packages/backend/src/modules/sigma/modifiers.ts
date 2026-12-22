@@ -45,6 +45,8 @@ const NOT_SUPPORTED = new Set<string>([
   'year',
 ]);
 
+const REGEX_FLAG_NAMES: Record<string, string> = { ignorecase: 'i', multiline: 'm', dotall: 's' };
+
 const cache = new Map<string, ParsedKey>();
 
 export function parseFieldKey(key: string): ParsedKey {
@@ -71,7 +73,9 @@ function parse(key: string): ParsedKey {
   };
   const combination = (message: string) => result.problems.push({ code: 'modifier_combination', message });
 
-  for (const m of modifiers) {
+  for (const written of modifiers) {
+    // The long names pySigma accepts for the regex flags.
+    const m = REGEX_FLAG_NAMES[written] ?? written;
     if (COMPARATORS.has(m)) {
       if (result.comparator) combination(`|${result.comparator} and |${m} cannot be used together`);
       result.comparator = m as Comparator;

@@ -8,7 +8,8 @@ import type {
 import { context } from '@logtide/shared/context';
 import { db } from '../../database/index.js';
 import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
-import { storedRuleSupport } from './support-state.js';
+import { canRun, storedRuleSupport } from './support-state.js';
+import { ignoresCount } from './rule-upgrade.js';
 import { classifySource, packIdFor, packSigmaIdPatterns, reconstructYaml } from './yaml.js';
 import { readinessByRule, type RuleReadinessSummary } from './logsource/readiness.js';
 import { loadOverrides, toOverride, type OverrideRow } from './override-service.js';
@@ -89,6 +90,7 @@ function toListItem(
     lastEvaluationErrorAt: toIso(row.eval_error_at),
     supported: !row.support_problems?.length,
     supportProblems: row.support_problems ?? [],
+    ignoresCount: ignoresCount(row.support_problems),
     quietUntil: toIso(row.quiet_until),
     readiness: readiness.get(row.id) ?? null,
     override: override ? toOverride(override, row.level) : null,
@@ -414,7 +416,7 @@ export class RuleManagementService {
       .where('organization_id', '=', organizationId)
       .where('id', '=', sql<string>`ANY(${disabledIds}::uuid[])`)
       .execute();
-    const refused = new Set(rows.filter((r) => !storedRuleSupport(r).supported).map((r) => r.id));
+    const refused = new Set(rows.filter((r) => !canRun(storedRuleSupport(r))).map((r) => r.id));
     unsupported.push(...refused);
     disabledIds = disabledIds.filter((id) => !refused.has(id));
     if (disabledIds.length === 0) return 0;

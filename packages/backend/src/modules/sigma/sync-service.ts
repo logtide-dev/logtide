@@ -15,8 +15,8 @@ import { assertWithinLimit } from '../../capabilities/index.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 import { SigmaService } from './service.js';
 import { checkRuleSupport } from './support-check.js';
-import { supportColumns, unsupportedNotes } from './support-state.js';
-import { isStale, resultChanges, UPGRADE_QUIET_MS } from './rule-upgrade.js';
+import { canRun, supportColumns, unsupportedNotes } from './support-state.js';
+import { ignoresCount, planRuleUpgrade, UPGRADE_QUIET_MS } from './rule-upgrade.js';
 import { saveSyncRun, type SyncEntry } from './sync-results.js';
 
 export interface SyncOptions {
@@ -247,7 +247,7 @@ export class SigmaSyncService {
           // Check if rule already exists (by sigmahq_path)
           const existing = await db
             .selectFrom('sigma_rules')
-            .select(['id', 'sigmahq_commit', 'alert_rule_id', 'enabled', 'support_version', 'support_problems'])
+            .select(['id', 'sigmahq_commit', 'alert_rule_id', 'enabled', 'support_version', 'support_problems', 'conversion_status'])
             .where('organization_id', '=', organizationId)
             .where('sigmahq_path', '=', ruleFile.path)
             .executeTakeFirst();
@@ -293,7 +293,21 @@ export class SigmaSyncService {
           // all Sigma features, so no need to distinguish simple vs complex.
           let alertRuleId: string | undefined;
           let conversionNotes = '';
-          const support = checkRuleSupport(sigmaRule);
+          // A rule the upgrade pass has not seen changes engine here instead,
+          // and one kept running with its count ignored stays that way.
+          const unchecked = !!existing && existing.support_version === null;
+          const counting = !!existing && ignoresCount(existing.support_problems);
+          const plan =
+            unchecked || counting
+              ? planRuleUpgrade({
+                  logsource: sigmaRule.logsource,
+                  detection: sigmaRule.detection,
+                  sigmahq_path: ruleFile.path,
+                  conversion_status: counting ? 'partial' : existing!.conversion_status,
+                  support_version: null,
+                })
+              : null;
+          const support = plan?.support ?? checkRuleSupport(sigmaRule);
 
           // A rule that already has an alert rule keeps it untouched (recipients,
           // webhook, threshold): a resync must not add a second one or reset it.
@@ -341,11 +355,9 @@ export class SigmaSyncService {
             }
           }
 
-          // A rule the upgrade pass has not seen changes engine here instead.
-          const upgraded = !!existing?.enabled && isStale(existing);
-          const quiet =
-            upgraded && support.supported && resultChanges(sigmaRule.detection).length > 0;
-          const switchedOff = !!existing?.enabled && !support.supported;
+          const switchedOff = !!existing?.enabled && !canRun(support);
+          const quiet = !!existing?.enabled && unchecked && !switchedOff && !!plan?.quiet;
+          const startsIgnoring = !!existing?.enabled && unchecked && !!plan?.ignoresCount;
           let sigmaRuleId: string;
 
           // Update existing or insert new sigma_rule
@@ -379,6 +391,7 @@ export class SigmaSyncService {
                 ...(quiet
                   ? { quiet_until: new Date(Date.now() + UPGRADE_QUIET_MS), support_notice: 'quiet' as const }
                   : {}),
+                ...(startsIgnoring ? { support_notice: 'ignores_count' as const } : {}),
                 // Only set alert_rule_id when we just created one; otherwise
                 // leave the existing value alone (don't clobber with the
                 // sigma_rule's own id — that column is a FK to alert_rules).

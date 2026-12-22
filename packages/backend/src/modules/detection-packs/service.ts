@@ -4,7 +4,8 @@ import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
 import { notificationChannelsService } from '../notification-channels/service.js';
 import { DETECTION_PACKS, getPackById } from './pack-definitions.js';
 import { checkRuleSupport } from '../sigma/support-check.js';
-import { storedRuleSupport, supportColumns } from '../sigma/support-state.js';
+import { canRun, storedRuleSupport, supportColumns } from '../sigma/support-state.js';
+import { isStale, planRuleUpgrade } from '../sigma/rule-upgrade.js';
 import type { ParsedSigmaRule } from '../sigma/types.js';
 import type {
   DetectionPackWithStatus,
@@ -274,12 +275,18 @@ export class DetectionPacksService {
             // engine must keep running it. Only switch it on and apply the
             // threshold level when one was given.
             // Edited by hand into something the engine cannot run: stays off.
-            const support = storedRuleSupport(found);
+            // A rule from before the upgrade is translated here, once.
+            const plan = isStale(found) ? planRuleUpgrade(found) : null;
+            const support = plan?.support ?? storedRuleSupport(found);
             await trx
               .updateTable('sigma_rules')
               .set({
                 ...supportColumns(support),
-                enabled: support.supported,
+                ...(plan && plan.detection !== found.detection
+                  ? { detection: JSON.parse(JSON.stringify(plan.detection)) }
+                  : {}),
+                ...(plan?.rawYaml ? { raw_yaml: plan.rawYaml } : {}),
+                enabled: canRun(support),
                 ...(override?.level !== undefined ? { level: override.level } : {}),
                 ...(emailRecipients !== undefined ? { email_recipients: recipients } : {}),
                 ...(webhookUrl !== undefined ? { webhook_url: webhookUrl } : {}),
