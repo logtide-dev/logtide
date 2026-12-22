@@ -153,7 +153,9 @@ export async function summarizeIncident(
     all()
       .where('entities', 'is not', null)
       .innerJoin(
-        sql<{ type: DetectionEntityType; value: string }>`LATERAL jsonb_to_recordset(entities) AS e(type text, value text)`.as('e'),
+        sql<{ type: DetectionEntityType; value: string }>`LATERAL jsonb_to_recordset(entities)`.as<'e'>(
+          sql`e(type text, value text)`
+        ),
         (join) => join.on(sql`true`)
       )
       .select(['e.type', 'e.value', sql<number>`count(*)::int`.as('count')])
