@@ -5,13 +5,13 @@ import { capabilities } from '../../capabilities/index.js';
 import { db, pool } from '../../database/connection.js';
 import type { AlertRulesTable } from '../../database/types.js';
 import { hookAllowsEvaluation } from './evaluation-hook.js';
-import { whileRuleEnabled } from './metric-evaluator.js';
 import { dueWindows } from './minute-windows.js';
 import { takeLock } from './process-lock.js';
 import { evaluationsStopped, RULE_CONNECTIONS, StoppedError, untilHandedOver } from './query-limit.js';
 import { hasFailure, hasOpenChecks, lastAttempt, minuteOf, pauseIsOver } from './checks-state.js';
 import { recordRuleFailure, recordRuleSuccess, tellAboutChecks } from './rule-health.js';
-import { evaluateSpanRule, isTrafficMeasure, lockLiveProject } from './span-evaluator.js';
+import { databaseNotices, handOver, offerLeftovers, type DeliverAlertResults } from './hand-over.js';
+import { evaluateSpanRule, isTrafficMeasure } from './span-evaluator.js';
 import type { AlertChecksNotificationData, AlertEvaluationResult } from './types.js';
 
 export { timeoutPauseMinutes } from './checks-state.js';
@@ -27,7 +27,8 @@ export { timeoutPauseMinutes } from './checks-state.js';
  * - a rule that keeps timing out is tried less often, and paused organizations
  *   are left alone;
  * - a failed query is recorded on the rule and leaves its state alone (rule-health.ts);
- * - notifications are handed over rule by rule, not at the end of the pass.
+ * - notifications are handed over rule by rule, not at the end of the pass, and first
+ *   those an earlier pass could not bring to the queue (hand-over.ts).
  */
 
 export const SPAN_ALERT_ERROR_MESSAGE = 'The span query failed. The details are in the server log.';
@@ -53,7 +54,6 @@ function windowReachesPause(rule: SpanRule, now: number): boolean {
   // The window ends one minute in the past, on a whole minute.
   return minuteOf(now) <= minuteOf(pausedAt) + METRIC_ALERT_WINDOW_MINUTES[config.window] + 1;
 }
-export type DeliverAlertResults = (results: AlertEvaluationResult[]) => Promise<void>;
 
 /**
  * A pass starts no rule later than this, so that it ends about when the next
@@ -62,9 +62,6 @@ export type DeliverAlertResults = (results: AlertEvaluationResult[]) => Promise<
 const PASS_START_LIMIT_MS = 50_000;
 /** The same for rules that timed out last time: one takes up to 30 s to fail again. */
 const SLOW_RULE_START_LIMIT_MS = 25_000;
-
-/** How long the hand over of one rule may keep the rule and the project locked. */
-const DELIVER_TIMEOUT_MS = 10_000;
 
 /**
  * `fn` over `items`, at most `limit` at a time, results in item order. A free
@@ -179,34 +176,6 @@ async function withPassLock<T>(fn: () => Promise<T>): Promise<T | null> {
   }
 }
 
-/**
- * `deliver`, waited for at most `timeoutMs`. With the queue down the client keeps
- * the jobs and sends them when it is back, without a time limit of its own.
- * Returns whether the queue answered in time; rejects when it refused.
- */
-export async function deliverInTime(
-  rule: Pick<SpanRule, 'id'>,
-  results: AlertEvaluationResult[],
-  deliver: DeliverAlertResults,
-  timeoutMs: number = DELIVER_TIMEOUT_MS
-): Promise<boolean> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<'timeout'>((resolve) => {
-    timer = setTimeout(() => resolve('timeout'), timeoutMs);
-  });
-  try {
-    const handedOver = deliver(results);
-    if ((await Promise.race([handedOver, timeout])) === 'timeout') {
-      console.error(`[Alerts] The queue did not take the notifications of rule ${rule.id} in ${timeoutMs} ms`);
-      handedOver.catch((err) => console.error(`[Alerts] Late hand over failed for rule ${rule.id}:`, err));
-      return false;
-    }
-    return true;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /** Hands a message about failing rules over and says whether the queue took it, however long that takes. */
 export async function offerMessage(
   message: AlertChecksNotificationData,
@@ -223,39 +192,6 @@ export async function offerMessage(
 }
 
 /**
- * Hands the results of one rule to `deliver` under a share lock of the rule.
- * A disable or delete waits for it, so its resolves are queued after these. When
- * it already committed (or the project is gone) the triggers are dropped: the
- * resolves it queued must be the last word. Resolves always go out. The locks
- * are held for a bounded time, also when the queue does not answer.
- */
-export async function deliverSpanResults(
-  rule: SpanRule,
-  results: AlertEvaluationResult[],
-  deliver: DeliverAlertResults,
-  timeoutMs: number = DELIVER_TIMEOUT_MS
-): Promise<void> {
-  if (results.length === 0) return;
-  let delivered = false;
-  try {
-    await whileRuleEnabled(rule, async (trx) => {
-      if (!(await lockLiveProject(trx, rule))) return;
-      delivered = true;
-      await deliverInTime(rule, results, deliver, timeoutMs);
-    });
-  } catch (err) {
-    console.error(`[Alerts] Delivery check failed for rule ${rule.id}:`, err);
-    // The transitions are committed: no lock is no reason to lose them. Job
-    // keys make a repeated hand over harmless.
-    delivered = true;
-    await deliverInTime(rule, results, deliver, timeoutMs);
-  }
-  if (delivered) return;
-  const resolved = results.filter((r) => r.kind === 'resolved');
-  if (resolved.length > 0) await deliverInTime(rule, resolved, deliver, timeoutMs);
-}
-
-/**
  * Evaluate the enabled span rules that are due and return the notifications.
  * With `deliver` they are also handed over as soon as each rule was evaluated.
  * Every rule is evaluated at the time it starts; `now` fixes the clock (tests).
@@ -269,6 +205,7 @@ export async function runSpanAlertPass(options: {
   const clock = () => options.now ?? new Date();
 
   const results = await withPassLock(async () => {
+    if (deliver) await offerLeftovers(databaseNotices, true, deliver);
     const enabled = await db
       .selectFrom('alert_rules')
       .selectAll()
@@ -308,8 +245,8 @@ export async function runSpanAlertPass(options: {
           const found = await evaluateSpanRule(current, time);
           if (hasFailure(current)) await recordRuleSuccess(current, time);
           results.push(...found);
-          if (!deliver) continue;
-          await deliverSpanResults(current, found, deliver).catch((err) =>
+          if (!deliver || found.length === 0) continue;
+          await handOver(databaseNotices, current, found, deliver).catch((err) =>
             console.error(`[Alerts] Failed to hand over the notifications of rule ${rule.id}:`, err)
           );
         }

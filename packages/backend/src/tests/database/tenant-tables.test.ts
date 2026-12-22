@@ -21,7 +21,7 @@ const ALL_TABLES = [
   'digest_recipients', 'receivers', 'receiver_events', 'email_verification_tokens',
   'organization_creation_log', 'saved_searches', 'sigma_rule_exceptions', 'status_page_config',
   'status_page_subscribers', 'project_health_issues', 'project_notification_settings', 'project_health_state',
-  'hardware_hosts', 'metric_catalog', 'metric_sources', 'metric_sources_state', 'metric_source_holes', 'domain_expiry_lookups', 'alert_metric_instances', 'access_tokens', 'access_token_projects',
+  'hardware_hosts', 'metric_catalog', 'metric_sources', 'metric_sources_state', 'metric_source_holes', 'domain_expiry_lookups', 'alert_metric_instances', 'alert_pending_notices', 'access_tokens', 'access_token_projects',
   'issue_integrations', 'project_issue_destinations', 'error_group_issues',
   'incident_grouping_keys', 'sigma_logsource_mappings', 'sigma_field_aliases',
   'sigma_rule_overrides', 'sigma_sync_runs', 'sigma_sync_entries', 'sigma_rule_readiness', 'sigma_readiness_state', 'sigma_service_facts',

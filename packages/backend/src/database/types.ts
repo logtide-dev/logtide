@@ -2109,6 +2109,21 @@ export interface Database {
   alert_metric_instances: AlertMetricInstancesTable;
 }
 
+/** Notices of alert rules the queue does not have yet (migration 113). */
+export interface AlertPendingNoticesTable {
+  id: Generated<string>;
+  organization_id: string;
+  rule_id: string;
+  job_key: string;
+  notice: ColumnType<AlertNotice, string, string>;
+  offer_after: Timestamp;
+  created_at: Generated<Timestamp>;
+}
+
+export interface Database {
+  alert_pending_notices: AlertPendingNoticesTable;
+}
+
 // ============================================================================
 // Detectors, risk score, external sources (migration 109)
 // ============================================================================

@@ -16,14 +16,17 @@ import {
 } from '../../../modules/alerts/checks-state.js';
 import { LogAlertPass, type PassStore } from '../../../modules/alerts/log-pass.js';
 import { failureOf, QUERY_FAILURE_TEXTS } from '../../../modules/alerts/rule-health.js';
-import { roundOf } from '../../../modules/alerts/slow-rounds.js';
+import { handOver, offerable, type NoticeRule, type NoticeStore } from '../../../modules/alerts/hand-over.js';
+import type { AlertNotice } from '../../../modules/alerts/pending-notices.js';
+import { lastRoundsOf, roundOf } from '../../../modules/alerts/slow-rounds.js';
 import type { AlertChecksNotificationData, AlertEvaluationResult } from '../../../modules/alerts/types.js';
 import { alertNotificationJobKey } from '../../../queue/jobs/alert-evaluation.js';
 
 /*
  * The pass that ships, on a store in memory and a clock of its own, through random hours: slow
  * rules, outages of all or a part of the storage, errors, workers that start and die, clocks that
- * are moved, a queue that refuses or hangs, rules switched on and off, edited and deleted. What
+ * are moved, a queue that refuses or hangs, rules that fire and recover, are switched on and off,
+ * edited and deleted. What
  * must always hold is checked all the time, and what must hold in the end after a quiet end.
  *
  * ALERT_SIM_RUNS=3000 runs more of them, ALERT_SIM_SEED=n one alone.
@@ -120,6 +123,15 @@ interface Span {
 const inside = (spans: Span[], organization?: string) =>
   spans.some((s) => clock >= s.from && clock < s.to && (!s.organization || s.organization === organization));
 
+/** A row of alert_pending_notices. */
+interface Pending {
+  key: string;
+  rule: string;
+  notice: AlertNotice;
+  offerAfter: number;
+}
+const LEASE = 2 * MINUTE;
+
 interface Worker {
   id: number;
   pass: LogAlertPass;
@@ -169,8 +181,25 @@ class World {
   tries = 0;
   messages = 0;
 
-  constructor(readonly seed: number) {
+  // Alerts. Their dice are their own.
+  private readonly dice: ReturnType<typeof random>;
+  private pending: Pending[] = [];
+  /** Every notice that was decided, in order, and how often the queue took it. */
+  readonly decided = new Map<string, { rule: string; at: number; taken: number; dropped: boolean }>();
+  /** The last one of each rule the queue took for the first time. */
+  private readonly lastTaken = new Map<string, number>();
+  private histories = 0;
+  /** Workers that died between the decision and the queue. */
+  lostHandOvers = 0;
+
+  /** Rules tried in line now, and for each organization that waits the time others had meanwhile. */
+  private readonly trying = new Map<string, { organization: string; since: number }>();
+  private waitingOrganizations = new Map<string, { worker: Worker; others: Map<string, number> }>();
+
+  constructor(readonly seed: number, empty = false) {
     this.rng = random(seed);
+    this.dice = random(seed + 1_000_003);
+    if (empty) return;
     const organizations = this.rng.int(1, 5);
     const slowShare = this.rng.pick([0, 0.2, 0.5, 0.9]);
     for (let o = 0; o < organizations; o++) {
@@ -227,7 +256,7 @@ class World {
       rules: alive(() => this.enabled()),
       slowRules: alive(() => ({
         rules: this.enabled().filter((r) => r.consecutive_timeouts > 0),
-        lastRound: Math.max(0, ...this.enabled().map(roundOf)),
+        lastRounds: lastRoundsOf(this.enabled()),
       })),
       rule: alive((listed) => this.enabled().find((r) => r.id === listed.id)),
       startTry: alive((listed, round) => this.startTry(worker, listed, round)),
@@ -253,12 +282,13 @@ class World {
         for (const [rule, checks] of writes) this.write(rule.id, { metadata: withChecks(this.rows.get(rule.id)!.metadata, checks) });
         return result;
       }) as PassStore['checks']) as PassStore['checks'],
+      notices: this.noticeStore(alive),
     };
     worker.pass = new LogAlertPass(store, this.rng.pick([2, 4]), () => new Date(clock + worker.offset));
     this.workers.push(worker);
     const tick = () => {
       if (!worker.alive) return;
-      void worker.pass.run({ evaluate: alive((rule, _projects, _at, worked) => this.evaluate(rule, worked)), deliver: alive((results) => this.deliver(worker, results)) }).catch(() => {});
+      void worker.pass.run({ evaluate: alive((rule, _projects, _at, worked) => this.evaluate(worker, rule, worked)), deliver: alive((results) => this.deliver(worker, results)) }).catch(() => {});
       later(tick, MINUTE);
     };
     later(tick, this.rng.int(0, 59_000));
@@ -283,13 +313,136 @@ class World {
   killWorker(worker: Worker) {
     worker.alive = false;
     this.died = true;
+    this.trying.clear();
+    this.waitingOrganizations.clear();
     this.healthyMinutes = 0;
     // The server notices after a while that the connection with the lock is gone.
     const held = this.lock;
     if (held?.worker === worker) later(() => void (this.lock === held && (this.lock = null)), 60_000);
   }
 
-  private async evaluate(rule: Rule, worked: () => void): Promise<AlertEvaluationResult[]> {
+  // --- alerts and their notices
+
+  private noticeStore(alive: <A extends unknown[], T>(work: (...args: A) => T) => (...args: A) => Promise<Awaited<T>>): NoticeStore {
+    const ofRule = (rule: NoticeRule) => this.pending.filter((row) => row.rule === rule.id);
+    return {
+      whileLive: (rule, offer) => offer(this.rows.get(rule.id)?.enabled === true),
+      claim: alive((rule, mine, mayFire) => {
+        if (!mayFire) this.dropFiring(rule.id);
+        const rows = ofRule(rule).map((row) => ({ ...row, leased: row.offerAfter > clock, row }));
+        const taken = offerable(rows, mine);
+        for (const { row } of rows) {
+          if (taken.some((t) => t.row === row)) row.offerAfter = clock + LEASE;
+          else if (mine.includes(row.key)) row.offerAfter = clock;
+        }
+        return { take: taken.map((t) => t.notice), missing: mine.filter((key) => !rows.some((row) => row.key === key)) };
+      }),
+      accepted: alive((_rule, key) => void (this.pending = this.pending.filter((row) => row.key !== key))),
+      release: alive((_rule, keys) => {
+        for (const row of this.pending) if (keys.includes(row.key)) row.offerAfter = clock;
+      }),
+      leftBehind: alive(() => [...new Set(this.pending.filter((row) => row.offerAfter <= clock).map((row) => row.rule))].map((id) => this.rows.get(id)!)),
+    };
+  }
+
+  private dropFiring(ruleId: string) {
+    this.dropPending((row) => row.rule === ruleId && row.notice.kind !== 'resolved');
+  }
+
+  private dropPending(which: (row: Pending) => boolean) {
+    for (const row of this.pending.filter(which)) this.decided.get(row.key)!.dropped = true;
+    this.pending = this.pending.filter((row) => !which(row));
+  }
+
+  private save(notice: AlertNotice) {
+    const key = alertNotificationJobKey(notice);
+    if (this.decided.has(key)) return this.fail(`${key} decided twice`);
+    this.decided.set(key, { rule: notice.rule_id, at: clock, taken: 0, dropped: false });
+    this.pending.push({ key, rule: notice.rule_id, notice, offerAfter: clock + LEASE });
+  }
+
+  private noticeOf(rule: Rule, kind: 'triggered' | 'renotify' | 'resolved', since: Date): AlertNotice {
+    const common = { rule_id: rule.id, organization_id: rule.organization_id, firing_since: since.toISOString(), incident_id: null };
+    return (kind === 'resolved'
+      ? { ...common, kind, resolved_at: new Date().toISOString() }
+      : { ...common, kind, historyId: `h${++this.histories}` }) as AlertNotice;
+  }
+
+  /** One transaction: the state of the rule and the notice. Then the incident, and there a worker can die. */
+  private async decide(worker: Worker, id: string): Promise<AlertNotice[]> {
+    const rule = this.rows.get(id);
+    const breaching = !this.calm && this.dice.chance(rule?.state === 'firing' ? 0.7 : 0.1);
+    if (!rule?.enabled || (rule.state === 'ok' && !breaching) || (breaching && rule.state === 'firing' && !this.dice.chance(0.2))) return [];
+    const kind = !breaching ? 'resolved' : rule.state === 'firing' ? 'renotify' : 'triggered';
+    const since = kind === 'triggered' ? new Date() : (rule.last_triggered_at as Date);
+    this.write(id, { state: breaching ? 'firing' : 'ok', last_triggered_at: since });
+    const notice = this.noticeOf(rule, kind, since);
+    this.save(notice);
+    if (this.dice.chance(0.3)) await sleep(this.dice.int(10, 2_000));
+    if (this.deaths && worker.alive && this.dice.chance(0.1)) {
+      this.lostHandOvers++;
+      this.killWorker(worker);
+      this.startWorker();
+    }
+    return worker.alive ? [notice] : this.never();
+  }
+
+  /** The worst queue: it forgets a job as soon as it ran, so the same key again is a second message. */
+  private takeAlert(notice: AlertNotice) {
+    const key = alertNotificationJobKey(notice);
+    const decided = this.decided.get(key)!;
+    if (++decided.taken > 1) {
+      if (!this.died) this.fail(`${key} sent twice`);
+      return;
+    }
+    const order = [...this.decided.keys()].indexOf(key);
+    // A slow queue may still take a trigger of a rule that was switched off meanwhile: nobody can call it back.
+    if (order < (this.lastTaken.get(notice.rule_id) ?? -1) && !decided.dropped) this.fail(`${key} overtaken by a later one of its rule`);
+    this.lastTaken.set(notice.rule_id, order);
+  }
+
+  /** What must hold after the quiet end. */
+  checkNotices() {
+    if (this.pending.length > 0) this.fail(`never offered to the end: ${this.pending.map((row) => row.key)}`);
+    for (const [key, { taken, dropped }] of this.decided) if (taken === 0 && !dropped) this.fail(`${key} was decided and never sent`);
+  }
+
+  private async evaluate(worker: Worker, rule: Rule, worked: () => void): Promise<AlertNotice[]> {
+    try {
+      return await this.query(worker, rule, worked);
+    } finally {
+      this.endTry(rule);
+    }
+  }
+
+  /** 6: while a rule of an organization is due, another one gets its turn and no more. */
+  private endTry(rule: Rule) {
+    const mine = this.trying.get(rule.id);
+    if (!mine) return;
+    this.trying.delete(rule.id);
+    for (const [waiting, { others }] of this.waitingOrganizations) {
+      if (waiting === mine.organization) continue;
+      const ms = (others.get(mine.organization) ?? 0) + clock - mine.since;
+      others.set(mine.organization, ms);
+      // What was going on when it began to wait, and a turn: up to half a minute and the try that ends it.
+      if (ms > 100_000 && !this.clockMoved) this.fail(`${waiting} waits while ${mine.organization} is tried for ${ms / 1000} s`);
+    }
+  }
+
+  private startTurn(worker: Worker, row: Rule, due: Rule[]) {
+    this.waitingOrganizations.delete(row.organization_id);
+    const inLine = new Set([...this.trying.values()].map((t) => t.organization).concat(row.organization_id));
+    const waiting = new Set(due.map((r) => r.organization_id).filter((id) => !inLine.has(id)));
+    this.waitingOrganizations = new Map(
+      [...waiting].map((id) => {
+        const known = this.waitingOrganizations.get(id);
+        return [id, known?.worker === worker ? known : { worker, others: new Map() }];
+      })
+    );
+    this.trying.set(row.id, { organization: row.organization_id, since: clock });
+  }
+
+  private async query(worker: Worker, rule: Rule, worked: () => void): Promise<AlertNotice[]> {
     const kind = this.kinds.get(rule.id)!;
     const down = inside(this.outages, rule.organization_id);
     const broken = inside(this.errors, rule.organization_id);
@@ -303,7 +456,7 @@ class World {
     else if (this.rng.chance(0.1)) await sleep(this.rng.int(10, 2_000));
     worked();
     if (this.rows.get(rule.id)?.enabled) this.checkedAt.set(rule.id, clock);
-    return [];
+    return worker.alive ? this.decide(worker, rule.id) : this.never();
   }
 
   // --- the line
@@ -315,16 +468,17 @@ class World {
     // After an outage a lane may have it right now.
     const { running } = worker.pass as unknown as { running: Set<string> };
     const due = this.enabled().filter((r) => r.consecutive_timeouts > 0 && pauseIsOver(r, now, 2) && minuteIsOver(r, now) && !running.has(r.id));
-    const last = Math.max(0, ...this.enabled().map(roundOf));
-    // 1: a round is over only when everybody had the try.
-    const passedOver = due.filter((r) => roundOf(r) < last);
+    const own = (r: Rule) => r.organization_id === row.organization_id;
+    const last = Math.max(0, ...this.enabled().filter(own).map(roundOf));
+    // 1: a round is over only when everybody in the organization had the try.
+    const passedOver = due.filter((r) => own(r) && roundOf(r) < last);
     if (round > last && passedOver.length > 0) this.fail(`round ${round} begins without a try of ${passedOver.map((r) => r.id)} in ${last}`);
     // 2: nobody has two tries in a round.
     if ((this.lastRound.get(row.id) ?? 0) >= round) this.fail(`${row.id} tried twice in round ${round}`);
     this.lastRound.set(row.id, round);
     // 1, seen from who waits: while it does, nobody goes more than once in the rest of this round and once in the next.
     for (const other of due) {
-      if (other.id === row.id) continue;
+      if (other.id === row.id || !own(other)) continue;
       const since = `${other.last_error_at?.getTime()} ${other.updated_at.getTime()}`;
       const known = this.overtaken.get(other.id);
       const by = known?.since === since ? known.by : new Map<string, number>();
@@ -334,6 +488,7 @@ class World {
       this.overtaken.set(other.id, { since, by });
     }
     this.overtaken.delete(row.id);
+    this.startTurn(worker, row, due);
     this.tries++;
     this.write(row.id, { metadata: { ...(row.metadata ?? {}), slowRound: round } });
     return this.rows.get(row.id);
@@ -348,7 +503,12 @@ class World {
       if (inside(this.queueDown)) throw new Error('queue down');
       // The worst moments to die: just before the queue has it, and just after.
       const dies = this.deaths && this.rng.chance(0.2);
-      if (!dies || this.rng.chance(0.7)) for (const result of results) if ('rules' in result) this.enqueue(result);
+      if (!dies || this.rng.chance(0.7)) {
+        for (const result of results) {
+          if ('rules' in result) this.enqueue(result);
+          else this.takeAlert(result);
+        }
+      }
       if (dies) {
         this.killWorker(worker);
         this.startWorker();
@@ -402,7 +562,7 @@ class World {
       return;
     }
     if (message.kind === 'checks_recovered') {
-      for (const { id } of message.rules) if (!this.told.delete(id) && !this.died && !this.droppedFor.has(id) && (this.switchedAt.get(id) ?? 0) + 5_000 < Date.parse(message.at)) this.fail(`${id} works again, but nobody was told that it failed`);
+      for (const { id } of message.rules) if (!this.told.delete(id) && !this.died && !this.clockMoved && !this.droppedFor.has(id) && (this.switchedAt.get(id) ?? 0) + 5_000 < Date.parse(message.at)) this.fail(`${id} works again, but nobody was told that it failed`);
     }
     if (message.still_failing === 0) this.incidents.delete(message.organization_id);
   }
@@ -427,7 +587,21 @@ class World {
       const { message, writes } = afterStop(rule as ToldRule, others.slice(0, 1), new Date());
       for (const [other, checks] of writes) this.write(other.id, { metadata: withChecks(other.metadata, checks) });
       if (message) this.enqueue(message);
-      if (action === 'delete') this.rows.delete(rule.id);
+      this.dropFiring(rule.id);
+      const close = rule.state === 'firing' ? [this.noticeOf(rule, 'resolved', rule.last_triggered_at as Date)] : [];
+      close.forEach((notice) => this.save(notice));
+      // The API process hands over itself, and a rule is deleted only after that.
+      const store = this.noticeStore((work) => async (...args) => await work(...args));
+      const offered = handOver(store, rule, close, async (results) => {
+        if (inside(this.queueDown)) throw new Error('queue down');
+        for (const result of results) this.takeAlert(result as AlertNotice);
+      });
+      if (action === 'delete') {
+        void offered.then(() => {
+          this.rows.delete(rule.id);
+          this.dropPending((row) => row.rule === rule.id);
+        });
+      }
     } else {
       this.write(rule.id, { enabled: true, last_evaluated_at: null, updated_at: new Date() });
       this.checkedAt.set(rule.id, clock);
@@ -514,6 +688,7 @@ async function simulate(seed: number): Promise<World> {
   }
   if (world.told.size > 0) world.fail(`never told that these work again: ${[...world.told.keys()]}`);
   if (world.incidents.size > 0) world.fail(`incidents open at the end: ${[...world.incidents]}`);
+  world.checkNotices();
   world.end();
   for (let i = 0; i < 5; i++) await settle();
   // Waits nobody ended: the reads of the dead.
@@ -530,20 +705,75 @@ describe('random hours of the alert pass', () => {
     let tries = 0;
     let messages = 0;
     let drops = 0;
+    let alerts = 0;
+    let lost = 0;
     for (const seed of seeds) {
       const world = await simulate(seed);
       tries += world.tries;
       messages += world.messages;
       drops += world.drops;
+      alerts += world.decided.size;
+      lost += world.lostHandOvers;
       if (world.violations.length > 0) failed.push(`seed ${seed}: ${world.violations.join('; ')}`);
       if (failed.length >= 10) break;
     }
-    process.stdout.write(`seeds ${seeds[0]} to ${seeds[seeds.length - 1]}: ${tries} tries in line, ${messages} messages, ${drops} dropped, ${failed.length} failed\n`);
+    process.stdout.write(`seeds ${seeds[0]} to ${seeds[seeds.length - 1]}: ${tries} tries in line, ${messages} messages, ${drops} dropped, ${alerts} alert notices, ${lost} workers died before the queue had one, ${failed.length} failed\n`);
     expect(failed).toEqual([]);
     // They did happen.
     if (ONLY === null) {
       expect(tries).toBeGreaterThan(10 * RUNS);
       expect(messages).toBeGreaterThan(RUNS);
+      expect(alerts).toBeGreaterThan(10 * RUNS);
+      expect(lost).toBeGreaterThan(RUNS / 10);
     }
   }, 1_800_000);
+});
+
+describe('how long a slow rule waits', () => {
+  /** The longest time, in minutes, between two tries of a rule of B in four hours. */
+  async function longestWait(rulesOfA: number, rulesOfB: number, others = 0): Promise<number> {
+    clock = T0;
+    timers = [];
+    const world = new World(1, true);
+    for (let i = 0; i < rulesOfA; i++) world.addRule('A', 'slow');
+    for (let o = 0; o < others; o++) world.addRule(`C${o}`, 'slow');
+    for (let i = 0; i < rulesOfB; i++) world.addRule('B', 'slow');
+    const mine = [...world.rows.values()].filter((r) => r.organization_id === 'B').map((r) => r.id);
+    const last = new Map<string, number>();
+    let longest = 0;
+    world.startWorker();
+    for (let minute = 1; minute <= 240; minute++) {
+      await advanceTo(T0 + minute * MINUTE);
+      for (const id of mine) {
+        const tried = world.rows.get(id)!.last_error_at?.getTime() ?? T0;
+        const before = last.get(id) ?? T0;
+        last.set(id, tried);
+        // First the lanes find out which ones are slow.
+        if (before > T0 + 100 * MINUTE) longest = Math.max(longest, tried - before, clock - tried);
+      }
+    }
+    world.end();
+    for (let i = 0; i < 5; i++) await settle();
+    timers = [];
+    expect(world.violations).toEqual([]);
+    return longest / MINUTE;
+  }
+
+  it('does not depend on how many slow rules another organization has', async () => {
+    const waits = [];
+    for (const rulesOfA of [1, 8, 20, 40]) waits.push(await longestWait(rulesOfA, 1));
+    process.stdout.write(`one rule of B, 1, 8, 20 and 40 of A: ${waits.map((w) => w.toFixed(1))} minutes\n`);
+    expect(Math.max(...waits)).toBeLessThanOrEqual(5);
+    expect(Math.max(...waits.slice(1)) - Math.min(...waits.slice(1))).toBeLessThanOrEqual(1);
+  }, 120_000);
+
+  it('depends on its own, and on how many organizations wait', async () => {
+    const own = [await longestWait(20, 5), await longestWait(20, 20)];
+    const crowd = await longestWait(20, 1, 10);
+    process.stdout.write(`5 and 20 rules of B: ${own.map((w) => w.toFixed(1))} minutes, one with ten more organizations: ${crowd.toFixed(1)}\n`);
+    expect(own[0]).toBeLessThanOrEqual(8);
+    expect(own[1]).toBeGreaterThan(own[0]);
+    expect(own[1]).toBeLessThanOrEqual(30);
+    expect(crowd).toBeLessThanOrEqual(12);
+  }, 120_000);
 });

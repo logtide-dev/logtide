@@ -35,6 +35,7 @@ import type {
   AlertNotificationData,
   AlertResolvedNotificationData,
 } from '../../modules/alerts/types.js';
+import { noticeArrived } from '../../modules/alerts/pending-notices.js';
 import { restrictedIncident, restrictedNotice, type IncidentRefs } from '../../modules/incidents/outgoing.js';
 import { generateRestrictedIncidentEmail } from '../../lib/email-templates.js';
 
@@ -148,6 +149,10 @@ export async function processAlertNotification(job: {
   data: AlertNotificationData | AlertResolvedNotificationData;
 }): Promise<void> {
   const data = job.data;
+  if (await noticeArrived(data)) {
+    console.log(`Alert notification already sent: ${data.rule_name}`);
+    return;
+  }
   if (data.kind === 'resolved') {
     await processResolvedNotification(data);
     return;

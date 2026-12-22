@@ -5,7 +5,7 @@ import { reservoir } from '../../../database/reservoir.js';
 import { hooks } from '../../../hooks/index.js';
 import { databaseStore } from '../../../modules/alerts/log-pass.js';
 import { alertsService } from '../../../modules/alerts/service.js';
-import { nextTry, roundOf } from '../../../modules/alerts/slow-rounds.js';
+import { nextTry, OrganizationTurns, roundOf } from '../../../modules/alerts/slow-rounds.js';
 import { createTestAlertRule, createTestContext, createTestProject } from '../../helpers/factories.js';
 import { getRuleRow } from './lifecycle-test-helpers.js';
 
@@ -42,25 +42,47 @@ describe('who is next', () => {
   const rule = (id: string, organization: string, round: number, workedAt = 0) => ({
     id, organization_id: organization, metadata: { slowRound: round }, last_evaluated_at: new Date(T0.getTime() + workedAt),
   });
-  const next = (rules: ReturnType<typeof rule>[], last: number, busy: string[] = [], used: Record<string, number> = {}) => {
-    const found = nextTry(rules, last, new Set(busy), new Map(Object.entries(used)));
+  const next = (rules: ReturnType<typeof rule>[], last: Record<string, number>, busy: string[] = [], turns = new OrganizationTurns()) => {
+    const found = nextTry(rules, new Map(Object.entries(last)), new Set(busy), turns);
     return found && [found.rule.id, found.round];
   };
 
   it('a rule tried in this round waits for the next, however recently it worked', () => {
-    expect(next([rule('a', 'x', 4, 1000), rule('b', 'x', 3)], 4)).toEqual(['b', 4]);
-    expect(next([rule('a', 'x', 4, 1000), rule('b', 'x', 4)], 4)).toEqual(['a', 5]);
+    expect(next([rule('a', 'x', 4, 1000), rule('b', 'x', 3)], { x: 4 })).toEqual(['b', 4]);
+    expect(next([rule('a', 'x', 4, 1000), rule('b', 'x', 4)], { x: 4 })).toEqual(['a', 5]);
   });
 
-  it('no round begins while a rule of a busy organization still has its try in this one', () => {
-    expect(next([rule('a', 'x', 4), rule('b', 'y', 3)], 4, ['y'])).toBeNull();
+  it('the round of a busy organization holds nobody else up', () => {
+    const rules = [rule('a', 'x', 4), rule('b', 'y', 3)];
+    expect(next(rules, { x: 4, y: 9 }, ['y'])).toEqual(['a', 5]);
+    expect(next(rules, { x: 4, y: 9 }, ['x', 'y'])).toBeNull();
   });
 
-  it('organizations take turns, and in one the rule that worked last goes first', () => {
+  it('organizations take turns of half a minute, and in one the rule that worked last goes first', () => {
     const rules = [rule('a', 'x', 3, 9000), rule('b', 'x', 3, 1000), rule('c', 'y', 3, 0)];
-    expect(next(rules, 4)).toEqual(['a', 4]);
-    expect(next(rules, 4, [], { x: 29_000 })).toEqual(['a', 4]);
-    expect(next(rules, 4, [], { x: 30_000 })).toEqual(['c', 4]);
+    const last = { x: 4, y: 4 };
+    const turns = new OrganizationTurns();
+    turns.look(['x', 'y']);
+    expect(next(rules, last, [], turns)).toEqual(['a', 4]);
+    turns.used('x', 29_000);
+    expect(next(rules, last, [], turns)).toEqual(['a', 4]);
+    turns.used('x', 1_000);
+    expect(next(rules, last, [], turns)).toEqual(['c', 4]);
+    turns.used('y', 30_000);
+    expect(next(rules, last, [], turns)).toEqual(['a', 4]);
+  });
+
+  it('an organization that is new in line goes behind those that wait', () => {
+    const turns = new OrganizationTurns();
+    turns.look(['x', 'y']);
+    turns.used('x', 30_000);
+    turns.look(['x', 'y', 'z']);
+    const rules = [rule('a', 'x', 0), rule('b', 'y', 0), rule('c', 'z', 0, 9000)];
+    expect(next(rules, {}, [], turns)).toEqual(['b', 1]);
+    turns.used('y', 30_000);
+    expect(next(rules, {}, [], turns)).toEqual(['a', 1]);
+    turns.used('x', 30_000);
+    expect(next(rules, {}, [], turns)).toEqual(['c', 1]);
   });
 });
 
