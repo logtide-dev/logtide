@@ -189,7 +189,7 @@ describe('the job run again', () => {
   it('counts rule errors and exception hits once, and keeps quiet and aliased fields', async () => {
     const s = await setup();
     await mapNginx(s, 24);
-    const broken = await wordRule(s, 'x', 'high', { detection: { selection: { a: 'b' }, condition: 'selection | count() > 5' } });
+    const broken = await wordRule(s, 'x', 'high', { detection: { selection: { a: 'b' }, condition: 'selection|count()>5' } });
     const excepted = await wordRule(s, 'saw', 'high');
     const exception = await sigmaExceptionsService.create({
       organizationId: s.orgId, ruleId: excepted.id, userId: s.user.id,
@@ -222,7 +222,7 @@ describe('the job run again', () => {
 
   it('counts the errors also when nothing matched', async () => {
     const s = await setup();
-    const broken = await wordRule(s, 'x', 'high', { detection: { selection: { a: 'b' }, condition: 'selection | count() > 5' } });
+    const broken = await wordRule(s, 'x', 'high', { detection: { selection: { a: 'b' }, condition: 'selection|count()>5' } });
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     await see(s, { word: 'y' }, { word: 'z' });
     expect(Number((await ruleRow(broken.id)).eval_error_count)).toBe(2);
