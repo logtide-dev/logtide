@@ -30,7 +30,14 @@ export interface GrokBatchResult {
   waitedMs: number;
   /** With `positions`: where each named group was found, [start, end) in the value. */
   ranges?: Array<GroupRanges | undefined>;
+  /** With `find`: the matches in each value, undefined where it was not searched to the end. `groups` stays empty. */
+  found?: Array<Found | undefined>;
+  /** The value that ran out of its time, when that is what ended the batch. */
+  slowIndex?: number;
 }
+
+/** All the matches in a value: `places` as start and length in turn, `texts` as the first group or, without, the match. */
+export type Found = number[] | string[];
 
 export type GroupRanges = Record<string, [number, number] | undefined>;
 
@@ -46,6 +53,14 @@ export interface GrokBatchRequest {
   scope?: string;
   /** Also returns `ranges`. Slower: V8 matches twice. */
   positions?: boolean;
+  /** Looks for every match in each value instead of the named groups of the first. */
+  find?: 'places' | 'texts';
+  /** With `find`: the matches after this many are not looked for. */
+  maxMatches?: number;
+  /** With `find`: the flags of the pattern. */
+  flags?: string;
+  /** Limit on one value, instead of the one of the pool. */
+  valueBudgetMs?: number;
 }
 
 export interface GrokPoolOptions {
@@ -63,6 +78,7 @@ interface Job {
   size: number;
   groups: Groups[];
   ranges?: Array<GroupRanges | undefined>;
+  found?: Array<Found | undefined>;
   queuedAt: number;
   waitedMs: number;
   waitTimer?: NodeJS.Timeout;
@@ -74,6 +90,8 @@ interface Slot {
   port: MessagePort;
   /** Start of the current value in process.hrtime nanoseconds, 0 when idle. */
   clock: BigInt64Array;
+  /** Index of the current value. */
+  position: Int32Array;
   ready: boolean;
   job: Job | null;
   startedAt: number;
@@ -83,6 +101,7 @@ interface Slot {
 type WorkerMessage =
   | { type: 'ready' }
   | { type: 'value'; index: number; groups: Groups; ranges?: GroupRanges }
+  | { type: 'found'; from: number; found: Found[] }
   | { type: 'done'; invalid: boolean; elapsedMs: number };
 
 const MAX_SUSPENDED = 1_000;
@@ -91,14 +110,27 @@ const MAX_SUSPENDED = 1_000;
 const WORKER_SOURCE = `
 const { workerData } = require('node:worker_threads');
 const { port, shared } = workerData;
-const clock = new BigInt64Array(shared);
+const clock = new BigInt64Array(shared, 0, 1);
+const position = new Int32Array(shared, 8, 1);
 const cache = new Map();
 const now = () => process.hrtime.bigint();
-port.on('message', ({ source, values, positions }) => {
+// Posted together: a batch can hold thousands of short values.
+const POST_EVERY_NS = 5000000n;
+const findAll = (re, value, find, maxMatches) => {
+  const out = [];
+  re.lastIndex = 0;
+  for (let n = 0, match; n < maxMatches && (match = re.exec(value)) !== null; n++) {
+    if (find === 'texts') out.push(match[1] || match[0]);
+    else out.push(match.index, match[0].length);
+    if (match.index === re.lastIndex) re.lastIndex++;
+  }
+  return out;
+};
+port.on('message', ({ source, values, positions, find, flags: ownFlags, maxMatches }) => {
   const began = now();
   Atomics.store(clock, 0, began);
   let invalid = false;
-  const flags = positions ? 'd' : '';
+  const flags = find ? ownFlags : positions ? 'd' : '';
   const key = flags + '/' + source;
   let re = cache.get(key);
   if (re === undefined) {
@@ -110,7 +142,24 @@ port.on('message', ({ source, values, positions }) => {
       invalid = true;
     }
   }
-  if (!invalid) {
+  if (!invalid && find) {
+    let from = 0;
+    let found = [];
+    let postedAt = began;
+    for (let index = 0; index < values.length; index++) {
+      const at = now();
+      if (at - postedAt > POST_EVERY_NS && found.length > 0) {
+        port.postMessage({ type: 'found', from, found });
+        from = index;
+        found = [];
+        postedAt = at;
+      }
+      Atomics.store(position, 0, index);
+      Atomics.store(clock, 0, at);
+      found.push(findAll(re, values[index], find, maxMatches));
+    }
+    if (found.length > 0) port.postMessage({ type: 'found', from, found });
+  } else if (!invalid) {
     for (let index = 0; index < values.length; index++) {
       Atomics.store(clock, 0, now());
       let groups;
@@ -162,6 +211,7 @@ export class GrokPool {
         size: req.values.reduce((sum, value) => sum + value.length, 0),
         groups: new Array<Groups>(req.values.length).fill(undefined),
         ranges: req.positions ? new Array<undefined>(req.values.length).fill(undefined) : undefined,
+        found: req.find ? new Array<undefined>(req.values.length).fill(undefined) : undefined,
         queuedAt: performance.now(),
         waitedMs: 0,
         resolve,
@@ -298,6 +348,10 @@ export class GrokPool {
       source: job.req.source,
       values: job.req.values,
       positions: job.req.positions === true,
+      find: job.req.find,
+      // Every match needs the global flag; the threads do not know a sticky search.
+      flags: `${(job.req.flags ?? '').replace(/[gy]/g, '')}g`,
+      maxMatches: job.req.maxMatches ?? Infinity,
     });
     this.watch(slot);
   }
@@ -306,7 +360,7 @@ export class GrokPool {
   private watch(slot: Slot): void {
     const job = slot.job!;
     const batchLeft = job.req.budgetMs - (performance.now() - slot.startedAt);
-    const valueLeft = this.options.valueBudgetMs - this.valueElapsedMs(slot);
+    const valueLeft = this.valueBudgetOf(job) - this.valueElapsedMs(slot);
     slot.timer = setTimeout(() => this.check(slot, job), Math.max(1, Math.ceil(Math.min(batchLeft, valueLeft))));
     slot.timer.unref();
   }
@@ -317,15 +371,19 @@ export class GrokPool {
     if (slot.job !== job) return this.dispatch();
 
     const elapsedMs = performance.now() - slot.startedAt;
-    const slowValue = this.valueElapsedMs(slot) >= this.options.valueBudgetMs;
+    const slowValue = this.valueElapsedMs(slot) >= this.valueBudgetOf(job);
     if (!slowValue && elapsedMs < job.req.budgetMs) return this.watch(slot);
 
     if (slowValue) this.suspend(job.req);
     this.remove(slot);
     void this.stop(slot);
-    this.settle(job, 'timeout', elapsedMs);
+    this.settle(job, 'timeout', elapsedMs, slowValue && job.req.find ? Atomics.load(slot.position, 0) : undefined);
     if (!this.closed) this.spawn();
     this.dispatch();
+  }
+
+  private valueBudgetOf(job: Job): number {
+    return job.req.valueBudgetMs ?? this.options.valueBudgetMs;
   }
 
   /** How long the thread has been on its current value, 0 when it is on none. */
@@ -353,18 +411,22 @@ export class GrokPool {
       if (job.ranges) job.ranges[message.index] = message.ranges;
       return;
     }
+    if (message.type === 'found') {
+      message.found.forEach((found, i) => (job.found![message.from + i] = found));
+      return;
+    }
     clearTimeout(slot.timer);
     slot.job = null;
     this.settle(job, message.invalid ? 'invalid' : 'ok', message.elapsedMs);
   }
 
-  private settle(job: Job, outcome: GrokOutcome, elapsedMs: number): void {
+  private settle(job: Job, outcome: GrokOutcome, elapsedMs: number, slowIndex?: number): void {
     clearTimeout(job.waitTimer);
     const { organizationId } = job.req;
     if (!this.queues.has(organizationId) && this.runningFor(organizationId) === 0) {
       this.lastTurn.delete(organizationId);
     }
-    job.resolve({ outcome, groups: job.groups, elapsedMs, waitedMs: job.waitedMs, ranges: job.ranges });
+    job.resolve({ outcome, groups: job.groups, elapsedMs, waitedMs: job.waitedMs, ranges: job.ranges, found: job.found, slowIndex });
   }
 
   // -------------------------------------------------------------------------
@@ -372,7 +434,7 @@ export class GrokPool {
   // -------------------------------------------------------------------------
 
   private spawn(): boolean {
-    const shared = new SharedArrayBuffer(8);
+    const shared = new SharedArrayBuffer(16);
     const { port1, port2 } = new MessageChannel();
     let worker: Worker;
     try {
@@ -390,7 +452,8 @@ export class GrokPool {
     const slot: Slot = {
       worker,
       port: port1,
-      clock: new BigInt64Array(shared),
+      clock: new BigInt64Array(shared, 0, 1),
+      position: new Int32Array(shared, 8, 1),
       ready: false,
       job: null,
       startedAt: 0,
@@ -398,7 +461,7 @@ export class GrokPool {
     this.slots.push(slot);
     port1.on('message', (message: WorkerMessage) => {
       this.receive(slot, message);
-      if (message.type !== 'value') this.dispatch();
+      if (message.type === 'ready' || message.type === 'done') this.dispatch();
     });
     worker.on('error', (err) => console.error('[Pipeline] Grok thread failed:', err));
     worker.on('exit', () => this.onExit(slot));
