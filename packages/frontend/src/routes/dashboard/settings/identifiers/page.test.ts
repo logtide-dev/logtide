@@ -111,6 +111,7 @@ describe('identifiers page', () => {
     expect(screen.queryByText('No matches found')).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Run test' }));
     expect(await screen.findByText('No matches found')).toBeInTheDocument();
+    expect(h.testPattern.mock.calls[0]).toEqual([expect.stringMatching(/^org-/), expect.any(String), 'nothing here']);
     await fireEvent.input(text, { target: { value: 'other' } });
     await waitFor(() => expect(screen.queryByText('No matches found')).toBeNull());
   });

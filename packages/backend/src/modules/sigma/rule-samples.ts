@@ -16,6 +16,7 @@ import { db } from '../../database/connection.js';
 import { reservoir } from '../../database/reservoir.js';
 import { piiMaskingService } from '../pii-masking/service.js';
 import { projectsService } from '../projects/service.js';
+import { RegexBusyError } from '../../utils/regex/match-run.js';
 import { loadEntityContext } from '../siem/grouping/context.js';
 import { createLogReader } from '../siem/grouping/reader.js';
 import { SigmaDetectionEngine, type LogEntry } from './detection-engine.js';
@@ -82,7 +83,13 @@ export async function maskSampleLog(
   projectId: string | null
 ): Promise<SigmaSampleLog> {
   const copy = structuredClone(log);
-  const failed = await piiMaskingService.maskLogBatch([copy as any], organizationId, projectId ?? NO_PROJECT);
+  const project = projectId ?? NO_PROJECT;
+  const rules = await piiMaskingService.getRuleSet(organizationId, project);
+  const run = piiMaskingService.startRun(organizationId, { forReader: true });
+  const failed = await piiMaskingService.maskLogBatch([copy as any], organizationId, project, rules, run).catch((err: unknown) => {
+    if (err instanceof RegexBusyError) throw new RuleSampleError(err.message);
+    throw err;
+  });
   if (failed.length > 0) throw new RuleSampleError('The log could not be masked, so it was not saved');
   return copy;
 }

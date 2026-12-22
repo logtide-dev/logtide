@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
+import { RegexBusyError } from '../../utils/regex/match-run.js';
 import { projectsService } from '../projects/service.js';
 import { pipelineService } from './service.js';
 import { previewRows } from './preview-rows.js';
@@ -143,6 +144,7 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
       return reply.send(result);
     } catch (e) {
       if (e instanceof z.ZodError) return reply.status(400).send({ error: 'Validation error', details: e.issues });
+      if (e instanceof RegexBusyError) return reply.status(503).send({ error: e.message });
       throw e;
     }
   });

@@ -268,6 +268,7 @@
       toastStore.error('Enter both a pattern and test text');
       return;
     }
+    if (!currentOrg) return;
 
     testing = true;
     // The dialog can be reopened on another input while this one runs: a late answer is dropped.
@@ -275,7 +276,7 @@
     const text = testText;
     const stale = () => pattern !== testPattern || text !== testText;
     try {
-      const result = await patternsAPI.testPattern(pattern, text);
+      const result = await patternsAPI.testPattern(currentOrg.id, pattern, text);
       if (stale()) return;
       testResults = result.matches;
       if (result.count === 0) {

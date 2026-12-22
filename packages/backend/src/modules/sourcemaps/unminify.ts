@@ -8,6 +8,7 @@
 import { SourceMapConsumer } from 'source-map';
 import type { SourceMapsService } from './service.js';
 import type { StackFrame } from '../exceptions/types.js';
+import { withoutTail } from '../exceptions/fingerprint-service.js';
 import path from 'node:path';
 
 /**
@@ -50,7 +51,7 @@ export class SourceMapUnminifier {
     for (const frame of frames) {
       if (!frame.filePath || !frame.lineNumber) continue;
 
-      const basename = path.basename(frame.filePath).replace(/\?.*$/, '');
+      const basename = withoutTail(path.basename(frame.filePath), /\?/);
       const mapName = basename + '.map';
 
       const group = framesByMapFile.get(mapName) || [];

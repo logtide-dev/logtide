@@ -11,6 +11,7 @@
 import type { FastifyInstance } from 'fastify';
 import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
+import { RegexBusyError } from '../../utils/regex/match-run.js';
 import { piiMaskingService, PiiRuleChangedError, type PiiRuleState } from './service.js';
 import { auditLogService } from '../audit-log/service.js';
 import type { PiiAction, PiiPatternType } from '../../database/types.js';
@@ -424,6 +425,7 @@ export default async function piiMaskingRoutes(fastify: FastifyInstance) {
 
         return reply.send({ success: true, data: result });
       } catch (error) {
+        if (error instanceof RegexBusyError) return reply.status(503).send({ success: false, error: error.message });
         const msg = error instanceof Error ? error.message : 'Failed to test masking';
         console.error('[PiiMasking] Error testing masking:', error);
         return reply.status(500).send({ success: false, error: msg });

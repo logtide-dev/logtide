@@ -25,6 +25,7 @@ import { piiMaskingService } from '../../../modules/pii-masking/service.js';
 import { ReceiversService } from '../../../modules/receivers/service.js';
 import { processReceiverEvent, sweepReceiverEvents } from '../../../queue/jobs/receiver-event.js';
 import { createTestContext } from '../../helpers/factories.js';
+import { ingestRegexPool } from '../../../utils/regex/match-run.js';
 
 type Write = 'ingestReturning' | 'ingestSpans' | 'ingestMetrics';
 const BILLED = /^(logs|spans|metrics)\.ingested/;
@@ -367,6 +368,23 @@ describe('writes the storage does not confirm', () => {
       ['/v1/otlp/traces', otlpTraces(2), 'spans'],
     ] as const)('%s asks to send again, and stores nothing', async (url, body, table) => {
       vi.spyOn(piiMaskingService as any, 'compileRules').mockRejectedValue(new Error('connect ECONNREFUSED'));
+      const res = await post(url, body);
+      expect(res.statusCode).toBe(503);
+      expect(res.headers['retry-after']).toBe('5');
+      expect(await rows(table)).toEqual([]);
+    });
+  });
+
+  describe('there is no thread for a masking rule', () => {
+    it.each([
+      ['/api/v1/ingest', { logs: native(2) }, 'logs'],
+      ['/v1/otlp/logs', otlpLogs(2, 'order 1234'), 'logs'],
+      ['/v1/otlp/traces', otlpTraces(2, 'order 1234'), 'spans'],
+    ] as const)('%s asks to send again, and stores nothing', async (url, body, table) => {
+      await piiMaskingService.createRule(organizationId, { name: 'ids', displayName: 'ids', patternType: 'custom', regexPattern: '\\w*\\d+', action: 'redact' });
+      vi.spyOn(ingestRegexPool, 'run').mockImplementation(async ({ values }) => ({
+        outcome: 'overload', groups: [], found: values.map(() => undefined), elapsedMs: 0, waitedMs: 5_000,
+      }));
       const res = await post(url, body);
       expect(res.statusCode).toBe(503);
       expect(res.headers['retry-after']).toBe('5');

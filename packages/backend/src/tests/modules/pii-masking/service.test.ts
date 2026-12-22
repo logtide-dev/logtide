@@ -765,11 +765,11 @@ describe('PiiMaskingService', () => {
                 { time: new Date(), service: 'api', level: 'info', message: 'third test@example.com' },
             ];
             const realMaskText = (service as any).maskText.bind(service);
-            const spy = vi.spyOn(service as any, 'maskText').mockImplementation((text: string, ruleSet: unknown) => {
+            const spy = vi.spyOn(service as any, 'maskText').mockImplementation((text: string, ...rest: unknown[]) => {
                 if (typeof text === 'string' && text.startsWith('second')) {
                     throw new Error('boom');
                 }
-                return realMaskText(text, ruleSet);
+                return realMaskText(text, ...rest);
             });
             try {
                 const failed = await service.maskLogBatch(logs, organizationId, projectId);

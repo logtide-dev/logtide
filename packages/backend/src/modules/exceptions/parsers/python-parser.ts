@@ -28,8 +28,13 @@ export class PythonExceptionParser extends BaseExceptionParser {
     if (!message) return false;
     return (
       this.TRACEBACK_START.test(message) &&
-      (this.EXCEPTION_PATTERN.test(message) || this.FRAME_PATTERN.test(message))
+      (this.EXCEPTION_PATTERN.test(message) || this.isFrame(message.trimStart()))
     );
+  }
+
+  /** A whole message that is one frame. */
+  private isFrame(message: string): boolean {
+    return !message.includes('\n') && !this.isBroken(message) && this.FRAME_PATTERN.test(message);
   }
 
   parse(message: string): ParsedException | null {
@@ -45,7 +50,7 @@ export class PythonExceptionParser extends BaseExceptionParser {
     while (i < lines.length) {
       const line = lines[i];
 
-      const frameMatch = line.match(this.FRAME_PATTERN);
+      const frameMatch = this.isBroken(line) ? null : line.match(this.FRAME_PATTERN);
       if (frameMatch) {
         const [, filePath, lineNum, functionName] = frameMatch;
         let codeLine: string | undefined;

@@ -1,6 +1,7 @@
 import type { LogInput } from '@logtide/shared';
 import { metering } from '../metering/index.js';
 import type { CompiledRuleSet } from '../pii-masking/service.js';
+import { RegexBusyError, type RegexRun } from '../../utils/regex/match-run.js';
 import { maskExtractedBatch } from './mask-extracted.js';
 import { PipelineExecutor } from './pipeline-executor.js';
 import { pipelineService } from './service.js';
@@ -43,13 +44,15 @@ export async function runPipeline(logs: LogInput[], scope: Scope): Promise<Pipel
 /**
  * The extracted fields as they can be stored, in the order of the batch. `raw`
  * is the log before masking, `masked` the same after it, null when it is
- * rejected. Never rejects: fields that cannot be masked are left out.
+ * rejected. Fields that cannot be masked are left out. Rejects only with
+ * RegexBusyError: the batch can be sent again then.
  */
 export async function maskPipelineFields(
   run: PipelineRun,
   logs: Array<{ raw: LogInput; masked: LogInput | null }>,
   ruleSet: CompiledRuleSet,
-  scope: Scope
+  scope: Scope,
+  masking: RegexRun
 ): Promise<ExtractedFields[]> {
   try {
     const { fields, failures } = await maskExtractedBatch({
@@ -59,10 +62,12 @@ export async function maskPipelineFields(
         masked: masked && { message: masked.message, metadata: masked.metadata },
       })),
       ruleSet,
+      masking,
     });
     recordFailures(failures, run.pipelineId, scope);
     return fields;
-  } catch {
+  } catch (err) {
+    if (err instanceof RegexBusyError) throw err;
     recordFailures([{ stepIndex: null, reason: 'error', count: logs.length }], run.pipelineId, scope);
     return logs.map(() => ({}));
   }
