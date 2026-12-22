@@ -392,7 +392,9 @@ describe('volume detector job', () => {
     const hourOf = (t: number) => Math.floor(localSlot(new Date(t), 'Europe/Rome').slot / 4);
     const hours = new Set([-2, -1, 0].map((n) => hourOf(window(n))));
     let perService = 0;
+    const kept35 = at(1).getTime() - 35 * DAY;
     for (let t = first; t < window(0); t += WINDOW_MS) {
+      if (t < kept35) continue;
       if (t >= window(-9) || hours.has(hourOf(t))) perService++;
     }
     expect(perService).toBeLessThan(35 * 8 + 10);
