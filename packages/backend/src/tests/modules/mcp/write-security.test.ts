@@ -206,6 +206,27 @@ describe('MCP security write tools', () => {
       expect(await auditCount(ctx.organization.id)).toBe(0);
     });
 
+    it('a member marks a false positive, which silences the attacker, and cannot reopen over a newer incident', async () => {
+      const ctx = await createTestContext();
+      const member = await createTestUser({ email: `member-${randomUUID()}@example.com` });
+      await db.insertInto('organization_members').values({ organization_id: ctx.organization.id, user_id: member.id, role: 'member' }).execute();
+      const h = await userToken(member.id);
+      const id = await addIncident(ctx);
+      const key = { organization_id: ctx.organization.id, project_id: ctx.project.id, grouping_key: 'ip:81.2.69.160' };
+      await db.insertInto('incident_grouping_keys').values({ ...key, incident_id: id }).execute();
+      expect((await call(h, 'update_incident', { incidentId: id, status: 'false_positive' })).isError).toBe(false);
+      const keys = () => db.selectFrom('incident_grouping_keys').selectAll().where('organization_id', '=', ctx.organization.id).execute();
+      expect((await keys())[0].muted_until!.getTime()).toBeGreaterThan(Date.now());
+
+      const newer = await addIncident(ctx, { title: 'Newer' });
+      await db.updateTable('incident_grouping_keys').set({ released_at: new Date() }).where('organization_id', '=', ctx.organization.id).execute();
+      await db.insertInto('incident_grouping_keys').values({ ...key, incident_id: newer }).execute();
+      const res = await call(h, 'update_incident', { incidentId: id, status: 'open' });
+      expect(res.isError).toBe(true);
+      expect(res.text).toContain('Merge the two');
+      expect((await incident(id)).status).toBe('false_positive');
+    });
+
     it('refuses an assignee from another organization with a clear message', async () => {
       const ctx = await createTestContext();
       const outsider = await createTestUser({ email: `outsider-${randomUUID()}@example.com` });

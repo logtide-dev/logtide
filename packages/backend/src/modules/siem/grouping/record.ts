@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { sql, type Insertable } from 'kysely';
+import { cleanJson } from '@logtide/reservoir';
 import { SEVERITIES, type Severity } from '@logtide/shared';
 import { db } from '../../../database/connection.js';
 import type { DetectionEventsTable } from '../../../database/types.js';
+import { storableText } from '../../log-pipeline/field-values.js';
 import type { LogEntry } from '../../sigma/detection-engine.js';
 import { entitiesOf, type DetectionEntity } from './entity.js';
 import { groupingKey } from './key.js';
@@ -42,16 +44,7 @@ export interface RecordOutcome {
   quietRules: Set<string>;
 }
 
-/** PostgreSQL refuses NUL and lone surrogates, in text and in JSON. */
-function storableText(value: unknown): string {
-  return String(value ?? '').replaceAll('\u0000', '').toWellFormed();
-}
-
-export function storableJson(value: Record<string, unknown> | null | undefined): Record<string, unknown> | null {
-  if (!value) return null;
-  const text = JSON.stringify(value, (_key, item) => (typeof item === 'string' ? storableText(item) : item));
-  return JSON.parse(text) as Record<string, unknown>;
-}
+const textOf = (value: unknown) => storableText(String(value ?? ''));
 
 function severityOf(level: string): Severity {
   return (SEVERITIES as readonly string[]).includes(level) ? (level as Severity) : 'medium';
@@ -112,15 +105,15 @@ export async function recordDetections(input: RecordInput): Promise<RecordOutcom
       sigma_rule_id: rule.id,
       log_id: UUID_RE.test(String(log.id)) ? log.id : NO_LOG_ID,
       severity: severityOf(match.ruleLevel),
-      rule_title: storableText(match.ruleTitle),
+      rule_title: textOf(match.ruleTitle),
       rule_description: rule.description,
       mitre_tactics: rule.mitre_tactics ?? match.mitreTactics ?? null,
       mitre_techniques: rule.mitre_techniques ?? match.mitreTechniques ?? null,
-      service: storableText(log.service || 'unknown').slice(0, 100),
-      log_level: storableText(log.level || 'info').slice(0, 20),
-      log_message: storableText(log.message),
-      trace_id: log.trace_id ? storableText(log.trace_id) : null,
-      matched_fields: storableJson(match.matchedFields),
+      service: textOf(log.service || 'unknown').slice(0, 100),
+      log_level: textOf(log.level || 'info').slice(0, 20),
+      log_message: textOf(log.message),
+      trace_id: log.trace_id ? textOf(log.trace_id) : null,
+      matched_fields: match.matchedFields ? cleanJson(match.matchedFields) : null,
       category,
       ...entityColumns(found),
       grouping_state: counts ? 'pending' : 'apart',

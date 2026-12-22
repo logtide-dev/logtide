@@ -1,3 +1,4 @@
+import { storableText } from '../../log-pipeline/field-values.js';
 import type { LogEntry } from '../../sigma/detection-engine.js';
 import {
   addressKind,
@@ -132,7 +133,7 @@ function cleanName(raw: unknown): string | null {
   if (isHashedValue(value)) return value.slice(0, MAX_ENTITY_LENGTH);
   // Hidden by masking, whole or in part: two people could look the same.
   if (value.includes('***') || value.includes('[REDACTED')) return null;
-  return value.toLowerCase().toWellFormed().slice(0, MAX_ENTITY_LENGTH).trim();
+  return storableText(value.toLowerCase().slice(0, MAX_ENTITY_LENGTH)).trim();
 }
 
 /**

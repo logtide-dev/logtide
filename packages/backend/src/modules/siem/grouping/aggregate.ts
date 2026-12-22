@@ -1,5 +1,6 @@
 import type { Updateable } from 'kysely';
 import type { IncidentsTable } from '../../../database/types.js';
+import { storableText } from '../../log-pipeline/field-values.js';
 import { highestSeverity, isMoreSevere } from './thresholds.js';
 import type { DetectionRow, IncidentDbRow } from './store.js';
 
@@ -75,5 +76,5 @@ export function titleFor(first: DetectionRow, opts: { campaign: boolean; publicA
   // Titles end up in mail subjects.
   // eslint-disable-next-line no-control-regex
   title = title.replace(/[\u0000-\u001f\u007f]+/g, ' ');
-  return title.length > MAX_TITLE ? `${title.slice(0, MAX_TITLE - 3).toWellFormed()}...` : title;
+  return title.length > MAX_TITLE ? `${storableText(title.slice(0, MAX_TITLE - 3))}...` : title;
 }
