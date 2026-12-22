@@ -13,8 +13,14 @@ import { notificationChannelsService } from '../../../modules/notification-chann
 import { ALIVE_KEY, isKnown, withBeat, type Alive } from '../../../modules/siem/detectors/volume/alive.js';
 import { updateDetector } from '../../../modules/siem/detectors/service.js';
 import { runVolumePass, type PassOptions } from '../../../modules/siem/detectors/volume/job.js';
+import { webhookDispatcher } from '../../../modules/webhooks/index.js';
+import { settingsService } from '../../../modules/settings/service.js';
+import { beat } from '../../../modules/siem/detectors/volume/alive.js';
+import { BullMQQueueAdapter } from '../../../queue/adapters/bullmq-adapter.js';
 import {
   deliverVolumeNotice,
+  LEASE_MS,
+  resendPendingNotices,
   VOLUME_NOTICE_QUEUE,
   type VolumeNotice,
 } from '../../../modules/siem/detectors/volume/notify.js';
@@ -355,6 +361,102 @@ describe('volume detector job', () => {
     }
   });
 
+  async function hooked() {
+    const s = await setup();
+    const hook = await notificationChannelsService.createChannel(s.orgId, {
+      name: 'Hook',
+      type: 'webhook',
+      config: { url: 'https://hooks.example.com/volume' },
+    });
+    const notice: VolumeNotice = {
+      organizationId: s.orgId,
+      detectorId: crypto.randomUUID(),
+      projectId: s.projectId,
+      severity: 'medium',
+      channelIds: [hook.id],
+      action: 'trigger',
+      key: `k-${crypto.randomUUID()}`,
+      title: 'No logs: api',
+      message: 'api has written no logs.',
+    };
+    const bell = () => db.selectFrom('notifications').select('id').where('organization_id', '=', s.orgId).execute();
+    const kept = () => db.selectFrom('system_settings').select('key').where('key', 'like', 'volume_outbox:%').execute();
+    return { s, notice, bell, kept };
+  }
+
+  it('sends again what was refused, and only to who refused it', async () => {
+    const { notice, bell, kept } = await hooked();
+    const send = vi
+      .spyOn(webhookDispatcher, 'enqueue')
+      .mockRejectedValueOnce(new Error('queue down'))
+      .mockResolvedValue({ deliveryId: 'x' });
+
+    await expect(deliverVolumeNotice(notice)).rejects.toThrow('not handed over');
+    expect(await kept()).toHaveLength(1);
+    // The marks of a notice on its way are not shown among the settings.
+    const marks = (keys: object) => Object.keys(keys).filter((k) => k.startsWith('volume_'));
+    expect(marks(await settingsService.getAll())).toEqual([]);
+    expect(marks(await settingsService.getAllValues())).toEqual([]);
+    await deliverVolumeNotice(notice);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(await bell()).toHaveLength(1);
+    expect(await kept()).toEqual([]);
+
+    await deliverVolumeNotice(notice);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends again after a process died between the claim and the hand-over', async () => {
+    const { notice, kept } = await hooked();
+    // The first process never gets an answer: it died there.
+    const send = vi.spyOn(webhookDispatcher, 'enqueue').mockReturnValueOnce(new Promise(() => {}));
+    void deliverVolumeNotice(notice);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    send.mockResolvedValue({ deliveryId: 'x' });
+
+    // While the claim holds, nobody else sends, and it is not taken for delivered.
+    await expect(deliverVolumeNotice(notice)).rejects.toThrow('not handed over');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await kept()).toHaveLength(1);
+
+    // The pass finds it once the claim is old.
+    const again: VolumeNotice[] = [];
+    await resendPendingNotices(new Date(Date.now() + LEASE_MS + MINUTE), async (n) => void again.push(n));
+    expect(again).toEqual([notice]);
+    // Time passes for the claims: written again, since the table stamps every change with the present.
+    const claims = await db.deleteFrom('system_settings').where('key', 'like', 'volume_notice:%').returning(['key', 'value']).execute();
+    await db
+      .insertInto('system_settings')
+      .values(
+        claims.map((c) => ({
+          key: c.key,
+          value: JSON.stringify(c.value),
+          description: null,
+          updated_by: null,
+          updated_at: new Date(Date.now() - LEASE_MS - MINUTE),
+        })),
+      )
+      .execute();
+    await deliverVolumeNotice(again[0]);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(await kept()).toEqual([]);
+  });
+
+  it('keeps no delivery that the queue did not accept', async () => {
+    const { s, notice } = await hooked();
+    vi.spyOn(BullMQQueueAdapter.prototype, 'add').mockRejectedValueOnce(new Error('redis down'));
+    const event = {
+      organizationId: s.orgId,
+      eventType: 'channel.notification' as const,
+      eventId: notice.key,
+      url: 'https://hooks.example.com/volume',
+      payload: {},
+    };
+    await expect(webhookDispatcher.enqueue(event as never)).rejects.toThrow('redis down');
+    const rows = await db.selectFrom('webhook_deliveries').select('id').where('organization_id', '=', s.orgId).execute();
+    expect(rows).toEqual([]);
+  });
+
   it('reads a small part of what it keeps to judge 200 services', async () => {
     const s = await setup();
     const services = Array.from({ length: 200 }, (_, i) => `svc-${i}`);
@@ -574,6 +676,40 @@ describe('volume detector job', () => {
     expect(await statesOf(s.orgId)).toHaveLength(2);
   });
 
+  it('judges the watched services before the new ones when time is short', async () => {
+    const s = await setup();
+    for (const service of ['a', 'b']) await logs(s.projectId, service, HISTORY_FROM, window(2));
+    await settle();
+    const d = await detector(s, ['a']);
+    const out = recorder();
+    await passes(s, out.notify, 0, 0);
+    const config = d.config as { services: object[] };
+    await db
+      .updateTable('detectors')
+      .set({ config: JSON.stringify({ ...config, services: [{ projectId: s.projectId, service: 'b' }, ...config.services] }) })
+      .where('id', '=', d.id)
+      .execute();
+
+    await passes(s, out.notify, 1, 1, { budgetMs: 0 });
+    const states = await statesOf(s.orgId);
+    expect(states.map((r) => r.service)).toEqual(['a']);
+    expect(states[0].judged_until).toEqual(new Date(window(1)));
+  });
+
+  it('does not call services silent together over when it ran out of time', async () => {
+    const s = await setup();
+    const services = ['a', 'b', 'c', 'd'];
+    for (const service of services) await logs(s.projectId, service, HISTORY_FROM, window(1));
+    await logs(s.projectId, 'd', window(1), window(12));
+    await settle();
+    await detector(s, services);
+    const out = recorder();
+
+    await passes(s, out.notify, 0, 5);
+    await passes(s, out.notify, 6, 8, { budgetMs: 0 });
+    expect(out.sent.map((n) => [n.action, n.title])).toEqual([['trigger', '3 services stopped writing together']]);
+  });
+
   it('forgets a project that was deleted, without a notice', async () => {
     const s = await setup();
     await logs(s.projectId, 'api', HISTORY_FROM, window(1));
@@ -631,6 +767,29 @@ describe('volume detectors API', () => {
   }
 
   const URL = '/api/v1/siem/detectors';
+
+  it('says when it last ran and when logs could last be received', async () => {
+    const s = await setup();
+    const owner = await client(s.user.id);
+    const created = await owner('POST', URL, {
+      organizationId: s.orgId,
+      type: 'log_volume',
+      name: 'Volume',
+      config: { services: [{ projectId: s.projectId, service: 'api' }] },
+    });
+    const status = async () =>
+      (await owner('GET', `${URL}/${created.body.detector.id}/services?organizationId=${s.orgId}`)).body;
+    expect(await status()).toMatchObject({ lastPassAt: null, lastReceivingAt: null });
+
+    const received = new Date(Date.now() - MINUTE);
+    const ran = new Date();
+    await beat(received);
+    await runVolumePass({ now: ran, organizationIds: [s.orgId] });
+    expect(await status()).toMatchObject({
+      lastPassAt: ran.toISOString(),
+      lastReceivingAt: received.toISOString(),
+    });
+  });
 
   it('allows only so many detectors to an organization', async () => {
     const s = await setup();
