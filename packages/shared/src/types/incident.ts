@@ -5,7 +5,7 @@
  */
 import type { Severity, IncidentStatus } from '../constants/siem-constants.js';
 import type { IncidentSource } from '../constants/monitoring-constants.js';
-import type { DetectionEvent, Incident, IncidentDetectionSummary, IncidentComment, IncidentHistoryEntry } from './siem.js';
+import type { DetectionEvent, Incident, IncidentDetectionSummary, IncidentMuteEffect, IncidentComment, IncidentHistoryEntry } from './siem.js';
 import type { MetricAlertCondition, MetricAlertConfig, MetricAlertWindow } from './metric-alert.js';
 
 /** Statuses that count as an active incident ("investigating" is shown as Acknowledged). */
@@ -133,6 +133,8 @@ export interface IncidentDetailResponse {
   detections: DetectionEvent[];
   /** Counted over all of them. */
   detectionSummary?: IncidentDetectionSummary;
+  /** Security incidents with detections only. */
+  mute?: IncidentMuteEffect | null;
   comments: IncidentComment[];
   history: IncidentHistoryEntry[];
   /** Always present, newest first; merged into the detail timeline by the UI. */

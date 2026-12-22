@@ -37,6 +37,15 @@ describe('countWouldBeIncidents', () => {
     expect(countWouldBeIncidents([at(0, 'critical', 'k', 'p1'), at(1, 'critical', 'k', 'p2')])).toBe(2);
   });
 
+  it('many users or hosts in an hour make one campaign, one user each stays for a detector', () => {
+    const users = (immediate: boolean) =>
+      Array.from({ length: 50 }, (_, i) => ({
+        time: new Date(Date.UTC(2026, 11, 22, 10, 0, i)), severity: 'high' as const, projectId: 'p', groupingKey: `rule:r:user:u${i}`, immediate,
+      }));
+    expect(countWouldBeIncidents(users(false))).toBe(1);
+    expect(countWouldBeIncidents(users(true))).toBe(50);
+  });
+
   it('many addresses in an hour make one campaign', () => {
     const wave = Array.from({ length: 30 }, (_, i) => at(i * MINUTE, 'high', `ip:203.0.113.${i}`));
     expect(countWouldBeIncidents(wave)).toBe(1);

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { untrack, onDestroy } from 'svelte';
-	import type { ExceptionCondition, ExceptionEstimate, FalsePositiveProposal, IncidentListItem } from '@logtide/shared';
+	import type { ExceptionCondition, ExceptionEstimate, FalsePositiveProposal, IncidentListItem, IncidentMuteEffect } from '@logtide/shared';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import { Button } from '$lib/components/ui/button';
 	import { Checkbox } from '$lib/components/ui/checkbox';
@@ -19,12 +19,14 @@
 		incidentId: string;
 		/** Rules of the incident, to say when not all of them are listed. */
 		ruleCount?: number;
+		/** Whom "Just mark" silences. */
+		mute?: IncidentMuteEffect | null;
 		/** Exceptions are for owners and admins; members only mark. */
 		canAddExceptions: boolean;
 		onDone: (incident: IncidentListItem, exceptions: number) => void;
 	}
 
-	let { open = $bindable(false), organizationId, incidentId, ruleCount = 0, canAddExceptions, onDone }: Props = $props();
+	let { open = $bindable(false), organizationId, incidentId, ruleCount = 0, mute = null, canAddExceptions, onDone }: Props = $props();
 
 	interface Draft {
 		proposal: FalsePositiveProposal;
@@ -237,7 +239,14 @@
 		{/if}
 
 		<p class="text-xs text-muted-foreground">
-			Just mark keeps the same rules silent for the same attackers for 24 hours. Detections are still recorded.
+			{#if mute}
+				Just mark silences {count(mute.rules, 'rule')} for 24 hours, only for the {mute.entities.toLocaleString('en-US')}
+				{mute.entities === 1 ? 'address, user or host' : 'addresses, users and hosts'} already in this incident. Anybody new still
+				opens one. Detections are still recorded, and this page shows how many were silenced.
+			{:else}
+				Just mark silences the same rules for 24 hours, only for the addresses, users and hosts already in this incident.
+				Detections are still recorded.
+			{/if}
 		</p>
 		{#if error}<p role="alert" class="text-sm text-destructive-text">{error}</p>{/if}
 		<Dialog.Footer class="gap-2">

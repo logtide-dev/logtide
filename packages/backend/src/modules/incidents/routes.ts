@@ -31,6 +31,7 @@ import { projectsService } from '../projects/service.js';
 import { listDetections, summarizeIncident } from '../siem/detections-query.js';
 import { enrichmentService } from '../siem/enrichment-service.js';
 import { PROPOSED_RULES, proposeExceptions, withExceptions } from '../siem/exception-tools.js';
+import { muteEffectOf } from '../siem/mute-effect.js';
 import { flushNotices } from '../siem/grouping/notify.js';
 import { addDetections, createFromDetections, mergeIncidents } from '../siem/incident-actions.js';
 import { incidentsService } from './service.js';
@@ -535,10 +536,11 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
       const { organizationId } = orgQuerySchema.parse(request.query);
       if (!(await requireMember(request, reply, organizationId))) return reply;
 
-      const [incident, detections, detectionSummary, comments, history, sourceEvents] = await Promise.all([
+      const [incident, detections, detectionSummary, mute, comments, history, sourceEvents] = await Promise.all([
         incidentsService.getItem(id, organizationId),
         siemService.getIncidentDetections(id, organizationId, DETECTIONS_PER_PAGE),
         summarizeIncident(organizationId, id),
+        muteEffectOf(organizationId, id),
         incidentsService.listComments(id, organizationId),
         incidentsService.listHistory(id, organizationId),
         incidentsService.listSourceEvents(id, organizationId),
@@ -562,6 +564,7 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
         incident,
         detections,
         detectionSummary,
+        ...(incident.source === 'sigma' && { mute }),
         comments: comments ?? [],
         history: history ?? [],
         sourceEvents: sourceEvents ?? [],

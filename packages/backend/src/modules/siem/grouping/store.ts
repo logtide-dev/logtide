@@ -84,8 +84,17 @@ export function inProject<T extends 'detection_events' | 'incident_grouping_keys
 }
 
 /**
+ * Detections a campaign can take. One user is one incident for a detector
+ * (impossible travel), so only its addresses count.
+ */
+export function campaignable(table?: string) {
+  const column = (name: string) => sql.ref(table ? `${table}.${name}` : name);
+  return sql<SqlBool>`(${column('grouping_key')} LIKE 'ip:%' OR (${column('grouping_key')} IS NOT NULL AND ${column('detector_id')} IS NULL))`;
+}
+
+/**
  * Detections of a key without an incident, newest first. For the key of a
- * campaign: the ones of its rule, from any address, that opened nothing.
+ * campaign: the ones of its rule, about anybody, that opened nothing.
  */
 export function unplacedRows(trx: Kysely<Database>, scope: Scope, key: string) {
   const ruleId = ruleOfCampaign(key);
@@ -98,7 +107,7 @@ export function unplacedRows(trx: Kysely<Database>, scope: Scope, key: string) {
     .orderBy('time', 'desc');
   return ruleId === null
     ? query.where('grouping_key', '=', key).where('grouping_state', 'in', ['apart', 'pending'])
-    : query.where(fromSources([ruleId])).where('grouping_key', 'like', 'ip:%').where('grouping_state', '=', 'apart');
+    : query.where(fromSources([ruleId])).where(campaignable()).where('grouping_state', '=', 'apart');
 }
 
 export function isActive(status: IncidentStatus): boolean {

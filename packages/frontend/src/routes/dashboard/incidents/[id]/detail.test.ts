@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
+import { cleanup, render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => ({
   goto: vi.fn(),
@@ -420,6 +420,19 @@ describe('false positive dialog', () => {
     const dialog = await openDialog();
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Just mark' }));
     await waitFor(() => expect(h.markFalsePositive).toHaveBeenCalledWith('i1', 'org-1', []));
+  });
+
+  it('says whom just marking silences, and then how many detections it silenced', async () => {
+    h.get.mockResolvedValue({ ...detail(), mute: { entities: 6, rules: 1, until: null, silenced: 0 } });
+    const dialog = await openDialog();
+    expect(dialog.textContent).toMatch(/silences 1 rule for 24 hours, only for the 6\s+addresses, users and hosts already/);
+    cleanup();
+    h.get.mockResolvedValue({
+      ...detail({ status: 'false_positive' }),
+      mute: { entities: 6, rules: 1, until: new Date(Date.now() + 3_600_000).toISOString(), silenced: 1234 },
+    });
+    await renderPage();
+    expect(await screen.findByText(/1,234\s+detections were silenced/)).toBeTruthy();
   });
 
   it('a member can only just mark', async () => {
