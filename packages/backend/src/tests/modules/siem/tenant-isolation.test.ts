@@ -1,12 +1,12 @@
 /**
  * Tenant isolation tests for SIEM service
- * Verifies that linkDetectionEventsToIncident, getIncidentDetections,
- * and enrichIncidentIpData are scoped by organization_id
+ * Verifies that addDetections and getIncidentDetections are scoped by organization_id
  */
 
 import { describe, it, expect } from 'vitest';
 import { db } from '../../../database/index.js';
 import { SiemService } from '../../../modules/siem/service.js';
+import { addDetections } from '../../../modules/siem/incident-actions.js';
 import { createTestContext, createTestLog } from '../../helpers/factories.js';
 
 const siemService = new SiemService(db);
@@ -32,7 +32,7 @@ describe('SiemService - tenant isolation', () => {
   // the createTestContext() calls here if we did the same.
 
 
-  it('linkDetectionEventsToIncident: detection_events UPDATE scoped to org - cross-org ids are ignored', async () => {
+  it('addDetections refuses detections of another organization', async () => {
     const ctxA = await createTestContext();
     const ctxB = await createTestContext();
 
@@ -81,11 +81,19 @@ describe('SiemService - tenant isolation', () => {
     });
 
     // Org A links its own event
-    await siemService.linkDetectionEventsToIncident(incidentA.id, [eventA.id], ctxA.organization.id);
+    const orgA = ctxA.organization.id;
+    expect(await addDetections(incidentA.id, { organizationId: orgA, detectionIds: [eventA.id] }, { userId: null })).toBe(1);
 
-    // Org A tries to link org B's event to incidentA - org scope prevents cross-org update
-    // eventB belongs to org B, so the WHERE org_id = ctxA.organization.id will not match it
-    await siemService.linkDetectionEventsToIncident(incidentA.id, [eventB.id], ctxA.organization.id);
+    // Org A tries to link org B's event, alone and next to one of its own.
+    for (const detectionIds of [[eventB.id], [eventA.id, eventB.id]]) {
+      await expect(addDetections(incidentA.id, { organizationId: orgA, detectionIds }, { userId: null })).rejects.toMatchObject({
+        code: 'detections_not_found',
+      });
+    }
+    // Org B cannot reach the incident of org A either.
+    expect(
+      await addDetections(incidentA.id, { organizationId: ctxB.organization.id, detectionIds: [eventB.id] }, { userId: null })
+    ).toBeNull();
 
     // eventB should NOT be linked to incidentA (org B's event is untouched)
     const eventBRow = await db
@@ -158,58 +166,5 @@ describe('SiemService - tenant isolation', () => {
 
     expect(ids).toContain(eventA.id);
     expect(ids).not.toContain(eventBRow.id); // org B event must be excluded
-  });
-
-  it('linkDetectionEventsToIncident: incidents detection_count UPDATE scoped to org', async () => {
-    const ctxA = await createTestContext();
-    const ctxB = await createTestContext();
-
-    const ruleB = await createSigmaRule(ctxB.organization.id, ctxB.project.id);
-    const logB = await createTestLog({ projectId: ctxB.project.id });
-
-    const incidentA = await siemService.createIncident({
-      organizationId: ctxA.organization.id,
-      projectId: ctxA.project.id,
-      title: 'Incident Org A',
-      severity: 'high',
-    });
-
-    const eventB = await siemService.createDetectionEvent({
-      organizationId: ctxB.organization.id,
-      projectId: ctxB.project.id,
-      sigmaRuleId: ruleB.id,
-      logId: logB.id,
-      severity: 'medium',
-      ruleTitle: 'Rule B',
-      service: 'svc-b',
-      logLevel: 'warn',
-      logMessage: 'Event B',
-    });
-
-    // Org A tries to link org B's event - the incidents UPDATE is org-scoped
-    // incidentA belongs to org A, so if org B events were passed, the detection_count on incidentA
-    // would still update (since incidentA.id is correct) but org_id guard on incidents prevents
-    // updating wrong org's incident
-    await siemService.linkDetectionEventsToIncident(incidentA.id, [eventB.id], ctxA.organization.id);
-
-    // The incident detection_count update is scoped: WHERE id=incidentA.id AND org_id=ctxA.organization.id
-    // This is a valid query (incidentA belongs to ctxA), so detection_count increments
-    // But eventB is not actually linked (detection_events update filtered it out)
-    await db
-      .selectFrom('incidents')
-      .select('detection_count')
-      .where('id', '=', incidentA.id)
-      .executeTakeFirstOrThrow();
-
-    // detection_count incremented because incident itself matches org A
-    // but eventB row has org B, so event link silently skipped
-    // The count reflects the attempt (business logic) - what matters is eventB is not linked
-    const eventBLinked = await db
-      .selectFrom('detection_events')
-      .select('incident_id')
-      .where('id', '=', eventB.id)
-      .executeTakeFirstOrThrow();
-
-    expect(eventBLinked.incident_id).toBeNull();
   });
 });
