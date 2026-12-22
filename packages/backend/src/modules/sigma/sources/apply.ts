@@ -16,7 +16,7 @@ import { db } from '../../../database/connection.js';
 import { MITREMapper } from '../mitre-mapper.js';
 import { SigmaParser } from '../parser.js';
 import { trySamples } from '../rule-samples.js';
-import { assertRoomForRules, setRuleState } from '../rule-state.js';
+import { assertRoomForRules, closeStoppedAlerts, setRuleState, switchOffWithin } from '../rule-state.js';
 import { UPGRADE_QUIET_MS } from '../rule-upgrade.js';
 import { recordVersion, yamlOf } from '../rule-versions.js';
 import { startingState } from '../service.js';
@@ -381,13 +381,13 @@ async function updateRule(
         .execute();
     if (!parsed) {
       await write({});
-      return { kept: null, support: null, stops: false };
+      return { kept: null, support: null, stopped: [] };
     }
 
     const { rule, yaml } = parsed;
     const { support, switchOff, quiet, startsIgnoring } = planSourceUpdate(existing, rule);
     // Never stop a rule that detects, unless whoever accepted this was told so.
-    if (switchOff && !(target.reviewed && turnsOff(change))) return { kept: support.problems.map((p) => p.message).join('; '), support, stops: false };
+    if (switchOff && !(target.reviewed && turnsOff(change))) return { kept: support.problems.map((p) => p.message).join('; '), support, stopped: [] };
     await write({
       ...definitionColumns(rule, change.sigmaId, yaml, support),
       eval_error_count: 0,
@@ -401,12 +401,13 @@ async function updateRule(
       organizationId, ruleId, yaml, origin: 'synced', sourceCommit: target.commit, userId: target.userId,
       previous: { yaml: yamlOf(existing), updatedAt: existing.updated_at },
     });
-    return { kept: null, support, stops: switchOff };
+    const stopped = switchOff ? await switchOffWithin(trx, ruleId, { organizationId, userId: target.userId }) : [];
+    return { kept: null, support, stopped };
   });
   if (!outcome) return null;
   if ('held' in outcome) return { held: outcome.held! };
   if (outcome.kept !== null) return { kept: outcome.kept };
-  if (outcome.stops) await setRuleState([ruleId], 'off', { organizationId, userId: target.userId });
+  await closeStoppedAlerts(outcome.stopped);
   if (change.message && !target.reviewed) {
     entries.push({ status: 'warning', rule: change.path, title: change.title, sigmaRuleId: ruleId, message: change.message });
   }

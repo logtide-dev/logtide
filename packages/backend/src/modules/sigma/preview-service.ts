@@ -30,10 +30,6 @@ const SAMPLE_MESSAGE_MAX = 500;
  * the page took to read, so it uses at most half of one database connection.
  */
 const PREVIEW_MAX_PAUSE_MS = 250;
-/** Previews running at once in a process, one per organization. */
-export const PREVIEW_MAX_RUNNING = 2;
-/** How long a request waits for its turn. */
-export const PREVIEW_WAIT_MS = 20_000;
 
 const DAY_MS = 24 * 3_600_000;
 const RANGE_MS: Record<PreviewRange, number> = { '24h': DAY_MS, '7d': 7 * DAY_MS, '30d': 30 * DAY_MS };

@@ -43,6 +43,8 @@ export function readMsSetting(name: string, env: NodeJS.ProcessEnv = process.env
 /** The engine client of STORAGE_ENGINE, with the options read from the environment. */
 export function createBaseReservoir(): Reservoir {
   const analyticsTimeoutMs = readAnalyticsTimeoutMs();
+  // The thread that tries rules only reads what the process has set up.
+  const skipInitialize = process.env.LOGTIDE_RULE_THREAD === '1';
   // Off switch of the hourly span totals (1.9.0).
   const spanTotals = process.env.SPAN_TOTALS === 'false' ? { spanTotals: false } : {};
   if (STORAGE_ENGINE === 'clickhouse') {
@@ -51,7 +53,7 @@ export function createBaseReservoir(): Reservoir {
     const traceSummaryFlushMs = readMsSetting('CLICKHOUSE_TRACE_SUMMARY_FLUSH_MS');
     return new Reservoir('clickhouse', getClickHouseConfig(), {
       tableName: 'logs',
-      skipInitialize: false,
+      skipInitialize,
       ...(analyticsTimeoutMs !== undefined ? { analyticsTimeoutMs } : {}),
       spanTotals: clickHouseSpanTotals(process.env),
       ...(insertFlushMs !== undefined ? { insertFlushMs } : {}),
@@ -67,7 +69,7 @@ export function createBaseReservoir(): Reservoir {
     validateStorageConfig();
     return new Reservoir('mongodb', getMongoDBConfig(), {
       tableName: 'logs',
-      skipInitialize: false,
+      skipInitialize,
       ...(analyticsTimeoutMs !== undefined ? { analyticsTimeoutMs } : {}),
       ...spanTotals,
     });

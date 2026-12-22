@@ -10,7 +10,7 @@ import { canRun, supportColumns, unsupportedNotes, SigmaRuleUnsupportedError } f
 import { ignoresCount } from './rule-upgrade.js';
 import { assertRoomForRuleBytes } from './organization-size.js';
 import { loadedBytes } from './rule-size.js';
-import { countRunningRules, setRuleState } from './rule-state.js';
+import { closeStoppedAlerts, countRunningRules, switchOffWithin } from './rule-state.js';
 import { recordVersion, yamlOf } from './rule-versions.js';
 
 export interface ImportSigmaRuleInput {
@@ -296,7 +296,7 @@ export class SigmaService {
   ): Promise<boolean> {
     const mitre = this.extractMitreTags(rule.tags);
     const support = checkRuleSupport(rule);
-    const before = await db.transaction().execute(async (trx) => {
+    const stopped = await db.transaction().execute(async (trx) => {
       const current = await trx
         .selectFrom('sigma_rules')
         .selectAll()
@@ -351,13 +351,13 @@ export class SigmaService {
         userId: author.userId,
         previous: { yaml: yamlOf(current), updatedAt: current.updated_at },
       });
-      return current;
+      // The engine only loads rules it can run: its state says so with the same write.
+      return !support.supported && isRunning(current.state)
+        ? switchOffWithin(trx, id, { organizationId, userId: author.userId })
+        : [];
     });
-    if (!before) return false;
-    // The engine already leaves it out: it only loads rules it can run.
-    if (!support.supported && isRunning(before.state)) {
-      await setRuleState([id], 'off', { organizationId, userId: author.userId });
-    }
+    if (!stopped) return false;
+    await closeStoppedAlerts(stopped);
     return true;
   }
 
