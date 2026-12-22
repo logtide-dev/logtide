@@ -293,18 +293,21 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
   }
 
   // STEP 5: Telegram, Pushover, ntfy
+  // A summary has no incident of its own: each one needs its own key, or a
+  // second would be folded into one still waiting.
+  const noticeKey = data.incidentId ?? `summary:${data.organizationId}:${data.noticeId}`;
   await notifyMessagingTargets(targets.messaging, {
     organizationId: data.organizationId,
     eventType: 'incident.created',
-    eventKey: data.incidentId,
+    eventKey: noticeKey,
     about,
     message: {
       title: data.title,
       body: data.description || `Security incident: ${data.title}`,
       severity: data.severity,
-      link: `${getFrontendUrl()}/dashboard/incidents/${data.incidentId}`,
+      link: `${getFrontendUrl()}${linkPath(data)}`,
       action: 'trigger',
-      dedupKey: `incident:${data.incidentId}`,
+      dedupKey: data.incidentId ? `incident:${data.incidentId}` : noticeKey,
     },
   });
 

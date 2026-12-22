@@ -240,6 +240,30 @@ describe('incident notices', () => {
     expect(sent()).not.toContain('Critical');
   });
 
+  it('give each summary its own key and a link to the list', async () => {
+    const summary = (noticeId: string) =>
+      job({
+        kind: 'summary',
+        noticeId,
+        incidentId: null,
+        organizationId: orgId,
+        title: '12 security incidents in the last hour',
+        description: 'Too many to send one message each.',
+        severity: 'high',
+        affectedServices: null,
+        incidents: [],
+      });
+    await processIncidentNotification(summary('s1'));
+    await processIncidentNotification(summary('s2'));
+    const messages = (await deliveries()).flatMap((d) => {
+      const render = d.metadata?.render as { kind: string; message: { link: string; dedupKey: string } } | undefined;
+      return render?.kind === 'telegram' ? [render.message] : [];
+    });
+    expect(messages).toHaveLength(2);
+    expect(new Set(messages.map((m) => m.dedupKey)).size).toBe(2);
+    for (const message of messages) expect(message.link).toMatch(/\/dashboard\/incidents$/);
+  });
+
   it('queued before the label was raised leave without their content', async () => {
     const id = await incident('AMBER');
     await processIncidentNotification(incidentJob(id));
