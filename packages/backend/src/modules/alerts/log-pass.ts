@@ -29,7 +29,7 @@ import {
   tellAboutChecks,
   type ChangeChecks,
 } from './rule-health.js';
-import { nextTry, OutageWatch, roundOf } from './slow-rounds.js';
+import { lastRoundsOf, nextTry, OrganizationTurns, OutageWatch } from './slow-rounds.js';
 import { databaseNotices, handOver, offerLeftovers, type DeliverAlertResults, type NoticeStore } from './hand-over.js';
 import type { AlertNotice } from './pending-notices.js';
 import { offerMessage } from './span-pass.js';
@@ -85,8 +85,8 @@ export interface PassStore {
   exclusive<T>(work: () => Promise<T>): Promise<T | null>;
   /** The enabled log and metric rules. */
   rules(): Promise<Rule[]>;
-  /** The enabled rules that timed out last time, and the highest round number on any rule. */
-  slowRules(): Promise<{ rules: Rule[]; lastRound: number }>;
+  /** The enabled rules that timed out last time, and the highest round number on any rule of each organization. */
+  slowRules(): Promise<{ rules: Rule[]; lastRounds: Map<string, number> }>;
   /** A rule as it is now, when it is still enabled. */
   rule(listed: Rule): Promise<Rule | undefined>;
   /** Writes `round` on a slow rule that had no try in it yet, and returns the rule as it is now. */
@@ -130,6 +130,13 @@ const readsMinutes = (rule: Rule) => usesInstances(rule.alert_type);
 
 type Outcome = 'worked' | 'failed' | 'skipped';
 
+/** How many tries of the line ended so far, and the end of the next one. */
+function tryEnd(count: number): { count: number; next: Promise<void>; wake: () => void } {
+  let wake!: () => void;
+  const next = new Promise<void>((resolve) => (wake = resolve));
+  return { count, next, wake };
+}
+
 export class LogAlertPass {
   /** Lanes going on, by organization. */
   private readonly lanes = new Map<string, { since: number; warnAt: number }>();
@@ -138,13 +145,14 @@ export class LogAlertPass {
   private readonly tellPlace = new Slots(1);
 
   private readonly slowPlaces: number;
-  private slowRunners = 0;
+  private readonly linePlaces: Slots;
   private readonly choosing = new Slots(1);
   private readonly slowBusy = new Set<string>();
   /** Rules in line that could not be evaluated in this pass, because a hook said no: not again before the next. */
   private readonly passedBy = new Set<string>();
-  /** Time each organization had in the round `round`. It only gives the order inside it. */
-  private used = { round: 0, ms: new Map<string, number>() };
+  private readonly turns = new OrganizationTurns();
+  /** Wakes the places of the line that wait for an organization to be free. */
+  private triesEnded = tryEnd(0);
 
   private offeringLeftovers = false;
 
@@ -165,6 +173,7 @@ export class LogAlertPass {
   ) {
     this.places = new Slots(concurrency);
     this.slowPlaces = Math.max(1, Math.floor(concurrency / 2));
+    this.linePlaces = new Slots(this.slowPlaces);
   }
 
   async run(options: PassOptions): Promise<AlertEvaluationResult[]> {
@@ -188,7 +197,7 @@ export class LogAlertPass {
         else byOrganization.set(rule.organization_id, [rule]);
       }
       const slowRules = rules.some((rule) => rule.consecutive_timeouts > 0);
-      const line = Array.from({ length: slowRules ? this.slowPlaces - this.slowRunners : 0 }, () => this.runLine());
+      const line = Array.from({ length: slowRules ? this.slowPlaces : 0 }, () => this.runLine());
       const lanes = [...byOrganization].map(([id, own]) => this.runOrganization(id, own));
       const [evaluated] = await Promise.all([Promise.all([...lanes, ...line]), this.offerLeftBehind()]);
       return evaluated.flat();
@@ -318,36 +327,49 @@ export class LogAlertPass {
   // The line of slow rules
   // -------------------------------------------------------------------------
 
-  /** One place of the line, until nobody can start or the time of the pass is over. */
+  /** One place of the line, until nobody is left to start or the time of the pass is over. */
   private async runLine(): Promise<AlertEvaluationResult[]> {
     const results: AlertEvaluationResult[] = [];
     const since = performance.now();
-    this.slowRunners++;
     try {
-      while (!evaluationsStopped() && performance.now() - since < START_LIMIT_MS) {
-        if (!(await this.places.run(() => this.tryNext(results)))) break;
-      }
+      // Taken over from the pass before as soon as its last try ends, which is often after this one began.
+      await this.linePlaces.run(async () => {
+        while (!evaluationsStopped() && performance.now() - since < START_LIMIT_MS) {
+          const { count, next } = this.triesEnded;
+          if (await this.places.run(() => this.tryNext(results))) continue;
+          if (this.triesEnded.count !== count) continue;
+          if (this.slowBusy.size === 0) break;
+          // Everybody who could start belongs to a busy organization: the next free one goes on here.
+          await this.atMost(START_LIMIT_MS - (performance.now() - since), next);
+        }
+      });
     } catch (err) {
       console.error('[Alerts] The line of slow alert rules stopped until the next pass:', err);
-    } finally {
-      this.slowRunners--;
     }
     return results;
+  }
+
+  private async atMost(ms: number, event: Promise<void>): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const limit = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, ms);
+    });
+    await Promise.race([event, limit]);
+    clearTimeout(timer);
   }
 
   private async tryNext(results: AlertEvaluationResult[]): Promise<boolean> {
     const rule = await this.choosing.run(() => this.chooseNext());
     if (!rule) return false;
-    const { round } = this.used;
     const since = performance.now();
     try {
       if ((await this.attempt(rule, results, async () => rule, true)) === 'skipped') this.passedBy.add(rule.id);
     } finally {
       this.slowBusy.delete(rule.organization_id);
-      if (this.used.round === round) {
-        const before = this.used.ms.get(rule.organization_id) ?? 0;
-        this.used.ms.set(rule.organization_id, before + performance.now() - since);
-      }
+      this.turns.used(rule.organization_id, performance.now() - since);
+      const { count, wake } = this.triesEnded;
+      this.triesEnded = tryEnd(count + 1);
+      wake();
     }
     return true;
   }
@@ -356,15 +378,14 @@ export class LogAlertPass {
   private async chooseNext(): Promise<Rule | undefined> {
     for (let refused = 0; refused < 10; refused++) {
       const now = this.now();
-      const { rules, lastRound } = await this.store.slowRules();
+      const { rules, lastRounds } = await this.store.slowRules();
+      this.turns.look(rules.map((rule) => rule.organization_id));
       const due = rules.filter((rule) => !this.running.has(rule.id) && !this.passedBy.has(rule.id) && this.isDue(rule, now));
-      if (this.used.round !== lastRound) this.used = { round: lastRound, ms: new Map() };
-      const next = nextTry(due, lastRound, this.slowBusy, this.used.ms);
+      const next = nextTry(due, lastRounds, this.slowBusy, this.turns);
       if (!next) return undefined;
       const rule = await this.store.startTry(next.rule, next.round);
       // Changed in this moment: whoever is next now.
       if (!rule) continue;
-      if (this.used.round !== next.round) this.used = { round: next.round, ms: new Map() };
       this.slowBusy.add(rule.organization_id);
       return rule;
     }
@@ -474,10 +495,7 @@ export const databaseStore: PassStore = {
     const rules = await passRules()
       .where((eb) => eb.or([eb('consecutive_timeouts', '>', 0), sql<boolean>`metadata ? 'slowRound'`]))
       .execute();
-    return {
-      rules: rules.filter((rule) => rule.consecutive_timeouts > 0),
-      lastRound: rules.reduce((last, rule) => Math.max(last, roundOf(rule)), 0),
-    };
+    return { rules: rules.filter((rule) => rule.consecutive_timeouts > 0), lastRounds: lastRoundsOf(rules) };
   },
   rule: (listed) =>
     passRules().where('id', '=', listed.id).where('organization_id', '=', listed.organization_id).executeTakeFirst(),
