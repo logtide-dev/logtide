@@ -43,8 +43,10 @@ const redis = vi.hoisted(() => {
 vi.mock('../../queue/connection.js', () => ({ getConnection: () => redis, isRedisAvailable: () => true }));
 vi.mock('../../config/index.js', () => ({ config: { CACHE_ENABLED: true, CACHE_TTL: 60 } }));
 
-import { CacheManager } from '../../utils/cache.js';
-import { createRouteRateLimitStore } from '../../utils/rate-limit-store.js';
+// The setup of the suite has loaded the cache already, with the real client.
+vi.resetModules();
+const { CacheManager } = await import('../../utils/cache.js');
+const { createRouteRateLimitStore } = await import('../../utils/rate-limit-store.js');
 
 const quick = async <T>(work: Promise<T>): Promise<T> => {
   const started = Date.now();
