@@ -126,6 +126,27 @@ CREATE TABLE IF NOT EXISTS service_volume_windows (
 CREATE INDEX IF NOT EXISTS idx_service_volume_windows_expiry ON service_volume_windows (window_start);
 CREATE INDEX IF NOT EXISTS idx_service_volume_windows_project ON service_volume_windows (project_id);
 
+-- The count first read when the window closed.
+ALTER TABLE service_volume_windows ADD COLUMN IF NOT EXISTS first_total BIGINT NULL;
+
+-- Where the judgement of each watched service stands.
+CREATE TABLE IF NOT EXISTS service_volume_states (
+  organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  detector_id UUID NOT NULL REFERENCES detectors(id) ON DELETE CASCADE,
+  service TEXT NOT NULL,
+  watched_since TIMESTAMPTZ NOT NULL,
+  judged_until TIMESTAMPTZ NULL,
+  delay_windows SMALLINT NOT NULL DEFAULT 0,
+  episodes JSONB NOT NULL DEFAULT '{}'::jsonb,
+  PRIMARY KEY (detector_id, project_id, service)
+);
+CREATE INDEX IF NOT EXISTS idx_service_volume_states_project ON service_volume_states (project_id);
+CREATE INDEX IF NOT EXISTS idx_service_volume_states_org ON service_volume_states (organization_id);
+
+-- State the job of a detector keeps (held notices); never returned as configuration.
+ALTER TABLE detectors ADD COLUMN IF NOT EXISTS runtime JSONB NULL;
+
 -- ----------------------------------------------------------------------------
 -- Rules of external tools
 -- ----------------------------------------------------------------------------
