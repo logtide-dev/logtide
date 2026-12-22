@@ -18,6 +18,8 @@ export function markPartialDay<T>(
   dayStart: number,
   timeOf: (point: T) => number
 ): Array<T & { partial?: true }> {
-  if (from.getTime() <= dayStart) return points;
-  return points.map((point) => (timeOf(point) === dayStart ? { ...point, partial: true as const } : point));
+  const cut = from.getTime() > dayStart;
+  return points.map(
+    (point): T & { partial?: true } => (cut && timeOf(point) === dayStart ? { ...point, partial: true } : point) as T & { partial?: true }
+  );
 }
