@@ -44,6 +44,9 @@ async function loadExceptions(organizationId: string): Promise<Map<string, Excep
     .selectFrom('sigma_rule_exceptions')
     .select(['sigma_rule_id', 'conditions', 'expires_at', 'hit_count'])
     .where('organization_id', '=', organizationId)
+    // Exceptions of detectors and external rules say nothing about these rules.
+    .where('sigma_rule_id', 'is not', null)
+    .$narrowType<{ sigma_rule_id: string }>()
     .execute();
   const result = new Map<string, Exceptions>();
   const now = new Date();
