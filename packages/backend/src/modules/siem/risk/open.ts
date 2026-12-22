@@ -603,7 +603,9 @@ async function tellOfJoined(
   const first = crossing && !crossed;
   // Never said of a user: notices leave LogTide, and that score is for owners and admins.
   if (first && entity.type !== 'user') {
-    news.unshift(`the risk score of this ${entity.type === 'ip' ? 'address' : entity.type} reached its threshold`);
+    const kind = entity.type === 'ip' ? 'address' : entity.type;
+    // Named: a campaign is about many. What a RED incident is about is cut on the way out.
+    news.unshift(`the risk score of ${kind} ${entity.value.slice(0, 100)} reached its threshold`);
   }
   if (news.length === 0 && !first) return false;
 

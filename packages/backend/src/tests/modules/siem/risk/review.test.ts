@@ -260,7 +260,11 @@ describe('risk score beside rule grouping', () => {
         if (kind === 'a campaign') {
           for (let i = 0; i < 6; i++) await batch(s, [{ rule: await s.rule('medium', `One ${i}`), ...host }]);
           // Over the threshold: told once, on the campaign.
-          if (on) expect((await pending()).map((i) => i.pending_notice!.kind)).toEqual(['updated']);
+          if (on) {
+            const [notice] = (await pending()).map((i) => i.pending_notice!);
+            expect(notice.kind).toBe('updated');
+            expect(notice.rules).toContain('the risk score of host web-1 reached its threshold');
+          }
           await quiet();
         }
         const malware = await s.rule('medium', 'New malware');
