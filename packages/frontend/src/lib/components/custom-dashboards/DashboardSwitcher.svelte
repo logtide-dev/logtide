@@ -163,7 +163,7 @@
         </DropdownMenu.Item>
       {:else}
         <DropdownMenu.Separator />
-        <DropdownMenu.Item onSelect={onDelete} class="gap-2 text-destructive focus:text-destructive">
+        <DropdownMenu.Item onSelect={onDelete} class="gap-2 text-destructive-text focus:text-destructive-text">
           <Trash2 class="w-4 h-4" />
           Delete dashboard
         </DropdownMenu.Item>

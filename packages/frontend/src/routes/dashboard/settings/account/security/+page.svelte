@@ -241,7 +241,7 @@
       </p>
     </div>
     {#if accountError}
-      <p class="text-sm text-destructive">Could not load your organizations. Reload the page to delete your account.</p>
+      <p class="text-sm text-destructive-text">Could not load your organizations. Reload the page to delete your account.</p>
     {:else if account && account.ownedOrganizations.length > 0}
       <div class="space-y-2 text-sm">
         <p>Organizations you own:</p>
@@ -263,7 +263,7 @@
           {/each}
         </ul>
         {#if blockingOrgs.length > 0}
-          <p class="text-destructive">
+          <p class="text-destructive-text">
             Other people still work in {blockingOrgs.map((o) => o.name).join(', ')}. Transfer ownership to one of
             them before deleting your account.
           </p>
@@ -271,7 +271,7 @@
       </div>
     {/if}
     {#if reauthRequired}
-      <p class="text-sm text-destructive" role="alert">
+      <p class="text-sm text-destructive-text" role="alert">
         Sign in again to delete your account. For your safety this needs a sign-in from the last 15 minutes.
         <button type="button" class="font-medium underline underline-offset-2" onclick={signInAgain}>
           Sign in again

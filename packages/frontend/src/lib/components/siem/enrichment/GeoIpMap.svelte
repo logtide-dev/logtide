@@ -207,7 +207,7 @@
 				No valid coordinates available
 			</div>
 		{:else if mapError}
-			<div class="h-[300px] flex items-center justify-center text-destructive text-sm">
+			<div class="h-[300px] flex items-center justify-center text-destructive-text text-sm">
 				{mapError}
 			</div>
 		{:else}

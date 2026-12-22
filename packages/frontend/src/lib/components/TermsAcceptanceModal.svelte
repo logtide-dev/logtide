@@ -102,7 +102,7 @@
         Your existing data and ingestion keep working in the meantime.
       </p>
       {#if error}
-        <p class="text-sm text-destructive">{error}</p>
+        <p class="text-sm text-destructive-text">{error}</p>
       {/if}
       <div class="flex justify-end gap-2">
         <Button variant="outline" disabled={accepting} onclick={logOut}>Log out</Button>

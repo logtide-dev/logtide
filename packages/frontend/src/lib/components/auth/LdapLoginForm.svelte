@@ -102,7 +102,7 @@
           class={usernameError ? 'border-destructive' : ''}
         />
         {#if usernameError}
-          <p class="text-sm text-destructive">{usernameError}</p>
+          <p class="text-sm text-destructive-text">{usernameError}</p>
         {/if}
       </div>
 
@@ -118,7 +118,7 @@
           class={passwordError ? 'border-destructive' : ''}
         />
         {#if passwordError}
-          <p class="text-sm text-destructive">{passwordError}</p>
+          <p class="text-sm text-destructive-text">{passwordError}</p>
         {/if}
       </div>
 

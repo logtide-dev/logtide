@@ -168,9 +168,9 @@
 			{:else if error}
 				<div class="text-center py-6">
 					<AlertCircle
-						class="h-10 w-10 mx-auto mb-2 text-destructive"
+						class="h-10 w-10 mx-auto mb-2 text-destructive-text"
 					/>
-					<p class="text-sm text-destructive">{error}</p>
+					<p class="text-sm text-destructive-text">{error}</p>
 					<Button
 						size="sm"
 						variant="outline"

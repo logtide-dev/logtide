@@ -252,7 +252,7 @@
       <Button
         variant="ghost"
         size="icon"
-        class="size-7 shrink-0 text-muted-foreground hover:text-destructive"
+        class="size-7 shrink-0 text-muted-foreground hover:text-destructive-text"
         aria-label="Delete {view.name}"
         title="Delete"
         onclick={() => startDelete(view)}

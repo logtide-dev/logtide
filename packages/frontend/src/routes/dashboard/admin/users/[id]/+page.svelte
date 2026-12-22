@@ -438,7 +438,7 @@
                 />
             </div>
             {#if passwordError}
-                <p class="text-sm text-destructive">{passwordError}</p>
+                <p class="text-sm text-destructive-text">{passwordError}</p>
             {/if}
         </div>
         <Dialog.Footer>

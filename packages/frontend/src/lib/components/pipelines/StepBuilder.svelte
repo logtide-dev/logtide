@@ -93,7 +93,7 @@
               <Button
                 variant="ghost"
                 size="icon"
-                class="h-7 w-7 text-destructive hover:text-destructive"
+                class="h-7 w-7 text-destructive-text hover:text-destructive-text"
                 onclick={() => removeStep(i)}
                 title="Remove step"
                 aria-label="Remove step"

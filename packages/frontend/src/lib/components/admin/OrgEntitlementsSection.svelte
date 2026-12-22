@@ -219,7 +219,7 @@
       {/each}
 
       {#if saveError}
-        <p class="text-sm text-destructive" role="alert">{saveError}</p>
+        <p class="text-sm text-destructive-text" role="alert">{saveError}</p>
       {/if}
 
       <div class="flex flex-wrap items-center gap-3">

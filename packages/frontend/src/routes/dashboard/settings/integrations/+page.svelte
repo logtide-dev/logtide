@@ -98,7 +98,7 @@
   {:else if loading}
     <div class="flex justify-center py-12"><Spinner size="md" /></div>
   {:else if loadError}
-    <div class="text-sm text-destructive bg-destructive/10 p-3 rounded-md" role="alert">{loadError}</div>
+    <div class="text-sm text-destructive-text bg-destructive/10 p-3 rounded-md" role="alert">{loadError}</div>
   {:else}
     {#if !encryptionAvailable}
       <Alert.Root variant="destructive">

@@ -390,7 +390,7 @@
                                 </p>
                             </div>
                             {#if retentionError}
-                                <p class="text-sm text-destructive" role="alert">{retentionError}</p>
+                                <p class="text-sm text-destructive-text" role="alert">{retentionError}</p>
                             {/if}
                             <Button {@attach shortcutKey(PAGE_KEYS.save, 'Save')} onclick={saveRetention} disabled={savingRetention || !retentionDirty}>
                                 <Save class="mr-2 h-4 w-4" />
