@@ -18,7 +18,7 @@ vi.mock('../../queue/connection.js', () => ({
 }));
 
 import { retentionService } from '../../modules/retention/service.js';
-import { SiemService } from '../../modules/siem/service.js';
+import { addDetections } from '../../modules/siem/incident-actions.js';
 import { alertsService } from '../../modules/alerts/index.js';
 import { pipelineService } from '../../modules/log-pipeline/service.js';
 import { processLogPipeline, type LogPipelineJobData } from '../../queue/jobs/log-pipeline.js';
@@ -156,7 +156,7 @@ describe('writes on compressed chunks with late rows', () => {
 
     // Only the batches of the events' time range are decompressed.
     await forEachPoolClient('SET timescaledb.max_tuples_decompressed_per_dml_transaction = 1000');
-    await new SiemService(db).linkDetectionEventsToIncident(target.incident, ids, target.org).finally(() =>
+    await addDetections(target.incident, { organizationId: target.org, detectionIds: ids }, { userId: null }).finally(() =>
       forEachPoolClient('RESET timescaledb.max_tuples_decompressed_per_dml_transaction')
     );
 

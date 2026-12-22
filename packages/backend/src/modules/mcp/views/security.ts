@@ -102,6 +102,8 @@ export function viewIncidentDetail(i: IncidentListItem, crossProject = false) {
     ...summary,
     ...base,
     description: cut(i.description, MAX_TEXT_CHARS),
+    previousIncidentId: i.previousIncidentId ?? null,
+    mergedIntoIncidentId: i.mergedIntoIncidentId ?? null,
     traceId: i.traceId,
     timeWindowStart: iso(i.timeWindowStart),
     timeWindowEnd: iso(i.timeWindowEnd),
@@ -163,6 +165,8 @@ export function viewDetection(d: DetectionEvent) {
     time: iso(d.time),
     projectId: d.projectId,
     sigmaRuleId: d.sigmaRuleId,
+    sourceKind: d.sourceKind,
+    ruleId: d.ruleId,
     logId: d.logId,
     severity: d.severity,
     category: d.category,
@@ -175,6 +179,7 @@ export function viewDetection(d: DetectionEvent) {
     logMessage: truncateLog({ message: d.logMessage ?? '' }).message,
     traceId: d.traceId,
     incidentId: d.incidentId,
+    entities: d.entities?.map((e) => ({ type: e.type, value: e.value })) ?? null,
     matchedFields: viewMatchedFields(d.matchedFields),
   };
 }
@@ -214,6 +219,10 @@ export function viewSigmaRuleDetail(r: SigmaRuleDetail) {
     yamlTruncated: yamlTooLong,
     yamlReconstructed: r.yamlReconstructed,
     conversionNotes: cut(r.conversionNotes, 500),
+    supported: r.supported,
+    supportProblems: r.supportProblems.slice(0, 10).map((p) => ({ code: p.code, message: cut(p.message, 300) })),
+    evaluationErrors: r.evaluationErrors,
+    lastEvaluationError: cut(r.lastEvaluationError, 300),
   };
 }
 
@@ -226,6 +235,7 @@ export function viewSecurityOverview(s: DashboardStats) {
     severityDistribution: s.severityDistribution,
     topThreats: s.topThreats.slice(0, 10).map((t) => ({
       ruleId: t.ruleId,
+      sourceKind: t.sourceKind,
       ruleTitle: t.ruleTitle,
       count: t.count,
       severity: t.severity,

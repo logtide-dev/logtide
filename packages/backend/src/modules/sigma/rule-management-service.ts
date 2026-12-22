@@ -8,7 +8,10 @@ import type {
 import { context } from '@logtide/shared/context';
 import { db } from '../../database/index.js';
 import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
+import { storedRuleSupport } from './support-state.js';
 import { classifySource, packIdFor, packSigmaIdPatterns, reconstructYaml } from './yaml.js';
+import { readinessByRule, type RuleReadinessSummary } from './logsource/readiness.js';
+import { loadOverrides, toOverride, type OverrideRow } from './override-service.js';
 
 export interface SigmaRuleListResult {
   rules: SigmaRuleListItem[];
@@ -28,6 +31,8 @@ export type SigmaRuleListOptions = SigmaRuleListQuery & {
 export type BulkAction = 'enable' | 'disable' | 'delete';
 
 const DEFAULT_PAGE_SIZE = 25;
+/** Best first. */
+const READINESS_STATES = ['can_match', 'missing_fields', 'no_logs', 'not_supported'];
 const MAX_PAGE_SIZE = 100;
 const MAX_SEARCH_LENGTH = 100;
 
@@ -44,8 +49,11 @@ function toIso(value: Date | string | null | undefined): string | null {
 function toListItem(
   row: any,
   hits: Map<string, number>,
-  exceptions: Map<string, number>
+  exceptions: Map<string, number>,
+  readiness: Map<string, RuleReadinessSummary>,
+  overrides: Map<string, OverrideRow>
 ): SigmaRuleListItem {
+  const override = overrides.get(row.id);
   return {
     id: row.id,
     organizationId: row.organization_id,
@@ -55,11 +63,11 @@ function toListItem(
     description: row.description,
     author: row.author,
     date: toIso(row.date),
-    level: row.level,
+    level: override?.level ?? row.level,
     status: row.status,
     logsource: row.logsource,
     detection: row.detection,
-    emailRecipients: row.email_recipients,
+    emailRecipients: override?.email_recipients ?? row.email_recipients,
     webhookUrl: row.webhook_url,
     alertRuleId: row.alert_rule_id,
     conversionStatus: row.conversion_status,
@@ -76,10 +84,25 @@ function toListItem(
     hits7d: hits.get(row.id) ?? 0,
     lastFiredAt: toIso(row.last_fired_at),
     exceptionCount: exceptions.get(row.id) ?? 0,
+    evaluationErrors: Number(row.eval_error_count ?? 0),
+    lastEvaluationError: row.eval_error_message ?? null,
+    lastEvaluationErrorAt: toIso(row.eval_error_at),
+    supported: !row.support_problems?.length,
+    supportProblems: row.support_problems ?? [],
+    quietUntil: toIso(row.quiet_until),
+    readiness: readiness.get(row.id) ?? null,
+    override: override ? toOverride(override, row.level) : null,
+    original: override
+      ? { level: row.level, emailRecipients: row.email_recipients, projectId: row.project_id }
+      : null,
   };
 }
 
-const LEVEL_RANK_SQL = sql`CASE sigma_rules.level
+/** The level the rule runs with. */
+const LEVEL_SQL = sql<string>`COALESCE(
+  (SELECT o.level FROM sigma_rule_overrides o WHERE o.sigma_rule_id = sigma_rules.id), sigma_rules.level)`;
+
+const LEVEL_RANK_SQL = sql`CASE ${LEVEL_SQL}
   WHEN 'critical' THEN 5
   WHEN 'high' THEN 4
   WHEN 'medium' THEN 3
@@ -103,23 +126,37 @@ export class RuleManagementService {
         eb.or([eb('sigma_rules.title', 'ilike', pattern), eb('sigma_rules.description', 'ilike', pattern)])
       );
     }
-    if (q.severity?.length) query = query.where('sigma_rules.level', 'in', q.severity);
+    if (q.severity?.length) query = query.where(LEVEL_SQL, 'in', q.severity);
     if (q.tactic?.length) {
       const tactics = q.tactic.map((t) => t.toLowerCase());
       query = query.where(sql<boolean>`sigma_rules.mitre_tactics && ${tactics}::text[]`);
     }
     if (q.category?.length) query = query.where('sigma_rules.category', 'in', q.category);
     if (q.enabled !== undefined) query = query.where('sigma_rules.enabled', '=', q.enabled);
-    if (q.projectId && q.excludeOrgWide) {
-      query = query.where('sigma_rules.project_id', '=', q.projectId);
-    } else if (q.projectId) {
-      // Org-wide rules (no project) apply to every project.
-      query = query.where((eb: any) =>
-        eb.or([
-          eb('sigma_rules.project_id', '=', q.projectId),
-          eb('sigma_rules.project_id', 'is', null),
-        ])
-      );
+    if (q.supported !== undefined) {
+      query = query.where('sigma_rules.support_problems', q.supported ? 'is' : 'is not', null);
+    }
+    if (q.readiness?.length) {
+      // The best state of the rule, over the project asked for or all of them.
+      const ranks = q.readiness.map((s) => READINESS_STATES.indexOf(s));
+      const project = q.projectId ? sql`AND project_id = ${q.projectId}` : sql``;
+      query = query.where(sql<boolean>`sigma_rules.id IN (
+        SELECT sigma_rule_id FROM sigma_rule_readiness
+        WHERE organization_id = ${q.organizationId} ${project}
+        GROUP BY sigma_rule_id
+        HAVING min(array_position(${READINESS_STATES}::text[], state)) - 1 = ANY(${ranks}::int[])
+      )`);
+    }
+    if (q.projectId) {
+      // Org-wide rules (no project) apply to every project, unless an override
+      // names the projects the rule runs in.
+      const own = q.excludeOrgWide
+        ? sql`sigma_rules.project_id = ${q.projectId}`
+        : sql`sigma_rules.project_id = ${q.projectId} OR sigma_rules.project_id IS NULL`;
+      query = query.where(sql<boolean>`COALESCE(
+        (SELECT ${q.projectId}::uuid = ANY(o.project_ids) FROM sigma_rule_overrides o
+         WHERE o.sigma_rule_id = sigma_rules.id AND o.project_ids IS NOT NULL),
+        ${own})`);
     }
     if (q.source?.length) {
       const isPack = sql<boolean>`COALESCE(sigma_rules.sigma_id LIKE ANY(${packSigmaIdPatterns()}::text[]), false)`;
@@ -186,13 +223,15 @@ export class RuleManagementService {
 
     const rows: any[] = await query.execute();
     const ids = rows.map((r) => r.id as string);
-    const [hits, exceptions] = await Promise.all([
+    const [hits, exceptions, readiness, overrides] = await Promise.all([
       this.hitsFor(q.organizationId, ids),
       this.exceptionCountsFor(q.organizationId, ids),
+      readinessByRule(q.organizationId, { projectId: q.projectId, ruleIds: ids }),
+      loadOverrides(q.organizationId, ids),
     ]);
 
     return {
-      rules: rows.map((r) => toListItem(r, hits, exceptions)),
+      rules: rows.map((r) => toListItem(r, hits, exceptions, readiness, overrides)),
       total,
       page,
       pageSize: paged ? pageSize : total,
@@ -211,7 +250,7 @@ export class RuleManagementService {
       .where('time', '>=', sql<Date>`now() - interval '7 days'`)
       .groupBy('sigma_rule_id')
       .execute();
-    for (const r of rows) result.set(r.sigma_rule_id, Number(r.count));
+    for (const r of rows) result.set(r.sigma_rule_id!, Number(r.count));
     return result;
   }
 
@@ -232,7 +271,7 @@ export class RuleManagementService {
       )
       .groupBy('sigma_rule_id')
       .execute();
-    for (const r of rows) result.set(r.sigma_rule_id, Number(r.count));
+    for (const r of rows) result.set(r.sigma_rule_id!, Number(r.count));
     return result;
   }
 
@@ -246,11 +285,13 @@ export class RuleManagementService {
       .executeTakeFirst();
     if (!row) return null;
 
-    const [hits, exceptions] = await Promise.all([
+    const [hits, exceptions, readiness, overrides] = await Promise.all([
       this.hitsFor(organizationId, [id]),
       this.exceptionCountsFor(organizationId, [id]),
+      readinessByRule(organizationId, { ruleIds: [id] }),
+      loadOverrides(organizationId, [id]),
     ]);
-    const item = toListItem(row, hits, exceptions);
+    const item = toListItem(row, hits, exceptions, readiness, overrides);
     return {
       ...item,
       yaml: row.raw_yaml ?? reconstructYaml(row),
@@ -292,6 +333,8 @@ export class RuleManagementService {
         organizationId: row.organization_id,
         projectId: row.project_id,
         sigmaRuleId: row.sigma_rule_id,
+        sourceKind: 'sigma' as const,
+        ruleId: row.sigma_rule_id!,
         logId: row.log_id,
         severity: row.severity,
         ruleTitle: row.rule_title,
@@ -314,9 +357,15 @@ export class RuleManagementService {
    * Enable, disable or delete many rules at once. Ids of other organizations
    * are ignored silently. Enable is all-or-nothing against
    * `sigma.max_active_rules`; CapabilityError propagates to the caller.
-   * Returns the number of rules actually changed.
+   * Rules that are not supported are never enabled; their ids are added to
+   * `unsupported`. Returns the number of rules actually changed.
    */
-  async bulk(organizationId: string, ids: string[], action: BulkAction): Promise<number> {
+  async bulk(
+    organizationId: string,
+    ids: string[],
+    action: BulkAction,
+    unsupported: string[] = []
+  ): Promise<number> {
     const uniqueIds = [...new Set(ids)];
     const owned = await db
       .selectFrom('sigma_rules')
@@ -358,7 +407,18 @@ export class RuleManagementService {
       return enabledIds.length;
     }
 
-    const disabledIds = owned.filter((r) => !r.enabled).map((r) => r.id);
+    let disabledIds = owned.filter((r) => !r.enabled).map((r) => r.id);
+    if (disabledIds.length === 0) return 0;
+
+    const rows = await db
+      .selectFrom('sigma_rules')
+      .selectAll()
+      .where('organization_id', '=', organizationId)
+      .where('id', '=', sql<string>`ANY(${disabledIds}::uuid[])`)
+      .execute();
+    const refused = new Set(rows.filter((r) => !storedRuleSupport(r).supported).map((r) => r.id));
+    unsupported.push(...refused);
+    disabledIds = disabledIds.filter((id) => !refused.has(id));
     if (disabledIds.length === 0) return 0;
 
     await withLimitLock(organizationId, 'sigma.max_active_rules', async () => {

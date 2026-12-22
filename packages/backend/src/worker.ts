@@ -29,6 +29,8 @@ import { enrichmentService } from './modules/siem/enrichment-service.js';
 import { retentionService } from './modules/retention/index.js';
 import { auditLogService } from './modules/audit-log/index.js';
 import { sigmaSyncService } from './modules/sigma/sync-service.js';
+import { runSupportRecheck } from './modules/sigma/support-recheck.js';
+import { runDueReadiness } from './modules/sigma/logsource/readiness.js';
 import { digestScheduler } from './modules/digests/scheduler.js';
 import { downloadPrices } from './modules/ai-prices/download.js';
 import { recordShippedPrices } from './modules/ai-prices/history.js';
@@ -804,6 +806,40 @@ function scheduleNextSigmaSync() {
 }
 
 scheduleNextSigmaSync();
+
+// ============================================================================
+// Sigma support check: rules stored before the check, or before its last change
+// ============================================================================
+
+const runSigmaSupportRecheck = singleFlight('Sigma support check', () =>
+  context.runAsSystem('cron:sigma-support-check', async () => {
+    try {
+      const { checked, notices } = await runSupportRecheck();
+      if (checked > 0 || notices > 0) {
+        console.log(`[Worker] Sigma support check: ${checked} rules checked, ${notices} notices sent`);
+      }
+    } catch (error) {
+      console.error('[Worker] Sigma support check failed, it goes on at the next run:', error);
+    }
+  })
+);
+
+setTimeout(() => void runSigmaSupportRecheck(), 15_000);
+setInterval(() => void runSigmaSupportRecheck(), 60 * 60_000);
+
+// "Can it match": projects never computed, a day old, or whose rules or
+// mappings changed, one at a time.
+const runSigmaReadiness = singleFlight('Sigma readiness', () =>
+  context.runAsSystem('cron:sigma-readiness', async () => {
+    try {
+      await runDueReadiness();
+    } catch (error) {
+      console.error('[Worker] Sigma readiness failed, it goes on at the next run:', error);
+    }
+  })
+);
+setTimeout(() => void runSigmaReadiness(), 60_000);
+setInterval(() => void runSigmaReadiness(), 30_000);
 
 // ============================================================================
 // Soft-Delete Purge Worker (Daily at 3 AM - 30 min after SigmaHQ sync)

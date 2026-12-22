@@ -189,6 +189,11 @@ export function boundedRegexCompiles(pattern: string, flags: string): boolean {
   return Atomics.load(view, 1) === 1;
 }
 
+/** True when the pattern ran over its time budget and is no longer run. */
+export function isRegexPoisoned(pattern: string, flags: string): boolean {
+  return poisoned.has(`${flags}/${pattern}`);
+}
+
 /** Test hook: drop the worker and the blacklist. */
 export function resetRegexGuard(): void {
   killWorker();

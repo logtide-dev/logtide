@@ -8,7 +8,7 @@
 // integers arrive as strings in JSONEachRow, hence `Number()`.
 
 import { buildFacet, encodeSessionCursor, zeroFillHistogram } from '../../core/aggregation-helpers.js';
-import { DISCOVER_DEFAULT_SAMPLE_SIZE, DISCOVER_MAX_KEYS } from '../../core/constants.js';
+import { DISCOVER_DEFAULT_DEPTH, DISCOVER_DEFAULT_SAMPLE_SIZE, DISCOVER_MAX_KEYS } from '../../core/constants.js';
 import type { NativeQuery } from '../../core/query-translator.js';
 import type {
   DiscoverMetadataKeysParams,
@@ -76,6 +76,17 @@ export function jsonKeysExpr(column: 'metadata' | 'attributes' | 'resource_attri
   );
 }
 
+/** Dotted paths of the JSON object in `source`, from `level` down to `depth` levels. */
+function jsonPaths(source: string, level: number, depth: number): string {
+  if (level >= depth) return `JSONExtractKeys(${source})`;
+  const kv = `kv${level}`;
+  return (
+    `arrayFlatten(arrayMap(${kv} -> if(JSONType(${kv}.2) = 'Object', ` +
+    `arrayMap(c${level} -> concat(${kv}.1, '.', c${level}), ${jsonPaths(`${kv}.2`, level + 1, depth)}), ` +
+    `[${kv}.1]), JSONExtractKeysAndValuesRaw(${source})))`
+  );
+}
+
 /**
  * Metadata keys of the newest `sampleSize` logs of the projects in range
  * (plan S9, Wave D ruling C4): a top-level key whose value is an object
@@ -94,16 +105,25 @@ export function translateDiscoverKeys(params: DiscoverMetadataKeysParams, tableN
   // One branch per project with an equality on project_id: only then does
   // ClickHouse read the (project_id, time) key in order and stop after p_n
   // rows; an IN list reads and sorts the metadata of the whole window.
+  let service = '';
+  if (params.service !== undefined) {
+    queryParams.p_service = [params.service].flat();
+    service = ' AND service IN {p_service:Array(String)}';
+  }
   const branches = projects.map((pid, i) => {
     queryParams[`p_pid${i}`] = pid;
     return `SELECT metadata, time FROM ${tableName} PREWHERE project_id = {p_pid${i}:String}` +
-      ` AND time >= {p_from:DateTime64(3)} AND time <= {p_to:DateTime64(3)} ORDER BY time DESC LIMIT {p_n:UInt32}`;
+      ` AND time >= {p_from:DateTime64(3)} AND time <= {p_to:DateTime64(3)}${service} ORDER BY time DESC LIMIT {p_n:UInt32}`;
   });
+  const depth = params.depth ?? DISCOVER_DEFAULT_DEPTH;
+  const keys = depth === DISCOVER_DEFAULT_DEPTH
+    ? jsonKeysExpr('metadata')
+    : `arrayDistinct(${jsonPaths('metadata', 1, depth)})`;
   const sample = branches.length === 1
     ? branches[0]
     : `SELECT metadata FROM (${branches.join(' UNION ALL ')}) ORDER BY time DESC LIMIT {p_n:UInt32}`;
   const query =
-    `SELECT key, count() AS occurrences FROM (SELECT ${jsonKeysExpr('metadata')} AS keys FROM (${sample}))` +
+    `SELECT key, count() AS occurrences FROM (SELECT ${keys} AS keys FROM (${sample}))` +
     ` ARRAY JOIN keys AS key GROUP BY key ORDER BY occurrences DESC, key ASC LIMIT ${DISCOVER_MAX_KEYS}`;
   return { query, parameters: [queryParams] };
 }

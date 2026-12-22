@@ -248,6 +248,34 @@ describe.skipIf(!engines.includes('mongodb'))('MongoDB', () => {
     }
   });
 
+  it.each([['a message of 16 MB', { message: ' w'.padEnd(16_000_000, 'word ') }], ['metadata nested 185 levels', { metadata: nested(185) }]])(
+    '%s costs only itself, not the logs after it in the bucket',
+    async (_name, bad) => {
+      const p = randomUUID();
+      const batch = Array.from({ length: 20 }, (_, i) => log(p, `m${i}`, i === 7 ? bad : {}));
+      expect(await engine.ingestReturning(batch)).toMatchObject({ ingested: 19, unstored: [{ index: 7, refused: true }] });
+      expect(await messages(engine, p)).toEqual(batch.filter((_, i) => i !== 7).map((l) => l.message).sort());
+    },
+    60_000,
+  );
+
+  it('waits for the journal before it confirms, and keeps the w of the server', async () => {
+    const p = randomUUID();
+    const db = (engine as any).getDb();
+    await db.command({ profile: 2 });
+    try {
+      await engine.ingestReturning([log(p, 'journaled')]);
+      await engine.ingestSpans([span(p, 's1')]);
+      await engine.ingestMetrics([{ time: new Date(), projectId: p, organizationId: ORG, metricName: 'm', metricType: 'gauge', value: 1, serviceName: 's', exemplars: [{ exemplarValue: 1 }] }]);
+      await engine.upsertTraces([summary(p)]);
+    } finally {
+      await db.command({ profile: 0 });
+    }
+    const writes = (await db.collection('system.profile').find({ op: { $in: ['insert', 'update'] } }).toArray()) as any[];
+    const journaled = new Set(writes.filter((d) => d.writeConcern?.j === true).map((d) => d.ns.split('.')[1]));
+    expect([...journaled]).toEqual(expect.arrayContaining(['logs', 'spans', 'metrics', 'metric_exemplars', 'traces']));
+  });
+
   it('a NUL in a key is removed and the log stored', async () => {
     const p = randomUUID();
     const result = await engine.ingestReturning([log(p, 'a'), log(p, 'nul', { metadata: { 'a\0b': 1 } })]);

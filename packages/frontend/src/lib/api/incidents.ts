@@ -20,7 +20,7 @@ export type {
   IncidentSourceEvent,
 } from '@logtide/shared';
 
-export type IncidentSource = 'sigma' | 'alert' | 'monitor' | 'manual' | 'hardware';
+export type IncidentSource = 'sigma' | 'alert' | 'monitor' | 'manual' | 'hardware' | 'external';
 
 export type BulkAction = 'acknowledge' | 'resolve' | 'assign';
 

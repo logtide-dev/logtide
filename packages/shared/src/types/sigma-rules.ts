@@ -1,3 +1,4 @@
+import type { DetectionSourceKind } from './siem.js';
 import type { SigmaLevel, SigmaStatus, PackCategory } from '../constants/sigma-constants.js';
 
 /** Maximum size of a rule YAML document, in bytes (64 KiB). */
@@ -10,6 +11,43 @@ export type PreviewRange = (typeof PREVIEW_RANGES)[number];
 export type SigmaRuleSource = 'custom' | 'sigmahq' | 'pack';
 
 export type SigmaRuleSortKey = 'title' | 'level' | 'hits7d' | 'lastFiredAt' | 'createdAt';
+
+/** One reason why a rule is not supported. */
+export interface SigmaSupportProblem {
+  code: string;
+  message: string;
+  path: string;
+}
+
+/** Whether a rule can match the logs of the last 7 days. An indication, not a promise. */
+export type SigmaReadinessState = 'can_match' | 'missing_fields' | 'no_logs' | 'not_supported';
+
+export interface SigmaRuleReadinessSummary {
+  /** The best state over the projects looked at. */
+  state: SigmaReadinessState;
+  /** Fields the logs lack, for missing_fields. */
+  missing: string[];
+  /** Projects in that state, out of totalProjects computed. */
+  projects: number;
+  totalProjects: number;
+  checkedAt: string;
+}
+
+/** What an organization changed on a SigmaHQ or pack rule. Null keeps the source's value. */
+export interface SigmaRuleOverride {
+  level: SigmaLevel | null;
+  /** The projects the rule runs in, in place of the source's scope. */
+  projectIds: string[] | null;
+  notes: string | null;
+  emailRecipients: string[] | null;
+  channelIds: string[] | null;
+  /** The source's level when the level was overridden. */
+  sourceLevel: SigmaLevel | null;
+  /** The source changed its level since: the override still applies. */
+  sourceLevelChanged: boolean;
+  updatedAt: string;
+  updatedBy: string | null;
+}
 
 export interface SigmaRuleListItem {
   id: string;
@@ -41,6 +79,23 @@ export interface SigmaRuleListItem {
   hits7d: number;
   lastFiredAt: string | null;
   exceptionCount: number;
+  /** Times the rule could not be evaluated, and the last reason. */
+  evaluationErrors: number;
+  lastEvaluationError: string | null;
+  lastEvaluationErrorAt: string | null;
+  /** False when the engine cannot evaluate the rule; it stays off. */
+  supported: boolean;
+  supportProblems: SigmaSupportProblem[];
+  /** Until then detections are recorded but open nothing and notify nobody. */
+  quietUntil: string | null;
+  /**
+   * The tuning of a synced rule, else null. `level` and `emailRecipients` above
+   * are then the tuned ones, and `original` holds the source's.
+   */
+  override?: SigmaRuleOverride | null;
+  original?: { level: SigmaLevel; emailRecipients: string[] | null; projectId: string | null } | null;
+  /** Null until computed. With a project filter, that project's. */
+  readiness?: SigmaRuleReadinessSummary | null;
 }
 
 export interface SigmaRuleDetail extends SigmaRuleListItem {
@@ -59,12 +114,21 @@ export interface SigmaRuleListQuery {
   source?: SigmaRuleSource[];
   category?: PackCategory[];
   enabled?: boolean;
+  supported?: boolean;
+  readiness?: SigmaReadinessState[];
   projectId?: string;
   sortBy?: SigmaRuleSortKey;
   sortOrder?: 'asc' | 'desc';
 }
 
-export type ExceptionOperator = 'equals' | 'contains' | 'in';
+/** `cidr`: addresses or ranges, IPv4 and IPv6. */
+export type ExceptionOperator = 'equals' | 'contains' | 'in' | 'cidr';
+
+/**
+ * Fields of an exception that look at the entities LogTide found in the log
+ * (whatever field they came from) instead of at one field.
+ */
+export const EXCEPTION_ENTITY_FIELDS = ['entity.ip', 'entity.user', 'entity.host'] as const;
 
 export interface ExceptionCondition {
   field: string;
@@ -72,9 +136,12 @@ export interface ExceptionCondition {
   values: string[];
 }
 
+/** An exception of a detection source: a Sigma rule, a detector or an external rule. */
 export interface SigmaException {
   id: string;
+  /** Id of the rule, the detector or the external rule. */
   ruleId: string;
+  sourceKind: DetectionSourceKind;
   conditions: ExceptionCondition[];
   reason: string | null;
   expiresAt: string | null;
@@ -82,6 +149,39 @@ export interface SigmaException {
   lastHitAt: string | null;
   createdBy: string | null;
   createdAt: string;
+}
+
+export interface SigmaExceptionListItem extends SigmaException {
+  ruleTitle: string;
+  /** Project of the rule, null for a rule of the whole organization. */
+  projectId: string | null;
+  createdByName: string | null;
+}
+
+/** How many stored detections of a rule an exception would have kept out. */
+export interface ExceptionEstimate {
+  /** Newest detections of the last `days` days that were compared. */
+  scanned: number;
+  excluded: number;
+  /** A condition looks at a field that is not stored with the detection. */
+  unknown: number;
+  /** There were more detections than the ones compared. */
+  truncated: boolean;
+  days: number;
+}
+
+/** What the false positive dialog proposes for one rule of an incident. */
+export interface FalsePositiveProposal {
+  ruleId: string;
+  ruleTitle: string;
+  /** Detections of the rule in the incident. */
+  count: number;
+  /** The rule was deleted: no exception possible. */
+  deleted: boolean;
+  services: { name: string; count: number }[];
+  entities: { type: 'ip' | 'user' | 'host' | 'service'; value: string; count: number }[];
+  conditions: ExceptionCondition[];
+  estimate: ExceptionEstimate | null;
 }
 
 export interface SigmaPreviewSample {

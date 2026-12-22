@@ -35,7 +35,8 @@ function storable(value: unknown, depth: number): unknown {
   return storableObject(value, depth + 1);
 }
 
-function storableText(text: string): string {
+/** `text` without NUL and lone surrogates. */
+export function storableText(text: string): string {
   if (!UNSAFE.test(text)) return text;
   return text.replaceAll('\0', '').replace(/\p{Surrogate}/gu, '\ufffd');
 }

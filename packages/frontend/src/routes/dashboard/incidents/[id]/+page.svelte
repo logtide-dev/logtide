@@ -235,7 +235,7 @@
 		const d = detections[0];
 		if (ok && d && canEditRules) {
 			// Snapshot, so a silent reload cannot reset the dialog while it is open.
-			exceptionTarget = { ruleId: d.sigmaRuleId, ruleTitle: d.ruleTitle, prefill: exceptionPrefillFromDetection(d) };
+			exceptionTarget = { ruleId: d.ruleId, ruleTitle: d.ruleTitle, prefill: exceptionPrefillFromDetection(d) };
 			exceptionOpen = true;
 		}
 	}

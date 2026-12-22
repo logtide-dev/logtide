@@ -18,6 +18,8 @@ export class MeteringRecorder {
   private buffer: MeteringEvent[] = [];
   private timer: ReturnType<typeof setInterval> | null = null;
   private dropped = 0;
+  /** Batches being written right now. */
+  private readonly writing = new Set<Promise<void>>();
   private readonly maxBuffer: number;
   private readonly flushIntervalMs: number;
   private readonly hardCap: number;
@@ -48,10 +50,18 @@ export class MeteringRecorder {
     }
   }
 
+  /** Resolves once everything recorded so far is written, a batch already on its way included. */
   async flush(): Promise<void> {
-    if (this.buffer.length === 0) return;
-    const batch = this.buffer;
-    this.buffer = [];
+    if (this.buffer.length > 0) {
+      const batch = this.buffer;
+      this.buffer = [];
+      const write = this.write(batch).finally(() => this.writing.delete(write));
+      this.writing.add(write);
+    }
+    await Promise.all(this.writing);
+  }
+
+  private async write(batch: MeteringEvent[]): Promise<void> {
     try {
       await db
         .insertInto('metering_events')

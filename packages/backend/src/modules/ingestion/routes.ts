@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from 'fastify';
-import { ingestRequestSchema, logSchema } from '@logtide/shared';
+import { ingestRequestSchema, logSchema, type LogInput } from '@logtide/shared';
 import { ingestionService, type IngestRejection } from './service.js';
 import { config } from '../../config/index.js';
 import { requireFullAccess } from '../auth/guards.js';
@@ -150,8 +150,27 @@ const normalizeLevel = (level: any): string => {
   return 'info';
 };
 
+/**
+ * The trace, span and session a log belongs to, as the batch route takes them.
+ * There an id with another form refuses the request. Here it never did
+ * (Fluent Bit and the like forward what they find), so it is kept, readable, in
+ * the metadata, and the log goes in.
+ */
+const correlationOf = (logData: any): { ids: Record<string, string>; metadata: Record<string, unknown> } => {
+  const ids: Record<string, string> = {};
+  const metadata: Record<string, unknown> = {};
+  for (const field of ['trace_id', 'span_id', 'session_id'] as const) {
+    const value = logData[field];
+    if (value === undefined || value === null || value === '') continue;
+    if (logSchema.shape[field].safeParse(value).success) ids[field] = value;
+    else metadata[field] = value;
+  }
+  return { ids, metadata };
+};
+
 // Normalize raw log data from Fluent Bit to LogTide format
 const normalizeLogData = (logData: any) => {
+  const correlation = correlationOf(logData);
   if (isJournaldFormat(logData)) {
     const journaldMetadata = extractJournaldMetadata(logData);
     const level = logData.PRIORITY !== undefined
@@ -168,7 +187,9 @@ const normalizeLogData = (logData: any) => {
       service: logData.service || extractJournaldService(logData),
       level,
       message: extractJournaldMessage(logData),
+      ...correlation.ids,
       metadata: {
+        ...correlation.metadata,
         ...logData.metadata,
         ...journaldMetadata,
         ...(hostname && { hostname }),
@@ -195,7 +216,9 @@ const normalizeLogData = (logData: any) => {
     service,
     level: normalizeLevel(logData.level),
     message: logData.message || logData.log || '',
+    ...correlation.ids,
     metadata: {
+      ...correlation.metadata,
       ...logData.metadata,
       ...(hostname && { hostname }),
       container_id: logData.container_id || k8s.container_id,
@@ -215,9 +238,68 @@ const normalizeLogData = (logData: any) => {
   };
 };
 
-/** The rejections as the sender reads them, by position in what it sent. One without `index` is about a record a hook made. */
-const forSender = (rejected: IngestRejection[], positions?: number[]) =>
+/** A log left out, as the sender reads it. One without `index` is about a record a hook made. */
+interface SenderRejection {
+  /** Position in what was sent. */
+  index?: number;
+  reason: IngestRejection['reason'] | 'invalid';
+  /** For an invalid log: which field, and why. */
+  detail?: string;
+}
+
+const forSender = (rejected: IngestRejection[], positions?: number[]): SenderRejection[] =>
   rejected.map(({ index, reason }) => (index === null ? { reason } : { index: positions?.[index] ?? index, reason }));
+
+const MAX_DETAIL_ISSUES = 3;
+
+/**
+ * The logs of a request that takes each one on its own (an array, NDJSON, a
+ * single log): the valid ones with the position they had, and the others as
+ * the sender hears about them. `error` is about the first of those.
+ */
+const readLogs = (rawLogs: unknown[]) => {
+  const logs: LogInput[] = [];
+  const positions: number[] = [];
+  const invalid: SenderRejection[] = [];
+  let error: object | undefined;
+  for (const [index, raw] of rawLogs.entries()) {
+    let parsed: ReturnType<typeof logSchema.safeParse>;
+    try {
+      parsed = logSchema.safeParse(normalizeLogData(raw));
+    } catch {
+      // Not an object, or a field of a form that cannot be read: it costs itself, not the request.
+      const detail = 'not a readable log';
+      invalid.push({ index, reason: 'invalid', detail });
+      error ??= { message: detail };
+      continue;
+    }
+    if (parsed.success) {
+      logs.push(parsed.data);
+      positions.push(index);
+      continue;
+    }
+    const detail = parsed.error.issues
+      .slice(0, MAX_DETAIL_ISSUES)
+      .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+      .join('; ');
+    invalid.push({ index, reason: 'invalid', detail });
+    error ??= parsed.error.format();
+  }
+  return { logs, positions, invalid, error };
+};
+
+/** Stores the logs and answers with every one that was left out, in the order they were sent. */
+const ingestEach = async ({ logs, positions, invalid }: ReturnType<typeof readLogs>, projectId: string) => {
+  const result = await ingestionService.ingestLogs(logs, projectId);
+  const rejected = [...invalid, ...forSender(result.rejected, positions)].sort(
+    (a, b) => (a.index ?? Infinity) - (b.index ?? Infinity)
+  );
+  return {
+    received: result.received,
+    ...(rejected.length > 0 && { rejected }),
+    timestamp: new Date().toISOString(),
+  };
+};
 
 const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
   // Add parser for Fluent Bit's NDJSON format (application/x-ndjson)
@@ -298,6 +380,7 @@ const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
                 properties: {
                   index: { type: 'number' },
                   reason: { type: 'string' },
+                  detail: { type: 'string' },
                 },
               },
             },
@@ -334,42 +417,14 @@ const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
         ? request.body._ndjsonLogs
         : [request.body];
 
-      // Process all logs
-      const validLogs = [];
-      // rejected[].index refers to positions in the submitted batch, so track
-      // each valid log's original position (validation can drop entries).
-      const originalIndexes: number[] = [];
-      const errors = [];
-
-      for (let i = 0; i < rawLogs.length; i++) {
-        const log = normalizeLogData(rawLogs[i]);
-
-        const parseResult = logSchema.safeParse(log);
-
-        if (parseResult.success) {
-          validLogs.push(parseResult.data);
-          originalIndexes.push(i);
-        } else {
-          errors.push({ log: rawLogs[i], error: parseResult.error.format() });
-        }
-      }
-
-      if (validLogs.length === 0 && errors.length > 0) {
+      const read = readLogs(rawLogs);
+      if (read.logs.length === 0 && read.error) {
         return reply.code(400).send({
           error: 'Validation error',
-          details: errors[0].error,
+          details: read.error,
         });
       }
-
-      // Ingest all valid logs
-      const result = await ingestionService.ingestLogs(validLogs, projectId);
-      const rejected = forSender(result.rejected, originalIndexes);
-
-      return {
-        received: result.received,
-        ...(rejected.length > 0 && { rejected }),
-        timestamp: new Date().toISOString(),
-      };
+      return ingestEach(read, projectId);
     },
   });
 
@@ -414,6 +469,7 @@ const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
                 properties: {
                   index: { type: 'number' },
                   reason: { type: 'string' },
+                  detail: { type: 'string' },
                 },
               },
             },
@@ -466,41 +522,14 @@ const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
           rawLogs = body;
         }
 
-        // Normalize and validate each log. Track which submitted-batch index each
-        // valid log came from so rejection indices can be remapped back.
-        const validLogs = [];
-        const validOriginalIndices: number[] = [];
-        const errors = [];
-
-        for (let i = 0; i < rawLogs.length; i++) {
-          const log = normalizeLogData(rawLogs[i]);
-
-          const parseResult = logSchema.safeParse(log);
-
-          if (parseResult.success) {
-            validLogs.push(parseResult.data);
-            validOriginalIndices.push(i);
-          } else {
-            errors.push({ log: rawLogs[i], error: parseResult.error.format() });
-          }
-        }
-
-        if (validLogs.length === 0) {
+        const read = readLogs(rawLogs);
+        if (read.logs.length === 0) {
           return reply.code(400).send({
             error: 'Validation error',
-            details: errors.length > 0 ? errors[0].error : { message: 'Empty batch' },
+            details: read.error ?? { message: 'Empty batch' },
           });
         }
-
-        const result = await ingestionService.ingestLogs(validLogs, projectId);
-        // ingestLogs indexes rejections against validLogs; remap to the index in
-        // the batch the client actually submitted.
-        const rejected = forSender(result.rejected, validOriginalIndices);
-        return {
-          received: result.received,
-          ...(rejected.length > 0 && { rejected }),
-          timestamp: new Date().toISOString(),
-        };
+        return ingestEach(read, projectId);
       }
 
       // Standard format: {"logs": [...]}

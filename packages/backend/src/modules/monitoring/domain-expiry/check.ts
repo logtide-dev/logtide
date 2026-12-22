@@ -129,6 +129,7 @@ export async function runDomainCheck(
       .where('monitor_id', '=', monitor.id)
       .forUpdate()
       .executeTakeFirst();
+    // tenant-scope-ok: the monitor this check is for, read again
     const current = await trx
       .selectFrom('monitors')
       .select(['target', 'enabled', 'check_config'])

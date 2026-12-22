@@ -3,6 +3,9 @@ import { context } from '@logtide/shared/context';
 import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
 import { notificationChannelsService } from '../notification-channels/service.js';
 import { DETECTION_PACKS, getPackById } from './pack-definitions.js';
+import { checkRuleSupport } from '../sigma/support-check.js';
+import { storedRuleSupport, supportColumns } from '../sigma/support-state.js';
+import type { ParsedSigmaRule } from '../sigma/types.js';
 import type {
   DetectionPackWithStatus,
   PackActivation,
@@ -184,7 +187,7 @@ export class DetectionPacksService {
       // looks like a pack rule (or was removed from the definition) is not ours.
       const existingRules = await db
         .selectFrom('sigma_rules')
-        .select(['id', 'sigma_id', 'enabled', 'raw_yaml'])
+        .selectAll()
         .where('organization_id', '=', organizationId)
         .where('sigma_id', 'in', packSigmaIds(pack))
         .execute();
@@ -253,7 +256,10 @@ export class DetectionPacksService {
             status: rule.status,
             logsource: rule.logsource as any,
             detection: rule.detection as any,
-            conversion_status: 'success' as const,
+            // A pack test holds every definition to "supported".
+            ...supportColumns(
+              checkRuleSupport({ logsource: rule.logsource, detection: rule.detection } as ParsedSigmaRule)
+            ),
             conversion_notes: `Generated from Detection Pack: ${pack.name}`,
             enabled: true,
             tags: rule.tags ?? null,
@@ -267,10 +273,13 @@ export class DetectionPacksService {
             // The user edited this rule's YAML: the UI shows that YAML, so the
             // engine must keep running it. Only switch it on and apply the
             // threshold level when one was given.
+            // Edited by hand into something the engine cannot run: stays off.
+            const support = storedRuleSupport(found);
             await trx
               .updateTable('sigma_rules')
               .set({
-                enabled: true,
+                ...supportColumns(support),
+                enabled: support.supported,
                 ...(override?.level !== undefined ? { level: override.level } : {}),
                 ...(emailRecipients !== undefined ? { email_recipients: recipients } : {}),
                 ...(webhookUrl !== undefined ? { webhook_url: webhookUrl } : {}),
