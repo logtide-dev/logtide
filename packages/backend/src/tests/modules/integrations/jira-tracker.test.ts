@@ -141,6 +141,13 @@ describe('jira createIssue', () => {
 });
 
 describe('jira reads', () => {
+  it('tells how long to wait when limited', async () => {
+    fakeNetwork(() => json(429, {}, { 'retry-after': '120' }));
+    const ref = jiraTracker.parseUrl('https://acme.atlassian.net/browse/OPS-9')!;
+    await expect(jiraTracker.getIssue(site, ref)).rejects.toMatchObject({ kind: 'rate_limited', retryAfterMs: 120_000 });
+    expect(await jiraTracker.createIssue(site, project, issue)).toMatchObject({ kind: 'rejected', retryAfterMs: 120_000 });
+  });
+
   it('lists projects and their issue types without subtasks', async () => {
     fakeNetwork((r) =>
       r.url.includes('/createmeta/OPS/issuetypes')

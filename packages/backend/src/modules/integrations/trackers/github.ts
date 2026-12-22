@@ -4,14 +4,15 @@
  * https://docs.github.com/en/rest/issues/issues
  */
 import { TrackerError, type Credentials, type DestinationOption, type IssueRef, type IssueTracker } from '../types.js';
-import { asTrackerError, cleanDetail, NotSentError, trackerRequest, type TrackerResponse } from './http.js';
+import { asTrackerError, cleanDetail, NotSentError, retryAfterMs, trackerRequest, type TrackerResponse } from './http.js';
 
 type GitHubCredentials = Extract<Credentials, { provider: 'github' }>;
 
 const HOSTS = ['api.github.com'] as const;
 const API = 'https://api.github.com';
 const FINE_GRAINED_PREFIX = 'github_pat_';
-const OWNER = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})';
+// Enterprise managed users have an underscore before the short code of the company.
+const OWNER = '[A-Za-z0-9](?:[A-Za-z0-9_-]{0,63})';
 const REPO = '(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]{1,100}';
 const REPO_ID = new RegExp(`^${OWNER}/${REPO}$`);
 const ISSUE_PATH = new RegExp(`^/(${OWNER}/${REPO})/issues/([1-9][0-9]{0,9})/?$`);
@@ -26,7 +27,9 @@ interface Repo {
   archived?: boolean;
 }
 
-function call(c: GitHubCredentials, path: string, body?: unknown): Promise<TrackerResponse> {
+const LIMITED = 'GitHub is limiting requests, try again later';
+
+function call(c: GitHubCredentials, path: string, body?: unknown, signal?: AbortSignal): Promise<TrackerResponse> {
   return trackerRequest(HOSTS, `${API}${path}`, {
     method: body === undefined ? 'GET' : 'POST',
     headers: {
@@ -35,6 +38,7 @@ function call(c: GitHubCredentials, path: string, body?: unknown): Promise<Track
       'X-GitHub-Api-Version': '2022-11-28',
     },
     body,
+    signal,
   });
 }
 
@@ -42,12 +46,26 @@ function messageOf(res: TrackerResponse, c: GitHubCredentials): string {
   return cleanDetail((res.data as { message?: unknown } | undefined)?.message, [c.token]);
 }
 
+/**
+ * How long to wait, or undefined when this is not a rate limit. The secondary
+ * limit is a 403 like a missing permission, told apart by its header or text.
+ */
+function limitedFor(res: TrackerResponse): number | undefined {
+  const exhausted = res.headers.get('x-ratelimit-remaining') === '0';
+  const message = String((res.data as { message?: unknown } | undefined)?.message ?? '');
+  const limited =
+    res.status === 429 ||
+    (res.status === 403 && (res.headers.has('retry-after') || exhausted || /rate limit/i.test(message)));
+  if (!limited) return undefined;
+  const reset = Number(res.headers.get('x-ratelimit-reset'));
+  return retryAfterMs(res.headers, exhausted && reset ? reset * 1000 - Date.now() : undefined);
+}
+
 /** Why a read did not give 200. */
 function readError(res: TrackerResponse): TrackerError {
   if (res.status === 401) return new TrackerError('unauthorized', 'GitHub rejected the token');
-  if (res.status === 429 || (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0')) {
-    return new TrackerError('rate_limited', 'GitHub is limiting requests, try again later');
-  }
+  const wait = limitedFor(res);
+  if (wait !== undefined) return new TrackerError('rate_limited', LIMITED, wait);
   if (res.status === 403) return new TrackerError('missing_permission', NEEDS_ISSUES);
   return new TrackerError('unreachable', `GitHub answered ${res.status}`);
 }
@@ -136,20 +154,24 @@ export const githubTracker: IssueTracker<GitHubCredentials> = {
     }
   },
 
-  async createIssue(c, destination, issue) {
+  async createIssue(c, destination, issue, options) {
     if (!REPO_ID.test(destination.id)) return { ok: false, kind: 'rejected', detail: 'Not a repository name' };
     let res: TrackerResponse;
     try {
-      res = await call(c, `/repos/${destination.id}/issues`, {
-        title: issue.title,
-        body: issue.body,
-        ...(issue.labels.length > 0 ? { labels: issue.labels } : {}),
-      });
+      res = await call(
+        c,
+        `/repos/${destination.id}/issues`,
+        { title: issue.title, body: issue.body, ...(issue.labels.length > 0 ? { labels: issue.labels } : {}) },
+        options?.signal
+      );
     } catch (error) {
       return error instanceof NotSentError
         ? { ok: false, kind: 'rejected', detail: error.message }
         : { ok: false, kind: 'unknown', detail: 'GitHub did not answer' };
     }
+
+    const wait = limitedFor(res);
+    if (wait !== undefined) return { ok: false, kind: 'rejected', detail: LIMITED, retryAfterMs: wait };
 
     if (res.status >= 300 && res.status < 500) {
       const hint: Record<number, string> = {
@@ -159,7 +181,6 @@ export const githubTracker: IssueTracker<GitHubCredentials> = {
         403: NEEDS_ISSUES,
         404: 'Repository not found, or the token cannot see it',
         410: 'Issues are disabled in this repository',
-        429: 'GitHub is limiting requests, try again later',
       };
       const detail = hint[res.status] ?? `GitHub refused the issue: ${messageOf(res, c)}`;
       return { ok: false, kind: 'rejected', detail, unauthorized: res.status === 401 };
