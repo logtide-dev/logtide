@@ -2,27 +2,51 @@
   import type { WebVitalName } from '@logtide/shared';
   import type { WebVitalRouteRow } from '$lib/api/web-vitals';
   import DataTable from '$lib/components/app/DataTable.svelte';
-  import type { DataTableColumn } from '$lib/components/app/data-table';
+  import type { DataTableColumn, DataTableSort } from '$lib/components/app/data-table';
   import { ratingTone, formatVitalValue, RATING_LABELS } from './format';
 
   interface Props {
     rows: WebVitalRouteRow[];
+    /** Routes seen in the samples, of which `rows` holds the busiest. */
+    total?: number;
+    sort?: DataTableSort;
+    onSort?: (sort: DataTableSort) => void;
   }
 
-  let { rows }: Props = $props();
+  const SHOWN = 20;
+
+  let { rows, total = rows.length, sort = { key: 'samples', dir: 'desc' }, onSort }: Props = $props();
+
+  /** A route without the measure goes last in either direction. */
+  const value = (r: WebVitalRouteRow, key: string): number | null =>
+    key === 'samples' ? r.samples : (r.metrics[key as WebVitalName]?.p75 ?? null);
+
+  const sorted = $derived.by(() => {
+    const direction = sort.dir === 'asc' ? 1 : -1;
+    return [...rows]
+      .sort((a, b) => {
+        if (sort.key === 'route') return direction * a.route.localeCompare(b.route);
+        const x = value(a, sort.key);
+        const y = value(b, sort.key);
+        if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
+        return direction * (x - y) || a.route.localeCompare(b.route);
+      })
+      .slice(0, SHOWN);
+  });
+  const fmt = (n: number) => n.toLocaleString('en-US');
 
   // The snippet type resolved from this file differs nominally from the one in
   // DataTableColumn (two copies of the svelte types), hence the cast.
   const asCell = (snippet: unknown) => snippet as DataTableColumn<WebVitalRouteRow>['cell'];
 
   const columns = $derived<DataTableColumn<WebVitalRouteRow>[]>([
-    { key: 'route', header: 'Route', class: 'max-w-[320px]', cell: asCell(routeCell) },
-    { key: 'samples', header: 'Samples', class: 'text-right', cell: asCell(samplesCell) },
-    { key: 'LCP', header: 'LCP', cell: asCell(lcpCell) },
-    { key: 'INP', header: 'INP', cell: asCell(inpCell) },
-    { key: 'CLS', header: 'CLS', cell: asCell(clsCell) },
-    { key: 'FCP', header: 'FCP', cell: asCell(fcpCell) },
-    { key: 'TTFB', header: 'TTFB', cell: asCell(ttfbCell) },
+    { key: 'route', header: 'Route', sortable: true, class: 'max-w-[320px]', cell: asCell(routeCell) },
+    { key: 'samples', header: 'Samples', sortable: true, class: 'text-right', cell: asCell(samplesCell) },
+    { key: 'LCP', header: 'LCP', sortable: true, cell: asCell(lcpCell) },
+    { key: 'INP', header: 'INP', sortable: true, cell: asCell(inpCell) },
+    { key: 'CLS', header: 'CLS', sortable: true, cell: asCell(clsCell) },
+    { key: 'FCP', header: 'FCP', sortable: true, cell: asCell(fcpCell) },
+    { key: 'TTFB', header: 'TTFB', sortable: true, cell: asCell(ttfbCell) },
   ]);
 </script>
 
@@ -56,4 +80,14 @@
 {#snippet fcpCell(r: WebVitalRouteRow)}{@render vital(r, 'FCP')}{/snippet}
 {#snippet ttfbCell(r: WebVitalRouteRow)}{@render vital(r, 'TTFB')}{/snippet}
 
-<DataTable {columns} {rows} rowKey={(r: WebVitalRouteRow) => r.route} />
+<DataTable
+  {columns}
+  rows={sorted}
+  rowKey={(r: WebVitalRouteRow) => r.route}
+  bind:sort={() => sort, (next) => next && onSort?.(next)}
+/>
+<p class="border-t px-3 py-2 text-xs text-muted-foreground" data-testid="routes-count">
+  {fmt(sorted.length)} of {fmt(total)} {total === 1 ? 'route' : 'routes'}.
+  {#if total > rows.length}Sorted among the {fmt(rows.length)} with most samples.{/if}
+  Numbers and UUIDs in a path show as :id.
+</p>

@@ -31,6 +31,8 @@ export interface WebVitalsSummary {
   truncated: boolean;
   metrics: WebVitalSummary[];
   routes: WebVitalRouteRow[];
+  /** Routes seen in the samples (absent from older servers). */
+  totalRoutes?: number;
 }
 
 export class WebVitalsAPI {
