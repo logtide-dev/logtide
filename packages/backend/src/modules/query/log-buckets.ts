@@ -6,7 +6,7 @@
 
 import { MAX_HISTOGRAM_BUCKETS, type LogFilterParams } from '@logtide/reservoir';
 import type { LogLevel } from '@logtide/shared';
-import { db } from '../../database/index.js';
+import { db } from '../../database/connection.js';
 import { reservoir } from '../../database/reservoir.js';
 import { STORAGE_ENGINE } from '../../database/storage-config.js';
 import { aggregateCanAnswer, histogramFromAggregate } from './log-volume.js';
