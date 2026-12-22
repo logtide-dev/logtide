@@ -1,6 +1,6 @@
 import { Kysely, sql, Expression, SqlBool } from 'kysely';
 import type { Database, Severity } from '../../database/types';
-import { readAttack, techniqueFilter } from './attack/read.js';
+import { techniqueFilter } from './attack/read.js';
 import type { PackCategory } from '@logtide/shared';
 import type {
   DetectionEvent,

@@ -172,8 +172,6 @@ export interface OrganizationsTable {
   /** Platforms and tactics counted in the ATT&CK coverage (migration 108); null = the defaults. */
   attack_scope: ColumnType<Record<string, unknown> | null, string | null | undefined, string | null>;
   siem_summary_at: Generated<Timestamp | null>;
-  /** Platforms and tactics counted in the ATT&CK coverage (migration 108); null = the defaults. */
-  attack_scope: ColumnType<Record<string, unknown> | null, string | null | undefined, string | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
 }
@@ -384,21 +382,6 @@ export interface SigmaRulesTable {
   notices_held: Generated<number>;
   last_notice_held_at: Generated<Timestamp | null>;
   last_notified_at: Generated<Timestamp | null>;
-  // Migration 108: state, where the rule comes from, cooldown of its notices
-  state: Generated<SigmaRuleState>;
-  state_changed_at: Generated<Timestamp | null>;
-  state_changed_by: Generated<string | null>;
-  state_before_pack_off: Generated<SigmaRuleState | null>;
-  linked_alert_paused: Generated<boolean>;
-  repository_id: Generated<string | null>;
-  repository_path: Generated<string | null>;
-  repository_position: Generated<number>;
-  repository_commit: Generated<string | null>;
-  source_hash: Generated<string | null>;
-  source_removed_at: Generated<Timestamp | null>;
-  notice_cooldown_seconds: Generated<number | null>;
-  notices_held: Generated<number>;
-  last_notice_held_at: Generated<Timestamp | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
 }

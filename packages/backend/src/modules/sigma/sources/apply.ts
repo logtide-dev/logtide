@@ -181,14 +181,16 @@ function parse(change: SourceChange): { rule: ParsedSigmaRule; yaml: string; sup
   return { rule, yaml, support: checkRuleSupport(rule) };
 }
 
-function noteUnsupported(change: SourceChange, ruleId: string, support: SupportResult, entries: SyncEntry[]): void {
+function noteUnsupported(
+  change: SourceChange, ruleId: string, support: SupportResult, entries: SyncEntry[], switchedOff = false
+): void {
   if (support.supported) return;
   entries.push({
     status: 'unsupported',
     rule: change.path,
     title: change.title,
     sigmaRuleId: ruleId,
-    message: support.problems.map((p) => p.message).join('; '),
+    message: (switchedOff ? 'Switched off by this sync. ' : '') + support.problems.map((p) => p.message).join('; '),
   });
 }
 
@@ -321,7 +323,7 @@ async function updateRule(target: ApplyTarget, change: SourceChange, entries: Sy
 
   // The engine already leaves it out: it only loads rules it can run.
   if (outcome.switchOff) await setRuleState([ruleId], 'off', { organizationId, userId: null });
-  noteUnsupported(change, ruleId, outcome.support ?? parsed.support, entries);
+  noteUnsupported(change, ruleId, outcome.support ?? parsed.support, entries, outcome.switchOff);
   if (change.message) {
     entries.push({ status: 'warning', rule: change.path, title: change.title, sigmaRuleId: ruleId, message: change.message });
   }

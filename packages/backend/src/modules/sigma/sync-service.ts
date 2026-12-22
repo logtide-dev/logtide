@@ -501,7 +501,7 @@ export class SigmaSyncService {
               title: sigmaRule.title,
               sigmaRuleId,
               message:
-                (switchedOff ? 'Switched off by this sync. ' : '') + support.problems.map((p) => p.message).join('; '),
+                (plan?.switchOff ? 'Switched off by this sync. ' : '') + support.problems.map((p) => p.message).join('; '),
             });
           }
 
