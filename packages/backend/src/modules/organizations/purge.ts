@@ -109,6 +109,13 @@ export async function hardDeleteProject(projectId: string, deps: PurgeDeps = {})
     await LIFT_DECOMPRESSION_LIMIT.execute(trx);
     await sql`DELETE FROM log_identifiers WHERE project_id = ${projectId}`.execute(trx);
     await sql`DELETE FROM detection_events WHERE project_id = ${projectId}`.execute(trx);
+    // Its incidents can hold detections of living projects, put there by hand:
+    // those are grouped again instead of pointing at an incident that is gone.
+    await sql`
+      UPDATE detection_events SET incident_id = NULL,
+        grouping_state = CASE WHEN grouping_state IS NULL THEN NULL WHEN grouping_key IS NULL THEN 'apart' ELSE 'pending' END
+      WHERE incident_id IN (SELECT id FROM incidents WHERE project_id = ${projectId})`.execute(trx);
+    await sql`DELETE FROM incidents WHERE project_id = ${projectId}`.execute(trx);
     await sql`DELETE FROM test_detections WHERE project_id = ${projectId}`.execute(trx);
     if (rules.length > 0) await sql`DELETE FROM alert_history WHERE rule_id = ANY(${rules}::uuid[])`.execute(trx);
     if (monitors.length > 0) {
