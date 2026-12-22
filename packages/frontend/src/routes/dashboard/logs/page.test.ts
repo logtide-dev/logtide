@@ -735,7 +735,7 @@ describe('logs page: histogram, facets, details, links, saved and recent searche
     await renderPage();
     await waitFor(() => expect(h.getLogs).toHaveBeenCalledTimes(1));
     await submitQuery('timeout');
-    const stored = JSON.parse(localStorage.getItem('logtide_recent_searches_v2') ?? '[]');
+    const stored = JSON.parse(localStorage.getItem('logtide_recent_searches_v2:u1') ?? '[]');
     expect(stored[0]).toMatchObject({ q: 'timeout', projectIds: [], range: '1h' });
 
     await fireEvent.input(queryInput(), { target: { value: '' } });
