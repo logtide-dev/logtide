@@ -52,12 +52,34 @@ function localSet(key: string, value: number, ttlMs: number): void {
   local.set(key, { value, until: Date.now() + ttlMs });
 }
 
+/** How long a sign-in waits for Redis before it goes on without it. */
+export const REDIS_WAIT_MS = 500;
+
+type Redis = NonNullable<ReturnType<typeof getConnection>>;
+
+/**
+ * The client keeps commands until it is connected again: nothing is asked of
+ * it while it is not, and an answer that does not come is not waited for.
+ */
+async function ask<T>(redis: Redis, command: () => Promise<T>, fallback: T): Promise<T> {
+  if (redis.status === 'reconnecting' || redis.status === 'close' || redis.status === 'end') return fallback;
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<T>((resolve) => {
+    timer = setTimeout(resolve, REDIS_WAIT_MS, fallback);
+  });
+  try {
+    return await Promise.race([command().catch(() => fallback), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** A counter store that cannot be reached counts nothing: sign-in goes on. */
 const counters = {
   async get(key: string): Promise<number> {
     const redis = getConnection();
     if (!redis) return localEntry(key)?.value ?? 0;
-    return Number(await redis.get(key).catch(() => 0)) || 0;
+    return Number(await ask(redis, () => redis.get(key), null)) || 0;
   },
   /** `slide` starts the time again at every count, else it runs from the first. */
   async add(key: string, ttlMs: number, slide: boolean): Promise<number> {
@@ -68,28 +90,26 @@ const counters = {
       localSet(key, value, entry && !slide ? entry.until - Date.now() : ttlMs);
       return value;
     }
-    try {
+    return ask(redis, async () => {
       const value = await redis.incr(key);
       if (slide || value === 1) await redis.pexpire(key, ttlMs);
       return value;
-    } catch {
-      return 0;
-    }
+    }, 0);
   },
   async set(key: string, ttlMs: number): Promise<void> {
     const redis = getConnection();
     if (!redis) return localSet(key, 1, ttlMs);
-    await redis.set(key, '1', 'PX', ttlMs).catch(() => {});
+    await ask(redis, () => redis.set(key, '1', 'PX', ttlMs), null);
   },
   async leftMs(key: string): Promise<number> {
     const redis = getConnection();
     if (!redis) return Math.max(0, (localEntry(key)?.until ?? 0) - Date.now());
-    return Math.max(0, await redis.pttl(key).catch(() => 0));
+    return Math.max(0, await ask(redis, () => redis.pttl(key), 0));
   },
   async remove(...keys: string[]): Promise<void> {
     const redis = getConnection();
     if (!redis) return keys.forEach((key) => local.delete(key));
-    await redis.del(...keys).catch(() => {});
+    await ask(redis, () => redis.del(...keys), 0);
   },
 };
 
