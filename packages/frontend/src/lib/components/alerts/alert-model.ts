@@ -166,12 +166,20 @@ export function composeAlertQuery(c: ComposeCriteria): { q: string; skipped: str
   const text = (c.query ?? '').trim();
   if (text) parts.push(text);
 
+  // A field may be asked for once: what the query already filters on wins.
+  const parsed = text ? parseLogQuery(text) : null;
+  const filtered = (builtin: string) =>
+    !!parsed?.ok &&
+    parsed.query.fields.some(
+      (f) => 'builtin' in f.field && f.field.builtin === builtin && (f.op === 'equals' || f.op === 'in')
+    );
+
   const levels = (c.levels ?? []).filter((l) => l);
-  if (levels.length > 0) {
+  if (levels.length > 0 && !filtered('level')) {
     parts.push(levels.length === 1 ? `level:${levels[0]}` : `level:(${levels.join(' OR ')})`);
   }
 
-  if (c.service) {
+  if (c.service && !filtered('service')) {
     const clause = `service:${quoteFieldValue(c.service)}`;
     if (parses(clause)) parts.push(clause);
     else skipped.push(`service ${c.service}`);

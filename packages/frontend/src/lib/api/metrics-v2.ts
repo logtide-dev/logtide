@@ -128,7 +128,7 @@ export class MetricsV2API {
     kind: MetricSourceKind,
     name: string,
     body: { organizationId: string; projectIds?: string[] | null },
-  ): Promise<{ dashboardId: string }> {
+  ): Promise<{ dashboardId: string; existing?: boolean }> {
     return this.post(
       `/metrics/sources/${kind}/${encodeURIComponent(name)}/customize`,
       body,

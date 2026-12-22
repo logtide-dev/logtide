@@ -1,8 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { receiverAdapterTypeSchema, receiverFieldMappingSchema } from '@logtide/shared';
+import { isDeepStrictEqual } from 'node:util';
+import { logSchema, receiverAdapterTypeSchema, receiverFieldMappingSchema, type ReceiverFieldMapping } from '@logtide/shared';
 import { context } from '@logtide/shared/context';
 import { receiversService } from './service.js';
+import { getAdapter } from './adapters/index.js';
 import { authenticate } from '../auth/middleware.js';
 import { projectsService } from '../projects/service.js';
 import { auditLogService } from '../audit-log/index.js';
@@ -14,6 +16,15 @@ import { OrganizationsService } from '../organizations/service.js';
 
 const organizationsService = new OrganizationsService();
 const ADMIN_ONLY_ERROR = 'Only organization owners and admins can manage receivers';
+
+const MAX_LEVEL_MAP_ENTRIES = 100;
+const LEVEL_MAP_ERROR = `levelMap can have at most ${MAX_LEVEL_MAP_ENTRIES} entries`;
+
+/** A larger map stored before the limit existed stays usable as long as it is not changed. */
+function levelMapTooBig(next: ReceiverFieldMapping | null | undefined, stored?: ReceiverFieldMapping | null): boolean {
+  const map = next?.levelMap;
+  return !!map && Object.keys(map).length > MAX_LEVEL_MAP_ENTRIES && !isDeepStrictEqual(map, stored?.levelMap);
+}
 
 const createReceiverSchema = z
   .object({
@@ -27,10 +38,12 @@ const createReceiverSchema = z
   });
 
 const updateReceiverSchema = z
-  .object({
-    name: z.string().min(1).max(100).optional(),
+  .strictObject({
+    name: z.string().trim().min(1).max(100).optional(),
     enabled: z.boolean().optional(),
     fieldMapping: receiverFieldMappingSchema.optional().nullable(),
+    // What the caller was looking at: the write is refused if that is not so any more.
+    expected: z.strictObject({ name: z.string().optional(), fieldMapping: z.unknown() }).optional(),
   })
   .refine((v) => v.name !== undefined || v.enabled !== undefined || v.fieldMapping !== undefined, {
     message: 'At least one field must be provided',
@@ -43,6 +56,13 @@ const projectIdSchema = z.object({
 const receiverIdSchema = z.object({
   projectId: z.string().guid('Invalid project ID format'),
   id: z.string().guid('Invalid receiver ID format'),
+});
+
+const testMappingSchema = z.strictObject({
+  eventId: z.string().guid('Invalid event ID format'),
+  fieldMapping: receiverFieldMappingSchema.nullable(),
+  /** The name being edited, which is the service of a log that maps none. */
+  name: z.string().trim().min(1).max(100).optional(),
 });
 
 const eventsQuerySchema = z.object({
@@ -78,6 +98,9 @@ export async function receiversRoutes(fastify: FastifyInstance) {
     try {
       const { projectId } = projectIdSchema.parse(request.params);
       const body = createReceiverSchema.parse(request.body);
+      if (levelMapTooBig(body.fieldMapping)) {
+        return reply.status(400).send({ error: LEVEL_MAP_ERROR });
+      }
 
       // A receiver mints an ingest credential, so it carries the same gates as
       // API key creation (both no-ops unless their hosting seam is on).
@@ -140,7 +163,7 @@ export async function receiversRoutes(fastify: FastifyInstance) {
   fastify.patch('/:projectId/receivers/:id', async (request: any, reply) => {
     try {
       const { projectId, id } = receiverIdSchema.parse(request.params);
-      const body = updateReceiverSchema.parse(request.body);
+      const { expected, ...body } = updateReceiverSchema.parse(request.body);
 
       const project = await projectsService.getProjectById(projectId, request.user.id);
       if (!project || project.deletedAt) {
@@ -150,10 +173,38 @@ export async function receiversRoutes(fastify: FastifyInstance) {
         return reply.status(403).send({ error: ADMIN_ONLY_ERROR });
       }
 
-      const updated = await receiversService.updateReceiver(id, projectId, body);
-      if (!updated) {
+      const receiver = await receiversService.getReceiver(id, projectId);
+      if (!receiver) {
         return reply.status(404).send({ error: 'Receiver not found' });
       }
+      if (body.fieldMapping != null && receiver.adapterType !== 'generic') {
+        return reply.status(400).send({ error: 'fieldMapping is only supported by the generic adapter' });
+      }
+
+      if (levelMapTooBig(body.fieldMapping, receiver.fieldMapping)) {
+        return reply.status(400).send({ error: LEVEL_MAP_ERROR });
+      }
+
+      const result = await receiversService.editReceiver(id, projectId, body, expected);
+      if (result.status === 'not_found') {
+        return reply.status(404).send({ error: 'Receiver not found' });
+      }
+      if (result.status === 'changed') {
+        const { name, fieldMapping } = result.current;
+        return reply.status(409).send({
+          error:
+            'This receiver was changed since you opened it, so nothing was saved. ' +
+            `Name now: "${name}". Field mapping now: ${fieldMapping ? JSON.stringify(fieldMapping).slice(0, 500) : 'none'}. ` +
+            'Close this dialog and open it again to edit the current values.',
+          current: result.current,
+        });
+      }
+      await auditLogService.record({
+        action: 'receiver.updated',
+        target: { type: 'receiver', id },
+        organizationId: project.organizationId,
+        metadata: { projectId, ...body },
+      });
       return reply.send({ success: true });
     } catch (error) {
       if (error instanceof z.ZodError) {
@@ -192,6 +243,60 @@ export async function receiversRoutes(fastify: FastifyInstance) {
     } catch (error) {
       if (error instanceof z.ZodError) {
         return reply.status(400).send({ error: 'Invalid ID format' });
+      }
+      throw error;
+    }
+  });
+
+  // What a past event would become with a field mapping. Reads only: nothing is
+  // stored or ingested, and the masking and pipelines of ingestion do not run.
+  fastify.post('/:projectId/receivers/:id/test-mapping', async (request: any, reply) => {
+    try {
+      const { projectId, id } = receiverIdSchema.parse(request.params);
+      const body = testMappingSchema.parse(request.body);
+
+      const project = await projectsService.getProjectById(projectId, request.user.id);
+      if (!project || project.deletedAt) {
+        return reply.status(404).send({ error: 'Project not found or access denied' });
+      }
+      if (!(await organizationsService.isOwnerOrAdmin(project.organizationId, request.user.id))) {
+        return reply.status(403).send({ error: ADMIN_ONLY_ERROR });
+      }
+
+      const receiver = await receiversService.getReceiver(id, projectId);
+      if (!receiver) {
+        return reply.status(404).send({ error: 'Receiver not found' });
+      }
+      if (receiver.adapterType !== 'generic') {
+        return reply.status(400).send({ error: 'fieldMapping is only supported by the generic adapter' });
+      }
+      if (levelMapTooBig(body.fieldMapping, receiver.fieldMapping)) {
+        return reply.status(400).send({ error: LEVEL_MAP_ERROR });
+      }
+      const event = await receiversService.getEventPayload(id, body.eventId);
+      if (!event) {
+        return reply.status(404).send({ error: 'Event not found' });
+      }
+
+      const result = getAdapter('generic')(event.rawPayload, {
+        id,
+        name: body.name ?? receiver.name,
+        adapterType: 'generic',
+        fieldMapping: body.fieldMapping,
+        receivedAt: event.receivedAt,
+      });
+      if (result.kind === 'skipped') {
+        return reply.send({ log: null, error: result.reason });
+      }
+      const parsed = logSchema.safeParse(result.logs[0]);
+      return reply.send(
+        parsed.success
+          ? { log: parsed.data, error: null }
+          : { log: null, error: parsed.error.issues.map((e) => `${e.path.join('.')}: ${e.message}`).join('; ') },
+      );
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return reply.status(400).send({ error: 'Validation error', details: error.issues });
       }
       throw error;
     }

@@ -47,6 +47,17 @@ export interface CreateReceiverResponse {
   message: string;
 }
 
+export interface MappingTestResult {
+  log: { time: string; service: string; level: string; message: string } | null;
+  error: string | null;
+}
+
+export interface ReceiverPatch {
+  name?: string;
+  enabled?: boolean;
+  fieldMapping?: ReceiverFieldMapping | null;
+}
+
 export class ReceiversAPI {
   constructor(private getToken: () => string | null) {}
 
@@ -89,15 +100,33 @@ export class ReceiversAPI {
   async update(
     projectId: string,
     id: string,
-    patch: { name?: string; enabled?: boolean; fieldMapping?: ReceiverFieldMapping | null }
+    patch: ReceiverPatch & { expected?: ReceiverPatch }
   ): Promise<void> {
     const response = await this.request(`/projects/${projectId}/receivers/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
     });
     if (!response.ok) {
-      throw new Error('Failed to update receiver');
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.details?.[0]?.message ?? error.error ?? 'Failed to update receiver');
     }
+  }
+
+  /** What a past event would become with a mapping. Stores nothing. */
+  async testMapping(
+    projectId: string,
+    id: string,
+    input: { eventId: string; fieldMapping: ReceiverFieldMapping | null; name?: string }
+  ): Promise<MappingTestResult> {
+    const response = await this.request(`/projects/${projectId}/receivers/${id}/test-mapping`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.details?.[0]?.message ?? error.error ?? 'Failed to test the mapping');
+    }
+    return response.json();
   }
 
   async delete(projectId: string, id: string): Promise<void> {

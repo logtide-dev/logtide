@@ -6,7 +6,7 @@
   import UnsavedChangesDialog from '$lib/components/app/UnsavedChangesDialog.svelte';
   import { currentOrganization } from '$lib/stores/organization';
   import { projectsAPI } from '$lib/api/projects';
-  import { apiKeysAPI, type ApiKey, type ApiKeyType } from '$lib/api/api-keys';
+  import { apiKeysAPI, type ApiKey, type ApiKeyPatch, type ApiKeyType } from '$lib/api/api-keys';
   import { firstSignalAPI } from '$lib/api/first-signal';
   import { toastStore } from '$lib/stores/toast';
   import { getApiUrl } from '$lib/config';
@@ -16,7 +16,9 @@
   import Spinner from '$lib/components/Spinner.svelte';
   import Switch from '$lib/components/ui/switch/switch.svelte';
   import CreateApiKeyDialog from '$lib/components/CreateApiKeyDialog.svelte';
-  import { CreateReceiverDialog, ReceiverEventsDialog } from '$lib/components/receivers';
+  import { CreateReceiverDialog, EditReceiverDialog, ReceiverEventsDialog } from '$lib/components/receivers';
+  import EditApiKeyDialog from '$lib/components/EditApiKeyDialog.svelte';
+  import Pencil from '@lucide/svelte/icons/pencil';
   import SettingsSection from '$lib/components/app/SettingsSection.svelte';
   import ProjectNotificationSettings from '$lib/components/projects/ProjectNotificationSettings.svelte';
   import ProjectTraceSampling from '$lib/components/projects/ProjectTraceSampling.svelte';
@@ -35,6 +37,7 @@
     type Receiver,
     type ReceiverAdapterType,
     type ReceiverFieldMapping,
+    type ReceiverPatch,
   } from '$lib/api/receivers';
   import { PROJECT_TRASH_DIALOG_TEXT, PROJECT_TRASH_TOAST } from '$lib/utils/project-trash';
   import Trash2 from '@lucide/svelte/icons/trash-2';
@@ -61,6 +64,8 @@
   let showCreateApiKeyDialog = $state(false);
   let showMcpConfig = $state(false);
   let apiKeyToDelete = $state<ApiKey | null>(null);
+  let apiKeyToEdit = $state<ApiKey | null>(null);
+  let receiverToEdit = $state<Receiver | null>(null);
   let lastLoadedApiKeysKey = $state<string | null>(null);
   // Full key of the key created in this visit. Memory only: the server never
   // returns it again, so it is gone when the page is left.
@@ -249,6 +254,31 @@
     return response;
   }
 
+  async function handleEditApiKey(patch: ApiKeyPatch & { expected: ApiKeyPatch }) {
+    if (!projectId || !apiKeyToEdit) return;
+    try {
+      await apiKeysAPI.update(projectId, apiKeyToEdit.id, patch);
+    } catch (e) {
+      // The dialog shows the message; the list behind it may be what was old.
+      await loadApiKeys();
+      throw e;
+    }
+    toastStore.success('API key updated');
+    await loadApiKeys();
+  }
+
+  async function handleEditReceiver(patch: ReceiverPatch & { expected: ReceiverPatch }) {
+    if (!projectId || !receiverToEdit) return;
+    try {
+      await receiversAPI.update(projectId, receiverToEdit.id, patch);
+    } catch (e) {
+      await loadReceivers();
+      throw e;
+    }
+    toastStore.success('Receiver updated');
+    await loadReceivers();
+  }
+
   async function handleDeleteApiKey() {
     if (!projectId || !apiKeyToDelete) return;
     const target = apiKeyToDelete;
@@ -329,6 +359,7 @@
   function adapterLabel(type: ReceiverAdapterType): string {
     if (type === 'github') return 'GitHub';
     if (type === 'uptime') return 'Uptime';
+    if (type === 'odoo') return 'Odoo';
     return 'Generic JSON';
   }
 
@@ -414,6 +445,16 @@
     <Button
       variant="ghost"
       size="sm"
+      aria-label="Edit API key {k.name}"
+      onclick={() => (apiKeyToEdit = k)}
+      class="gap-2"
+    >
+      <Pencil class="h-4 w-4" aria-hidden="true" />
+      Edit
+    </Button>
+    <Button
+      variant="ghost"
+      size="sm"
       aria-label="Delete API key {k.name}"
       onclick={() => (apiKeyToDelete = k)}
       class="gap-2 text-destructive-text hover:text-destructive-text"
@@ -457,6 +498,16 @@
       Events
     </Button>
     {#if canManage}
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-label="Edit receiver {r.name}"
+        onclick={() => (receiverToEdit = r)}
+        class="gap-2"
+      >
+        <Pencil class="h-4 w-4" aria-hidden="true" />
+        Edit
+      </Button>
       <Button
         variant="ghost"
         size="sm"
@@ -724,4 +775,13 @@
   confirmLabel="Move to trash"
   requireText={project?.name}
   onConfirm={handleTrash}
+/>
+
+<EditApiKeyDialog apiKey={apiKeyToEdit} onSubmit={handleEditApiKey} onClose={() => (apiKeyToEdit = null)} />
+
+<EditReceiverDialog
+  projectId={projectId ?? ''}
+  receiver={receiverToEdit}
+  onSubmit={handleEditReceiver}
+  onClose={() => (receiverToEdit = null)}
 />

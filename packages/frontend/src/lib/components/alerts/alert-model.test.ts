@@ -317,3 +317,23 @@ describe('validateAlertQuery length', () => {
     });
   });
 });
+
+describe('composeAlertQuery with a level or service already in the query', () => {
+  it('leaves out the rule levels, so the query parses', () => {
+    const { q } = composeAlertQuery({ query: 'level:error timeout', levels: ['error', 'critical'] });
+    expect(q).toBe('level:error timeout');
+    expect(validateAlertQuery(q).ok).toBe(true);
+  });
+
+  it('keeps the rule levels next to an excluded level', () => {
+    const { q } = composeAlertQuery({ query: '-level:debug', levels: ['error'] });
+    expect(q).toBe('-level:debug level:error');
+    expect(validateAlertQuery(q).ok).toBe(true);
+  });
+
+  it('does the same for the service', () => {
+    const { q } = composeAlertQuery({ query: 'service:api', service: 'api', levels: ['error'] });
+    expect(q).toBe('service:api level:error');
+    expect(validateAlertQuery(q).ok).toBe(true);
+  });
+});

@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { LogInput, ReceiverAdapterType, ReceiverFieldMapping } from '@logtide/shared';
 import { db } from '../../database/connection.js';
 
@@ -122,6 +123,85 @@ export class ReceiversService {
       createdAt: new Date(r.created_at),
       lastReceivedAt: r.last_received_at ? new Date(r.last_received_at) : null,
     }));
+  }
+
+  async getReceiver(
+    id: string,
+    projectId: string
+  ): Promise<{ name: string; adapterType: ReceiverAdapterType; fieldMapping: ReceiverFieldMapping | null } | null> {
+    const row = await db
+      .selectFrom('receivers')
+      .select(['name', 'adapter_type', 'field_mapping'])
+      .where('id', '=', id)
+      .where('project_id', '=', projectId)
+      .executeTakeFirst();
+    return row
+      ? {
+          name: row.name,
+          adapterType: row.adapter_type as ReceiverAdapterType,
+          fieldMapping: (row.field_mapping as ReceiverFieldMapping | null) ?? null,
+        }
+      : null;
+  }
+
+  /**
+   * updateReceiver, refused when the name or mapping the caller was looking at
+   * (`expected`) are not what is stored any more.
+   */
+  async editReceiver(
+    id: string,
+    projectId: string,
+    patch: { name?: string; enabled?: boolean; fieldMapping?: ReceiverFieldMapping | null },
+    expected?: { name?: string; fieldMapping?: unknown }
+  ): Promise<
+    | { status: 'updated' }
+    | { status: 'not_found' }
+    | { status: 'changed'; current: { name: string; fieldMapping: ReceiverFieldMapping | null } }
+  > {
+    return db.transaction().execute(async (trx) => {
+      const row = await trx
+        .selectFrom('receivers')
+        .select(['name', 'field_mapping'])
+        .where('id', '=', id)
+        .where('project_id', '=', projectId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!row) return { status: 'not_found' as const };
+      const current = { name: row.name, fieldMapping: (row.field_mapping as ReceiverFieldMapping | null) ?? null };
+      if (
+        (expected?.name !== undefined && expected.name !== current.name) ||
+        (expected?.fieldMapping !== undefined && !isDeepStrictEqual(expected.fieldMapping, current.fieldMapping))
+      ) {
+        return { status: 'changed' as const, current };
+      }
+      await trx
+        .updateTable('receivers')
+        .set({
+          ...(patch.name !== undefined && { name: patch.name }),
+          ...(patch.enabled !== undefined && { enabled: patch.enabled }),
+          ...(patch.fieldMapping !== undefined && { field_mapping: patch.fieldMapping }),
+        })
+        .where('id', '=', id)
+        .where('project_id', '=', projectId)
+        .execute();
+      return { status: 'updated' as const };
+    });
+  }
+
+  /** The stored payload of one event of a receiver. The caller has checked the receiver's project. */
+  async getEventPayload(
+    receiverId: string,
+    eventId: string
+  ): Promise<{ rawPayload: Record<string, unknown>; receivedAt: Date } | null> {
+    const row = await db
+      .selectFrom('receiver_events')
+      .select(['raw_payload', 'received_at'])
+      .where('id', '=', eventId)
+      .where('receiver_id', '=', receiverId)
+      .executeTakeFirst();
+    return row
+      ? { rawPayload: row.raw_payload as Record<string, unknown>, receivedAt: new Date(row.received_at) }
+      : null;
   }
 
   async updateReceiver(

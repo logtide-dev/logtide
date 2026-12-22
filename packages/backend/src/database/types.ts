@@ -1367,6 +1367,8 @@ export interface CustomDashboardsTable {
   schema_version: Generated<number>;
   panels: ColumnType<PanelInstance[], PanelInstance[] | string, PanelInstance[] | string>;
   variables: ColumnType<DashboardVariable[], DashboardVariable[] | string | undefined, DashboardVariable[] | string>;
+  /** 'host:<name>' or 'service:<name>' for a copy made with "Customize", else null. */
+  source_ref: ColumnType<string | null, string | null | undefined, string | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
 }

@@ -9,7 +9,7 @@ const h = vi.hoisted(() => ({
   deleteRule: vi.fn(),
   testMasking: vi.fn(),
   getProjects: vi.fn(),
-  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
 }));
 
 vi.mock('$app/navigation', () => ({ goto: h.goto }));
@@ -67,6 +67,7 @@ describe('PII masking page', () => {
     });
     h.toast.success.mockReset();
     h.toast.error.mockReset();
+    h.toast.warning.mockReset();
     h.listRules.mockResolvedValue([rule()]);
     h.getProjects.mockResolvedValue({
       projects: [
@@ -249,6 +250,131 @@ describe('PII masking page', () => {
       await chooseSelectOption(screen.getByLabelText('Applies to:'), 'Checkout');
       await screen.findByText('Email project');
       expect(screen.queryByText('Email org')).toBeNull();
+    });
+  });
+
+  const fieldRule = (over: Record<string, unknown> = {}) =>
+    rule({ id: 'f1', displayName: 'My tokens', patternType: 'field_name', regexPattern: null, fieldNames: ['my_token'], isBuiltIn: true, ...over });
+
+  it('edits a field name rule, and says stored logs do not change', async () => {
+    h.listRules.mockResolvedValue([fieldRule()]);
+    render(Page);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Edit My tokens' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('Logs already stored do not change');
+    await fireEvent.input(screen.getByLabelText('Field names'), { target: { value: 'my_token, other' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(h.updateRule).toHaveBeenCalledTimes(1));
+    expect(h.updateRule.mock.calls[0].slice(0, 2)).toEqual(['org-1', 'f1']);
+    expect(h.updateRule.mock.calls[0][2].fieldNames).toEqual(['my_token', 'other']);
+  });
+
+  it('does not save a field name rule with no field names', async () => {
+    h.listRules.mockResolvedValue([fieldRule()]);
+    render(Page);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Edit My tokens' }));
+    await fireEvent.input(await screen.findByLabelText('Field names'), { target: { value: ' ' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(h.updateRule).not.toHaveBeenCalled();
+    expect(h.toast.error).toHaveBeenCalledWith('Enter at least one field name');
+  });
+
+  it('deletes a field name rule, and says stored logs do not change', async () => {
+    h.listRules.mockResolvedValue([fieldRule()]);
+    render(Page);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Delete My tokens' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('Logs already stored do not change');
+    const confirm = Array.from(dialog.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Delete rule')!;
+    await fireEvent.click(confirm);
+    await waitFor(() => expect(h.deleteRule).toHaveBeenCalledWith('org-1', 'f1'));
+  });
+
+  it('offers no delete on a built-in field rule that has no settings of its own', async () => {
+    h.listRules.mockResolvedValue([fieldRule({ id: 'builtin:secrets' })]);
+    render(Page);
+    await screen.findByRole('button', { name: 'Edit My tokens' });
+    expect(screen.queryByRole('button', { name: 'Delete My tokens' })).toBeNull();
+  });
+
+  it('keeps the list of the last project chosen when an older answer arrives later', async () => {
+    render(Page);
+    await screen.findByText('Custom ID');
+    let answerFirst: (rules: unknown[]) => void = () => {};
+    h.listRules.mockImplementationOnce(() => new Promise((resolve) => (answerFirst = resolve)));
+    h.listRules.mockResolvedValueOnce([rule({ id: 'b', displayName: 'Billing rule', projectId: 'p2' })]);
+    await chooseSelectOption(screen.getByLabelText('Applies to:'), 'Checkout');
+    await chooseSelectOption(screen.getByLabelText('Applies to:'), 'Billing');
+    await screen.findByText('Billing rule');
+    answerFirst([rule({ id: 'a', displayName: 'Checkout rule', projectId: 'p1' })]);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByText('Checkout rule')).toBeNull();
+    expect(screen.getByText('Billing rule')).toBeInTheDocument();
+  });
+
+  const names = (over: Record<string, unknown> = {}) =>
+    rule({ id: 'f1', name: 'tokens', displayName: 'My tokens', patternType: 'field_name', regexPattern: null, fieldNames: ['a_token', 'b_token'], ...over });
+
+  it('warns when names are removed from a rule', async () => {
+    h.listRules.mockResolvedValue([names()]);
+    render(Page);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Edit My tokens' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).not.toContain('will be stored unmasked');
+    await fireEvent.input(screen.getByLabelText('Field names'), { target: { value: 'a_token' } });
+    expect(dialog.textContent).toContain('b_token will be stored unmasked');
+  });
+
+  it('warns when a rule is switched off', async () => {
+    h.listRules.mockResolvedValue([names()]);
+    render(Page);
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Enable My tokens' }));
+    await waitFor(() => expect(h.toast.warning).toHaveBeenCalledWith(expect.stringContaining('no longer masked')));
+  });
+
+  it('says how soon a change applies', async () => {
+    render(Page);
+    await screen.findByText('Custom ID');
+    expect(screen.getByTestId('pii-callouts').textContent).toContain('within 5 minutes');
+  });
+
+  it('shows a failed load as an error, never as no rules', async () => {
+    h.listRules.mockRejectedValue(new Error('down'));
+    render(Page);
+    expect((await screen.findAllByRole('alert'))[0].textContent).toContain('Could not load');
+    expect(screen.queryByText('No field name rules configured.')).toBeNull();
+    h.listRules.mockResolvedValue([rule()]);
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Retry' })[0]);
+    expect(await screen.findByText('Custom ID')).toBeInTheDocument();
+  });
+
+  describe('a project override of an organization rule', () => {
+    const org = () => names({ id: 'o1', enabled: true });
+    const override = (over: Record<string, unknown> = {}) => names({ id: 'p1r', projectId: 'p1', ...over });
+
+    async function openProject(rules: unknown[]) {
+      // Under All projects the API returns the organization rows only.
+      h.listRules.mockImplementation(async (_org: string, project?: string) => (project ? rules : [org()]));
+      render(Page);
+      await screen.findByText('My tokens');
+      await chooseSelectOption(screen.getByLabelText('Applies to:'), 'Checkout');
+      await waitFor(() => expect(h.listRules).toHaveBeenLastCalledWith('org-1', 'p1'));
+      await screen.findByRole('button', { name: 'Edit My tokens' });
+    }
+
+    it('says that switching it off leaves the organization rule masking', async () => {
+      await openProject([org(), override({ enabled: false })]);
+      expect(await screen.findByText(/still masked by the organization rule/i)).toBeInTheDocument();
+      await fireEvent.click(screen.getByRole('button', { name: 'Edit My tokens' }));
+      expect((await screen.findByRole('dialog')).textContent).toContain('the organization rule still masks this project');
+    });
+
+    it('says what deleting it does', async () => {
+      await openProject([org(), override()]);
+      await fireEvent.click(await screen.findByRole('button', { name: 'Delete My tokens' }));
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog.textContent).toContain('goes back to the organization rule');
+      expect(dialog.textContent).not.toContain('no longer be masked');
     });
   });
 });

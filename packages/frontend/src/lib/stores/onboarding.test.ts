@@ -16,7 +16,7 @@ vi.mock('$lib/api/onboarding', () => ({
 }));
 
 vi.mock('./checklist', () => ({
-  checklistStore: { completeItem: vi.fn().mockResolvedValue(undefined) },
+  checklistStore: { completeItem: vi.fn().mockResolvedValue(undefined), setSetupSkipped: vi.fn() },
 }));
 
 import { onboardingStore, ONBOARDING_STEPS } from './onboarding';
