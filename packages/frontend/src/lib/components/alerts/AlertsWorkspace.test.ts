@@ -388,7 +388,8 @@ describe('AlertsWorkspace', () => {
     mount();
     await screen.findByText('Rule p1-rule');
     expect(screen.queryByTestId('packs-dialog')).toBeNull();
-    await fireEvent.click(screen.getByRole('button', { name: 'Detection packs' }));
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'More actions' }), { key: 'Enter' });
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Detection packs' }));
     const dialog = await screen.findByTestId('packs-dialog');
     expect(dialog.getAttribute('data-categories')).toBe('reliability,database,business,hardware');
   });
