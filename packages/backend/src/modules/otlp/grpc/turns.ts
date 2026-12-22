@@ -32,6 +32,18 @@ export class Turns {
     });
   }
 
+  /** Counts a cost without waiting for room; returns what gives it back. */
+  hold(cost: number): () => void {
+    this.used += cost;
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      this.used -= cost;
+      this.next();
+    };
+  }
+
   private next(): void {
     while (this.waiting.length > 0 && (this.used === 0 || this.used + this.waiting[0].cost <= this.budget)) {
       const { cost, start } = this.waiting.shift()!;

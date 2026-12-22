@@ -14,6 +14,7 @@ import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { parseOtlpTracesJson, parseOtlpTracesProtobuf } from './trace-transformer.js';
 import { detectContentType, isGzipCompressed, decompressGzip, PayloadTooLargeError } from './parser.js';
 import { answerProtobufClients } from './replies.js';
+import { boundMemory } from './bound.js';
 import { ingestOtlpTraces } from './ingest-traces.js';
 import { config } from '../../config/index.js';
 import { getIngestProject } from '../projects/trace-sampling.js';
@@ -26,6 +27,7 @@ export { buildPartialSuccess } from './ingest-traces.js';
 
 const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
   answerProtobufClients(fastify, 'traces');
+  boundMemory(fastify, 'traces');
   // Remove default JSON parser to add our own with gzip support
   fastify.removeContentTypeParser('application/json');
 

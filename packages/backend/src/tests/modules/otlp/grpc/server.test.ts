@@ -14,6 +14,7 @@ import {
   type OtlpGrpcServer,
 } from '../../../../modules/otlp/grpc/server.js';
 import { GrpcStatusError } from '../../../../modules/otlp/grpc/status.js';
+import { IngestMemory } from '../../../../modules/otlp/memory-budget.js';
 import { StorageUnavailableError } from '../../../../modules/ingestion/storage-write.js';
 import { call, connect, PATHS } from './client.js';
 
@@ -266,7 +267,8 @@ describe('OTLP gRPC server', () => {
     let most = 0;
     let open!: () => void;
     const gate = new Promise<void>((resolve) => (open = resolve));
-    const { server, received } = await setup({}, async () => {
+    // Room for one export of 15 MB.
+    const { server, received } = await setup({ memory: new IngestMemory(80 * 1024 * 1024) }, async () => {
       most = Math.max(most, ++running);
       await gate;
       running--;
@@ -285,7 +287,7 @@ describe('OTLP gRPC server', () => {
   it('does not store a message whose caller left while it waited', async () => {
     let open!: () => void;
     const gate = new Promise<void>((resolve) => (open = resolve));
-    const { server, received } = await setup({}, () => gate);
+    const { server, received } = await setup({ memory: new IngestMemory(80 * 1024 * 1024) }, () => gate);
     const first = call(client(server.port, GZIP), PATHS.logs, Buffer.alloc(15 * 1024 * 1024), KEY);
     await until(() => server.stats().requests === 1);
     await wait(300);
@@ -298,6 +300,14 @@ describe('OTLP gRPC server', () => {
     open();
     expect((await first).code).toBe(grpc.status.OK);
     await until(() => server.stats().requests === 0);
+    expect(received).toHaveLength(1);
+  });
+
+  it('refuses for good an export this server could never hold', async () => {
+    const { server, received } = await setup({ memory: new IngestMemory(1024 * 1024) });
+    const result = await call(client(server.port), PATHS.logs, emptyRecords(10_000), KEY);
+    expect(result).toMatchObject({ code: grpc.status.RESOURCE_EXHAUSTED, retrySeconds: null });
+    expect((await call(client(server.port), PATHS.logs, emptyRecords(10), KEY)).code).toBe(grpc.status.OK);
     expect(received).toHaveLength(1);
   });
 

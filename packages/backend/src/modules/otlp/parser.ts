@@ -14,6 +14,7 @@ import { createRequire } from 'module';
 import { gunzip } from 'zlib';
 import { promisify } from 'util';
 import { config } from '../../config/index.js';
+import { Turns } from './grpc/turns.js';
 
 // Import the generated protobuf definitions from @opentelemetry/otlp-transformer
 // The module exports a protobufjs Root object with all OpenTelemetry proto definitions
@@ -37,6 +38,9 @@ export function isGzipCompressed(buffer: Buffer): boolean {
 }
 
 const gunzipAsync = promisify(gunzip);
+/** Each can reach OTLP_MAX_BODY_BYTES from a few hundred kB. */
+const inflating = new Turns(2);
+const INFLATE_WAIT_MS = 5000;
 
 /** An export larger than OTLP_MAX_BODY_BYTES once inflated. */
 export class PayloadTooLargeError extends Error {
@@ -52,11 +56,16 @@ export class PayloadTooLargeError extends Error {
  * hold gigabytes.
  */
 export async function decompressGzip(buffer: Buffer): Promise<Buffer> {
+  // Never refused here, where every caller would answer "cannot be read": a
+  // turn that does not come only lets this one go ahead without it.
+  const free = await inflating.take(1, INFLATE_WAIT_MS);
   try {
     return await gunzipAsync(buffer, { maxOutputLength: config.OTLP_MAX_BODY_BYTES });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') throw new PayloadTooLargeError();
     throw error;
+  } finally {
+    free?.();
   }
 }
 

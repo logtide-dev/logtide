@@ -25,6 +25,7 @@ import net from 'node:net';
 import http2 from 'node:http2';
 import { GrpcStatusError, toGrpcStatus } from './status.js';
 import { measureExport } from './shape.js';
+import { exportCost, ingestMemory, type IngestMemory } from '../memory-budget.js';
 import { Turns, KeyedTurns } from './turns.js';
 import { Connections } from './connections.js';
 import type { OtlpSignal } from '../wire.js';
@@ -65,6 +66,8 @@ export interface OtlpGrpcOptions {
   idleTimeoutMs?: number;
   authTimeoutMs?: number;
   shutdownGraceMs?: number;
+  /** Shared with HTTP unless a test gives its own. */
+  memory?: IngestMemory;
 }
 
 export interface OtlpGrpcServer {
@@ -95,9 +98,6 @@ export const MAX_RECORDS = 100_000;
 const MAX_MESSAGES = 1_000_000;
 /** Bytes of messages received and not yet answered. */
 const MAX_HELD_BYTES = 2 * MAX_MESSAGE_BYTES;
-/** Cost of the exports processed at once: their bytes and their messages decoded. */
-const PROCESSING_BUDGET = MAX_MESSAGE_BYTES;
-const MESSAGE_COST = 256;
 /** Within the 10 seconds an SDK waits for an answer. */
 const TURN_WAIT_MS = 5000;
 /** Seconds asked of a call turned away because the server is full. */
@@ -151,7 +151,7 @@ export async function startOtlpGrpcServer(
   let requests = 0;
   let authenticating = 0;
   let held = 0;
-  const turns = new Turns(PROCESSING_BUDGET);
+  const memory = options.memory ?? ingestMemory;
   let closing = false;
 
   function takeSlot(state: CallState, organizationId: string): void {
@@ -296,7 +296,11 @@ export async function startOtlpGrpcServer(
         `Too much in one export, the limit is ${MAX_RECORDS} records: send smaller batches`
       );
     }
-    const free = await turns.take(message.length + shape.messages * MESSAGE_COST, TURN_WAIT_MS);
+    const cost = exportCost(message.length, shape);
+    if (memory.tooLarge(cost)) {
+      throw new GrpcStatusError(grpc.status.RESOURCE_EXHAUSTED, 'Too much in one export for this server: send smaller batches');
+    }
+    const free = await memory.take(cost, TURN_WAIT_MS);
     if (!free) throw busy();
     try {
       // The client stopped waiting and will send again: storing now would

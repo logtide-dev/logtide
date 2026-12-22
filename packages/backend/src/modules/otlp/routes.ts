@@ -13,6 +13,7 @@
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { parseOtlpRequest, detectContentType, decompressGzip, isGzipCompressed, PayloadTooLargeError } from './parser.js';
 import { answerProtobufClients } from './replies.js';
+import { boundMemory } from './bound.js';
 import { ingestOtlpLogs } from './ingest-logs.js';
 import { findProjectOrganization } from './project.js';
 import { config } from '../../config/index.js';
@@ -22,6 +23,7 @@ import { CapabilityError } from '../../capabilities/index.js';
 
 const otlpRoutes: FastifyPluginAsync = async (fastify) => {
   answerProtobufClients(fastify, 'logs');
+  boundMemory(fastify, 'logs');
   // Remove default JSON parser to add our own with gzip support
   // This only affects routes registered in this plugin
   fastify.removeContentTypeParser('application/json');
