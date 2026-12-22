@@ -335,12 +335,13 @@ export function dueMessages<T extends Pick<Rule, 'metadata' | 'last_error' | 'la
   const stableFor = (checks: Checks) =>
     age(checks.okSince) - STABLE_MS[Math.min(Math.max(checks.tells ?? 1, 1), STABLE_MS.length) - 1];
   const recovered = works.filter(({ checks }) => stableFor(checks) >= 0);
-  const stillFailing = all.some(({ checks }) => checks.told && checks.failingSince !== undefined);
+  // One that only seems to work, for a check or two, is still one to wait for.
+  const others = all.some((one) => one.checks.told && !recovered.includes(one));
   const waitedEnough = recovered.some(({ checks }) => stableFor(checks) >= RECOVERY_WAIT_MS);
 
   return {
     failing: justTold ? [] : failing.map(({ rule }) => rule),
-    recovered: stillFailing && !waitedEnough ? [] : recovered.map(({ rule }) => rule),
+    recovered: others && !waitedEnough ? [] : recovered.map(({ rule }) => rule),
   };
 }
 
@@ -414,6 +415,15 @@ function afterMessage({ sending: _sent, ...checks }: Checks, kind: MessageKind, 
   };
 }
 
+/**
+ * People were told, or are being told, that the rule fails, and nobody is telling them that it
+ * works again. What its last check said does not matter: until then the incident is about it too.
+ */
+function isOpen(checks: Checks): boolean {
+  if (checks.sending?.kind === 'checks_failing') return true;
+  return checks.told === true && !(checks.sending?.kind === 'checks_recovered' && !checks.sending.refused);
+}
+
 const stillTrue = (checks: Checks, kind: MessageKind) => (kind === 'checks_failing') === (checks.failingSince !== undefined);
 
 /** Messages handed over by this process whose outcome is not known yet. */
@@ -441,9 +451,14 @@ export async function claimChecksMessages(organizationId: string, now: Date): Pr
       if (inFlight.has(key)) continue;
       if (!stillTrue(checks, sending.kind)) {
         // Refused: nobody has it, and it is no longer true. Not known (the worker went away): as if they had it.
-        await keep(rule, sending.refused ? checks : afterMessage(checks, sending.kind, sending.at, now));
+        // A refused "works again" of a rule that fails again: another message may have closed the
+        // incident meanwhile, so it is told from the start.
+        const { told: _told, toldAt: _at, okSince: _worked, ...anew } = checks;
+        const refused = sending.kind === 'checks_recovered' ? anew : checks;
+        await keep(rule, sending.refused ? refused : afterMessage(checks, sending.kind, sending.at, now));
         continue;
       }
+      if (sending.refused) await keep(rule, { ...checks, sending: { kind: sending.kind, at: sending.at } });
       const group = offered.get(key);
       if (group) group.rules.push(rule);
       else offered.set(key, { kind: sending.kind, at: sending.at, rules: [rule] });
@@ -457,10 +472,7 @@ export async function claimChecksMessages(organizationId: string, now: Date): Pr
       offered.set(messageKey(organizationId, { kind, at }), { kind, at, rules: wanted });
     }
 
-    const stillFailing = rules.filter((rule) => {
-      const checks = checksOf(rule);
-      return checks.failingSince !== undefined && (checks.told || checks.sending?.kind === 'checks_failing');
-    }).length;
+    const stillFailing = rules.filter((rule) => isOpen(checksOf(rule))).length;
     return [...offered.values()].map((m) => message(m.kind, m.rules, now, m.at, stillFailing));
   });
 }
@@ -522,14 +534,18 @@ export async function tellAboutChecks(
   return taken;
 }
 
-/** Rules of an organization people were told about and that still fail, without `exceptId`. */
-export async function countToldFailing(organizationId: string, exceptId?: string): Promise<number> {
+/** Open rules of an organization (isOpen), without `exceptId`: what the on-call incident is still about. */
+export async function countOpenChecks(organizationId: string, exceptId?: string): Promise<number> {
   let query = db
     .selectFrom('alert_rules')
     .select((eb) => eb.fn.countAll().as('count'))
     .where('organization_id', '=', organizationId)
     .where('enabled', '=', true)
-    .where(sql<boolean>`metadata->'checks'->>'told' = 'true' AND metadata->'checks'->>'failingSince' IS NOT NULL`);
+    .where(
+      sql<boolean>`(metadata->'checks'->'sending'->>'kind' = 'checks_failing' OR (
+        metadata->'checks'->>'told' = 'true' AND NOT COALESCE(
+          metadata->'checks'->'sending'->>'kind' = 'checks_recovered' AND metadata->'checks'->'sending'->>'refused' IS DISTINCT FROM 'true', false)))`
+    );
   if (exceptId) query = query.where('id', '!=', exceptId);
   return Number((await query.executeTakeFirstOrThrow()).count);
 }
@@ -554,7 +570,8 @@ export async function checksStopped(
   rule: Omit<ToldRule, 'snoozed_until' | 'last_error' | 'last_error_at'>,
   now: Date
 ): Promise<AlertChecksNotificationData | null> {
-  if (!checksOf(rule).told) return null;
-  const others = await countToldFailing(rule.organization_id, rule.id);
+  const { told, sending } = checksOf(rule);
+  if (!told && sending?.kind !== 'checks_failing') return null;
+  const others = await countOpenChecks(rule.organization_id, rule.id);
   return message('checks_stopped', [{ ...rule, snoozed_until: null, last_error: null, last_error_at: null }], now, now.toISOString(), others);
 }

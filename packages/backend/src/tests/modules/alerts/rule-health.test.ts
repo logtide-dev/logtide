@@ -6,7 +6,7 @@ import { alertsService } from '../../../modules/alerts/service.js';
 import { logAlertConcurrency } from '../../../modules/alerts/log-pass.js';
 import { ProcessLock } from '../../../modules/alerts/process-lock.js';
 import { withinReadLimit } from '../../../modules/alerts/query-limit.js';
-import { claimChecksMessages, dueMessages, forgetChecksMessage, recordRuleSuccess, settleChecksMessage } from '../../../modules/alerts/rule-health.js';
+import { checksStopped, claimChecksMessages, dueMessages, forgetChecksMessage, recordRuleSuccess, settleChecksMessage } from '../../../modules/alerts/rule-health.js';
 import { Slots } from '../../../utils/slots.js';
 import { createTestAlertRule, createTestContext } from '../../helpers/factories.js';
 import { getRuleRow } from './lifecycle-test-helpers.js';
@@ -183,6 +183,32 @@ describe('what is told about the rules in the database', () => {
     await recordRuleSuccess(await getRuleRow(r.id), later(2));
     expect(await claimChecksMessages(organization.id, later(3))).toEqual([]);
     expect((await claimChecksMessages(organization.id, later(9))).map((m) => m.kind)).toEqual(['checks_recovered']);
+  });
+
+  it('the incident stays open for a rule that only seems to work, and for one that is being told', async () => {
+    const told = { told: true, toldAt: ago(40), tells: 1 };
+    const { organization, rule: a } = await failingRule({ ...told, okSince: ago(30) });
+    const project = (await getRuleRow(a.id)).project_id!;
+    const another = async (name: string, checks: Checks) => {
+      const r = await createTestAlertRule({ organizationId: organization.id, projectId: project, name });
+      await setChecks(r.id, organization.id, checks, checks.failingSince ? { last_error_at: new Date(ago(1)) } : {});
+      return r;
+    };
+    // Two good checks after hours of failures.
+    const flapping = await another('flaps', { ...told, okSince: ago(1) });
+    expect(await claimChecksMessages(organization.id, NOW)).toMatchObject([
+      { kind: 'checks_recovered', still_failing: 1, rules: [{ id: a.id }] },
+    ]);
+    // It is switched off while the message about another rule is on its way.
+    await another('being told', failingFor(20, { sending: { kind: 'checks_failing', at: NOW.toISOString() } }));
+    expect(await checksStopped(await getRuleRow(flapping.id), NOW)).toMatchObject({ kind: 'checks_stopped', still_failing: 1 });
+  });
+
+  it('a refused "works again" of a rule that fails again is told from the start', async () => {
+    const { organization, rule: r } = await failingRule({
+      ...failingFor(20), told: true, toldAt: ago(30), tells: 1, sending: { kind: 'checks_recovered', at: ago(5), refused: true } as Checks['sending'],
+    }, { last_error_at: new Date(ago(1)) });
+    expect(await claimChecksMessages(organization.id, NOW)).toMatchObject([{ kind: 'checks_failing', rules: [{ id: r.id }] }]);
   });
 
   it('a message dropped as too old is told anew when it is still true', async () => {

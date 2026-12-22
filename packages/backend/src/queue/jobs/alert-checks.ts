@@ -1,7 +1,7 @@
 import { WITHHELD_NAME, withoutNames } from '@logtide/shared';
 import { db } from '../../database/connection.js';
 import { formatEmailDate, generateAlertChecksEmail, getFrontendUrl } from '../../lib/email-templates.js';
-import { countToldFailing, forgetChecksMessage } from '../../modules/alerts/rule-health.js';
+import { countOpenChecks, forgetChecksMessage } from '../../modules/alerts/rule-health.js';
 import type { AlertChecksNotificationData } from '../../modules/alerts/types.js';
 import { hiddenNames } from '../../modules/incidents/hidden-names.js';
 import { restrictedAlertRules } from '../../modules/incidents/outgoing.js';
@@ -143,7 +143,7 @@ async function closeIncident(
 async function dropOld(data: AlertChecksNotificationData): Promise<void> {
   console.warn(`Alert checks message of ${data.offered_at} is too old, not sent`);
   await forgetChecksMessage(data);
-  if (data.kind === 'checks_failing' || (await countToldFailing(data.organization_id)) > 0) return;
+  if (data.kind === 'checks_failing' || (await countOpenChecks(data.organization_id)) > 0) return;
   await closeIncident(data.organization_id, data.kind, await outsideView(data.organization_id, data.rules));
 }
 

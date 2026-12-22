@@ -248,6 +248,29 @@ describe('telling people about a failing rule', () => {
     ]);
   });
 
+  it('one rule works again, another only seems to: the incident stays open until both do', async () => {
+    const { rule } = await logRule({ name: 'A' });
+    const flapping = await createTestAlertRule({
+      organizationId: rule.organization_id, projectId: rule.project_id, name: 'X', threshold: 1, timeWindow: 5, level: ['error'], service: 'flap',
+    });
+    let minute = 0;
+    vi.spyOn(reservoir, 'count').mockImplementation(async ({ service }) => {
+      const flap = JSON.stringify(service ?? '').includes('flap');
+      if (flap ? minute === 24 || minute === 25 || minute >= 200 : minute >= 20) return { count: 0 };
+      throw new Error('down');
+    });
+    const messages: Array<[string, string[], number]> = [];
+    for (; minute < 240; minute++) {
+      for (const r of await run(minute)) if ('rules' in r) messages.push([r.kind, r.rules.map((q) => q.name), r.still_failing]);
+    }
+    expect(messages).toEqual([
+      ['checks_failing', ['A', 'X'], 2],
+      ['checks_recovered', ['A'], 1],
+      ['checks_recovered', ['X'], 0],
+    ]);
+    expect((await getRuleRow(flapping.id)).last_error).toBeNull();
+  });
+
   it('a message the queue refuses is offered again until it is taken, always the same one', async () => {
     await logRule();
     vi.spyOn(reservoir, 'count').mockRejectedValue(new Error('down'));
