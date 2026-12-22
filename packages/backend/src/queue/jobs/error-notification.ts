@@ -21,6 +21,7 @@ import {
   resolveChannelsForEvent,
   resolveFallbackEmails,
   toDeliveryTargets,
+  destinationTag,
   type DeliveryTargets,
   type ResolvedRouting,
 } from '../../modules/notification-channels/resolver.js';
@@ -322,6 +323,7 @@ export async function processErrorNotification(job: IJob<ErrorNotificationJobDat
 
     const emailPromises = emailRecipients.map((email) =>
       transporter.sendMail({
+        ...destinationTag(routing.channels, [email]),
         from: config.SMTP_FROM,
         to: email,
         subject,

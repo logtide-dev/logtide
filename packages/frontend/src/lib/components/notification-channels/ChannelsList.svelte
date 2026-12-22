@@ -87,6 +87,7 @@
 		sigma_rule: 'Detection rule',
 		monitor: 'Monitor',
 		error_group: 'Error group',
+		detector: 'Anomaly detector',
 		project_health: 'Project health',
 	};
 
@@ -94,8 +95,15 @@
 		return `${count.toLocaleString('en-US')} ${one}${count === 1 ? '' : 's'}`;
 	}
 
-	function usageSummary({ rules, defaults }: ChannelUsage): string {
-		return [rules.length && plural(rules.length, 'rule'), defaults.length && plural(defaults.length, 'default')]
+	const isUnused = ({ rules, defaults, openIncidents }: ChannelUsage) =>
+		rules.length === 0 && defaults.length === 0 && openIncidents === 0;
+
+	function usageSummary({ rules, defaults, openIncidents }: ChannelUsage): string {
+		return [
+			rules.length && plural(rules.length, 'rule'),
+			defaults.length && plural(defaults.length, 'default'),
+			openIncidents && plural(openIncidents, 'open incident'),
+		]
 			.filter(Boolean)
 			.join(', ');
 	}
@@ -110,8 +118,9 @@
 	});
 
 	const doomed = $derived(channelToDelete ? (usage?.[channelToDelete.id] ?? null) : null);
-	const orphanedRules = $derived(doomed?.rules.filter((r) => r.otherDestinations === 0) ?? []);
-	const keptRules = $derived(doomed ? doomed.rules.length - orphanedRules.length : 0);
+	const orphanedRules = $derived(doomed?.rules.filter((r) => r.otherDestinations === 0 && !r.noFallback) ?? []);
+	const silencedRules = $derived(doomed?.rules.filter((r) => r.otherDestinations === 0 && r.noFallback) ?? []);
+	const keptRules = $derived(doomed ? doomed.rules.length - orphanedRules.length - silencedRules.length : 0);
 	const emptiedDefaults = $derived(doomed?.defaults.filter((d) => d.otherDestinations === 0) ?? []);
 
 	async function handleToggleEnabled(channel: NotificationChannel) {
@@ -242,7 +251,7 @@
 	{@const used = usage?.[channel.id]}
 	{#if !used}
 		<span class="text-sm text-muted-foreground">{usageFailed ? 'Unknown' : '...'}</span>
-	{:else if used.rules.length === 0 && used.defaults.length === 0}
+	{:else if isUnused(used)}
 		<span class="text-sm text-muted-foreground">Not used</span>
 	{:else}
 		<details class="text-sm">
@@ -256,6 +265,9 @@
 				{#each used.rules as r (r.kind + r.id)}
 					<li class="break-words">{RULE_KINDS[r.kind]}: {r.name}</li>
 				{/each}
+				{#if used.openIncidents > 0}
+					<li>Updates of {plural(used.openIncidents, 'open incident')}</li>
+				{/if}
 			</ul>
 		</details>
 	{/if}
@@ -263,14 +275,13 @@
 
 {#snippet deliveryCell(channel: NotificationChannel)}
 	{@const used = usage?.[channel.id]}
-	{#if channel.type === 'email'}
-		<span class="text-sm text-muted-foreground">Not recorded for email</span>
-	{:else if !used}
+	{#if !used}
 		<span class="text-sm text-muted-foreground">{usageFailed ? 'Unknown' : '...'}</span>
 	{:else}
 		<div class="max-w-xs space-y-0.5 text-sm">
 			<div class="text-muted-foreground">
 				{#if used.lastDeliveredAt}
+					{#if channel.type === 'email'}Sent{/if}
 					<Timestamp value={used.lastDeliveredAt} relative />
 				{:else}
 					None yet
@@ -282,13 +293,16 @@
 					{explainDeliveryError(used.lastError.message) ?? used.lastError.message}
 				</div>
 			{/if}
-			<a
-				class="text-xs text-primary-text hover:underline"
-				href={deliveriesHref(channel)}
-				aria-label={`Deliveries of ${channel.name}`}
-			>
-				View deliveries
-			</a>
+			<!-- Email is not in the delivery log. -->
+			{#if channel.type !== 'email'}
+				<a
+					class="text-xs text-primary-text hover:underline"
+					href={deliveriesHref(channel)}
+					aria-label={`Deliveries of ${channel.name}`}
+				>
+					View deliveries
+				</a>
+			{/if}
 		</div>
 	{/if}
 {/snippet}
@@ -466,9 +480,24 @@
 						? 'Could not check where it is used. Rules left without a destination fall back to the routing defaults.'
 						: 'Checking where it is used...'}
 				</p>
-			{:else if doomed.rules.length === 0 && doomed.defaults.length === 0}
+			{:else if isUnused(doomed)}
 				<p class="text-muted-foreground">No rule or default uses it.</p>
 			{:else}
+				{#if silencedRules.length > 0}
+					<p class="font-medium">
+						{plural(silencedRules.length, 'rule')} will stop sending notices, with nothing to fall back to:
+					</p>
+					<ul class="list-disc pl-5">
+						{#each silencedRules as r (r.kind + r.id)}
+							<li class="break-words">{RULE_KINDS[r.kind]}: {r.name}</li>
+						{/each}
+					</ul>
+				{/if}
+				{#if doomed.openIncidents > 0}
+					<p class="text-muted-foreground">
+						{plural(doomed.openIncidents, 'open incident')} will no longer send updates here.
+					</p>
+				{/if}
 				{#if orphanedRules.length > 0}
 					<p class="font-medium">
 						{plural(orphanedRules.length, 'rule')} left without a destination, so the routing defaults apply:

@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => ({
 	state: { channels: [] as unknown[], loading: false, error: null as string | null, encryptionAvailable: true },
+	getUsage: vi.fn(),
 }));
 
 vi.mock('$lib/stores/notification-channels', () => ({
@@ -15,7 +16,7 @@ vi.mock('$lib/stores/notification-channels', () => ({
 	},
 }));
 vi.mock('$lib/api/notification-channels', () => ({
-	notificationChannelsAPI: { getUsage: vi.fn().mockResolvedValue({}) },
+	notificationChannelsAPI: { getUsage: h.getUsage },
 }));
 
 import ChannelsList from './ChannelsList.svelte';
@@ -28,6 +29,7 @@ beforeEach(() => {
 		{ id: 'c1', name: 'Ops hook', type: 'webhook', enabled: true, config: { url: 'https://hooks.example.com/x' } },
 	];
 	h.state.error = null;
+	h.getUsage.mockReset().mockResolvedValue({});
 	organizationStore.setCurrentOrganization({ id: 'org-1', role: 'owner' } as never);
 });
 
@@ -48,6 +50,40 @@ describe('ChannelsList', () => {
 		expect(screen.getByText('hooks.example.com')).toBeInTheDocument();
 		expect(screen.getByRole('switch', { name: 'Enable Ops hook' })).toBeInTheDocument();
 		expect(screen.getByRole('button', { name: 'Actions for Ops hook' })).toBeInTheDocument();
+	});
+
+	it('shows when an email destination last sent and why it then failed', async () => {
+		h.state.channels = [
+			{ id: 'e1', name: 'Mail', type: 'email', enabled: true, config: { recipients: ['ops@example.com'] } },
+		];
+		h.getUsage.mockResolvedValue({
+			e1: {
+				rules: [],
+				defaults: [],
+				openIncidents: 0,
+				lastDeliveredAt: '2026-12-20T10:00:00.000Z',
+				lastError: { message: 'Invalid login: 535 5.7.8 rejected', at: '2026-12-21T10:00:00.000Z' },
+			},
+		});
+		render(ChannelsList);
+		expect((await screen.findAllByText(/The mail server rejected the login/)).length).toBeGreaterThan(0);
+		expect(screen.queryByText('Not recorded for email')).not.toBeInTheDocument();
+		expect(screen.queryByRole('link', { name: 'Deliveries of Mail' })).not.toBeInTheDocument();
+	});
+
+	it('counts detectors and open incidents as use of a destination', async () => {
+		h.getUsage.mockResolvedValue({
+			c1: {
+				rules: [{ kind: 'detector', id: 'd1', name: 'Travel', otherDestinations: 0, noFallback: true }],
+				defaults: [],
+				openIncidents: 2,
+				lastDeliveredAt: null,
+				lastError: null,
+			},
+		});
+		render(ChannelsList);
+		expect((await screen.findAllByText('1 rule, 2 open incidents')).length).toBeGreaterThan(0);
+		expect(screen.getAllByText('Anomaly detector: Travel').length).toBeGreaterThan(0);
 	});
 
 	it('never shows a failed load as an empty list', () => {

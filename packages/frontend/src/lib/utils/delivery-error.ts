@@ -12,6 +12,13 @@ export function explainDeliveryError(error: string): string | null {
     if (code >= 500) return 'The service had an internal problem. This usually passes on its own.';
     return 'The service refused the message.';
   }
+  // What a mail server says.
+  if (/invalid login|\beauth\b|\b535\b/i.test(error)) {
+    return 'The mail server rejected the login. Check the SMTP user and password.';
+  }
+  if (/recipients were rejected|mail command failed|message failed/i.test(error)) {
+    return 'The mail server refused the message or a recipient.';
+  }
   if (/redirect/i.test(error)) return 'The address redirects elsewhere, which is not followed. Use the final address.';
   if (/private|internal address|blocked/i.test(error) && !/^Webhook dispatch/.test(error)) {
     return 'The address points to a private network, which is not allowed.';

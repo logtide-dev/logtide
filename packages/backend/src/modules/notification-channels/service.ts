@@ -18,6 +18,8 @@ import type {
 } from '@logtide/shared';
 import { getChannelDisplayType } from '@logtide/shared';
 import { randomUUID } from 'node:crypto';
+import { sql } from 'kysely';
+import { CHANNEL_EMAIL_PREFIX } from '../../lib/email-status.js';
 import type { NotificationProvider } from './providers/interface.js';
 import { EmailProvider } from './providers/email-provider.js';
 import { WebhookProvider } from './providers/webhook-provider.js';
@@ -30,6 +32,13 @@ import { MessagingChannelProvider } from './providers/messaging-channel-provider
 import { RECONNECT_MESSAGE } from './render.js';
 
 const OVERRIDES_LIMIT = 200;
+
+/** Columns that hold channel ids in an array, each table with its organization_id. */
+const CHANNEL_ID_LISTS = [
+  ['detectors', 'channel_ids'],
+  ['sigma_rule_overrides', 'channel_ids'],
+  ['project_notification_settings', 'health_channel_ids'],
+] as const;
 
 export interface RoutingOverride {
   eventType: NotificationEventType;
@@ -407,13 +416,25 @@ export class NotificationChannelsService {
    * Delete a channel
    */
   async deleteChannel(id: string, organizationId: string): Promise<boolean> {
-    const result = await db
-      .deleteFrom('notification_channels')
-      .where('id', '=', id)
-      .where('organization_id', '=', organizationId)
-      .executeTakeFirst();
+    return db.transaction().execute(async (trx) => {
+      const result = await trx
+        .deleteFrom('notification_channels')
+        .where('id', '=', id)
+        .where('organization_id', '=', organizationId)
+        .executeTakeFirst();
+      if ((result.numDeletedRows ?? 0n) === 0n) return false;
 
-    return (result.numDeletedRows ?? 0n) > 0n;
+      // Lists of ids have no foreign key: a dead id left in one would keep a
+      // detector from being saved again.
+      for (const [table, column] of CHANNEL_ID_LISTS) {
+        await sql`
+          UPDATE ${sql.table(table)} SET ${sql.ref(column)} = array_remove(${sql.ref(column)}, ${id}::uuid)
+          WHERE organization_id = ${organizationId} AND ${id}::uuid = ANY(${sql.ref(column)})
+        `.execute(trx);
+      }
+      await trx.deleteFrom('system_settings').where('key', '=', CHANNEL_EMAIL_PREFIX + id).execute();
+      return true;
+    });
   }
 
   /**

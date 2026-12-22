@@ -9,6 +9,7 @@ import {
   resolveChannelsForEvent,
   resolveFallbackEmails,
   toDeliveryTargets,
+  destinationTag,
   type DeliveryTargets,
 } from '../../modules/notification-channels/resolver.js';
 import { notifyOnCallTargets, notifyMessagingTargets } from '../../modules/notification-channels/dispatch.js';
@@ -323,6 +324,7 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
 
     const emailPromises = emailRecipients.map((email) =>
       transporter.sendMail({
+        ...destinationTag(routing.channels, [email]),
         from: config.SMTP_FROM,
         to: email,
         ...mail,

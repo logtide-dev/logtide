@@ -78,12 +78,16 @@ export interface UpdateNotificationChannelInput {
 
 export interface ChannelUsage {
   rules: {
-    kind: RoutingOverride['kind'] | 'project_health';
+    kind: RoutingOverride['kind'] | 'detector' | 'project_health';
     id: string;
     name: string;
     /** Enabled destinations the rule keeps without this one. */
     otherDestinations: number;
+    /** Without any destination it sends nothing: the routing defaults do not apply to it. */
+    noFallback?: boolean;
   }[];
+  /** Incidents still open that send their updates here. */
+  openIncidents: number;
   defaults: { eventType: NotificationEventType; otherDestinations: number }[];
   lastDeliveredAt: string | null;
   lastError: { message: string; at: string } | null;

@@ -6,6 +6,8 @@ import { sql } from 'kysely';
 import { config } from '../config/index.js';
 
 const KEY = 'email.delivery_status';
+/** One entry per email destination, in system_settings: `channel_email:<channel id>`. */
+export const CHANNEL_EMAIL_PREFIX = 'channel_email:';
 const MAX_ERROR = 500;
 /** A burst of equal outcomes writes once. */
 const THROTTLE_MS = 10_000;
@@ -21,10 +23,10 @@ export interface EmailStatus {
   lastError: string | null;
 }
 
-let last = { outcome: '', at: 0 };
+const last = new Map<string, { outcome: string; at: number }>();
 
 export function resetEmailStatusThrottle(): void {
-  last = { outcome: '', at: 0 };
+  last.clear();
 }
 
 /** An SMTP error without the credentials or anybody's address. */
@@ -45,24 +47,38 @@ export function scrubEmailError(error: unknown): string {
 }
 
 /** Never throws: keeping the status must not break a send. */
-export async function recordEmailOutcome(error?: unknown): Promise<void> {
+async function record(key: string, error: unknown): Promise<void> {
   const at = new Date().toISOString();
   const value = error === undefined ? { lastSuccessAt: at } : { lastFailureAt: at, lastError: scrubEmailError(error) };
   const outcome = error === undefined ? 'ok' : (value.lastError ?? '');
-  if (outcome === last.outcome && Date.now() - last.at < THROTTLE_MS) return;
-  last = { outcome, at: Date.now() };
+  const before = last.get(key);
+  if (before && outcome === before.outcome && Date.now() - before.at < THROTTLE_MS) return;
+  last.set(key, { outcome, at: Date.now() });
 
   try {
     const { db } = await import('../database/connection.js');
     const json = sql`${JSON.stringify(value)}::jsonb`;
     await db
       .insertInto('system_settings')
-      .values({ key: KEY, value: json })
+      .values({ key, value: json })
       .onConflict((oc) => oc.column('key').doUpdateSet({ value: sql`system_settings.value || ${json}` }))
       .execute();
   } catch (e) {
     console.warn('[Email] could not record the send status:', e instanceof Error ? e.message : e);
   }
+}
+
+/** The outcome of a send, for the instance and for the destinations it was sent for. */
+export async function recordEmailOutcome(error?: unknown, channelIds: string[] = []): Promise<void> {
+  await Promise.all([KEY, ...channelIds.map((id) => CHANNEL_EMAIL_PREFIX + id)].map((key) => record(key, error)));
+}
+
+/**
+ * Put on a mail sent because of email destinations, so that each keeps the
+ * outcome. Taken off before the mail reaches the transporter.
+ */
+export interface DestinationTag {
+  logtideDestinations?: string[];
 }
 
 /** Wrap a transporter so that every send updates the status. */
@@ -74,12 +90,14 @@ export function instrumentTransport<T>(transporter: T): T {
       if (typeof member !== 'function') return member;
       if (property !== 'sendMail') return member.bind(target);
       return async (...args: unknown[]) => {
+        const [mail, ...rest] = args as [(DestinationTag & Record<string, unknown>) | undefined, ...unknown[]];
+        const { logtideDestinations: channelIds, ...plain } = mail ?? {};
         try {
-          const info = await member.apply(target, args);
-          void recordEmailOutcome();
+          const info = await member.apply(target, [mail && plain, ...rest]);
+          void recordEmailOutcome(undefined, channelIds);
           return info;
         } catch (error) {
-          void recordEmailOutcome(error);
+          void recordEmailOutcome(error, channelIds);
           throw error;
         }
       };

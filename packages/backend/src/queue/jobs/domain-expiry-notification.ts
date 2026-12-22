@@ -16,6 +16,7 @@ import {
   resolveChannelsForEvent,
   resolveFallbackEmails,
   toDeliveryTargets,
+  destinationTag,
 } from '../../modules/notification-channels/resolver.js';
 import { notificationsService } from '../../modules/notifications/service.js';
 import { buildEnvelope, webhookDispatcher } from '../../modules/webhooks/index.js';
@@ -160,7 +161,7 @@ export async function processDomainExpiryNotification(job: DomainJob): Promise<v
     await Promise.all(
       emails.map((email) =>
         transporter
-          .sendMail({ from: config.SMTP_FROM, to: email, ...mail })
+          .sendMail({ ...destinationTag(routing.channels, [email]), from: config.SMTP_FROM, to: email, ...mail })
           .catch((err) => console.error(`[DomainExpiry] Failed to send email to ${email}:`, err))
       )
     );
