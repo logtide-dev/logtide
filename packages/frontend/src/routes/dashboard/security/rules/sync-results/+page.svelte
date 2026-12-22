@@ -173,8 +173,7 @@
     title="Sync results"
     description="What each sync from SigmaHQ brought in, and what it could not."
     breadcrumbs={[
-      { label: 'Rules', href: '/dashboard/security/rules' },
-      { label: 'Sources', href: '/dashboard/security/rules/sources' },
+      { label: 'Rule sources', href: '/dashboard/security/rules/sources' },
       { label: 'Sync results' },
     ]}
     more={[

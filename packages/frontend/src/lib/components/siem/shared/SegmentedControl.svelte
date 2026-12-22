@@ -1,6 +1,6 @@
 <!--
   A choice between a few views of the same card. Flat and outlined, so that it does not look like
-  the tabs of the section, which are pages. With many choices it becomes a select on a phone.
+  tabs. With many choices it becomes a select on a phone.
 -->
 <script lang="ts" generics="T extends string">
   import { SelectField } from '$lib/components/ui/select';

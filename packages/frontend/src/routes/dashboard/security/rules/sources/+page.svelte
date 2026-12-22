@@ -379,7 +379,7 @@
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
   <SecurityHeader
     section="sources"
-    description="Where detection rules come from, how they are kept up to date and what each sync changes."
+    description="Where your detection rules come from, and how they stay up to date."
     more={[
       { label: 'Results of each SigmaHQ sync', href: '/dashboard/security/rules/sync-results' },
       { label: 'Changes from SigmaHQ', href: changesUrl('sigmahq') },
