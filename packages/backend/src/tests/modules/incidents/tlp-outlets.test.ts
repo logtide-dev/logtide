@@ -41,6 +41,8 @@ import { notifyHardware, resolveHardwarePagerDuty } from '../../../modules/hardw
 import { incidentsService } from '../../../modules/incidents/service.js';
 import { incidentsCsv } from '../../../modules/incidents/csv.js';
 import { viewIncidentDetail } from '../../../modules/mcp/views/security.js';
+import { restrictedContext } from '../../../modules/incidents/outgoing.js';
+import { EmailProvider } from '../../../modules/notification-channels/providers/email-provider.js';
 import { notifyVolume } from '../../../modules/siem/detectors/volume/notify.js';
 import { createFromDetections, deleteIncident, mergeIncidents } from '../../../modules/siem/incident-actions.js';
 import { inheritedLabel } from '../../../modules/incidents/inherited-label.js';
@@ -548,6 +550,23 @@ describe('notices of the rules behind a RED incident', () => {
       detectionId,
     });
     await expectRestricted(id);
+  });
+
+  it('a message handed to the channel providers: same email, and no severity', async () => {
+    const id = await incident('RED');
+    const context = restrictedContext({ id: orgId, name: 'Acme' }, id);
+    expect(context).toMatchObject({ eventType: 'incident', restricted: true });
+    expect(context.severity).toBeUndefined();
+    expect(await new EmailProvider().send(context, { recipients: ['soc@example.com'] })).toMatchObject({ success: true });
+    await notifyVolume({
+      organizationId: orgId, detectorId: crypto.randomUUID(), projectId: null, severity: 'low', channelIds: [], action: 'trigger',
+      key: 'k', title: CANARY, message: CANARY, detectionId: (await sigmaDetection(id)).data.detection_ids[0],
+    });
+    await processIncidentNotification(incidentJob(id));
+    expect(net.mails.length).toBeGreaterThan(2);
+    // Whoever sends it, the reader cannot tell what it was about.
+    expect(new Set(net.mails.map((m) => m.subject))).toEqual(new Set(['An incident changed (TLP:RED)']));
+    expect(new Set(net.mails.map((m) => m.text)).size).toBe(1);
   });
 
   it('incident of an external source', async () => {

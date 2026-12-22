@@ -114,6 +114,25 @@ describe('every way out knows about TLP', () => {
     }
   });
 
+  it('has every email about a RED incident be the same one', () => {
+    // The subject alone would tell something: one template, whoever sends it.
+    const senders = ways.filter((f) => /\bsendMail\(/.test(read(BACKEND, f)));
+    const worded = senders.filter(
+      (f) =>
+        (f in GUARDED || f === 'modules/notification-channels/providers/email-provider.ts') &&
+        // A digest is about a period: RED incidents are only counted and linked in it.
+        f !== 'modules/digests/generator.ts'
+    );
+    expect(worded.length).toBeGreaterThan(5);
+    expect(worded.filter((f) => !/generateRestrictedIncidentEmail\(/.test(read(BACKEND, f)))).toEqual([]);
+    // Nobody writes that subject by hand.
+    const byHand = sources(BACKEND).filter((f) => /An incident changed/.test(read(BACKEND, f)));
+    expect(byHand).toEqual(['lib/email-templates.ts']);
+    // Those that hand the message to the channel providers give them the cut one.
+    const handing = Object.keys(GUARDED).filter((f) => /\.\s*sendToChannels\(/.test(read(BACKEND, f)));
+    expect(handing.filter((f) => !/restrictedContext\(/.test(read(BACKEND, f)))).toEqual([]);
+  });
+
   it('keeps incidents out of the ones declared as not about them', () => {
     const touching = Object.keys(NOT_ABOUT_INCIDENTS).filter((f) =>
       /modules\/incidents|incidentsService|selectFrom\('incidents|IncidentListItem/.test(read(BACKEND, f))
