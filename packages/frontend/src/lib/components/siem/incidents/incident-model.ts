@@ -426,7 +426,10 @@ export function describeHistoryEntry(entry: Pick<IncidentHistoryEntry, 'action' 
     case 'description_change':
       return 'Description changed';
     case 'detections_added':
-      return `${historyCount(entry.metadata)} added`;
+      if (entry.metadata?.reason !== 'risk_score') return `${historyCount(entry.metadata)} added`;
+      // Written too when the threshold was crossed and nothing joined.
+      if (entry.metadata.riskCrossed && !entry.metadata.count) return 'The risk score reached its threshold';
+      return `${historyCount(entry.metadata)} added by the risk score`;
     case 'detections_moved':
       return `${historyCount(entry.metadata)} moved to another incident`;
     case 'merged':

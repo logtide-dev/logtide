@@ -331,7 +331,6 @@ function opening(
   return critical(scoreAt(history.opening, at, history.resets).contributions.some((c) => c.severity === 'critical'));
 }
 
-/** What counts towards opening, with its rows. */
 /** A row standing for itself where no contribution could be computed. */
 const asContribution = (row: HistoryRow): Contribution => ({
   detectionId: row.detection.id,
@@ -342,6 +341,7 @@ const asContribution = (row: HistoryRow): Contribution => ({
   points: 0,
 });
 
+/** What counts towards opening, with its rows. */
 function contributing(history: EntityHistory, at: Date): { contribution: Contribution; row: HistoryRow }[] {
   const rows = new Map(history.rows.map((r) => [r.detection.id, r]));
   return scoreAt(history.opening, at, history.resets).contributions.map((contribution) => ({
