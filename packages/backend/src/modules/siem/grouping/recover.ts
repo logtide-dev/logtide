@@ -51,8 +51,14 @@ export async function recoverPending(now = new Date()): Promise<number> {
     }
   }
 
+  // What waits is sent first: looking at the scores again can take a while.
+  await flushWaiting(now);
   for (const { organizationId, outcome } of await sweepRisk(before)) await afterGrouping(organizationId, outcome);
+  await flushWaiting(now);
+  return recovered;
+}
 
+async function flushWaiting(now: Date): Promise<void> {
   const waiting = await sql<{ organization_id: string }>`
     SELECT DISTINCT organization_id FROM incidents WHERE pending_notice IS NOT NULL
   `.execute(db);
@@ -63,7 +69,6 @@ export async function recoverPending(now = new Date()): Promise<number> {
       console.error(`[SiemGrouping] Notices of organization ${organizationId} left for the next run:`, error);
     }
   }
-  return recovered;
 }
 
 async function recoverOrganization(organizationId: string, before: Date): Promise<number> {
