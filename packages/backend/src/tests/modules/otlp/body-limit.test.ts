@@ -6,10 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import Fastify, { type FastifyInstance } from 'fastify';
 import { gzipSync } from 'node:zlib';
 
-const { ingest } = vi.hoisted(() => {
-  process.env.OTLP_MAX_BODY_BYTES = String(64 * 1024);
-  return { ingest: { logs: vi.fn(), traces: vi.fn(), metrics: vi.fn() } };
-});
+const { ingest } = vi.hoisted(() => ({ ingest: { logs: vi.fn(), traces: vi.fn(), metrics: vi.fn() } }));
 vi.mock('../../../modules/otlp/ingest-logs.js', () => ({ ingestOtlpLogs: ingest.logs }));
 vi.mock('../../../modules/otlp/ingest-traces.js', () => ({
   ingestOtlpTraces: ingest.traces,
@@ -24,13 +21,17 @@ vi.mock('../../../modules/projects/trace-sampling.js', () => ({
 import otlpRoutes from '../../../modules/otlp/routes.js';
 import otlpTraceRoutes from '../../../modules/otlp/trace-routes.js';
 import otlpMetricRoutes from '../../../modules/otlp/metric-routes.js';
+import { config } from '../../../config/index.js';
 
 const LIMIT = 64 * 1024;
 
 describe('size of an OTLP/HTTP export', () => {
   let app: FastifyInstance;
+  const configured = config.OTLP_MAX_BODY_BYTES;
 
   beforeAll(async () => {
+    // Before the routes are registered: they read their bodyLimit then.
+    config.OTLP_MAX_BODY_BYTES = LIMIT;
     app = Fastify({ bodyLimit: 1024 });
     app.setErrorHandler((error: any, _request, reply) => {
       reply.code(error.statusCode ?? 500).send({ statusCode: error.statusCode ?? 500, error: error.message });
@@ -41,7 +42,10 @@ describe('size of an OTLP/HTTP export', () => {
     await app.register(otlpMetricRoutes);
     await app.ready();
   });
-  afterAll(() => app.close());
+  afterAll(async () => {
+    config.OTLP_MAX_BODY_BYTES = configured;
+    await app.close();
+  });
 
   beforeEach(() => {
     ingest.logs.mockReset().mockResolvedValue({ rejected: 0, errorMessage: '' });
