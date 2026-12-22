@@ -39,7 +39,7 @@ vi.mock('../../../modules/sigma/github-client.js', async (orig) => ({
   },
 }));
 
-const BROKEN = { selection: { 'a|fieldref': 'b' }, condition: 'selection' };
+const BROKEN = { selection: 'boom', condition: 'selection' };
 const COUNT = { selection: { 'message|contains': 'boom' }, condition: 'selection | count() > 5' };
 const LISTED = { selection: [{ 'message|contains': 'boom' }], condition: 'selection' };
 const countYaml = (title: string) => `title: ${title}
@@ -168,9 +168,10 @@ describe('the upgrade pass', () => {
       payload: body,
     });
     expect(response.statusCode).toBeLessThan(500);
-    const jobs = queueAdd.mock.calls.filter(([queue]) => queue === 'sigma-detection');
-    expect(jobs).toHaveLength(1);
-    await processSigmaDetection({ data: jobs[0][2] });
+    // ingestion hands the batch to detection without making the sender wait
+    const jobs = () => queueAdd.mock.calls.filter(([queue]) => queue === 'sigma-detection');
+    await vi.waitFor(() => expect(jobs()).toHaveLength(1), { timeout: 10_000 });
+    await processSigmaDetection({ data: jobs()[0][2] });
     expect(await events()).toHaveLength(2);
   }, 60_000);
 
