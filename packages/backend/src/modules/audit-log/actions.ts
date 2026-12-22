@@ -148,6 +148,15 @@ export const AUDIT_ACTIONS = {
   'auth.provider_updated': 'config_change',
   'auth.provider_deleted': 'config_change',
   'auth.providers_reordered': 'config_change',
+  // risk score of entities
+  'risk.enabled': 'config_change',
+  'risk.disabled': 'config_change',
+  'risk.users_enabled': 'config_change',
+  'risk.users_disabled': 'config_change',
+  'risk.reset': 'config_change',
+  'risk.group_created': 'config_change',
+  'risk.group_updated': 'config_change',
+  'risk.group_deleted': 'config_change',
   // incidents
   'incident.created': 'config_change',
   'incident.updated': 'config_change',

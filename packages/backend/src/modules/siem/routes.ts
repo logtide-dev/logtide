@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { SEVERITIES } from '@logtide/shared';
 import { deleteIncident } from './incident-actions.js';
 import { detectionRoutes } from './detection-routes.js';
+import { riskRoutes } from './risk/routes.js';
 import { detectorRoutes } from './detectors/routes.js';
 import { SiemDashboardService } from './dashboard-service.js';
 import { enrichmentService } from './enrichment-service.js';
@@ -37,6 +38,7 @@ export async function siemRoutes(fastify: FastifyInstance) {
 
   await fastify.register(detectionRoutes);
   await fastify.register(coverageRoutes);
+  await fastify.register(riskRoutes);
   await fastify.register(detectorRoutes);
 
   // Incident list, detail, create, update, bulk, comments and history are served by

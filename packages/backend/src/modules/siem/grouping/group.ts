@@ -14,6 +14,7 @@ import { withIncidentActor } from '../../incidents/actor.js';
 import { isHashedValue } from './address.js';
 import { describeRules, summarize, titleFor, withDetections } from './aggregate.js';
 import { fromSources, SOURCE_COLUMNS, sourceIdOf, sourceIdSql } from '../detection-source.js';
+import { evaluateRisk } from '../risk/open.js';
 import { campaignKey, isPublicAddressKey } from './key.js';
 import {
   allowCompressedWrites,
@@ -120,6 +121,18 @@ export async function groupDetections(ids: string[], organizationId: string): Pr
       byKey.set(row.grouping_key, [...(byKey.get(row.grouping_key) ?? []), row]);
     }
     for (const [key, group] of byKey) await attempt(group, () => placeByKey(scope, key, group));
+  }
+
+  // The risk score looks at what was just stored, once rule grouping has placed it.
+  try {
+    const risk = await evaluateRisk(organizationId, ids);
+    total.opened.push(...risk.opened);
+    total.updated.push(...risk.updated);
+    for (const [incidentId, addresses] of risk.addresses) {
+      total.addresses.set(incidentId, new Set([...(total.addresses.get(incidentId) ?? []), ...addresses]));
+    }
+  } catch (error) {
+    console.error('[SiemGrouping] Risk score left for the recovery job:', error);
   }
 
   total.opened = [...new Set(total.opened)];
@@ -435,7 +448,7 @@ async function silence(trx: Trx, scope: Scope, rows: DetectionRow[]): Promise<St
 }
 
 /** Links the rows nobody else linked in the meantime, and returns those. */
-async function claim(trx: Trx, scope: Scope, incidentId: string, rows: DetectionRow[]): Promise<DetectionRow[]> {
+export async function claim(trx: Trx, scope: Scope, incidentId: string, rows: DetectionRow[]): Promise<DetectionRow[]> {
   const { first, last } = arrival(rows);
   const taken = await trx
     .updateTable('detection_events')
@@ -519,7 +532,7 @@ async function open(
   return { done: taken.map((r) => r.id), opened: id, addresses: publicAddresses(taken) };
 }
 
-async function attach(
+export async function attach(
   trx: Trx,
   scope: Scope,
   incident: IncidentDbRow,
