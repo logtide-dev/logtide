@@ -14,6 +14,7 @@
     type UpdateMonitorInput,
   } from '$lib/api/monitoring';
   import { logsAPI } from '$lib/api/logs';
+  import { projectsAPI } from '$lib/api/projects';
   import { capabilitiesStore } from '$lib/stores/capabilities';
   import { instanceUpgradeEnabled } from '$lib/utils/upgrade-availability';
   import { describeApiError } from '$lib/utils/capability-error';
@@ -44,7 +45,7 @@
     monitor?: Monitor | null;
     orgId: string;
     projectId: string;
-    projects: { id: string; name: string }[];
+    projects: { id: string; name: string; statusPageVisibility?: string }[];
     onSaved: (m: Monitor) => void;
     /** A new monitor starts as a log heartbeat of this service. */
     heartbeat?: { service: string } | null;
@@ -140,6 +141,26 @@
       .catch(() => {
         if (!cancelled) availableServices = [];
       });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  // Whether the project has a status page at all. A caller that does not know has it read here.
+  let readVisibility = $state.raw<Record<string, string | undefined>>({});
+  const givenVisibility = $derived(projects.find((p) => p.id === selectedProjectId)?.statusPageVisibility);
+  const noStatusPage = $derived((givenVisibility ?? readVisibility[selectedProjectId]) === 'disabled');
+  $effect(() => {
+    if (!open || !selectedProjectId || givenVisibility) return;
+    const org = orgId;
+    let cancelled = false;
+    projectsAPI
+      .getProjects(org)
+      .then((res) => {
+        if (!cancelled) readVisibility = Object.fromEntries(res.projects.map((p) => [p.id, p.statusPageVisibility]));
+      })
+      // Unknown says nothing: the fields work the same either way.
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -402,7 +423,18 @@
       </fieldset>
 
       <fieldset class="space-y-3 border-t pt-4 sm:col-span-2">
-        <legend class="pr-2 text-sm font-medium">Status page</legend>
+        <legend class="pr-2 text-sm font-medium">Public status page</legend>
+        {#if noStatusPage}
+          <p class="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground" data-testid="no-status-page">
+            This project has no public status page yet, so visitors see neither of these.
+            <a
+              href="/dashboard/uptime?tab=status-page&project={selectedProjectId}"
+              target="_blank"
+              rel="noopener"
+              class="text-primary-text underline underline-offset-2"
+            >Set it up (opens in a new tab)</a>
+          </p>
+        {/if}
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div class="space-y-1.5">
             <Label for={id('display-name')}>Public display name</Label>
@@ -410,12 +442,16 @@
               id={id('display-name')}
               bind:value={values.displayName}
               maxlength={255}
-              placeholder="Same as the name"
+              placeholder={values.name.trim() || 'e.g. Checkout API'}
               aria-invalid={errors.displayName ? 'true' : undefined}
+              aria-describedby={id('display-name-help')}
             />
             {#if errors.displayName}
               <p class="text-xs text-destructive-text">{errors.displayName}</p>
             {/if}
+            <p id={id('display-name-help')} class="text-xs text-muted-foreground">
+              Visitors see this instead of the internal name. Incidents opened by this monitor use it too. Empty keeps the name.
+            </p>
           </div>
           <div class="space-y-1.5">
             <Label for={id('group')}>Group</Label>
@@ -423,12 +459,16 @@
               id={id('group')}
               bind:value={values.groupName}
               maxlength={100}
-              placeholder="Ungrouped"
+              placeholder="e.g. Website, API"
               aria-invalid={errors.groupName ? 'true' : undefined}
+              aria-describedby={id('group-help')}
             />
             {#if errors.groupName}
               <p class="text-xs text-destructive-text">{errors.groupName}</p>
             {/if}
+            <p id={id('group-help')} class="text-xs text-muted-foreground">
+              Monitors with the same group are listed together under this heading. Empty lists it with no heading.
+            </p>
           </div>
         </div>
       </fieldset>
