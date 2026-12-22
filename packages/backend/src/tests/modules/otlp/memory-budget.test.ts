@@ -32,6 +32,12 @@ describe('memory of OTLP/HTTP exports', () => {
     await fastify.close();
   });
 
+  it('processes alone what is over the budget but within what one may cost', async () => {
+    const { fastify, send } = await app(new IngestMemory(ONE / 2, undefined, ONE * 2));
+    expect((await send(1000)).statusCode).toBe(200);
+    await fastify.close();
+  });
+
   it('processes one after the other what does not fit together, and gives the room back', async () => {
     let running = 0;
     let most = 0;

@@ -33,8 +33,11 @@ export class IngestMemory {
   private readonly buffers: Turns;
 
   constructor(
+    /** What the exports processed at once may cost together. */
     readonly budget: number,
-    readonly bytesBudget = Math.max(MIN_BYTES_BUDGET, budget / 4)
+    readonly bytesBudget = Math.max(MIN_BYTES_BUDGET, budget / 4),
+    /** What one may cost alone: above the budget it is processed by itself. */
+    private readonly ceiling = budget
   ) {
     this.turns = new Turns(budget);
     this.buffers = new Turns(bytesBudget);
@@ -54,7 +57,7 @@ export class IngestMemory {
 
   /** It would not fit even with nothing else in hand. */
   tooLarge(cost: number): boolean {
-    return cost > this.budget;
+    return cost > this.ceiling;
   }
 
   /** Resolves with what gives the room back, or null if there was none within `waitMs`. */
@@ -68,7 +71,15 @@ export class IngestMemory {
   }
 }
 
+/*
+ * The costs are estimates, and a heap that runs out takes the process down: the
+ * exports in hand together get 60% of the room, one alone may use all of it.
+ */
+const room = v8.getHeapStatistics().heap_size_limit - BASELINE_BYTES;
+
 /** Follows the heap limit, which Node takes from the memory of the container. */
 export const ingestMemory = new IngestMemory(
-  Math.max(MIN_BUDGET_BYTES, v8.getHeapStatistics().heap_size_limit - BASELINE_BYTES)
+  Math.max(MIN_BUDGET_BYTES, room * 0.6),
+  undefined,
+  Math.max(MIN_BUDGET_BYTES, room)
 );
