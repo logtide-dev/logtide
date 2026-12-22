@@ -431,17 +431,15 @@ async function tellBusyAccount(detector: ActiveDetector, user: string, signIns: 
     .where('organization_id', '=', detector.organizationId)
     .where('role', 'in', ['owner', 'admin'])
     .execute();
-  const names = await hiddenNames(detector.organizationId, [user]);
+  // In-app notices keep every name: an admin has to know whom to check.
   for (const admin of admins) {
     await notificationsService.createNotification({
       userId: admin.user_id,
       type: 'monitoring',
-      title: withoutNames(`${RULE_TITLE}: ${user} signs in very often`, names),
-      message: withoutNames(
+      title: `${RULE_TITLE}: ${user} signs in very often`,
+      message:
         `${user} signed in ${signIns} times in ${HISTORY_DAYS} days. First check who is signing in and from where: ` +
-          'somebody who has the password can cause this. If it is a service account, you can add it to the excluded users of the detector.',
-        names,
-      ),
+        'somebody who has the password can cause this. If it is a service account, you can add it to the excluded users of the detector.',
       organizationId: detector.organizationId,
       metadata: { detectorId: detector.id, busyAccount: about },
     });
