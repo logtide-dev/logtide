@@ -1,4 +1,5 @@
 <script lang="ts">
+  import WazuhSetup from './WazuhSetup.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
   import Input from '$lib/components/ui/input/input.svelte';
   import Label from '$lib/components/ui/label/label.svelte';
@@ -184,6 +185,7 @@
 {/if}
 
 {#if adapterType === 'wazuh'}
+  <WazuhSetup />
   <div class="space-y-1">
     <Label for="receiver-min-level">Lowest level that is a detection</Label>
     <Input id="receiver-min-level" type="number" min="0" max="16" bind:value={minLevel} {disabled} />
