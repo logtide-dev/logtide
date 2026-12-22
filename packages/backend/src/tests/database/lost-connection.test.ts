@@ -1,6 +1,6 @@
 // A connection that is lost while somebody uses it. No database: the pool is a fake.
 import { EventEmitter } from 'node:events';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 const { clients, pools } = vi.hoisted(() => ({ clients: [] as EventEmitter[], pools: [] as EventEmitter[] }));
 vi.mock('pg', async () => {
@@ -28,8 +28,15 @@ vi.mock('pg', async () => {
   return { default: { Pool, Client }, Pool, Client };
 });
 
-import { db, pool } from '../../database/connection.js';
-import { initializeQueueSystem, shutdownQueueSystem } from '../../queue/queue-factory.js';
+// Fresh copies on the fake: the setup of the whole suite has loaded the real ones already.
+let db: typeof import('../../database/connection.js').db;
+let pool: typeof import('../../database/connection.js').pool;
+let queue: typeof import('../../queue/queue-factory.js');
+beforeAll(async () => {
+  vi.resetModules();
+  ({ db, pool } = await import('../../database/connection.js'));
+  queue = await import('../../queue/queue-factory.js');
+});
 
 describe('a connection lost while it is in use', () => {
   const lost = new Error('Connection terminated unexpectedly');
@@ -53,12 +60,11 @@ describe('a connection lost while it is in use', () => {
   });
 
   it('nor when the queue on postgres loses one of its own', async () => {
-    await shutdownQueueSystem();
-    initializeQueueSystem({ backend: 'graphile', databaseUrl: 'postgresql://none' });
+    queue.initializeQueueSystem({ backend: 'graphile', databaseUrl: 'postgresql://none' });
     const own = pools.at(-1) as unknown as typeof pool;
     expect(own).not.toBe(pool);
     const client = (await own.connect()) as unknown as EventEmitter;
     expect(() => client.emit('error', lost)).not.toThrow();
-    await shutdownQueueSystem();
+    await queue.shutdownQueueSystem();
   });
 });
