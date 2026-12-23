@@ -2,6 +2,7 @@
 <script lang="ts">
   import { tick, type Snippet } from 'svelte';
   import type { EntityDetail } from '$lib/api/risk';
+  import GoLink from '$lib/components/app/GoLink.svelte';
   import ListPanel from '$lib/components/app/ListPanel.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn } from '$lib/components/app/data-table';
@@ -97,9 +98,7 @@
     <p class="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground">
       <span>{g.count === 1 ? 'Its detection' : `${n(g.count)} detections, the newest first`}, on <span class="font-mono text-xs">{listed(g.services)}</span></span>
       {#if href}
-        <a class="rounded-sm text-primary-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:py-2" {href}>
-          Open the {g.sourceKind === 'detector' ? 'detector' : 'rule'}
-        </a>
+        <GoLink {href}>Open the {g.sourceKind === 'detector' ? 'detector' : 'rule'}</GoLink>
       {/if}
     </p>
     <ul aria-label="Detections of {g.title}" class="divide-y divide-border rounded-md border bg-card">

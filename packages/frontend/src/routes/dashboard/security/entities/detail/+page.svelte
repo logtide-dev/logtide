@@ -10,6 +10,7 @@
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
+  import Notice from '$lib/components/app/Notice.svelte';
   import FoldSection from '$lib/components/app/FoldSection.svelte';
   import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
   import { projectsAPI } from '$lib/api/projects';
@@ -190,10 +191,12 @@
           {/if}
         </div>
         {#if entity.partial}
-          <p class="rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-sm">
-            Partial: the database did not answer in time for all of this entity's detections, so only the newest 20,000 are
-            counted here. The number is not exact, and only a critical detection opens an incident.
-          </p>
+          <Notice
+            tone="warning"
+            compact
+            title="Partial score"
+            text="The database did not answer in time for all of this entity's detections, so only the newest 20,000 are counted here. The number is not exact, and only a critical detection opens an incident."
+          />
         {/if}
         <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
           <p class="text-3xl font-semibold leading-none tabular-nums">{n(entity.score)}<span class="sr-only"> points</span></p>
