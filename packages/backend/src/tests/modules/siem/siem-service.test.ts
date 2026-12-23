@@ -74,10 +74,12 @@ describe('SIEM Service - Detection Events', () => {
             title: 'No ATT&CK',
             severity: 'high',
         });
+        const log = await createTestLog({ projectId: project.id, service: 'api', level: 'error', message: 'boom' });
         const created = await siemService.createDetectionEvent({
             organizationId: organization.id,
             projectId: project.id,
             sigmaRuleId: rule.id,
+            logId: log.id,
             severity: 'high',
             ruleTitle: 'Plain rule',
             service: 'api',
