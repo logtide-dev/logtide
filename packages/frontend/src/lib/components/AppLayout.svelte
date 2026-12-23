@@ -116,7 +116,8 @@
       // does not cause the hint to reappear on the next mount.
       shortcutsStore.markHintShown();
       hintTimer = setTimeout(() => {
-        toastStore.info(`Tip: press ${mod}+K for the command palette, or ? for shortcuts`, 8000);
+        // In the middle: at the right it would cover the buttons of a side panel.
+        toastStore.info(`Tip: press ${mod}+K for the command palette, or ? for shortcuts`, 8000, 'bottom-center');
       }, 3000);
     }
 
