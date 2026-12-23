@@ -89,7 +89,14 @@ export class SigmaExceptionsService {
   /** Every exception of the organization with the rule it belongs to, newest first. */
   async listAll(
     organizationId: string,
-    filters: { ruleId?: string; state?: 'active' | 'expired'; limit: number; offset: number }
+    filters: {
+      ruleId?: string;
+      state?: 'active' | 'expired';
+      /** Only of rules of these projects; those of the whole organization are then left out. */
+      projectIds?: string[];
+      limit: number;
+      offset: number;
+    }
   ): Promise<{ exceptions: SigmaExceptionListItem[]; total: number }> {
     let query = db
       .selectFrom('sigma_rule_exceptions as e')
@@ -105,6 +112,11 @@ export class SigmaExceptionsService {
       .where('e.organization_id', '=', organizationId)
       .where((eb) => eb.or([eb('r.id', 'is not', null), eb('d.id', 'is not', null), eb('x.id', 'is not', null)]));
     if (filters.ruleId) query = query.where(fromSources([filters.ruleId], 'e'));
+    if (filters.projectIds) {
+      query = query.where(
+        sql<boolean>`coalesce(r.project_id, d.project_id, x.project_id) = ANY(${filters.projectIds}::uuid[])`
+      );
+    }
     if (filters.state === 'expired') query = query.where('e.expires_at', '<=', sql<Date>`now()`);
     if (filters.state === 'active') {
       query = query.where((eb) =>
