@@ -30,7 +30,7 @@ describe('a detector in words', () => {
     expect(settingsInWords({ ...travel(), type: 'log_volume', config: { services, timezone: 'UTC', sensitivity: 'low' } }, '')).toEqual({
       watches: '4 services: api, web and 2 more.',
       limits: 'Sensitivity low, compared with the same hour of the week (UTC).',
-      then: 'Severity High, tells owners and admins in the app and the alert channels of the organization.',
+      then: 'Severity High, tells owners and admins in the app and the alert destinations of the organization.',
     });
   });
 
@@ -38,7 +38,7 @@ describe('a detector in words', () => {
     const volume = { type: 'log_volume' as const, opensIncident: false, channelIds: ['a'] };
     expect(actsNow(volume)).toBe('Tells owners and admins in the app, and 1 chosen destination.');
     expect(productionActions({ ...volume, channelIds: [] })).toBe(
-      'It will tell owners and admins in the app, and the alert channels of the organization (owners and admins by email if there are none).',
+      'It will tell owners and admins in the app, and the alert destinations of the organization (owners and admins by email if there are none).',
     );
     expect(KIND_TEXT.log_volume.fires).toMatch(/in-app notice/);
     expect(KIND_TEXT.log_volume.cannotSee.join(' ')).toMatch(/no calendar/);
