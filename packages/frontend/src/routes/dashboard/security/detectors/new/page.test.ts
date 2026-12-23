@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
   services: vi.fn(),
   getProjects: vi.fn(),
   getAlertRules: vi.fn(),
+  list: vi.fn(),
 }));
 vi.mock('$lib/api/detectors', () => ({ detectorsAPI: h }));
 vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: h.getProjects } }));
@@ -55,10 +56,20 @@ beforeEach(() => {
     unreadable: { noUser: 0, noPlace: 0 },
   });
   h.create.mockResolvedValue({ id: 'new' });
+  h.list.mockResolvedValue([]);
   as('admin');
 });
 
 describe('new detector', () => {
+  it('says the limit is reached before the form is filled in', async () => {
+    h.list.mockResolvedValue(Array.from({ length: 20 }, () => ({})));
+    at('?type=impossible_travel');
+    render(Page);
+    expect(await screen.findByText(/has 20 detectors, the most it can have/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save as draft' })).toBeDisabled();
+    expect(screen.getByText('Sign-ins from places 500 km apart or less are not compared.')).toBeInTheDocument();
+  });
+
   it('shows the limits and lets Test start only after a trial of these settings', async () => {
     at('?type=impossible_travel');
     render(Page);

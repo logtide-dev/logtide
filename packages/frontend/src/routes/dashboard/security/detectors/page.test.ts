@@ -53,6 +53,19 @@ describe('detectors list', () => {
     expect(screen.queryByRole('link', { name: /(new|create).*detector/i })).not.toBeInTheDocument();
   });
 
+  it('says how many there can be, and why no more at the limit', async () => {
+    const { unmount } = render(Page);
+    expect(await screen.findByText('1 of 20 detectors')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /New detector/ })).toBeInTheDocument();
+    unmount();
+
+    h.list.mockResolvedValue(Array.from({ length: 20 }, (_, i) => ({ ...travel, id: `d${i}`, name: `Travel ${i}`, summary: null })));
+    render(Page);
+    expect(await screen.findByText('20 of 20 detectors: delete one to create another')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /New detector/ })).toBeDisabled();
+    expect(screen.queryByRole('link', { name: /New detector/ })).not.toBeInTheDocument();
+  });
+
   it('offers to retry when loading fails', async () => {
     h.list.mockRejectedValue(new Error('boom'));
     render(Page);

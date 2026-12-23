@@ -19,7 +19,7 @@
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn } from '$lib/components/app/data-table';
   import StateBadge from '$lib/components/detectors/StateBadge.svelte';
-  import { KIND_LABELS, STATE_TEXT } from '$lib/components/detectors/detector-text';
+  import { KIND_LABELS, MAX_DETECTORS, STATE_TEXT } from '$lib/components/detectors/detector-text';
   import Plus from '@lucide/svelte/icons/plus';
   import Notice from '$lib/components/app/Notice.svelte';
 
@@ -68,7 +68,9 @@
     return places > 0 ? [`${count(places, 'pair of places', 'pairs of places')} to look at`] : [];
   }
 
-  // An organization has 20 of them at most: they are filtered here.
+  const full = $derived(detectors.length >= MAX_DETECTORS);
+
+  // An organization has few of them at most: they are filtered here.
   let text = $state('');
   let kind = $state<DetectorType | ''>('');
   let inState = $state<DetectorState | ''>('');
@@ -143,10 +145,22 @@
   >
     {#snippet primary()}
       {#if canManage}
-        <Button {@attach shortcutKey(PAGE_KEYS.create, 'New detector')} size="sm" class="max-md:h-11 max-md:flex-1" href="/dashboard/security/detectors/new">
-          <Plus aria-hidden="true" />
-          New detector
-        </Button>
+        {#if !loading && !error}
+          <span id="detector-count" class="text-sm tabular-nums text-muted-foreground">
+            {detectors.length} of {MAX_DETECTORS} detectors{full ? ': delete one to create another' : ''}
+          </span>
+        {/if}
+        {#if full}
+          <Button size="sm" class="max-md:h-11 max-md:flex-1" disabled aria-describedby="detector-count">
+            <Plus aria-hidden="true" />
+            New detector
+          </Button>
+        {:else}
+          <Button {@attach shortcutKey(PAGE_KEYS.create, 'New detector')} size="sm" class="max-md:h-11 max-md:flex-1" href="/dashboard/security/detectors/new">
+            <Plus aria-hidden="true" />
+            New detector
+          </Button>
+        {/if}
       {/if}
     {/snippet}
   </SecurityHeader>

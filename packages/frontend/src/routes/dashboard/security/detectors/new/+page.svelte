@@ -11,6 +11,7 @@
   import { projectsAPI } from '$lib/api/projects';
   import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
+  import Notice from '$lib/components/app/Notice.svelte';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import TravelForm from '$lib/components/detectors/TravelForm.svelte';
@@ -20,7 +21,7 @@
   import Plane from '@lucide/svelte/icons/plane';
   import ChartColumn from '@lucide/svelte/icons/chart-column';
   import CircleCheck from '@lucide/svelte/icons/circle-check';
-  import { KIND_LABELS, KIND_TEXT, STATE_TEXT } from '$lib/components/detectors/detector-text';
+  import { KIND_LABELS, KIND_TEXT, MAX_DETECTORS, STATE_TEXT } from '$lib/components/detectors/detector-text';
 
   const STEP = 'rounded-lg border bg-card p-4';
   const ICONS = { impossible_travel: Plane, log_volume: ChartColumn };
@@ -47,6 +48,7 @@
   let channelIds = $state<string[]>([]);
   let saving = $state(false);
   let error = $state('');
+  let full = $state(false);
 
   const config = $derived(type === 'impossible_travel' ? travelConfig : type === 'log_volume' ? volumeConfig : null);
   const tried = $derived(type === 'impossible_travel' ? travelTried : volumeTried);
@@ -69,6 +71,11 @@
       .getProjects(org.id)
       .then((res) => (projects = res.projects.map((p) => ({ id: p.id, name: p.name }))))
       .catch(() => (projects = []));
+    // Said before the form is filled in; if unknown, the server still refuses.
+    detectorsAPI
+      .list(org.id)
+      .then((list) => (full = list.length >= MAX_DETECTORS))
+      .catch(() => (full = false));
   });
 
   async function save(state: 'draft' | 'test') {
@@ -125,6 +132,14 @@
       {/snippet}
     </EmptyState>
   {:else}
+    {#if full}
+      <Notice
+        tone="warning"
+        compact
+        class="mb-4"
+        text="This organization has {MAX_DETECTORS} detectors, the most it can have. Delete one to create another."
+      />
+    {/if}
     <form class="space-y-4" onsubmit={(e) => e.preventDefault()}>
       <fieldset class={STEP}>
         <legend class="float-left mb-3 w-full text-base font-semibold">1. What should be noticed</legend>
@@ -148,7 +163,7 @@
           {/each}
         </div>
         {#if type}
-          <div class="mt-3"><KindLimits {type} organizationId={$currentOrganization.id} /></div>
+          <div class="mt-3"><KindLimits {type} organizationId={$currentOrganization.id} minDistanceKm={travelConfig?.minDistanceKm} /></div>
         {/if}
       </fieldset>
 
@@ -184,8 +199,8 @@
             <p role="alert" class="text-sm text-destructive-text">{error}</p>
           {/if}
           <div class="flex flex-wrap items-center gap-2">
-            <Button type="button" class="max-md:h-11 max-md:w-full" disabled={!ready || !tried || saving} onclick={() => save('test')}>Start in Test</Button>
-            <Button type="button" class="max-md:h-11 max-md:w-full" variant="outline" disabled={!ready || saving} onclick={() => save('draft')}>
+            <Button type="button" class="max-md:h-11 max-md:w-full" disabled={full || !ready || !tried || saving} onclick={() => save('test')}>Start in Test</Button>
+            <Button type="button" class="max-md:h-11 max-md:w-full" variant="outline" disabled={full || !ready || saving} onclick={() => save('draft')}>
               Save as draft
             </Button>
             <Button variant="ghost" class="max-md:h-11 max-md:w-full" href="/dashboard/security/detectors">Cancel</Button>
