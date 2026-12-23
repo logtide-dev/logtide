@@ -9,17 +9,7 @@ const sources = import.meta.glob(['/src/**/*.svelte', '!/src/**/*.harness.svelte
 
 /** Redone on their own branches: a file leaves this list once its page uses Notice. */
 const BEING_REDONE = [
-  '/src/lib/components/detectors/DecisionsPanel.svelte',
-  '/src/lib/components/detectors/DetectorExceptions.svelte',
-  '/src/lib/components/detectors/TestResults.svelte',
-  '/src/lib/components/detectors/VolumeStatus.svelte',
-  '/src/lib/components/siem/rules/RuleSamplesPanel.svelte',
-  '/src/lib/components/siem/rules/RuleTuningCard.svelte',
-  '/src/lib/components/siem/rules/RuleVersionsPanel.svelte',
-  '/src/lib/components/siem/rules/WebhookAddressNotice.svelte',
-  '/src/routes/dashboard/security/detectors/[id]/+page.svelte',
   '/src/routes/dashboard/security/entities/detail/+page.svelte',
-  '/src/routes/dashboard/security/rules/[id]/+page.svelte',
 ];
 
 /** The error of a span is shown data, not a notice. */

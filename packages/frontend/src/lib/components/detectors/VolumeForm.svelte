@@ -34,9 +34,10 @@
     config: VolumeConfig | null;
     /** Whether every chosen service has been tried with these settings. */
     tried: boolean;
+    trying?: boolean;
   }
 
-  let { organizationId, initial, trusted = false, config = $bindable(null), tried = $bindable(false) }: Props = $props();
+  let { organizationId, initial, trusted = false, config = $bindable(null), tried = $bindable(false), trying = $bindable(false) }: Props = $props();
 
   const uid = $props.id();
   const PAGE_SIZE = 50;
@@ -54,7 +55,6 @@
   let listed = $state<ListedService[]>([]);
   let batch = $state(25);
   let loading = $state(true);
-  let trying = $state(false);
   let error = $state('');
   let search = $state('');
   let pageNumber = $state(1);
@@ -156,6 +156,9 @@
       trying = false;
     }
   }
+
+  /** Tries the chosen services that have no result yet, for a button outside. */
+  export const trial = () => tryServices(untried.slice(0, batch));
 
   function choose(service: WatchedService, on: boolean) {
     const next = { ...selected };

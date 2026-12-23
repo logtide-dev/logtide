@@ -134,3 +134,9 @@ export function readinessView(rule: Rule): ReadinessView {
       };
   }
 }
+
+/** True when the logs that arrive now give the rule nothing to find, and somebody can do something about it. */
+export function readinessProblem(rule: Rule): boolean {
+  const { key, fix } = readinessView(rule);
+  return key === 'not_supported' || fix !== '';
+}

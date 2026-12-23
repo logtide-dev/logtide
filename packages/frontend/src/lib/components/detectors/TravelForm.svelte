@@ -1,9 +1,10 @@
 <!-- What an impossible travel detector looks at, and its trial on the last 30 days. -->
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { detectorsAPI, type SignInDefinition, type TravelConfig, type TravelPreview } from '$lib/api/detectors';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
+  import FoldSection from '$lib/components/app/FoldSection.svelte';
   import { Label } from '$lib/components/ui/label';
   import { Textarea } from '$lib/components/ui/textarea';
   import { SelectField } from '$lib/components/ui/select';
@@ -21,6 +22,9 @@
     config: TravelConfig | null;
     /** Whether exactly this configuration has been tried. */
     tried: boolean;
+    /** The button of the trial is outside, next to the one that saves: it calls trial(). */
+    trialOutside?: boolean;
+    trying?: boolean;
   }
 
   let {
@@ -31,6 +35,8 @@
     projectId = $bindable(''),
     config = $bindable(null),
     tried = $bindable(false),
+    trialOutside = false,
+    trying = $bindable(false),
   }: Props = $props();
 
   const uid = $props.id();
@@ -67,7 +73,7 @@
   let definitions = $state<SignInDefinition[]>([]);
   let preview = $state<TravelPreview | null>(null);
   let triedKey = $state('');
-  let trying = $state(false);
+  let trialPart = $state<HTMLElement | null>(null);
   let error = $state('');
 
   $effect(() => {
@@ -104,7 +110,7 @@
     tried = built !== null && triedKey === key;
   });
 
-  async function tryIt() {
+  export async function trial() {
     if (!built) return;
     const asked = key;
     trying = true;
@@ -119,6 +125,9 @@
     } finally {
       trying = false;
     }
+    if (!trialOutside) return;
+    await tick();
+    trialPart?.scrollIntoView?.({ block: 'nearest' });
   }
 
   const n = (v: number) => v.toLocaleString('en-US');
@@ -163,14 +172,13 @@
           </label>
         </div>
         {#if source.pipeline}
-          <details class="text-sm">
-            <summary class="cursor-pointer">These logs need pipeline steps first</summary>
-            <p class="mt-1 text-muted-foreground">
+          <FoldSection id="{uid}-steps-{source.key}" level={3} title="These logs need pipeline steps first">
+            <p class="text-sm text-muted-foreground">
               Add these steps to a <a class="underline" href="/dashboard/settings/pipelines">log pipeline</a> of the project.
               Logs stored before that cannot be read.
             </p>
             <pre class="mt-2 overflow-x-auto rounded-md bg-muted p-2 text-xs">{JSON.stringify(source.pipeline, null, 2)}</pre>
-          </details>
+          </FoldSection>
         {/if}
         <Button
           type="button"
@@ -203,9 +211,8 @@
     {/if}
   </fieldset>
 
-  <details class="rounded-md border border-border p-3">
-    <summary class="cursor-pointer text-sm font-medium">Limits, shared accounts and known addresses</summary>
-    <div class="mt-3 grid gap-3 md:grid-cols-2">
+  <FoldSection id="{uid}-limits" level={3} title="Limits, shared accounts and known addresses">
+    <div class="grid gap-3 md:grid-cols-2">
       <label class="space-y-1 text-sm">
         <span>Faster than (km per hour)</span>
         <Input type="number" min="100" max="5000" bind:value={maxSpeed} />
@@ -227,15 +234,15 @@
         <Textarea bind:value={office} />
       </label>
     </div>
-  </details>
+  </FoldSection>
 
-  <section class="space-y-2" aria-label="Trial">
-    <div class="flex flex-wrap items-center gap-3">
-      <Button type="button" variant="outline" disabled={!built || trying} onclick={tryIt}>
+  <section bind:this={trialPart} class="scroll-my-20 space-y-2 empty:hidden" aria-label="Trial">
+    {#if !trialOutside}<div class="flex flex-wrap items-center gap-3">
+      <Button type="button" variant="outline" disabled={!built || trying} onclick={trial}>
         {trying ? 'Trying...' : 'Try on the last 30 days'}
       </Button>
       <span class="text-sm text-muted-foreground">Nothing is stored or sent.</span>
-    </div>
+    </div>{/if}
     {#if error}
       <p role="alert" class="text-sm text-destructive-text">{error}</p>
     {/if}

@@ -1,5 +1,6 @@
 /** What people read about detectors. */
-import type { DetectorState, DetectorType, Sensitivity } from '$lib/api/detectors';
+import type { Detector, DetectorState, DetectorType, Sensitivity, TravelConfig, VolumeConfig, VolumeStatus } from '$lib/api/detectors';
+import { severityLabel } from '$lib/utils/severity';
 
 export const KIND_LABELS: Record<DetectorType, string> = {
   impossible_travel: 'Impossible travel',
@@ -62,26 +63,88 @@ export const STATE_TEXT: Record<DetectorState, StateText> = {
   off: { label: 'Off', does: 'Switched off. Past detections are kept.', short: 'Not looking' },
 };
 
-export function productionActions(detector: {
-  type: DetectorType;
-  opensIncident: boolean;
-  channelIds: string[];
-}): string {
+type Acting = Pick<Detector, 'type' | 'opensIncident' | 'channelIds'>;
+
+function actions(detector: Acting, tell: string, open: string, record: string): string {
   const channels = detector.channelIds.length;
   const told = `${channels} chosen ${channels === 1 ? 'channel' : 'channels'}`;
   if (detector.type === 'log_volume') {
     return channels
-      ? `It will tell ${told}.`
-      : 'It will tell the alert channels of the organization, or owners and admins by email if there are none.';
+      ? `${tell} ${told}.`
+      : `${tell} the alert channels of the organization, or owners and admins by email if there are none.`;
   }
   if (detector.opensIncident) {
     return channels
-      ? `It will open security incidents and tell ${told}.`
-      : 'It will open security incidents. They are announced like any new incident.';
+      ? `${open} security incidents and ${tell} ${told}.`
+      : `${open} security incidents. They are announced like any new incident.`;
   }
   return channels
-    ? `It will tell ${told}, without opening incidents.`
-    : 'It will only record detections: no incident and no channel is chosen.';
+    ? `${tell} ${told}, without opening incidents.`
+    : `Only ${record} detections: no incident and no channel is chosen.`;
+}
+
+const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** What it does in production, for somebody about to move it there. */
+export function productionActions(detector: Acting): string {
+  const text = actions(detector, 'tell', 'open', 'record');
+  return `It will ${text.charAt(0).toLowerCase()}${text.slice(1)}`;
+}
+
+/** The same for one that is in production now. */
+export const actsNow = (detector: Acting): string => sentence(actions(detector, 'tells', 'opens', 'records'));
+
+const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+const and = (names: string[]) => (names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
+const FEW = 3;
+const few = (names: string[]) => (names.length > FEW ? `${names.slice(0, FEW - 1).join(', ')} and ${names.length - FEW + 1} more` : and(names));
+
+/** Its settings as lines to read: what it watches, its limits, what happens then. */
+export function settingsInWords(detector: Pick<Detector, 'type' | 'config' | 'severity' | 'opensIncident' | 'channelIds'>, project: string) {
+  const channels = detector.channelIds.length;
+  const severity = `Severity ${severityLabel(detector.severity)}`;
+  if (detector.type === 'log_volume') {
+    const c = detector.config as unknown as VolumeConfig;
+    const names = (c.services ?? []).map((s) => s.service);
+    return {
+      watches: `${count(names.length, 'service')}: ${few(names)}.`,
+      limits: `Sensitivity ${c.sensitivity}, compared with the same hour of the week (${c.timezone}).`,
+      then: `${severity}, tells ${channels ? count(channels, 'channel') : 'the alert channels of the organization'}.`,
+    };
+  }
+  const c = detector.config as unknown as TravelConfig;
+  const named = (c.signIns ?? []).flatMap((s) => (s.name ? [s.name] : []));
+  const nameless = (c.signIns ?? []).length - named.length;
+  const what =
+    named.length > 0
+      ? `${few(named)} sign-ins${nameless > 0 ? ` and ${count(nameless, 'other source')}` : ''}`
+      : `sign-ins from ${count(nameless, 'search', 'searches')}`;
+  const known = (c.vpnRanges ?? []).length + (c.officeRanges ?? []).length;
+  const told = channels ? `tells ${count(channels, 'channel')}` : '';
+  const acts = [detector.opensIncident ? 'opens an incident' : '', told].filter(Boolean).join(' and ');
+  return {
+    watches: `${what} in ${project}.`,
+    limits:
+      `Journeys faster than ${c.maxSpeedKmh.toLocaleString('en-US')} km per hour and longer than ${c.minDistanceKm.toLocaleString('en-US')} km.` +
+      ((c.excludedUsers ?? []).length > 0 ? ` ${count(c.excludedUsers.length, 'account')} never judged.` : '') +
+      (known > 0 ? ` ${count(known, 'VPN or office range')} known.` : ''),
+    then: `${severity}, ${acts || 'only records what it finds'}.`,
+  };
+}
+
+/** "9 as usual, 1 unusual, 2 learning": how the watched services are. */
+export function servicesInWords(services: VolumeStatus['services']): string {
+  const how = (...states: Array<VolumeStatus['services'][number]['status']>) => services.filter((s) => states.includes(s.status)).length;
+  const parts: Array<[number, string]> = [
+    [how('anomalous'), 'unusual'],
+    [how('watching'), 'as usual'],
+    [how('starting', 'learning'), 'learning'],
+    [how('project_removed'), 'not watched'],
+  ];
+  return parts
+    .filter(([n]) => n > 0)
+    .map(([n, text]) => `${n.toLocaleString('en-US')} ${text}`)
+    .join(', ');
 }
 
 export const SENSITIVITY_TEXT: Record<Sensitivity, string> = {

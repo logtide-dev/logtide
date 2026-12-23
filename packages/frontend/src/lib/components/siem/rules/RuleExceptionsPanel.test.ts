@@ -73,10 +73,12 @@ describe('RuleExceptionsPanel', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
-  it('shows an empty message with no exceptions', async () => {
+  it('takes no room with no exceptions', async () => {
     listExceptions.mockResolvedValue({ exceptions: [] });
-    render(RuleExceptionsPanel, props);
-    expect(await screen.findByText(/No exceptions/)).toBeInTheDocument();
+    const { container } = render(RuleExceptionsPanel, props);
+    await waitFor(() => expect(listExceptions).toHaveBeenCalled());
+    expect(screen.queryByRole('list')).toBeNull();
+    expect(container).toHaveTextContent('');
   });
 
   it('changes one from its row', async () => {

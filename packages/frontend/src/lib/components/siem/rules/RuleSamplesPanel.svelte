@@ -6,6 +6,8 @@
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
+  import Notice from '$lib/components/app/Notice.svelte';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import { Label } from '$lib/components/ui/label';
@@ -180,6 +182,8 @@
 
   const label = (sample: SigmaRuleSample) => sample.name || sample.log.message || 'Log without a message';
 
+  let logOpen = $state<Record<string, boolean>>({});
+
   const TONE = {
     expected: 'border-success/40 bg-success/10',
     unexpected: 'border-destructive/50 bg-destructive/10 text-destructive-text',
@@ -282,12 +286,11 @@
 
     <div aria-live="polite" class="text-sm">
       {#if draftOutcomes}
-        <p class="rounded-md border border-border bg-muted/50 px-3 py-2">
-          Outcomes below are for your unsaved edits. Nothing was stored.
-          <button type="button" class="underline underline-offset-2" onclick={() => (draftOutcomes = null)}>
-            Show the saved outcomes
-          </button>
-        </p>
+        <Notice compact text="Outcomes below are for your unsaved edits. Nothing was stored.">
+          {#snippet actions()}
+            <Button variant="outline" size="sm" class="max-md:h-11" onclick={() => (draftOutcomes = null)}>Show the saved outcomes</Button>
+          {/snippet}
+        </Notice>
       {/if}
       {#if unexpected > 0}
         <p class="mt-1 text-destructive-text">
@@ -313,10 +316,21 @@
               </span>
             </div>
             {#if outcome.detail}<p class="break-words text-xs text-muted-foreground">{outcome.detail}</p>{/if}
-            <details class="text-xs">
-              <summary class="cursor-pointer text-muted-foreground max-md:py-2">Show the log</summary>
-              <pre class="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted/40 p-2 font-mono">{JSON.stringify(sample.log, null, 2)}</pre>
-            </details>
+            <Button
+              variant="ghost"
+              size="sm"
+              class="-ml-2 h-7 px-2 text-xs max-md:h-11"
+              aria-expanded={!!logOpen[sample.id]}
+              aria-controls="{uid}-log-{sample.id}"
+              onclick={() => (logOpen[sample.id] = !logOpen[sample.id])}
+            >
+              <ChevronRight class="transition-transform motion-reduce:transition-none {logOpen[sample.id] ? 'rotate-90' : ''}" aria-hidden="true" />
+              {logOpen[sample.id] ? 'Hide' : 'Show'} the log
+            </Button>
+            <pre
+              id="{uid}-log-{sample.id}"
+              hidden={!logOpen[sample.id]}
+              class="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted/40 p-2 font-mono text-xs">{JSON.stringify(sample.log, null, 2)}</pre>
             {#if canManage}
               <div class="flex flex-wrap items-center gap-2">
                 <Input

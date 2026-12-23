@@ -1,6 +1,7 @@
 <!--
   A card that is closed until somebody opens it, with the bar of a ListPanel. What is in it is
   drawn when it is first opened and then kept, so nothing typed in it is lost by closing it.
+  With `inset` it is the last part of another card, under a line, and draws no card of its own.
 -->
 <script lang="ts">
   import type { Snippet } from 'svelte';
@@ -14,10 +15,11 @@
     note?: string;
     level?: 2 | 3;
     open?: boolean;
+    inset?: boolean;
     children: Snippet;
   }
 
-  let { id, title, note, level = 2, open = $bindable(false), children }: Props = $props();
+  let { id, title, note, level = 2, open = $bindable(false), inset = false, children }: Props = $props();
 
   let drawn = $state(false);
   $effect.pre(() => {
@@ -25,11 +27,11 @@
   });
 </script>
 
-<section {id} tabindex="-1" aria-labelledby="{id}-title" class="min-w-0 scroll-mt-4 rounded-lg border bg-card text-card-foreground focus:outline-none">
+<section {id} tabindex="-1" aria-labelledby="{id}-title" class="min-w-0 scroll-mt-4 focus:outline-none {inset ? 'border-t' : 'rounded-lg border bg-card text-card-foreground'}">
   <svelte:element this={`h${level}`}>
     <button
       type="button"
-      class="flex min-h-12 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      class="flex {inset ? 'min-h-10 max-md:min-h-11' : 'min-h-12'} w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       aria-labelledby="{id}-title"
       aria-describedby={note ? `${id}-note` : undefined}
       aria-expanded={open}
