@@ -1,4 +1,4 @@
-// See run.sh. A fake LogTide on :8080, Fluent Bit with the files of docker/, syslog on :514.
+// See run.sh. A fake LogTide on :8080, Fluent Bit with the files of docker/, syslog on :514 and :601.
 import { spawn } from 'node:child_process';
 import dgram from 'node:dgram';
 import http from 'node:http';
@@ -94,6 +94,8 @@ add('5424 IPv6 host in brackets', 'k45', `<14>1 ${Z} [fe80::1%eth0] app - - - v6
 add('3339 IPv6 host in brackets', 'k46', `<14>${Z} [2001:db8::7] app: v6 k46`, iso(Z),
   rec('info', 'app', 'v6 k46', '[2001:db8::7]'));
 bsdCase('3164 IPv6 host in brackets', 'k47', 14, `${T} [fe80::1] app: v6 k47`, 'info', 'app', 'v6 k47', '[fe80::1]');
+add('Cisco, UTC in the line', 'k48', '<189>46: Dec 22 2026 18:49:37 UTC: %SYS-5-CONFIG_I: Configured k48', iso('2026-12-22T18:49:37Z'),
+  rec('notice', 'syslog', '%SYS-5-CONFIG_I: Configured k48'));
 add('3164 very long program name', 'k34', `<14>${T} node0 ${'p'.repeat(150)}: long name k34`, t,
   rec('info', 'p'.repeat(100), 'long name k34', 'node0', { tag: 'p'.repeat(150) }));
 
@@ -118,19 +120,23 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(8080, '127.0.0.1', r));
 
 let fbLog = '';
-const fb = spawn('/fluent-bit/bin/fluent-bit', ['-c', '/fluent-bit/etc/fluent-bit.conf'], {
-  env: { ...process.env, LOGTIDE_API_HOST: '127.0.0.1', LOGTIDE_API_KEY: 'lp_test', SYSLOG_TZ_OFFSET: String(TZ_OFFSET) },
-});
-fb.stdout.on('data', (d) => (fbLog += d));
-fb.stderr.on('data', (d) => (fbLog += d));
-
-const connect = () => new Promise((resolve, reject) => {
-  const s = net.connect(514, '127.0.0.1', () => resolve(s));
+const connect = (port = 514) => new Promise((resolve, reject) => {
+  const s = net.connect(port, '127.0.0.1', () => resolve(s));
+  s.setNoDelay(true);
   s.on('error', reject);
 });
-for (let i = 0; ; i++) {
-  try { (await connect()).end(); break; } catch (e) { if (i > 50) throw new Error(`Fluent Bit did not listen\n${fbLog}`); await sleep(200); }
+async function start(zone) {
+  const fb = spawn('/fluent-bit/bin/fluent-bit', ['-c', '/fluent-bit/etc/fluent-bit.conf'], {
+    env: { ...process.env, LOGTIDE_API_HOST: '127.0.0.1', LOGTIDE_API_KEY: 'lp_test', ...zone },
+  });
+  fb.stdout.on('data', (d) => (fbLog += d));
+  fb.stderr.on('data', (d) => (fbLog += d));
+  for (let i = 0; ; i++) {
+    try { (await connect()).end(); (await connect(601)).end(); return fb; } catch (e) { if (i > 50) throw new Error(`Fluent Bit did not listen\n${fbLog}`); await sleep(200); }
+  }
 }
+const stop = (fb) => new Promise((r) => { fb.on('exit', r); fb.kill('SIGTERM'); });
+let fb = await start({ SYSLOG_TZ_OFFSET: String(TZ_OFFSET) });
 
 async function settle() {
   let n = -1;
@@ -139,10 +145,10 @@ async function settle() {
 
 const failures = [];
 let checked = 0;
-function check(proto) {
+const over = (proto) => cases.filter((c) => !c.only || c.only === proto);
+function check(proto, sent = over(proto)) {
   const records = got.splice(0);
-  for (const c of cases) {
-    if (c.only && c.only !== proto) continue;
+  for (const c of sent) {
     checked++;
     const found = records.filter((r) => JSON.stringify(r).includes(c.key));
     const problems = [];
@@ -160,7 +166,7 @@ function check(proto) {
 }
 
 const udp = dgram.createSocket('udp4');
-for (const c of cases.filter((c) => c.only !== 'tcp')) {
+for (const c of over('udp')) {
   await new Promise((r) => udp.send(Buffer.from(`${c.line}\n`), 514, '127.0.0.1', r));
   await sleep(10);
 }
@@ -170,22 +176,101 @@ check('udp');
 const tcp = await connect();
 tcp.on('error', () => {});
 // every other line ends with CR LF, as some devices do
-tcp.write(cases.filter((c) => c.only !== 'udp').map((c, i) => c.line + (i % 2 ? '\r\n' : '\n')).join(''));
+tcp.write(over('tcp').map((c, i) => c.line + (i % 2 ? '\r\n' : '\n')).join(''));
 await settle();
 tcp.end();
 check('tcp');
 udp.close();
 
-// RFC 6587 octet counting: not supported on the newline input, this only reports what happens
-const frames = ['<14>octet one', '<14>octet two'].map((f) => `${f.length} ${f}`).join('');
-const octet = await connect();
-octet.write(frames);
-await sleep(1500);
-octet.end();
+// RFC 6587 octet counting on its own port: messages may hold line breaks, empty lines too
+const frame = (line) => `${Buffer.byteLength(line)} ${line}`;
+add('octet counting, empty line inside', 'k49', `<14>1 ${Z} node0 app - - - first\n\nthird k49`, iso(Z),
+  rec('info', 'app', 'first\n\nthird k49', 'node0'), 'octet');
+const framed = cases.filter((c) => c.only !== 'tcp');
+let octet = await connect(601);
+octet.write(framed.map((c) => frame(c.line)).join(''));
 await settle();
-console.log(`octet counting, two frames, delivered: ${JSON.stringify(got.splice(0).map((r) => r.message))}`);
+check('octet', framed);
+// the same connection, frames cut anywhere across packets
+const small = framed.filter((c) => c.line.length < 200);
+const bytes = Buffer.from(small.map((c) => frame(c.line)).join(''));
+for (let i = 0; i < bytes.length; i += 97) { octet.write(bytes.subarray(i, i + 97)); await sleep(5); }
+await settle();
+octet.end();
+check('octet in pieces', small);
 
-fb.kill('SIGTERM');
+// Octet counting sent to port 514, each message ending with a line break
+const counted = over('tcp').filter((c) => c.line.startsWith('<'));
+const wrong = await connect();
+wrong.write(counted.map((c, i) => (i % 2 ? `${frame(c.line)}\n` : frame(`${c.line}\n`))).join(''));
+await settle();
+check('octet on 514', counted);
+
+// An empty line, or a NUL, after each message: Fluent Bit 4.2 repeats the message without its first characters
+const short = counted.filter((c) => c.line.length < 1000);
+wrong.write(short.map((c, i) => `${c.line}\n${i % 2 ? '\n' : '\0'}`).join(''));
+await settle();
+check('empty lines', short);
+wrong.end();
+
+// No setting for the offset: the zone of TZ, summer time included
+await stop(fb);
+fb = await start({ SYSLOG_TZ_OFFSET: '', TZ: 'Europe/Rome' });
+const zoned = [
+  ['summer', 'z01', 'Jul 10 2026 14:00:00 fw1 : %ASA-6-1: z01', '2026-07-10T12:00:00Z'],
+  ['winter', 'z02', 'Dec 22 2026 14:00:00 fw1 : %ASA-6-1: z02', '2026-12-22T13:00:00Z'],
+].map(([name, key, rest, time]) => ({ name: `TZ, ${name}`, key, line: `<166>${rest}`, time: iso(time), want: rec('info', 'fw1', `%ASA-6-1: ${key}`, 'fw1') }))
+  .concat(cases.filter((c) => ['exiting on signal 15', 'k03', 'k11', 'k48'].includes(c.key)));
+const last = await connect();
+last.write(zoned.map((c) => `${c.line}\n`).join(''));
+await settle();
+check('zone', zoned);
+
+// What is lost, only reported: these senders are set up wrong
+const texts = () => JSON.stringify(got.splice(0).map((r) => String(r.message).slice(0, 60)));
+async function report(name, port, parts) {
+  const s = await connect(port);
+  let closed = false;
+  s.on('close', () => (closed = true));
+  s.on('error', () => {});
+  const from = fbLog.length;
+  for (const p of parts) { s.write(p); await sleep(300); }
+  await settle();
+  const warned = [...new Set(fbLog.slice(from).split('\n').filter((l) => /syslog\.\d/.test(l)).map((l) => l.replace(/^.*?\]\s*/, '').slice(0, 110)))];
+  console.log(`--  ${name}: arrived ${texts()}, connection ${closed ? 'closed' : 'open'}, log ${JSON.stringify(warned.slice(0, 3))}`);
+  s.destroy();
+}
+await report('601, plain lines', 601, ['<14>plain one\n<14>plain two\n', '<14>plain three\n']);
+await report('601, count too small', 601, [frame('<14>good'), '5 <14>short', frame('<14>after')]);
+await report('601, count too large', 601, [frame('<14>good'), '20 <14>long', frame('<14>after one'), frame('<14>after two')]);
+await report('601, count of zero', 601, [frame('<14>good'), '0 ', frame('<14>after')]);
+await report('601, line break outside the count', 601, [`${frame('<14>good')}\n${frame('<14>after')}\n`]);
+await report('601, 300 kB message', 601, [frame(`<14>${'x'.repeat(300000)}`), frame('<14>after')]);
+await report('514, counts without line breaks', 514, [frame('<14>one'), frame('<14>two')]);
+await report('514, 300 kB of them', 514, Array.from({ length: 10 }, () => frame(`<14>${'x'.repeat(290)}`).repeat(100)));
+await report('514, two counted messages in a line', 514, [`${frame('<14>one')}${frame('<14>two')}\n`]);
+{
+  // after all of that both ports still work
+  const a = await connect(601); const b = await connect();
+  a.write(frame('<14>last framed')); b.write('<14>last line\n');
+  await settle();
+  const all = got.splice(0).map((r) => r.message).sort();
+  checked++;
+  if (!isDeepStrictEqual(all, ['<14>last framed', '<14>last line'])) failures.push(`after the wrong senders: ${all.length} records, ${JSON.stringify(all.slice(0, 5))}`);
+}
+{
+  // Several lines before the empty one: Fluent Bit 4.2 repeats those too, which nothing here can stop
+  const s = await connect();
+  s.write(Array.from({ length: 20 }, (_, i) => `<14>line ${i} ${'y'.repeat(90)}\n`).join('') + '\n');
+  await sleep(1000);
+  s.write('<14>one more\n');
+  await sleep(15000);
+  await settle();
+  console.log(`--  514, 20 lines of 100 characters and an empty line in a packet, then one line: ${got.splice(0).length} records`);
+  s.destroy();
+}
+
+await stop(fb);
 server.close();
 for (const f of failures) console.log(`FAIL ${f}`);
 console.log(`${checked - failures.length} of ${checked} passed`);

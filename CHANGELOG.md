@@ -16,6 +16,7 @@ Read this part first, then follow `https://logtide.dev/docs/upgrade-1-10/`.
 - **Expected downtime**: in our tests, with up to 5 million logs and 3 million detections, the API answered about 30 seconds after the start. With the backup included, nothing could be written for 63 to 92 seconds.
 - **Take the new `docker-compose.yml`**: the old file does not pass the new variables. PostgreSQL, Redis, ClickHouse and MongoDB are now published on `127.0.0.1` only; `DATABASE_BIND_ADDRESS=0.0.0.0` opens them again. The `mongodb` profile needs `MONGODB_USERNAME` and `MONGODB_PASSWORD`, or `MONGODB_AUTH=none`. If you created the MongoDB user by hand, enter that user, and its database in `MONGODB_AUTH_SOURCE`: authentication then stays on.
 - **With the `logging` profile, replace `fluent-bit.conf`, `parsers.conf` and `map_syslog_level.lua` together** and recreate the `fluent-bit` container. Mixed versions can lose lines or keep Fluent Bit from starting.
+- **Syslog times without a zone (RFC 3164) follow `TZ`** when `SYSLOG_TZ_OFFSET` is not set, summer time included. If you set `TZ` but your devices send UTC, set `SYSLOG_TZ_OFFSET=0`.
 - **Behind a reverse proxy, set `TRUST_PROXY`**: sign-in attempts and other limits now count by client address. Without it everybody shares the address of the proxy.
 - **Set `LOGTIDE_ENCRYPTION_KEY`** (`openssl rand -base64 32`) to connect GitHub, Linear, Jira or a private rule repository. Telegram, Pushover, ntfy and Jira Service Management work without it, with their tokens stored in clear. Keep a copy of the key: it cannot be recovered or rotated. A value of the wrong form stops the backend and the worker.
 - **Do not create destinations of the new types until every API and worker runs 1.10**: 1.9 does not hide their tokens from members.
@@ -47,6 +48,7 @@ Read this part first, then follow `https://logtide.dev/docs/upgrade-1-10/`.
 - **Search with groups, OR and regex**: `(service:api level:error) OR (service:db "timeout")`, `-(...)`, `path:~("^/api/v[0-9]+/")` and `~i("...")`, with the same answers on the three engines. They work in live tail, log alerts, saved views, the API and MCP too, and queries that were valid keep their meaning.
 - **Log patterns**: a new view of Logs groups similar messages and shows what is new, gone or more frequent than in another period. It reads up to 20,000 logs, at random when there are more.
 - **OTLP over gRPC**: logs, traces and metrics on port 4317, with the keys, limits and quotas of HTTP and optional TLS.
+- **Syslog with octet counting (RFC 6587)**: Fluent Bit takes it over TCP on port 601, so messages can hold line breaks. The port is not published until you remove the `#` in front of it in `docker-compose.yml`.
 
 #### Security
 
@@ -102,6 +104,7 @@ Read this part first, then follow `https://logtide.dev/docs/upgrade-1-10/`.
 - **Alerts lost or never evaluated**: the notice is saved with the decision and offered again if the queue or the worker stops in between. Metric and span rules evaluate every minute once, a rule that cannot be checked says so, and organizations take turns, so slow rules of one do not hold up the others.
 - **Redis or PostgreSQL going away**: requests, rate limits and caches go on without Redis, and the job queue without Redis starts again by itself after a database outage. A lost database connection no longer ends the process, and Docker checks that the worker is alive.
 - **Syslog in RFC 5424 and in the forward format of rsyslog was read wrong** (host, time and text), and some RFC 3164 lines lost part of their text. A line that matches no format now arrives whole.
+- **Fluent Bit gave up on logs after less than a minute** while LogTide did not answer. It now keeps them in memory and tries for about eight minutes.
 - **Sigma rules that did not follow the specification**: lists of maps, `null`, wildcards, upper and lower case and IPv6 are read as Sigma defines them. Your own rules that relied on the old reading are rewritten to fire as before.
 - **Logs with `null` in an optional field were refused**, which stopped most logs of the Kotlin and Java SDK up to 0.10. They now arrive without changing the SDK; what was refused before is not recovered.
 - **Hardware health**: a failed power supply is no longer hidden by one with the same name, a sensor no longer appears twice with two temperatures, and findings name the sensor.
