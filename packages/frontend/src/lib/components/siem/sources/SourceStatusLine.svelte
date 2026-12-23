@@ -2,6 +2,7 @@
   import type { SourceStatus } from '$lib/api/sigma-sources';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     source: SourceStatus;
@@ -38,11 +39,10 @@
     {/if}
   </p>
   {#if source.problem}
-    <p role="alert" class="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2">
-      The last sync failed: {source.problem.message}
+    <Notice tone="danger" compact title="The last sync failed: {source.problem.message}">
       {#if source.failingSince}
-        <span class="text-muted-foreground">Failing since <Timestamp value={source.failingSince} relative />. The rules stay as they are.</span>
+        Failing since <Timestamp value={source.failingSince} relative />. The rules stay as they are.
       {/if}
-    </p>
+    </Notice>
   {/if}
 </div>

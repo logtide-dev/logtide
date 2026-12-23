@@ -22,6 +22,8 @@
     sortHosts,
     type HardwareStatusFilter,
   } from '$lib/components/hardware/hardware-meta';
+  import Notice from '$lib/components/app/Notice.svelte';
+  import GoLink from '$lib/components/app/GoLink.svelte';
 
   // Hardware Health of every host, across the projects in scope (all of them
   // when none is selected). A host opens the Hardware tab of its host page.
@@ -200,10 +202,10 @@
     <div class="space-y-4">
       <HardwareSummaryCards hosts={sorted} bind:status={statusFilter} />
       {#if error}
-        <p class="text-sm text-destructive-text" role="alert">Could not refresh the list: {error}</p>
+        <Notice tone="danger" compact text="Could not refresh the list: {error}" />
       {/if}
       {#if failedProjects.length > 0}
-        <p class="text-sm text-warning-text" role="alert">Could not load the hosts of {failedNames}.</p>
+        <Notice tone="warning" compact text="Could not load the hosts of {failedNames}." />
       {/if}
       {#if visible.length === 0}
         <EmptyState
@@ -218,11 +220,11 @@
       {:else}
         <HardwareHostTable hosts={visible} {loading} projectNames={showProjectColumn ? projectNames : null} />
       {/if}
-      <p class="text-xs text-muted-foreground">
-        Open a host to see its components, findings and trends next to its CPU, memory and disks.
-        <a class="text-primary-text hover:underline" href={HARDWARE_DOCS_URL} target="_blank" rel="noopener noreferrer">
+      <p class="flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
+        <span>Open a host to see its components, findings and trends next to its CPU, memory and disks.</span>
+        <GoLink class="text-xs" href={HARDWARE_DOCS_URL} target="_blank">
           How Hardware Health works
-        </a>
+        </GoLink>
       </p>
     </div>
   {/if}

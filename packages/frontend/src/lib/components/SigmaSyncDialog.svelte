@@ -13,6 +13,8 @@
     import Loader2 from "@lucide/svelte/icons/loader-2";
     import CheckCircle from "@lucide/svelte/icons/check-circle";
     import AlertCircle from "@lucide/svelte/icons/alert-circle";
+    import Notice from "$lib/components/app/Notice.svelte";
+    import GoLink from "$lib/components/app/GoLink.svelte";
 
     interface Props {
         open: boolean;
@@ -146,11 +148,11 @@
                 {#if source}
                     <div class="space-y-1 text-sm" data-testid="sigmahq-source">
                         {#if noPackage}
-                            <p class="rounded-md bg-warning/15 p-3 text-warning-text">
+                            <Notice tone="warning" compact>
                                 This server has no SigmaHQ package yet, so the rules below can be read but not
                                 imported. It is downloaded from github.com: check that the server can reach it.
                                 Rules you write or paste work as always.
-                            </p>
+                            </Notice>
                         {:else}
                             <p class="text-muted-foreground">
                                 SigmaHQ release <span class="font-mono text-xs">{source.releases[0].tag}</span>{publishedOn
@@ -182,13 +184,12 @@
                     />
                 </div>
 
-                <div class="rounded-md bg-info/10 p-3 text-sm text-info-text" data-testid="sync-start-state">
-                    <p class="font-medium">{STARTS[startState]}</p>
-                    <p class="mt-1 text-xs">
-                        Rules you already have keep their state. Choose the state of new ones under
-                        <a href="/dashboard/security/rules/sources" class="underline underline-offset-2">Rule sources</a>.
-                    </p>
-                </div>
+                <Notice compact title={STARTS[startState]} data-testid="sync-start-state">
+                    Rules you already have keep their state. Choose the state of new ones under Rule sources.
+                    {#snippet actions()}
+                        <Button size="sm" variant="outline" class="h-8 max-md:h-11" href="/dashboard/security/rules/sources">Rule sources</Button>
+                    {/snippet}
+                </Notice>
 
                 <div class="space-y-2">
                     <Label>Notification channels (optional)</Label>
@@ -235,11 +236,12 @@
             </Dialog.Footer>
         {:else}
             <div class="space-y-4 py-4">
-                <p class="text-sm">
-                    <a href="/dashboard/security/rules/sync-results" class="underline underline-offset-2">
+                <div class="text-sm">
+                    <p class="text-muted-foreground">Every error and warning, and the rules that cannot run, are in the full result.</p>
+                    <GoLink href="/dashboard/security/rules/sync-results">
                         See the full result
-                    </a>: every error and warning, and the rules that cannot run.
-                </p>
+                    </GoLink>
+                </div>
                 <div class="flex items-center gap-3">
                     {#if syncResult.success}
                         <CheckCircle class="w-8 h-8 text-success-text" aria-hidden="true" />
@@ -285,48 +287,36 @@
                 </div>
 
                 {#if syncResult.warnings.length > 0}
-                    <div class="space-y-2">
-                        <h4 class="font-medium text-sm">
-                            Warnings ({syncResult.warnings.length})
-                        </h4>
-                        <div class="max-h-32 overflow-y-auto space-y-1">
+                    <Notice tone="warning" compact title="Warnings ({syncResult.warnings.length})">
+                        <div class="max-h-32 overflow-y-auto space-y-1 text-xs">
                             {#each syncResult.warnings.slice(0, 5) as warning}
-                                <div
-                                    class="text-xs bg-warning/15 text-warning-text p-2 rounded"
-                                >
-                                    {warning}
-                                </div>
+                                <p>{warning}</p>
                             {/each}
                             {#if syncResult.warnings.length > 5}
-                                <p class="text-xs text-muted-foreground">
+                                <p>
                                     and {syncResult.warnings.length - 5} more
                                 </p>
                             {/if}
                         </div>
-                    </div>
+                    </Notice>
                 {/if}
 
                 {#if syncResult.errors.length > 0}
-                    <div class="space-y-2">
-                        <h4 class="font-medium text-sm">
-                            Errors ({syncResult.errors.length})
-                        </h4>
-                        <div class="max-h-32 overflow-y-auto space-y-1">
+                    <Notice tone="danger" compact title="Errors ({syncResult.errors.length})">
+                        <div class="max-h-32 overflow-y-auto space-y-1 text-xs">
                             {#each syncResult.errors.slice(0, 5) as error}
-                                <div
-                                    class="text-xs bg-destructive/15 text-destructive-text p-2 rounded font-mono"
-                                >
+                                <p class="font-mono">
                                     <strong>{error.rule}:</strong>
                                     {error.error}
-                                </div>
+                                </p>
                             {/each}
                             {#if syncResult.errors.length > 5}
-                                <p class="text-xs text-muted-foreground">
+                                <p>
                                     and {syncResult.errors.length - 5} more
                                 </p>
                             {/if}
                         </div>
-                    </div>
+                    </Notice>
                 {/if}
             </div>
 

@@ -2,8 +2,8 @@
   import { untrack } from 'svelte';
   import { getCapabilityUsage, type CapabilityUsage } from '$lib/api/usage';
   import { capabilityLabel } from '$lib/utils/quota';
-  import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
-  import X from '@lucide/svelte/icons/x';
+  import Notice from '$lib/components/app/Notice.svelte';
+  import { Button } from '$lib/components/ui/button';
 
   interface Props {
     organizationId: string;
@@ -89,29 +89,18 @@
 </script>
 
 {#if visible}
-  <div
-    role="status"
+  <Notice
+    bar
+    tone={visible.state === 'blocked' ? 'danger' : 'warning'}
+    onDismiss={dismiss}
+    dismissLabel="Dismiss usage banner"
     data-testid="quota-banner"
-    class="flex items-start gap-3 border-b px-4 py-2 text-sm {visible.state === 'blocked'
-      ? 'border-destructive/40 bg-destructive/10 text-destructive-text'
-      : 'border-warning/40 bg-warning/10 text-warning-text'}"
   >
-    <TriangleAlert class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-    <p class="flex-1">
-      {#if visible.state === 'blocked'}
-        New {bannerLabel(visible.cap.capability)} data is being rejected because the limit was reached.
-      {:else}
-        Your organization is over its {bannerLabel(visible.cap.capability)} limit and is using its grace allowance.
-      {/if}
-      <a href={manageHref} class="ml-1 font-medium underline underline-offset-2">View usage</a>
-    </p>
-    <button
-      type="button"
-      class="rounded p-1 hover:bg-foreground/10"
-      aria-label="Dismiss usage banner"
-      onclick={dismiss}
-    >
-      <X class="h-4 w-4" aria-hidden="true" />
-    </button>
-  </div>
+    {#if visible.state === 'blocked'}
+      New {bannerLabel(visible.cap.capability)} data is being rejected because the limit was reached.
+    {:else}
+      Your organization is over its {bannerLabel(visible.cap.capability)} limit and is using its grace allowance.
+    {/if}
+    {#snippet actions()}<Button size="sm" variant="outline" class="h-8 max-md:h-11" href={manageHref}>View usage</Button>{/snippet}
+  </Notice>
 {/if}

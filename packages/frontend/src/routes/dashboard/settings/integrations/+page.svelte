@@ -12,10 +12,10 @@
   import Spinner from '$lib/components/Spinner.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
   import { Badge } from '$lib/components/ui/badge';
-  import * as Alert from '$lib/components/ui/alert';
   import IntegrationDialog from '$lib/components/integrations/IntegrationDialog.svelte';
   import DestinationRow from '$lib/components/integrations/DestinationRow.svelte';
   import { PROVIDERS } from '$lib/components/integrations/providers';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   let organizationId = $derived($currentOrganization?.id);
   let canManage = $derived($currentOrganization ? canManageMembers($currentOrganization.role) : false);
@@ -99,16 +99,13 @@
   {:else if loading}
     <div class="flex justify-center py-12"><Spinner size="md" /></div>
   {:else if loadError}
-    <div class="text-sm text-destructive-text bg-destructive/10 p-3 rounded-md" role="alert">{loadError}</div>
+    <Notice tone="danger" compact text={loadError} />
   {:else}
     {#if !encryptionAvailable}
-      <Alert.Root variant="destructive">
-        <Alert.Title>No encryption key</Alert.Title>
-        <Alert.Description>
-          Connecting a tracker needs LOGTIDE_ENCRYPTION_KEY. Set it to 32 random bytes in base64 (for example from
-          "openssl rand -base64 32") on the backend and the worker, then restart them.
-        </Alert.Description>
-      </Alert.Root>
+      <Notice tone="warning" title="No encryption key">
+        Connecting a tracker needs LOGTIDE_ENCRYPTION_KEY. Set it to 32 random bytes in base64 (for example from
+        "openssl rand -base64 32") on the backend and the worker, then restart them.
+      </Notice>
     {/if}
 
     <SettingsSection title="Connected trackers" description="Tokens are stored encrypted and never shown again.">

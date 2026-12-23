@@ -40,6 +40,7 @@
   import { cannotMatchNow, READINESS_STATES } from '$lib/components/siem/rules/readiness';
   import { RULE_STATE_OPTIONS, stateLabel, undoGroups } from '$lib/components/siem/rules/rule-states';
   import { sourcesAPI } from '$lib/api/sigma-sources';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   const PAGE_SIZE = 25;
   const SORT_KEYS: SigmaRuleSortKey[] = ['title', 'level', 'hits7d', 'lastFiredAt', 'createdAt'];
@@ -197,7 +198,6 @@
   const pageSelected = $derived(rules.length > 0 && rules.every((r) => selected.includes(r.id)));
 
   // svelte-check sees two copies of the Snippet type, as in the tables.
-  const asSnippet = (s: unknown) => s as Snippet;
 
   const selecting = $derived(canManage && selected.length > 0);
   const selectionTitle = $derived(`${selectedCount.toLocaleString('en-US')} selected`);
@@ -530,6 +530,16 @@
   <div class="space-y-4">
     <RuleFilters value={filters} onChange={onFiltersChange} {projects} />
 
+    {#each waitingSources as source (source.id)}
+      <Notice tone="warning" title="Rule changes from {source.name} wait for a decision" text="Nothing has changed yet.">
+        {#snippet actions()}
+          <Button size="sm" variant="outline" class="max-md:h-11" href="/dashboard/security/rules/sources/changes?source={source.id}&run={source.run}">
+            {canManage ? 'Review changes' : 'See changes'}
+          </Button>
+        {/snippet}
+      </Notice>
+    {/each}
+
     <ListPanel
       label="Rules"
       count={error ? null : total}
@@ -543,13 +553,12 @@
           ? undefined
           : 'Only owners and admins can change rules'}
       {loading}
-      notices={waitingSources.length > 0 ? asSnippet(waiting) : undefined}
     >
       {#snippet controls()}
         {#if selecting}
           <div class="flex flex-wrap items-center gap-2" role="region" aria-label="Bulk actions">
             {#if !allMatching && pageSelected && total > rules.length}
-              <Button size="sm" variant="link" class="max-md:h-11" disabled={selectingAll} onclick={selectAll}>
+              <Button size="sm" variant="ghost" class="max-md:h-11" disabled={selectingAll} onclick={selectAll}>
                 Select all {total.toLocaleString('en-US')} matching rules
               </Button>
             {/if}
@@ -630,19 +639,6 @@
     </ListPanel>
   </div>
 </div>
-
-{#snippet waiting()}
-  <ul class="space-y-1">
-    {#each waitingSources as source (source.id)}
-      <li role="status" class="flex flex-wrap items-center justify-between gap-2 text-sm">
-        <span>Rule changes from {source.name} wait for a decision. Nothing has changed yet.</span>
-        <a class="font-medium underline underline-offset-2" href="/dashboard/security/rules/sources/changes?source={source.id}&run={source.run}">
-          {canManage ? 'Review changes' : 'See changes'}
-        </a>
-      </li>
-    {/each}
-  </ul>
-{/snippet}
 
 {#if $currentOrganization}
   <ImportRuleDialog

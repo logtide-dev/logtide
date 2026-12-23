@@ -19,6 +19,7 @@
   } from '$lib/api/receivers';
   import ReceiverOptions from './ReceiverOptions.svelte';
   import { hasReceiverOptions, type ReceiverChoices } from './options';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     projectId: string;
@@ -268,7 +269,7 @@
       {/if}
 
       {#if error}
-        <div class="text-sm text-destructive-text bg-destructive/10 p-3 rounded-md" role="alert">{error}</div>
+        <Notice tone="danger" compact text={error} />
       {/if}
 
       <DialogFooter>

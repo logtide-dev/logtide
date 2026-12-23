@@ -5,7 +5,6 @@
   import Label from '$lib/components/ui/label/label.svelte';
   import Textarea from '$lib/components/ui/textarea/textarea.svelte';
   import Spinner from './Spinner.svelte';
-  import * as Alert from '$lib/components/ui/alert';
   import Plus from '@lucide/svelte/icons/plus';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
   import { checklistStore } from '$lib/stores/checklist';
@@ -14,6 +13,7 @@
   import { buildSnippets } from '$lib/components/connect/snippets';
   import type { ApiKeyType } from '$lib/api/api-keys';
   import { parseOrigins } from '$lib/utils/origins';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     onSubmit: (data: { name: string; type: ApiKeyType; allowedOrigins: string[] | null }) => Promise<{ apiKey: string; keyPrefix: string; type: ApiKeyType; message: string }>;
@@ -165,9 +165,7 @@
         </div>
 
         {#if error}
-          <div class="text-sm text-destructive-text bg-destructive/10 p-3 rounded-md" role="alert">
-            {error}
-          </div>
+          <Notice tone="danger" compact text={error} />
         {/if}
 
         <DialogFooter>
@@ -203,13 +201,10 @@
       </DialogHeader>
 
       <div class="space-y-4 py-4">
-        <Alert.Root variant="destructive">
-          <Alert.Title>Save this key now</Alert.Title>
-          <Alert.Description>
+        <Notice tone="warning" compact title="Save this key now">
             This is the only time you'll see this key. Copy it and store it securely.
             If you lose it, you'll need to create a new one.
-          </Alert.Description>
-        </Alert.Root>
+          </Notice>
 
         <div class="space-y-2">
           <Label>Your API key</Label>

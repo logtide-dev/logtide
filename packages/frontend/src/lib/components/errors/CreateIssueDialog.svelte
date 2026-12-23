@@ -15,9 +15,9 @@
   import Input from '$lib/components/ui/input/input.svelte';
   import Label from '$lib/components/ui/label/label.svelte';
   import { Textarea } from '$lib/components/ui/textarea';
-  import * as Alert from '$lib/components/ui/alert';
   import Spinner from '$lib/components/Spinner.svelte';
   import { PROVIDERS } from '$lib/components/integrations/providers';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     open: boolean;
@@ -152,10 +152,7 @@
             {/if}
           </div>
           {#if destination.isPublic}
-            <Alert.Root variant="destructive">
-              <Alert.Title>Public repository</Alert.Title>
-              <Alert.Description>Anyone can read this issue. Check the text before creating it.</Alert.Description>
-            </Alert.Root>
+            <Notice tone="warning" compact title="Public repository">Anyone can read this issue. Check the text before creating it.</Notice>
           {:else if destination.provider === 'github' && destination.isPublic === null}
             <p class="text-sm text-muted-foreground">
               Could not check whether this repository is public. Treat the text as public.
@@ -190,7 +187,7 @@
         {/if}
 
         {#if error}
-          <div class="text-sm text-destructive-text bg-destructive/10 p-3 rounded-md" role="alert">{error}</div>
+          <Notice tone="danger" compact text={error} />
           {#if sent?.link?.startsWith('https://')}
             <a class="break-all text-sm text-primary-text hover:underline" href={sent.link} target="_blank" rel="noopener noreferrer">
               {sent.link}

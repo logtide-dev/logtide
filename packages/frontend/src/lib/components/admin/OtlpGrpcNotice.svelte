@@ -1,7 +1,6 @@
 <script lang="ts">
-  import { Alert, AlertDescription, AlertTitle } from '$lib/components/ui/alert';
-  import { TriangleAlert } from '@lucide/svelte';
   import type { HealthStats } from '$lib/api/admin';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     grpc: HealthStats['otlpGrpc'];
@@ -11,12 +10,8 @@
 </script>
 
 {#if grpc?.status === 'failed'}
-  <Alert variant="destructive">
-    <TriangleAlert class="size-4" />
-    <AlertTitle>OTLP over gRPC is not running</AlertTitle>
-    <AlertDescription>
-      {grpc.error}. Logs, traces and metrics sent over HTTP are not affected. Change the setting and restart the
-      backend.
-    </AlertDescription>
-  </Alert>
+  <Notice tone="danger" title="OTLP over gRPC is not running">
+    {grpc.error}. Logs, traces and metrics sent over HTTP are not affected. Change the setting and restart the
+    backend.
+  </Notice>
 {/if}

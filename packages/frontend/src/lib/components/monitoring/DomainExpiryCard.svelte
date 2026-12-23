@@ -3,6 +3,7 @@
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import type { MonitorDetail } from '$lib/api/monitoring';
   import { daysLeftLabel } from './monitor-meta';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     detail: MonitorDetail | null;
@@ -53,12 +54,11 @@
       </dl>
     {/if}
     {#if problem === 'not_published' && detail.source !== 'manual'}
-      <div class="mt-3 rounded-md border border-warning/30 bg-warning/15 px-3 py-2 text-xs text-warning-text" role="status">
-        <p>{PROBLEMS.not_published} Edit the monitor to enter the date, or no notice will be sent.</p>
-        {#if onEnterDate}
-          <Button variant="outline" size="sm" class="mt-2" onclick={onEnterDate}>Enter the date</Button>
-        {/if}
-      </div>
+      <Notice tone="warning" compact class="mt-3" text="{PROBLEMS.not_published} Edit the monitor to enter the date, or no notice will be sent.">
+        {#snippet actions()}
+          {#if onEnterDate}<Button size="sm" variant="outline" class="h-8 max-md:h-11" onclick={onEnterDate}>Enter the date</Button>{/if}
+        {/snippet}
+      </Notice>
     {:else if problem && detail.source !== 'manual'}
       <p class="mt-2 text-xs text-muted-foreground" role="status">
         {PROBLEMS[problem]}

@@ -5,6 +5,7 @@
   import { shouldShowVerifyBanner } from '$lib/utils/email-verification';
   import Button from '$lib/components/ui/button/button.svelte';
   import MailWarning from '@lucide/svelte/icons/mail-warning';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   let visible = $state(false);
   let sending = $state(false);
@@ -41,20 +42,18 @@
 </script>
 
 {#if visible}
-  <div
-    role="status"
-    class="flex flex-wrap items-center gap-3 border-b border-warning/30 bg-warning/10 px-4 py-2 text-sm"
+  <Notice
+    bar
+    tone="warning"
+    icon={MailWarning}
+    title="Verify your email"
+    text="Confirm your address to create projects and API keys. We sent you a link."
   >
-    <MailWarning class="h-4 w-4 shrink-0 text-warning-text" />
-    <span class="font-medium">Verify your email</span>
-    <span class="text-muted-foreground">
-      Confirm your address to create projects and API keys. We sent you a link.
-    </span>
-    {#if message}
-      <span class={failed ? 'text-destructive-text' : 'text-muted-foreground'}>{message}</span>
-    {/if}
-    <Button variant="outline" size="sm" class="ml-auto" disabled={sending} onclick={resend}>
-      {sending ? 'Sending...' : 'Resend email'}
-    </Button>
-  </div>
+    {#if message}<p class={failed ? 'text-destructive-text' : 'font-medium'}>{message}</p>{/if}
+    {#snippet actions()}
+      <Button variant="outline" size="sm" class="h-8 max-md:h-11" disabled={sending} onclick={resend}>
+        {sending ? 'Sending...' : 'Resend email'}
+      </Button>
+    {/snippet}
+  </Notice>
 {/if}

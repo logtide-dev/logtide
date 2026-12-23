@@ -14,6 +14,7 @@
   import Label from '$lib/components/ui/label/label.svelte';
   import { SelectField } from '$lib/components/ui/select';
   import { PROVIDERS } from './providers';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     open: boolean;
@@ -115,7 +116,7 @@
       <p class="text-sm text-muted-foreground">{info.check}</p>
 
       {#if error}
-        <div class="text-sm text-destructive-text bg-destructive/10 p-3 rounded-md" role="alert">{error}</div>
+        <Notice tone="danger" compact text={error} />
       {/if}
 
       <DialogFooter>

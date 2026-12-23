@@ -8,6 +8,7 @@
   import Spinner from './Spinner.svelte';
   import { parseOrigins } from '$lib/utils/origins';
   import type { ApiKey, ApiKeyPatch } from '$lib/api/api-keys';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     /** The key being edited; the dialog is open while there is one. */
@@ -109,7 +110,7 @@
       </div>
 
       {#if error}
-        <div class="text-sm text-destructive-text bg-destructive/10 p-3 rounded-md" role="alert">{error}</div>
+        <Notice tone="danger" compact text={error} />
       {/if}
 
       <DialogFooter>

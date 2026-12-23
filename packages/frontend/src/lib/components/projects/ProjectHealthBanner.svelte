@@ -5,8 +5,8 @@
   import { projectHealthStore } from '$lib/stores/project-health';
   import { orgProjectsStore } from '$lib/stores/org-projects';
   import { readScopeFromUrl } from '$lib/stores/scope-url';
-  import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
-  import X from '@lucide/svelte/icons/x';
+  import Notice from '$lib/components/app/Notice.svelte';
+  import { Button } from '$lib/components/ui/button';
 
   interface Props {
     organizationId: string;
@@ -106,23 +106,14 @@
 </script>
 
 {#if visible}
-  <div
-    role="status"
+  <Notice
+    bar
+    tone="warning"
+    text={message}
+    onDismiss={dismiss}
+    dismissLabel="Dismiss health banner"
     data-testid="project-health-banner"
-    class="flex items-start gap-3 border-b border-warning/40 bg-warning/10 px-4 py-2 text-sm text-warning-text"
   >
-    <TriangleAlert class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-    <p class="flex-1">
-      {message}
-      <a {href} class="ml-1 font-medium underline underline-offset-2">Details</a>
-    </p>
-    <button
-      type="button"
-      class="rounded p-1 hover:bg-foreground/10"
-      aria-label="Dismiss health banner"
-      onclick={dismiss}
-    >
-      <X class="h-4 w-4" aria-hidden="true" />
-    </button>
-  </div>
+    {#snippet actions()}<Button size="sm" variant="outline" class="h-8 max-md:h-11" {href}>Details</Button>{/snippet}
+  </Notice>
 {/if}

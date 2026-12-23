@@ -15,6 +15,7 @@
   import Button from '$lib/components/ui/button/button.svelte';
   import { Badge } from '$lib/components/ui/badge';
   import { Card, CardContent } from '$lib/components/ui/card';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   const EVENT_LIMIT = 1000;
   const LOG_WINDOW_PADDING_MS = 60_000;
@@ -256,19 +257,19 @@
 
       {#snippet more()}
         {#if truncated}
-          <div class="flex flex-wrap items-center gap-3 rounded-md border border-warning/30 bg-warning/15 px-3 py-2 text-sm text-warning-text">
-            <p role="status">
+          <Notice tone="warning" compact>
               {#if summary}
                 Showing {events.length.toLocaleString('en-US')} of {summary.eventCount.toLocaleString('en-US')} events. The filters below look at these only.
               {:else}
                 Showing {events.length.toLocaleString('en-US')} events. The totals of the whole session could not be read, so the figures above are of these only.
               {/if}
-            </p>
-            <Button variant="outline" size="sm" class="text-foreground max-md:h-11" disabled={loadingMore || loading} onclick={loadMore}>
+            {#if moreError}<p role="alert" class="text-destructive-text">{moreError}</p>{/if}
+            {#snippet actions()}
+              <Button variant="outline" size="sm" class="text-foreground max-md:h-11" disabled={loadingMore || loading} onclick={loadMore}>
               {loadingMore ? 'Loading' : `Load next ${EVENT_LIMIT.toLocaleString('en-US')}`}
             </Button>
-            {#if moreError}<p role="alert" class="text-destructive-text">{moreError}</p>{/if}
-          </div>
+            {/snippet}
+          </Notice>
         {/if}
       {/snippet}
 
