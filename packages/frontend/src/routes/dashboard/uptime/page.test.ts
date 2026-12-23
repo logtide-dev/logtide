@@ -17,6 +17,7 @@ vi.mock('$lib/api/projects', () => ({
   ProjectsAPI: class {
     getProjects = h.getProjects;
   },
+  projectsAPI: { getProjects: h.getProjects },
 }));
 vi.mock('$lib/api/usage', () => ({ getCapabilityUsage: vi.fn().mockResolvedValue({ capabilities: [] }) }));
 vi.mock('$lib/stores/capabilities', () => ({ capabilitiesStore: { load: vi.fn(), limitOf: vi.fn().mockReturnValue(null) } }));

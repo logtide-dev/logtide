@@ -8,9 +8,7 @@ const sources = import.meta.glob(['/src/**/*.svelte', '!/src/**/*.harness.svelte
 }) as Record<string, string>;
 
 /** Redone on their own branches: a file leaves this list once its page uses Notice. */
-const BEING_REDONE = [
-  '/src/routes/dashboard/security/entities/detail/+page.svelte',
-];
+const BEING_REDONE: string[] = [];
 
 /** The error of a span is shown data, not a notice. */
 const NOT_NOTICES = ['/src/lib/components/traces/SpanDetailPanel.svelte', '/src/lib/components/exceptions/ExceptionDetailsDialog.svelte'];
