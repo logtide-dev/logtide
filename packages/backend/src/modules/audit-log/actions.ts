@@ -25,12 +25,14 @@ export const AUDIT_ACTIONS = {
   'project.hard_delete': 'data_modification',
   // api keys
   'apikey.created': 'config_change',
+  'apikey.updated': 'config_change',
   'apikey.revoked': 'config_change',
   // access tokens (MCP endpoint)
   'accesstoken.created': 'config_change',
   'accesstoken.revoked': 'config_change',
   // inbound webhook receivers (#155)
   'receiver.created': 'config_change',
+  'receiver.updated': 'config_change',
   'receiver.deleted': 'config_change',
   // users and membership
   'user.registered': 'user_management',
@@ -64,13 +66,42 @@ export const AUDIT_ACTIONS = {
   'rule.enabled': 'config_change',
   'rule.disabled': 'config_change',
   'rule.imported': 'config_change',
+  // detectors (impossible travel, log volume) and what analysts decide about them
+  'detector.created': 'config_change',
+  'detector.updated': 'config_change',
+  'detector.deleted': 'config_change',
+  'detector.known_place_changed': 'config_change',
+  'detector.address_changed': 'config_change',
+  'detector.user_erased': 'data_modification',
+  // how services map to Sigma logsources (target.type logsource_mapping | field_alias)
+  'compliance.tags_changed': 'config_change',
+  'coverage.scope_changed': 'config_change',
+  'mapping.created': 'config_change',
+  'mapping.updated': 'config_change',
+  'mapping.deleted': 'config_change',
+  // where rules come from: git repositories and SigmaHQ (target.type rule_source)
+  'rulesource.created': 'config_change',
+  'rulesource.updated': 'config_change',
+  'rulesource.deleted': 'config_change',
+  'rulesource.sync_requested': 'config_change',
+  'rulesource.synced': 'config_change',
+  'rulesource.sync_failed': 'config_change',
+  'rulesource.changes_accepted': 'config_change',
+  'rulesource.changes_dismissed': 'config_change',
   // log pipelines
   'pipeline.created': 'config_change',
   'pipeline.updated': 'config_change',
   'pipeline.deleted': 'config_change',
   'pipeline.imported': 'config_change',
+  // AI model prices set by an organization
+  'aiprice.updated': 'config_change',
+  'aiprice.removed': 'config_change',
   // error groups
   'errorgroup.updated': 'config_change',
+  'errorgroup.issue_created': 'config_change',
+  'errorgroup.issue_failed': 'config_change',
+  'errorgroup.issue_linked': 'config_change',
+  'errorgroup.issue_unlinked': 'config_change',
   // detection packs
   'detectionpack.enabled': 'config_change',
   // custom dashboards
@@ -86,6 +117,13 @@ export const AUDIT_ACTIONS = {
   'channel.created': 'config_change',
   'channel.updated': 'config_change',
   'channel.deleted': 'config_change',
+  // issue trackers
+  'integration.created': 'config_change',
+  'integration.updated': 'config_change',
+  'integration.deleted': 'config_change',
+  'integration.reconnect_required': 'config_change',
+  'integration.destination_set': 'config_change',
+  'integration.destination_removed': 'config_change',
   // uptime monitors (REST routes and MCP write tools) and scheduled maintenances
   'monitor.created': 'config_change',
   'monitor.updated': 'config_change',
@@ -112,8 +150,19 @@ export const AUDIT_ACTIONS = {
   'auth.provider_updated': 'config_change',
   'auth.provider_deleted': 'config_change',
   'auth.providers_reordered': 'config_change',
+  // risk score of entities
+  'risk.enabled': 'config_change',
+  'risk.disabled': 'config_change',
+  'risk.users_enabled': 'config_change',
+  'risk.users_disabled': 'config_change',
+  'risk.reset': 'config_change',
+  'risk.group_created': 'config_change',
+  'risk.group_updated': 'config_change',
+  'risk.group_deleted': 'config_change',
   // incidents
+  'incident.created': 'config_change',
   'incident.updated': 'config_change',
+  'incident.merged': 'config_change',
   'incident.status_changed': 'config_change',
   'incident.commented': 'config_change',
   'incident.deleted': 'data_modification',

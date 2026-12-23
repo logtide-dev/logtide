@@ -1,11 +1,13 @@
 <script lang="ts">
-    import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
     import { untrack, type Snippet } from "svelte";
     import { goto } from "$app/navigation";
     import { page as appPage } from "$app/state";
     import { adminAPI, type OrganizationBasic } from "$lib/api/admin";
     import { authStore } from "$lib/stores/auth";
     import { toastStore } from "$lib/stores/toast";
+    import ListPanel from '$lib/components/app/ListPanel.svelte';
+    import ListFilters from '$lib/components/app/ListFilters.svelte';
+    import ListSearch from '$lib/components/app/ListSearch.svelte';
     import PageHeader from "$lib/components/app/PageHeader.svelte";
     import RefreshControl from "$lib/components/app/RefreshControl.svelte";
     import { createAutoRefresh } from "$lib/utils/auto-refresh.svelte";
@@ -15,7 +17,6 @@
     import EmptyState from "$lib/components/app/EmptyState.svelte";
     import Timestamp from "$lib/components/app/Timestamp.svelte";
     import { Button } from "$lib/components/ui/button";
-    import { Input } from "$lib/components/ui/input";
     import { formatCount } from "$lib/utils/format-number";
     import { createLatestGuard } from "$lib/components/admin/latest-request";
     import {
@@ -152,11 +153,11 @@
     const asCell = (s: unknown) => s as Snippet<[OrgRow]>;
 
     const columns: DataTableColumn<OrgRow>[] = [
-        { key: "name", header: "Organization", sortable: true, class: "min-w-[12rem] max-w-[22rem]", cell: asCell(nameCell) },
-        { key: "owner", header: "Owner", class: "hidden md:table-cell", cell: asCell(ownerCell) },
-        { key: "members", header: "Members", sortable: true, class: "text-right tabular-nums", cell: asCell(membersCell) },
-        { key: "projects", header: "Projects", sortable: true, class: "text-right tabular-nums", cell: asCell(projectsCell) },
-        { key: "created_at", header: "Created", sortable: true, class: "whitespace-nowrap", cell: asCell(createdCell) },
+        { key: "name", header: "Organization", sortable: true, main: true, cell: asCell(nameCell) },
+        { key: "owner", header: "Owner", priority: 1, cell: asCell(ownerCell) },
+        { key: "members", header: "Members", sortable: true, priority: 2, class: "text-right tabular-nums", cell: asCell(membersCell) },
+        { key: "projects", header: "Projects", sortable: true, priority: 3, class: "text-right tabular-nums", cell: asCell(projectsCell) },
+        { key: "created_at", header: "Created", sortable: true, priority: 4, cell: asCell(createdCell) },
     ];
 </script>
 
@@ -168,7 +169,7 @@
     <div class="min-w-0">
         <a
             href="/dashboard/admin/organizations/{o.id}"
-            class="block truncate font-medium hover:text-primary hover:underline underline-offset-4"
+            class="block truncate font-medium hover:text-primary-text hover:underline underline-offset-4"
         >
             {o.name}
         </a>
@@ -180,7 +181,7 @@
     {#if o.ownerId && o.ownerEmail}
         <a
             href="/dashboard/admin/users/{o.ownerId}"
-            class="block max-w-[16rem] truncate text-sm hover:text-primary hover:underline underline-offset-4"
+            class="block max-w-[16rem] truncate text-sm hover:text-primary-text hover:underline underline-offset-4"
         >
             {o.ownerEmail}
         </a>
@@ -195,14 +196,14 @@
 
 {#snippet mobileRow(o: OrgRow)}
     <div class="space-y-1">
-        <a href="/dashboard/admin/organizations/{o.id}" class="block truncate font-medium hover:text-primary">{o.name}</a>
+        <a href="/dashboard/admin/organizations/{o.id}" class="block truncate font-medium hover:text-primary-text">{o.name}</a>
         <p class="truncate font-mono text-xs text-muted-foreground">{o.slug}</p>
         <p class="text-xs text-muted-foreground">
             {formatCount(o.memberCount)} {o.memberCount === 1 ? "member" : "members"},
             {formatCount(o.projectCount)} {o.projectCount === 1 ? "project" : "projects"}
         </p>
         {#if o.ownerId && o.ownerEmail}
-            <a href="/dashboard/admin/users/{o.ownerId}" class="block truncate text-xs text-muted-foreground hover:text-primary">
+            <a href="/dashboard/admin/users/{o.ownerId}" class="block truncate text-xs text-muted-foreground hover:text-primary-text">
                 Owner: {o.ownerEmail}
             </a>
         {/if}
@@ -220,16 +221,9 @@
         {/snippet}
     </PageHeader>
 
-    <div class="flex w-full flex-col gap-2 sm:flex-row sm:items-center">
-        <div class="relative w-full sm:max-w-md">
-<Input
-            {@attach shortcutKey(PAGE_KEYS.search, 'Search organizations')} type="search"
-            placeholder="Search by name or slug"
-            aria-label="Search organizations"
-            bind:value={searchText}
-        />
-</div>
-    </div>
+    <ListFilters>
+        <ListSearch label="Search organizations" placeholder="Search by name or slug" bind:value={searchText} />
+    </ListFilters>
 
     {#if showError}
         <EmptyState variant="error" title="Could not load organizations" description={error}>
@@ -239,11 +233,13 @@
         </EmptyState>
     {:else}
         <div class={loading && hasLoaded ? "opacity-60 transition-opacity" : "transition-opacity"} aria-busy={loading}>
+            <ListPanel label="Organizations" count={total} noun={['organization', 'organizations']} loading={showInitialSkeleton}>
             <DataTable
                 {columns}
                 rows={organizations}
                 loading={showInitialSkeleton}
                 rowKey={(o) => o.id}
+                rowHref={(o) => `/dashboard/admin/organizations/${o.id}`}
                 bind:sort
                 mobileRow={asCell(mobileRow)}
             >
@@ -267,10 +263,12 @@
                     {/if}
                 {/snippet}
             </DataTable>
+            {#snippet footer()}
+                {#if !showInitialSkeleton}
+                    <Pagination page={applied.page} pageSize={PAGE_SIZE} {total} onPageChange={changePage} />
+                {/if}
+            {/snippet}
+            </ListPanel>
         </div>
-
-        {#if !showInitialSkeleton}
-            <Pagination page={applied.page} pageSize={PAGE_SIZE} {total} onPageChange={changePage} />
-        {/if}
     {/if}
 </div>

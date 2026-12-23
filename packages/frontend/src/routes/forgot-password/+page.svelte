@@ -5,11 +5,11 @@
   import Button from '$lib/components/ui/button/button.svelte';
   import Input from '$lib/components/ui/input/input.svelte';
   import Label from '$lib/components/ui/label/label.svelte';
-  import { Alert, AlertDescription } from '$lib/components/ui/alert';
   import Spinner from '$lib/components/Spinner.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import MailCheck from '@lucide/svelte/icons/mail-check';
   import { smallLogoPath } from '$lib/utils/theme';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   const CONFIRMATION =
     'If an account exists for that address, we sent a link to reset the password. The link works for 1 hour.';
@@ -108,9 +108,7 @@
           <Button variant="outline" class="w-full" href="/login">Back to sign in</Button>
         {:else}
           {#if errorMessage}
-            <Alert variant="destructive">
-              <AlertDescription>{errorMessage}</AlertDescription>
-            </Alert>
+            <Notice tone="danger" compact text={errorMessage} />
           {/if}
           <form onsubmit={handleSubmit} class="space-y-4" novalidate>
             <div class="space-y-2">

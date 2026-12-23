@@ -56,6 +56,16 @@ describe('IncidentsService hardware source', () => {
     expect(events![0]).toMatchObject({ kind: 'hardware_check', summary: 'Hardware health changed' });
   });
 
+  it('starts with the label the last incident of the host had', async () => {
+    const s = await setup();
+    const { incident } = await incidentsService.openOrUpdateFromSource(s.input());
+    await incidentsService.update(incident.id, s.orgId, { status: 'resolved', tlp: 'RED' }, s.user.id);
+    const next = await incidentsService.openOrUpdateFromSource(s.input({ occurredAt: t2 }));
+    expect(next.created).toBe(true);
+    const row = await db.selectFrom('incidents').select('tlp').where('id', '=', next.incident.id).executeTakeFirstOrThrow();
+    expect(row.tlp).toBe('RED');
+  });
+
   it('updates the same active incident and escalates its severity', async () => {
     const s = await setup();
     const a = await incidentsService.openOrUpdateFromSource(s.input());

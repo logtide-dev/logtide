@@ -1,0 +1,251 @@
+{
+  "rdapConformance": [
+    "redacted",
+    "rdap_level_0"
+  ],
+  "objectClassName": "domain",
+  "links": [
+    {
+      "value": "https://rdap.nominet.uk/uk/domain/google.co.uk",
+      "rel": "self",
+      "href": "https://rdap.nominet.uk/uk/domain/google.co.uk",
+      "type": "application/rdap+json"
+    }
+  ],
+  "events": [
+    {
+      "eventAction": "registration",
+      "eventActor": "COMPUSOLVE",
+      "eventDate": "1999-02-14T11:29:16Z"
+    },
+    {
+      "eventAction": "last changed",
+      "eventDate": "2026-01-13T10:26:48.349955Z"
+    },
+    {
+      "eventAction": "expiration",
+      "eventDate": "2027-02-14T11:29:16Z"
+    },
+    {
+      "eventAction": "last update of RDAP database",
+      "eventDate": "2026-12-21T22:08:53.578Z"
+    }
+  ],
+  "status": [
+    "server transfer prohibited",
+    "server delete prohibited",
+    "server update prohibited"
+  ],
+  "handle": "D_15237971-UK",
+  "ldhName": "google.co.uk",
+  "unicodeName": "google.co.uk",
+  "secureDNS": {
+    "delegationSigned": false,
+    "maxSigLife": 3024000
+  },
+  "publicIds": [
+    {
+      "type": "Registry Identifier",
+      "identifier": "D_15237971-UK"
+    }
+  ],
+  "nameservers": [
+    {
+      "objectClassName": "nameserver",
+      "links": [
+        {
+          "value": "https://rdap.nominet.uk/uk/nameserver/ns1.google.com.",
+          "rel": "self",
+          "href": "https://rdap.nominet.uk/uk/nameserver/ns1.google.com.",
+          "type": "application/rdap+json"
+        }
+      ],
+      "status": [
+        "active",
+        "associated"
+      ],
+      "handle": "H_48083-UK",
+      "ldhName": "ns1.google.com.",
+      "unicodeName": "ns1.google.com."
+    },
+    {
+      "objectClassName": "nameserver",
+      "links": [
+        {
+          "value": "https://rdap.nominet.uk/uk/nameserver/ns2.google.com.",
+          "rel": "self",
+          "href": "https://rdap.nominet.uk/uk/nameserver/ns2.google.com.",
+          "type": "application/rdap+json"
+        }
+      ],
+      "status": [
+        "active",
+        "associated"
+      ],
+      "handle": "H_878329-UK",
+      "ldhName": "ns2.google.com.",
+      "unicodeName": "ns2.google.com."
+    },
+    {
+      "objectClassName": "nameserver",
+      "links": [
+        {
+          "value": "https://rdap.nominet.uk/uk/nameserver/ns3.google.com.",
+          "rel": "self",
+          "href": "https://rdap.nominet.uk/uk/nameserver/ns3.google.com.",
+          "type": "application/rdap+json"
+        }
+      ],
+      "status": [
+        "active",
+        "associated"
+      ],
+      "handle": "H_117864-UK",
+      "ldhName": "ns3.google.com.",
+      "unicodeName": "ns3.google.com."
+    },
+    {
+      "objectClassName": "nameserver",
+      "links": [
+        {
+          "value": "https://rdap.nominet.uk/uk/nameserver/ns4.google.com.",
+          "rel": "self",
+          "href": "https://rdap.nominet.uk/uk/nameserver/ns4.google.com.",
+          "type": "application/rdap+json"
+        }
+      ],
+      "status": [
+        "active",
+        "associated"
+      ],
+      "handle": "H_93738-UK",
+      "ldhName": "ns4.google.com.",
+      "unicodeName": "ns4.google.com."
+    }
+  ],
+  "redacted": [
+    {
+      "name": {
+        "type": "Registrant Name"
+      },
+      "reason": {
+        "description": "Server policy"
+      },
+      "postPath": "$.entities[?(@.roles[0]=='registrant')].vcardArray[1][?(@[0]=='fn')][3]",
+      "pathLang": "jsonpath",
+      "method": "emptyValue"
+    },
+    {
+      "name": {
+        "type": "Registrant Organization"
+      },
+      "reason": {
+        "description": "Server policy"
+      },
+      "prePath": "$.entities[?(@.roles[0]=='registrant')].vcardArray[1][?(@[0]=='org')]",
+      "pathLang": "jsonpath",
+      "method": "removal"
+    },
+    {
+      "name": {
+        "description": "Registrant Organisation Type"
+      },
+      "reason": {
+        "description": "Server policy"
+      },
+      "method": "removal"
+    },
+    {
+      "name": {
+        "description": "Registrant Identifier Label"
+      },
+      "reason": {
+        "description": "Server policy"
+      },
+      "method": "removal"
+    },
+    {
+      "name": {
+        "description": "Registrant Organisation Identifier"
+      },
+      "reason": {
+        "description": "Server policy"
+      },
+      "method": "removal"
+    },
+    {
+      "name": {
+        "type": "Registrant Street"
+      },
+      "reason": {
+        "description": "Server policy"
+      },
+      "postPath": "$.entities[?(@.roles[0]=='registrant')].vcardArray[1][?(@[0]=='adr')][3][:3]",
+      "pathLang": "jsonpath",
+      "method": "emptyValue"
+    },
+    {
+      "name": {
+        "type": "Registrant Postal Code"
+      },
+      "reason": {
+        "description": "Server policy"
+      },
+      "postPath": "$.entities[?(@.roles[0]=='registrant')].vcardArray[1][?(@[0]=='adr')][3][5]",
+      "pathLang": "jsonpath",
+      "method": "emptyValue"
+    },
+    {
+      "name": {
+        "type": "Registrant City"
+      },
+      "reason": {
+        "description": "Server policy"
+      },
+      "postPath": "$.entities[?(@.roles[0]=='registrant')].vcardArray[1][?(@[0]=='adr')][3][3]",
+      "pathLang": "jsonpath",
+      "method": "emptyValue"
+    },
+    {
+      "name": {
+        "description": "Registrant Country"
+      },
+      "reason": {
+        "description": "Server policy"
+      },
+      "method": "emptyValue"
+    },
+    {
+      "name": {
+        "description": "Registrant Region"
+      },
+      "reason": {
+        "description": "Server policy"
+      },
+      "method": "emptyValue"
+    },
+    {
+      "name": {
+        "type": "Registrant Email"
+      },
+      "reason": {
+        "description": "Server policy"
+      },
+      "prePath": "$.entities[?(@.roles[0]=='registrant')].vcardArray[1][?(@[0]=='email')]",
+      "replacementPath": "$.entities[?(@.roles[0]=='registrant')].vcardArray[1][?(@[0]=='email')][3]",
+      "pathLang": "jsonpath",
+      "method": "replacementValue"
+    },
+    {
+      "name": {
+        "type": "Registrant Phone"
+      },
+      "reason": {
+        "description": "Server policy"
+      },
+      "prePath": "$.entities[?(@.roles[0]=='registrant')].vcardArray[1][?(@[1].type=='voice')]",
+      "pathLang": "jsonpath",
+      "method": "removal"
+    }
+  ]
+}

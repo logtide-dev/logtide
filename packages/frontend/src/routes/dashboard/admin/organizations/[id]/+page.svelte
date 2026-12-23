@@ -209,16 +209,16 @@
     const asCell = (s: unknown) => s as Snippet<[never]>;
 
     const projectColumns: DataTableColumn<Project>[] = [
-        { key: "name", header: "Project", class: "min-w-[10rem]", cell: asCell(projectNameCell) },
-        { key: "logs", header: "Logs, 30 days", class: "text-right tabular-nums", cell: asCell(projectLogsCell) },
-        { key: "created", header: "Created", class: "whitespace-nowrap", cell: asCell(projectCreatedCell) },
+        { key: "name", header: "Project", main: true, cell: asCell(projectNameCell) },
+        { key: "logs", header: "Logs, 30 days", priority: 1, class: "text-right tabular-nums", cell: asCell(projectLogsCell) },
+        { key: "created", header: "Created", priority: 2, cell: asCell(projectCreatedCell) },
     ];
 
     const memberColumns: DataTableColumn<Member>[] = [
-        { key: "name", header: "Member", class: "min-w-[10rem]", cell: asCell(memberNameCell) },
-        { key: "email", header: "Email", class: "hidden md:table-cell", cell: asCell(memberEmailCell) },
-        { key: "role", header: "Role", cell: asCell(memberRoleCell) },
-        { key: "joined", header: "Joined", class: "whitespace-nowrap", cell: asCell(memberJoinedCell) },
+        { key: "name", header: "Member", main: true, cell: asCell(memberNameCell) },
+        { key: "email", header: "Email", priority: 2, fold: 'plain', cell: asCell(memberEmailCell) },
+        { key: "role", header: "Role", priority: 1, fold: 'plain', cell: asCell(memberRoleCell) },
+        { key: "joined", header: "Joined", priority: 3, cell: asCell(memberJoinedCell) },
     ];
 </script>
 
@@ -229,7 +229,7 @@
 {#snippet projectNameCell(p: Project)}
     <a
         href="/dashboard/admin/projects/{p.id}"
-        class="block truncate font-medium hover:text-primary hover:underline underline-offset-4"
+        class="block truncate font-medium hover:text-primary-text hover:underline underline-offset-4"
     >
         {p.name}
     </a>
@@ -244,7 +244,7 @@
 {#snippet memberNameCell(m: Member)}
     <a
         href="/dashboard/admin/users/{m.id}"
-        class="block truncate font-medium hover:text-primary hover:underline underline-offset-4"
+        class="block truncate font-medium hover:text-primary-text hover:underline underline-offset-4"
     >
         {m.name || m.email}
     </a>
@@ -260,7 +260,7 @@
 
 {#snippet projectMobileRow(p: Project)}
     <div class="space-y-1">
-        <a href="/dashboard/admin/projects/{p.id}" class="block truncate font-medium hover:text-primary">{p.name}</a>
+        <a href="/dashboard/admin/projects/{p.id}" class="block truncate font-medium hover:text-primary-text">{p.name}</a>
         <p class="text-xs text-muted-foreground">
             {#if projectLogs && p.id in projectLogs}{formatCount(projectLogs[p.id])} logs in 30 days{:else}Created <Timestamp value={p.created_at} relative />{/if}
         </p>
@@ -270,7 +270,7 @@
 {#snippet memberMobileRow(m: Member)}
     <div class="space-y-1">
         <div class="flex items-center justify-between gap-2">
-            <a href="/dashboard/admin/users/{m.id}" class="block truncate font-medium hover:text-primary">{m.name || m.email}</a>
+            <a href="/dashboard/admin/users/{m.id}" class="block truncate font-medium hover:text-primary-text">{m.name || m.email}</a>
             <Badge variant={m.role === "owner" ? "default" : "secondary"}>{m.role}</Badge>
         </div>
         <p class="truncate text-xs text-muted-foreground">{m.email}</p>
@@ -332,6 +332,7 @@
                             columns={projectColumns}
                             rows={org.projects}
                             rowKey={(p) => p.id}
+                            rowHref={(p) => `/dashboard/admin/projects/${p.id}`}
                             mobileRow={asCell(projectMobileRow)}
                         >
                             {#snippet empty()}No projects in this organization.{/snippet}
@@ -345,6 +346,7 @@
                             columns={memberColumns}
                             rows={org.members}
                             rowKey={(m) => m.id}
+                            rowHref={(m) => `/dashboard/admin/users/${m.id}`}
                             mobileRow={asCell(memberMobileRow)}
                         >
                             {#snippet empty()}No members in this organization.{/snippet}
@@ -390,7 +392,7 @@
                                 </p>
                             </div>
                             {#if retentionError}
-                                <p class="text-sm text-destructive" role="alert">{retentionError}</p>
+                                <p class="text-sm text-destructive-text" role="alert">{retentionError}</p>
                             {/if}
                             <Button {@attach shortcutKey(PAGE_KEYS.save, 'Save')} onclick={saveRetention} disabled={savingRetention || !retentionDirty}>
                                 <Save class="mr-2 h-4 w-4" />

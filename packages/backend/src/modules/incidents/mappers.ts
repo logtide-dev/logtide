@@ -1,6 +1,7 @@
 import type { Selectable } from 'kysely';
 import type { Incident, IncidentListItem, IncidentSource, IncidentSourceRef } from '@logtide/shared';
 import type { IncidentsTable } from '../../database/types.js';
+import { readAttack } from '../siem/attack/read.js';
 
 /** An incidents row plus the columns joined in by the incidents service list query. */
 export type IncidentJoinedRow = Selectable<IncidentsTable> & {
@@ -10,6 +11,7 @@ export type IncidentJoinedRow = Selectable<IncidentsTable> & {
   alert_rule_name: string | null;
   monitor_name: string | null;
   hardware_host_name: string | null;
+  receiver_name: string | null;
 };
 
 export function mapIncidentRow(row: Selectable<IncidentsTable>): Incident {
@@ -27,14 +29,21 @@ export function mapIncidentRow(row: Selectable<IncidentsTable>): Incident {
     timeWindowEnd: row.time_window_end,
     detectionCount: row.detection_count,
     affectedServices: row.affected_services,
-    mitreTactics: row.mitre_tactics,
-    mitreTechniques: row.mitre_techniques,
+    ...readAttack(row.mitre_techniques, row.mitre_tactics),
     ipReputation: row.ip_reputation,
     geoData: row.geo_data,
     source: (row.source ?? 'sigma') as IncidentSource,
     monitorId: row.monitor_id ?? null,
     alertRuleId: row.alert_rule_id ?? null,
     hardwareHostId: row.hardware_host_id ?? null,
+    receiverId: row.receiver_id ?? null,
+    externalUrl: row.external_url ?? null,
+    previousIncidentId: row.previous_incident_id ?? null,
+    mergedIntoIncidentId: row.merged_into_incident_id ?? null,
+    severitySetByHand: !!row.manual_severity,
+    priority: row.priority ?? null,
+    tlp: row.tlp ?? null,
+    caseReference: row.case_reference ?? null,
     acknowledgedAt: row.acknowledged_at ?? null,
     acknowledgedBy: row.acknowledged_by ?? null,
     resolvedBy: row.resolved_by ?? null,
@@ -55,6 +64,9 @@ function sourceRefOf(row: IncidentJoinedRow): IncidentSourceRef | null {
   if (row.source === 'hardware' && row.hardware_host_id && row.hardware_host_name !== null) {
     return { kind: 'hardware', id: row.hardware_host_id, name: row.hardware_host_name };
   }
+  if (row.source === 'external' && row.receiver_id && row.receiver_name !== null) {
+    return { kind: 'receiver', id: row.receiver_id, name: row.receiver_name };
+  }
   return null;
 }
 
@@ -66,6 +78,7 @@ export function mapIncidentListRow(row: IncidentJoinedRow): IncidentListItem {
     alert_rule_name: _alertRuleName,
     monitor_name: _monitorName,
     hardware_host_name: _hardwareHostName,
+    receiver_name: _receiverName,
     ...incidentRow
   } = row;
 

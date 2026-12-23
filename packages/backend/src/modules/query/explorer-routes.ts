@@ -7,6 +7,8 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { requireFullAccess } from '../auth/guards.js';
 import { auditLogService } from '../audit-log/service.js';
 import { LogQueryError } from './build-log-filter.js';
+import { QueryTimeoutError, RegexNotSupportedError } from '@logtide/reservoir';
+import { isValidTimeZone } from '@logtide/shared';
 import {
   DISCOVER_DEFAULT_SAMPLE_SIZE,
   DISCOVER_MAX_SAMPLE_SIZE,
@@ -37,9 +39,14 @@ const FIELDS_MIN_SAMPLE_SIZE = 100;
  */
 export const EXPLORER_MAX_RANGE_MS = 31 * 24 * 60 * 60 * 1000;
 
+/** What every search and count of logs answers when the database stops it at the time limit. */
+export const SEARCH_TIMEOUT_MESSAGE =
+  'The search took too long. Narrow the time range or pick a service, then try again.';
+
 /** True for an engine time limit error: Mongo 50, ClickHouse 159, Postgres 57014. */
 export function isEngineTimeout(err: unknown, depth = 0): boolean {
   if (!err || typeof err !== 'object' || depth > 3) return false;
+  if (err instanceof QueryTimeoutError) return true;
   const e = err as { code?: unknown; codeName?: unknown; type?: unknown; cause?: unknown };
   if (e.code === 50 || e.code === '50' || e.codeName === 'MaxTimeMSExpired') return true;
   if (e.code === 159 || e.code === '159' || e.type === 'TIMEOUT_EXCEEDED') return true;
@@ -53,7 +60,7 @@ interface LogReadRequest {
 }
 
 /** Access checks plus the shared filter params; null when a reply was sent. */
-async function readLogRead(request: FastifyRequest, reply: FastifyReply): Promise<LogReadRequest | null> {
+export async function readLogRead(request: FastifyRequest, reply: FastifyReply): Promise<LogReadRequest | null> {
   if (!(await requireFullAccess(request, reply))) return null;
   const query = request.query as Record<string, unknown>;
   const read = readLogFilterRequest(query);
@@ -78,22 +85,22 @@ async function readLogRead(request: FastifyRequest, reply: FastifyReply): Promis
  * explorer param (`{ error }`); rethrows anything else (hook rejections,
  * capability errors, server errors reach the global error handler).
  */
-function handleQueryError(reply: FastifyReply, err: unknown): FastifyReply {
+export function handleQueryError(reply: FastifyReply, err: unknown): FastifyReply {
   if (err instanceof LogQueryError) {
     return reply.code(400).send({ error: err.message, position: err.position });
   }
-  if (err instanceof ExplorerParamError) {
+  if (err instanceof ExplorerParamError || err instanceof RegexNotSupportedError) {
     return reply.code(400).send({ error: err.message });
   }
   if (isEngineTimeout(err)) {
     return reply.code(503).send({
-      error: 'The query took too long to run. Narrow the time range or add filters and try again.',
+      error: SEARCH_TIMEOUT_MESSAGE,
     });
   }
   throw err;
 }
 
-function recordStatsViewed(projectId: string | string[], metadata: Record<string, unknown>): void {
+export function recordStatsViewed(projectId: string | string[], metadata: Record<string, unknown>): void {
   void auditLogService.record({
     action: 'data.stats_viewed',
     target: { type: 'project', id: Array.isArray(projectId) ? projectId.join(',') : projectId },
@@ -141,17 +148,22 @@ export const logExplorerRoutes: FastifyPluginAsync = async (fastify) => {
         properties: {
           ...LOG_FILTER_QUERYSTRING_PROPERTIES,
           bucketSeconds: { type: 'integer', minimum: 1, maximum: HISTOGRAM_MAX_BUCKET_SECONDS },
+          // With bucketSeconds 86400: the days of this IANA time zone instead of UTC days.
+          timezone: { type: 'string', maxLength: 64 },
         },
       },
     },
     handler: async (request, reply) => {
       const read = await readLogRead(request, reply);
       if (!read) return;
-      const { bucketSeconds } = request.query as { bucketSeconds?: number };
+      const { bucketSeconds, timezone } = request.query as { bucketSeconds?: number; timezone?: string };
+      if (timezone !== undefined && !isValidTimeZone(timezone)) {
+        return reply.code(400).send({ error: 'Unknown time zone' });
+      }
 
       let result;
       try {
-        result = await queryService.getHistogram({ ...read.params, bucketSeconds });
+        result = await queryService.getHistogram({ ...read.params, bucketSeconds, timeZone: timezone });
       } catch (err) {
         return handleQueryError(reply, err);
       }

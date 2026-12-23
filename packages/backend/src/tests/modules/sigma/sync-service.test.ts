@@ -82,7 +82,7 @@ describe('SigmaSyncService - extra methods', () => {
       expect(status.syncedRules).toBe(0);
       expect(status.failedRules).toBe(0);
       expect(status.lastSyncedAt).toBeNull();
-      expect(status.nextScheduledSync).toBeInstanceOf(Date);
+      expect(status.nextScheduledSync).toBeNull();
     });
 
     it('reflects correct counts after inserting rules', async () => {
@@ -121,17 +121,15 @@ describe('SigmaSyncService - extra methods', () => {
       expect(status.lastSyncedAt).toBeInstanceOf(Date);
     });
 
-    it('nextScheduledSync is in the future', async () => {
+    it('says when SigmaHQ is really read next, only to who has rules from it', async () => {
+      await db.insertInto('sigma_rules').values({
+        organization_id: orgId, title: 'Rule', logsource: {}, detection: {}, sigmahq_path: 'rules/linux/a.yml',
+      }).execute();
       const status = await service.getSyncStatus(orgId);
+      const row = await db.selectFrom('sigma_repositories').select('next_check_at').where('organization_id', '=', orgId).executeTakeFirstOrThrow();
+      expect(status.nextScheduledSync).toEqual(new Date(row.next_check_at!));
       expect(status.nextScheduledSync!.getTime()).toBeGreaterThan(Date.now());
-    });
-
-    it('nextScheduledSync is set to 2:00 AM', async () => {
-      const status = await service.getSyncStatus(orgId);
-      const next = status.nextScheduledSync!;
-      expect(next.getHours()).toBe(2);
-      expect(next.getMinutes()).toBe(0);
-      expect(next.getSeconds()).toBe(0);
+      expect((await service.getSyncStatus(otherOrgId)).nextScheduledSync).toBeNull();
     });
   });
 
@@ -475,10 +473,9 @@ describe('SigmaSyncService - extra methods', () => {
         selection: { categories: ['linux'] },
         autoCreateAlerts: true,
         emailRecipients: ['first@example.com'],
-        webhookUrl: 'https://example.com/first',
       });
 
-      const before = await db.selectFrom('alert_rules').select(['id', 'email_recipients', 'webhook_url']).where('organization_id', '=', orgId).execute();
+      const before = await db.selectFrom('alert_rules').select(['id', 'email_recipients']).where('organization_id', '=', orgId).execute();
       expect(before).toHaveLength(1);
 
       // new upstream commit, resync with different recipients
@@ -487,14 +484,12 @@ describe('SigmaSyncService - extra methods', () => {
         selection: { categories: ['linux'] },
         autoCreateAlerts: true,
         emailRecipients: ['second@example.com'],
-        webhookUrl: 'https://example.com/second',
       });
 
-      const after = await db.selectFrom('alert_rules').select(['id', 'email_recipients', 'webhook_url']).where('organization_id', '=', orgId).execute();
+      const after = await db.selectFrom('alert_rules').select(['id', 'email_recipients']).where('organization_id', '=', orgId).execute();
       expect(after).toHaveLength(1);
       expect(after[0].id).toBe(before[0].id);
       expect(after[0].email_recipients).toEqual(['first@example.com']);
-      expect(after[0].webhook_url).toBe('https://example.com/first');
 
       const rule = await db.selectFrom('sigma_rules').select(['alert_rule_id', 'sigmahq_commit']).where('sigmahq_path', '=', 'rules/linux/resync.yml').executeTakeFirstOrThrow();
       expect(rule.alert_rule_id).toBe(before[0].id);

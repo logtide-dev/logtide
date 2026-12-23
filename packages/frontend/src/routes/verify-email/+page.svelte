@@ -82,7 +82,7 @@
         {:else if status === 'done'}
           <CircleCheck class="h-6 w-6 text-success-text" />
         {:else}
-          <CircleAlert class="h-6 w-6 text-destructive" />
+          <CircleAlert class="h-6 w-6 text-destructive-text" />
         {/if}
       </div>
       <CardTitle>
@@ -142,7 +142,7 @@
               {resending ? 'Sending...' : 'Send a new link'}
             </Button>
             {#if resendError}
-              <p class="text-destructive">{resendError}</p>
+              <p class="text-destructive-text">{resendError}</p>
             {/if}
           </form>
         {/if}

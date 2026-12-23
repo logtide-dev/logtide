@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { db } from '../../../database/index.js';
+import { randomUUID } from 'node:crypto';
+import { zonedDayKey } from '@logtide/shared';
 import { SiemService } from '../../../modules/siem/service.js';
 import { SiemDashboardService } from '../../../modules/siem/dashboard-service.js';
 import { createTestAlertRule, createTestContext, createTestLog } from '../../helpers/factories.js';
@@ -13,6 +15,42 @@ describe('SIEM Dashboard Service', () => {
         await db.deleteFrom('detection_events').execute();
         await db.deleteFrom('incidents').execute();
         await db.deleteFrom('sigma_rules').execute();
+    });
+
+    it('groups a window over two weeks by the days of the zone asked for', async () => {
+        const { organization, project } = await createTestContext();
+        const day = 86_400_000;
+        const at = new Date(Math.floor(Date.now() / day) * day - 3 * day - 30 * 60_000);
+        const rule = await db
+            .insertInto('sigma_rules')
+            .values({ organization_id: organization.id, title: 'r', logsource: {}, detection: {} })
+            .returning('id')
+            .executeTakeFirstOrThrow();
+        await db
+            .insertInto('detection_events')
+            .values({
+                organization_id: organization.id,
+                project_id: project.id,
+                sigma_rule_id: rule.id,
+                time: at,
+                severity: 'high',
+                service: 'api',
+                log_level: 'error',
+                log_message: 'x',
+                log_id: randomUUID(),
+                rule_title: 'r',
+            })
+            .execute();
+        const timeline = async (timeZone?: string) =>
+            (await dashboardService.getDashboardStats({ organizationId: organization.id, timeRange: '30d', timeZone })).timeline;
+
+        const [rome] = await timeline('Europe/Rome');
+        expect(rome.dayZone).toBe('Europe/Rome');
+        expect(rome.count).toBe(1);
+        expect(zonedDayKey(new Date(rome.timestamp).getTime(), 'Europe/Rome')).toBe(zonedDayKey(at.getTime(), 'Europe/Rome'));
+        const [utc] = await timeline();
+        expect(utc.dayZone).toBe('UTC');
+        expect(new Date(utc.timestamp).getTime()).toBe(Math.floor(at.getTime() / day) * day);
     });
 
     it('should get dashboard stats with all widgets', async () => {

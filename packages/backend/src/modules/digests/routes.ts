@@ -5,6 +5,7 @@
  * recipient list. Reads need membership; writes need owner/admin.
  */
 
+import { timeZoneSchema } from '../../utils/time-zone-param.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { digestsService } from './service.js';
@@ -41,6 +42,7 @@ const configBodySchema = z
     deliveryDayOfWeek: z.number().int().min(0).max(6).nullish(),
     enabled: z.boolean(),
     sections: sectionsSchema,
+    timeZone: timeZoneSchema.optional(),
   })
   .refine((body) => body.frequency !== 'weekly' || body.deliveryDayOfWeek != null, {
     message: 'deliveryDayOfWeek is required for weekly digests',
@@ -134,6 +136,7 @@ export async function digestsRoutes(fastify: FastifyInstance) {
         deliveryDayOfWeek: body.deliveryDayOfWeek,
         enabled: body.enabled,
         sections: body.sections,
+        timeZone: body.timeZone,
       });
 
       const sections = mergeDigestSections(config.sections);
@@ -145,6 +148,7 @@ export async function digestsRoutes(fastify: FastifyInstance) {
         metadata: {
           frequency: config.frequency,
           deliveryHour: config.delivery_hour,
+          timeZone: config.time_zone,
           enabled: config.enabled,
           enabledSections: DIGEST_SECTION_KEYS.filter((key) => sections[key]),
         },

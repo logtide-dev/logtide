@@ -7,7 +7,21 @@ import type { ChannelDisplayType } from '../utils/webhook-flavor.js';
 /**
  * Notification channel type
  */
-export type NotificationChannelType = 'email' | 'webhook' | 'pagerduty';
+export type NotificationChannelType =
+  | 'email'
+  | 'webhook'
+  | 'pagerduty'
+  | 'telegram'
+  | 'pushover'
+  | 'ntfy'
+  | 'jsm';
+
+/**
+ * How the secrets of a channel are stored: encrypted, in clear, or encrypted
+ * with a key this server does not have any more (the channel must be
+ * reconnected). `none` = the channel holds no secret.
+ */
+export type SecretState = 'encrypted' | 'plain' | 'reconnect' | 'none';
 
 /**
  * Event types that can be associated with notification channels
@@ -67,9 +81,49 @@ export interface PagerDutyChannelConfig {
 }
 
 /**
+ * Telegram channel configuration (bot token, chat, optional forum topic)
+ */
+export interface TelegramChannelConfig {
+  botToken: string;
+  chatId: string;
+  topicId?: string;
+}
+
+/**
+ * Pushover channel configuration
+ */
+export interface PushoverChannelConfig {
+  userKey: string;
+  appToken: string;
+}
+
+/**
+ * ntfy channel configuration; the token is optional, `null` on update removes it
+ */
+export interface NtfyChannelConfig {
+  serverUrl: string;
+  topic: string;
+  token?: string | null;
+}
+
+/**
+ * Jira Service Management channel configuration (key of an API integration)
+ */
+export interface JsmChannelConfig {
+  apiKey: string;
+}
+
+/**
  * Union of all channel configs
  */
-export type ChannelConfig = EmailChannelConfig | WebhookChannelConfig | PagerDutyChannelConfig;
+export type ChannelConfig =
+  | EmailChannelConfig
+  | WebhookChannelConfig
+  | PagerDutyChannelConfig
+  | TelegramChannelConfig
+  | PushoverChannelConfig
+  | NtfyChannelConfig
+  | JsmChannelConfig;
 
 /**
  * Notification channel entity
@@ -83,6 +137,8 @@ export interface NotificationChannel {
   config: ChannelConfig;
   /** Server-computed destination flavor (slack, teams, discord...) from the raw URL; set on API responses. */
   displayType?: ChannelDisplayType;
+  /** Set on API responses. */
+  secretState?: SecretState;
   description: string | null;
   createdBy: string | null;
   createdAt: Date;
@@ -123,6 +179,8 @@ export interface NotificationContext {
   severity?: 'critical' | 'high' | 'medium' | 'low' | 'informational';
   metadata?: Record<string, unknown>;
   link?: string;
+  /** About a TLP:RED incident: already cut, and emails are worded like all the others about one. */
+  restricted?: boolean;
 }
 
 /**

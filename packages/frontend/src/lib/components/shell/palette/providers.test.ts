@@ -129,7 +129,7 @@ describe('default palette providers', () => {
       '/dashboard/settings/audit-log': 'Audit log',
       '/dashboard/settings/pii-masking': 'PII masking',
       '/dashboard/settings/pipelines': 'Pipelines',
-      '/dashboard/settings/patterns': 'Identifier extraction',
+      '/dashboard/settings/identifiers': 'Identifiers',
       '/dashboard/settings/notifications/destinations': 'Destinations',
       '/dashboard/settings/notifications/routing': 'Routing',
       '/dashboard/settings/notifications/digests': 'Digests',
@@ -178,6 +178,22 @@ describe('default palette providers', () => {
     expect(nav.items.find((i) => i.id === 'nav:logs')!.shortcut).toBe('g l');
     expect(nav.items.find((i) => i.id === 'nav:security-overview')!.label).toBe('Security overview');
     expect(nav.items.find((i) => i.id === 'nav:security-rules')!.shortcut).toBe('g n');
+  });
+
+  it('finds the pages of the groups by names that stand on their own', async () => {
+    const byLabel = Object.fromEntries((await group('navigation')).items.map((i) => [i.label, i.href]));
+    expect(byLabel).toMatchObject({
+      'Security overview': '/dashboard/security',
+      Detections: '/dashboard/security/detections',
+      'Detection rules': '/dashboard/security/rules',
+      'Log sources': '/dashboard/security/log-sources',
+      'Rule exceptions': '/dashboard/security/exceptions',
+      'ATT&CK coverage': '/dashboard/security/coverage',
+      Compliance: '/dashboard/security/compliance',
+      Detectors: '/dashboard/security/detectors',
+      'Entity risk scores': '/dashboard/security/entities',
+      'Rule sources': '/dashboard/security/rules/sources',
+    });
   });
 
   it('navigation does not offer external links', async () => {

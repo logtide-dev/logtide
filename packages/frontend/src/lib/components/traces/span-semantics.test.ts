@@ -25,6 +25,13 @@ function span(attributes: Record<string, unknown> | null): SpanRecord {
 }
 
 describe('spanBadges', () => {
+  it('keeps the database next to the two HTTP badges', () => {
+    const labels = (attrs: Record<string, unknown>) => spanBadges(span(attrs)).map((b) => b.label);
+    expect(labels({ 'http.method': 'GET', 'http.status_code': 200, 'db.system': 'redis' })).toEqual(['GET', '200', 'redis']);
+    expect(labels({ 'http.method': 'GET', 'http.status_code': 200, 'messaging.system': 'kafka' })).toEqual(['GET', '200', 'kafka']);
+    expect(labels({ 'http.method': 'GET', 'http.status_code': 200, 'cache.hit': true })).toEqual(['GET', '200']);
+  });
+
   it('returns nothing without attributes', () => {
     expect(spanBadges(span(null))).toEqual([]);
     expect(spanBadges(span({}))).toEqual([]);
@@ -85,7 +92,7 @@ describe('spanBadges', () => {
     expect(spanBadges(span({ 'gen_ai.operation.name': 'chat' }))[0]).toMatchObject({ label: 'chat', tone: 'critical' });
   });
 
-  it('caps at two badges in priority order', () => {
+  it('caps at two badges in priority order, the database aside', () => {
     const badges = spanBadges(
       span({
         'gen_ai.operation.name': 'chat',
@@ -95,7 +102,7 @@ describe('spanBadges', () => {
         'http.request.method': 'GET',
       })
     );
-    expect(badges.map((b) => b.label)).toEqual(['GET', '200']);
+    expect(badges.map((b) => b.label)).toEqual(['GET', '200', 'redis']);
   });
 
   it('skips missing tiers when capping', () => {

@@ -1,3 +1,4 @@
+import type { LogRegex } from '@logtide/shared';
 import type {
   EngineType,
   StorageConfig,
@@ -33,6 +34,7 @@ import type {
   TraceQueryResult,
   TraceQueryResultWithoutTotal,
   IngestSpansResult,
+  UpsertTracesResult,
   ServiceDependencyResult,
   ServiceHealthStat,
   SpanTimeseriesParams,
@@ -59,7 +61,11 @@ import type {
   LogHistogramResult,
   LogFacetsParams,
   LogFacetsResult,
+  LogSampleParams,
+  LogSampleResult,
   DiscoverMetadataKeysParams,
+  ServiceActivityParams,
+  ServiceActivityResult,
   MetadataKeyOccurrence,
   OperationStatsParams,
   OperationStat,
@@ -71,6 +77,12 @@ import type {
   SpanConversationsParams,
   SpanConversationsResult,
   SpanConversationTurnsParams,
+  SpanModel,
+  SpanModelsParams,
+  SpanTokenUsage,
+  SpanTokenUsageParams,
+  SpanConversationOpening,
+  SpanConversationOpeningsParams,
   SpanConversationTurnsResult,
   SpanAggregateParams,
   SpanAggregateResult,
@@ -92,6 +104,7 @@ import {
   normalizeLogFilter,
   normalizeHistogramParams,
   normalizeFacetsParams,
+  normalizeLogSampleParams,
   normalizeDiscoverParams,
   normalizeOperationStatsParams,
   normalizeProjectScope,
@@ -103,6 +116,9 @@ import {
   normalizeListSessionsParams,
   normalizeSpanConversationsParams,
   normalizeSpanConversationTurnsParams,
+  normalizeSpanModelsParams,
+  normalizeSpanTokenUsageParams,
+  normalizeSpanConversationOpeningsParams,
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
@@ -225,6 +241,11 @@ export class Reservoir implements IReservoir {
     return this.engine.getCapabilities();
   }
 
+  async regexProblem(regexes: readonly LogRegex[]): Promise<string | null> {
+    this.ensureInitialized();
+    return this.engine.regexProblem(regexes);
+  }
+
   async getById(params: GetByIdParams): Promise<StoredLogRecord | null> {
     this.ensureInitialized();
     return this.engine.getById(params);
@@ -285,9 +306,25 @@ export class Reservoir implements IReservoir {
     return this.engine.facets(forEngine(normalized));
   }
 
+  async sampleLogs(params: LogSampleParams): Promise<LogSampleResult> {
+    this.ensureInitialized();
+    const normalized = normalizeLogSampleParams(params);
+    if (normalized.matchNothing) return { logs: [], total: 0, exact: true, totalEstimated: false };
+    return this.engine.sampleLogs(forEngine(normalized));
+  }
+
   async discoverMetadataKeys(params: DiscoverMetadataKeysParams): Promise<MetadataKeyOccurrence[]> {
     this.ensureInitialized();
-    return this.engine.discoverMetadataKeys(normalizeDiscoverParams(params));
+    const normalized = normalizeDiscoverParams(params);
+    if (normalized.minutes?.length === 0) return [];
+    return this.engine.discoverMetadataKeys(normalized);
+  }
+
+  async getServiceActivity(params: ServiceActivityParams): Promise<ServiceActivityResult> {
+    this.ensureInitialized();
+    assertTimeRange(params.from, params.to);
+    if (Array.isArray(params.projectId) && params.projectId.length === 0) return { services: [], complete: true };
+    return this.engine.getServiceActivity(params);
   }
 
   async listSessions(params: ListSessionsParams): Promise<ListSessionsResult> {
@@ -325,9 +362,9 @@ export class Reservoir implements IReservoir {
     return this.engine.refreshSpanTotals();
   }
 
-  async upsertTraces(traces: TraceRecord[]): Promise<void> {
+  async upsertTraces(traces: TraceRecord[]): Promise<UpsertTracesResult> {
     this.ensureInitialized();
-    if (traces.length === 0) return;
+    if (traces.length === 0) return { refused: 0 };
     return this.engine.upsertTraces(traces);
   }
 
@@ -371,6 +408,24 @@ export class Reservoir implements IReservoir {
   async getSpanConversations(params: SpanConversationsParams): Promise<SpanConversationsResult> {
     this.ensureInitialized();
     return this.engine.getSpanConversations(normalizeSpanConversationsParams(params));
+  }
+
+  async getSpanConversationOpenings(params: SpanConversationOpeningsParams): Promise<SpanConversationOpening[]> {
+    this.ensureInitialized();
+    const scope = normalizeSpanConversationOpeningsParams(params);
+    if (scope.conversationIds.length === 0 || scope.traceIds.length === 0) return [];
+    return this.engine.getSpanConversationOpenings(scope);
+  }
+
+  async getSpanTokenUsage(params: SpanTokenUsageParams): Promise<SpanTokenUsage[]> {
+    this.ensureInitialized();
+    const scope = normalizeSpanTokenUsageParams(params);
+    return scope.conversationIds.length === 0 ? [] : this.engine.getSpanTokenUsage(scope);
+  }
+
+  async getSpanModels(params: SpanModelsParams): Promise<SpanModel[]> {
+    this.ensureInitialized();
+    return this.engine.getSpanModels(normalizeSpanModelsParams(params));
   }
 
   async getSpanConversationTurns(params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult> {

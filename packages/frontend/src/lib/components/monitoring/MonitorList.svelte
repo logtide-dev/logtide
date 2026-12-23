@@ -4,12 +4,17 @@
   import { toastStore } from '$lib/stores/toast';
   import type { Monitor } from '$lib/api/monitoring';
   import Button from '$lib/components/ui/button/button.svelte';
-  import Input from '$lib/components/ui/input/input.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import ListFilters from '$lib/components/app/ListFilters.svelte';
+  import ListSearch from '$lib/components/app/ListSearch.svelte';
+  import MoreActions from '$lib/components/app/MoreActions.svelte';
+  import StateBadge from '$lib/components/app/StateBadge.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import type { DataTableColumn } from '$lib/components/app/data-table';
+  import CalendarClock from '@lucide/svelte/icons/calendar-clock';
   import Activity from '@lucide/svelte/icons/activity';
   import Copy from '@lucide/svelte/icons/copy';
   import Globe from '@lucide/svelte/icons/globe';
@@ -19,17 +24,19 @@
   import Pencil from '@lucide/svelte/icons/pencil';
   import Play from '@lucide/svelte/icons/play';
   import Plus from '@lucide/svelte/icons/plus';
-  import Search from '@lucide/svelte/icons/search';
   import ShieldCheck from '@lucide/svelte/icons/shield-check';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Wifi from '@lucide/svelte/icons/wifi';
   import MonitorSummaryCards from './MonitorSummaryCards.svelte';
   import { projectLabel } from '$lib/utils/scope-projects';
   import {
+    daysLeftLabel,
+    domainStateKey,
+    domainStateLabel,
     filterMonitors,
     formatResponseTime,
+    monitorStateKey,
     monitorStateLabel,
-    monitorStateTone,
     monitorTitle,
     monitorTypeLabel,
     type MonitorStatusFilter,
@@ -85,12 +92,13 @@
     if (type === 'ssl') return ShieldCheck;
     if (type === 'dns') return Network;
     if (type === 'log_heartbeat') return Activity;
+    if (type === 'domain') return CalendarClock;
     return Heart;
   }
 
   /** Pausing a monitor that is down needs a confirmation: it closes the incident and stops the checks. */
   function requestToggle(m: Monitor) {
-    if (m.enabled && m.status?.status === 'down') {
+    if (m.enabled && m.type !== 'domain' && m.status?.status === 'down') {
       pauseTarget = m;
       pauseOpen = true;
       return;
@@ -132,28 +140,28 @@
   type Cell = DataTableColumn<Monitor>['cell'];
 
   const columns: DataTableColumn<Monitor>[] = [
-    { key: 'status', header: 'Status', cell: statusCell as unknown as Cell },
-    { key: 'name', header: 'Name', class: 'min-w-[9rem]', cell: nameCell as unknown as Cell },
-    { key: 'type', header: 'Type', class: 'hidden sm:table-cell', cell: typeCell as unknown as Cell },
-    { key: 'response', header: 'Response', class: 'hidden md:table-cell', cell: responseCell as unknown as Cell },
-    { key: 'checked', header: 'Last checked', class: 'hidden lg:table-cell', cell: checkedCell as unknown as Cell },
-    { key: 'actions', header: 'Actions', class: 'text-right', cell: actionsCell as unknown as Cell },
+    { key: 'name', header: 'Name', main: true, cell: nameCell as unknown as Cell },
+    { key: 'status', header: 'Status', priority: 1, fold: 'plain', cell: statusCell as unknown as Cell },
+    { key: 'type', header: 'Type', priority: 4, fold: 'plain', cell: typeCell as unknown as Cell },
+    { key: 'response', header: 'Response', priority: 2, cell: responseCell as unknown as Cell },
+    { key: 'checked', header: 'Last checked', priority: 3, cell: checkedCell as unknown as Cell },
+    { key: 'actions', header: 'Actions', cell: actionsCell as unknown as Cell },
   ];
 </script>
 
 {#snippet statusCell(m: Monitor)}
-  {@const tone = monitorStateTone(m.status?.status ?? 'unknown', m.enabled)}
-  <span class="inline-flex items-center gap-2">
-    <span class="h-2.5 w-2.5 shrink-0 rounded-full {tone.dot}" aria-hidden="true"></span>
-    <span class="font-medium {tone.text}">{monitorStateLabel(m.status?.status, m.enabled)}</span>
-  </span>
+  {@const domain = m.type === 'domain'}
+  <StateBadge
+    state={domain ? domainStateKey(m) : monitorStateKey(m.status?.status, m.enabled)}
+    label={domain ? domainStateLabel(m) : monitorStateLabel(m.status?.status, m.enabled)}
+  />
 {/snippet}
 
 {#snippet nameCell(m: Monitor)}
   <div class="min-w-0">
     <a
       href="/dashboard/uptime/{m.id}"
-      class="font-medium hover:text-primary hover:underline"
+      class="block truncate rounded-sm font-medium hover:text-primary-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
       {monitorTitle(m)}
     </a>
@@ -185,48 +193,61 @@
 {/snippet}
 
 {#snippet responseCell(m: Monitor)}
-  <span class="text-muted-foreground">{formatResponseTime(m.status?.responseTimeMs)}</span>
+  <span class="text-muted-foreground">
+    {m.type === 'domain'
+      ? daysLeftLabel(m.status?.detail?.daysRemaining)
+      : formatResponseTime(m.status?.responseTimeMs)}
+  </span>
 {/snippet}
 
 {#snippet checkedCell(m: Monitor)}
   <span class="text-xs text-muted-foreground">
     {#if m.status?.lastCheckedAt}
-      <Timestamp value={m.status.lastCheckedAt} />
+      <Timestamp value={m.status.lastCheckedAt} relative />
     {:else}
       -
     {/if}
   </span>
 {/snippet}
 
-{#snippet actionsCell(m: Monitor)}
-  {@const title = monitorTitle(m)}
-  {#if !canManage}
-    <span class="text-muted-foreground">-</span>
-  {:else}
-  <div class="flex items-center justify-end gap-1">
-    <Button
-      variant="ghost"
-      size="sm"
-      onclick={() => requestToggle(m)}
-      disabled={togglingId === m.id}
-      aria-label={m.enabled ? `Pause ${title}` : `Resume ${title}`}
-    >
-      {#if m.enabled}<Pause class="h-4 w-4" />{:else}<Play class="h-4 w-4" />{/if}
-    </Button>
-    <Button variant="ghost" size="sm" onclick={() => onEdit(m)} aria-label="Edit {title}">
-      <Pencil class="h-4 w-4" />
-    </Button>
-    <Button variant="ghost" size="sm" onclick={() => onDuplicate(m)} aria-label="Duplicate {title}">
-      <Copy class="h-4 w-4" />
-    </Button>
-    <Button variant="ghost" size="sm" onclick={() => askDelete(m)} aria-label="Delete {title}">
-      <Trash2 class="h-4 w-4 text-destructive-text" />
-    </Button>
+{#snippet mobileRow(m: Monitor)}
+  <div class="space-y-1.5">
+    <div class="flex items-center justify-between gap-2">
+      {@render statusCell(m)}
+      <span class="ml-auto text-sm font-medium tabular-nums">
+        {m.type === 'domain'
+          ? daysLeftLabel(m.status?.detail?.daysRemaining)
+          : formatResponseTime(m.status?.responseTimeMs)}
+      </span>
+      {@render actionsCell(m)}
+    </div>
+    {@render nameCell(m)}
   </div>
+{/snippet}
+
+{#snippet actionsCell(m: Monitor)}
+  {#if canManage}
+    <MoreActions
+      row
+      label="Actions for {monitorTitle(m)}"
+      actions={[
+        {
+          label: m.enabled ? 'Pause' : 'Resume',
+          icon: m.enabled ? Pause : Play,
+          disabled: togglingId === m.id,
+          onSelect: () => void requestToggle(m),
+        },
+        { label: 'Edit', icon: Pencil, onSelect: () => onEdit(m) },
+        { label: 'Duplicate', icon: Copy, onSelect: () => onDuplicate(m) },
+        { label: 'Delete', icon: Trash2, destructive: true, onSelect: () => askDelete(m) },
+      ]}
+    />
   {/if}
 {/snippet}
 
 {#if !loading && monitors.length === 0}
+  <!-- As tall as the skeletons it replaces, so nothing under it jumps. -->
+  <div class="min-h-[70vh]">
   <EmptyState
     variant="no-data"
     icon={Activity as never}
@@ -242,28 +263,17 @@
       {/if}
     {/snippet}
   </EmptyState>
+  </div>
 {:else}
   <div class="space-y-4">
     <MonitorSummaryCards {monitors} bind:status />
 
-    <div class="flex flex-wrap items-center gap-2">
-      <div class="relative min-w-[200px] flex-1">
-        <Search
-          class="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
-          aria-hidden="true"
-        />
-        <Input
-          {@attach shortcutKey(PAGE_KEYS.search, 'Search monitors')} type="search"
-          placeholder="Search by name, target or type"
-          aria-label="Search monitors"
-          bind:value={q}
-          class="h-9 pl-9"
-        />
-      </div>
+    <ListFilters>
+      <ListSearch label="Search monitors" placeholder="Search by name, target or type" bind:value={q} />
       {#if filtersActive}
         <Button variant="ghost" size="sm" onclick={clearFilters}>Clear filters</Button>
       {/if}
-    </div>
+    </ListFilters>
 
     {#if !loading && filtered.length === 0}
       <EmptyState
@@ -276,9 +286,17 @@
         {/snippet}
       </EmptyState>
     {:else}
-      <div class="rounded-lg border bg-card">
-        <DataTable {columns} rows={filtered} rowKey={(m: Monitor) => m.id} {loading} />
-      </div>
+      <ListPanel label="Monitors" count={filtered.length} noun={['monitor', 'monitors']} {loading}>
+        <DataTable
+          {columns}
+          rows={filtered}
+          rowKey={(m: Monitor) => m.id}
+          rowHref={(m: Monitor) => `/dashboard/uptime/${m.id}`}
+          {loading}
+          mobileRow={mobileRow as unknown as Cell}
+          mobileSkeletonClass="h-32"
+        />
+      </ListPanel>
     {/if}
   </div>
 {/if}

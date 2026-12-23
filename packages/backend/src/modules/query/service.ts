@@ -1,6 +1,7 @@
+import { markPartialDay } from '../../utils/date-range.js';
 import { db } from '../../database/index.js';
 import { reservoir } from '../../database/reservoir.js';
-import type { TimeBucket, StoredLogRecord, IReservoir } from '@logtide/reservoir';
+import type { TimeBucket, StoredLogRecord, IReservoir, CountResult, TotalAccuracy } from '@logtide/reservoir';
 import { CacheManager, CACHE_TTL } from '../../utils/cache.js';
 import { resolveFieldKey } from '@logtide/shared';
 import type { LogLevel, LogSearchQuery, MetadataFilter } from '@logtide/shared';
@@ -11,6 +12,9 @@ import { MAX_HISTOGRAM_BUCKETS } from '@logtide/reservoir';
 import { STORAGE_ENGINE } from '../../database/storage-config.js';
 import { aggregateCanAnswer, countFromAggregate, histogramFromAggregate } from './log-volume.js';
 import { startOfUtcDay } from '../../utils/time-buckets.js';
+import { dayIndex, type ZonedDays } from '@logtide/shared';
+import { planDays } from '../../utils/day-plan.js';
+import { foldHistogramDays, readLogBuckets } from './log-buckets.js';
 import {
   ExplorerParamError,
   histogramBucketCount,
@@ -103,6 +107,25 @@ export class LogNotFoundError extends Error {
 }
 
 const DEFAULT_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The total of a search, from the engine's count and the page. A count that is
+ * not exact goes out marked (`totalAccuracy`), raised to the rows the page
+ * proves; a page that reaches the end from a known offset gives the exact total.
+ * `offset` is null for a cursor page: how many came before it is unknown.
+ */
+function searchTotal(
+  counted: CountResult,
+  page: { logs: unknown[]; hasMore: boolean },
+  offset: number | null,
+): { total: number; totalAccuracy?: TotalAccuracy } {
+  if (!counted.accuracy) return { total: counted.count };
+  const rows = page.logs.length;
+  // An empty page past the end says nothing about what is before it.
+  const seen = offset === null || rows === 0 ? rows : offset + rows;
+  if (offset !== null && !page.hasMore && (rows > 0 || offset === 0)) return { total: seen };
+  return { total: Math.max(counted.count, seen + (page.hasMore ? 1 : 0)), totalAccuracy: counted.accuracy };
+}
 
 const orUndefined = (value: string | null | undefined): string | undefined =>
   value === null || value === undefined || value === '' ? undefined : value;
@@ -214,7 +237,7 @@ export class QueryService {
 
     const result = {
       logs: queryResult.logs.map(mapApiLog),
-      total: countResult.count,
+      ...searchTotal(countResult, queryResult, cursor ? null : offset),
       hasMore: queryResult.hasMore,
       limit: queryResult.limit,
       offset: queryResult.offset,
@@ -257,8 +280,10 @@ export class QueryService {
    * Throws LogQueryError for an invalid q, ExplorerParamError for an empty
    * range or a range needing more than MAX_HISTOGRAM_BUCKETS buckets.
    */
-  async getHistogram(params: LogQueryParams & { bucketSeconds?: number }): Promise<LogHistogramResponse> {
-    const { bucketSeconds: requested, ...rest } = params;
+  async getHistogram(
+    params: LogQueryParams & { bucketSeconds?: number; timeZone?: string }
+  ): Promise<LogHistogramResponse> {
+    const { bucketSeconds: requested, timeZone, ...rest } = params;
     const { filter } = await this.prepare(rest);
     if (filter.to.getTime() <= filter.from.getTime()) {
       throw new ExplorerParamError('"to" must be after "from"');
@@ -271,10 +296,13 @@ export class QueryService {
       );
     }
 
+    const daily = bucketSeconds === 86400;
+    const days = daily ? planDays(filter.from, filter.to, timeZone, 'logs') : null;
     const cacheKey = CacheManager.queryKey(cacheProjectPart(filter.projectId), {
       kind: 'histogram',
       filter: JSON.stringify(filter),
       bucketSeconds,
+      ...(days ? { dayZone: days.zone } : {}),
     });
     const cached = await CacheManager.get<LogHistogramResponse>(cacheKey);
     if (cached && Array.isArray(cached.buckets)) {
@@ -286,19 +314,38 @@ export class QueryService {
       };
     }
 
-    // TimescaleDB: whole minutes from the per-minute aggregate (log-volume.ts).
-    const result = STORAGE_ENGINE === 'timescale' && bucketSeconds % 60 === 0 && aggregateCanAnswer(filter)
-      ? await histogramFromAggregate(db, reservoir, filter, bucketSeconds)
-      : await reservoir.histogram({ ...filter, bucketSeconds });
+    const buckets = days
+      ? foldHistogramDays(days, await this.histogramPieces(filter, days.stepSeconds))
+      : await this.histogramPieces(filter, bucketSeconds);
     const response: LogHistogramResponse = {
-      buckets: result.buckets,
-      bucketSeconds: result.bucketSeconds,
-      total: result.buckets.reduce((sum, bucket) => sum + bucket.total, 0),
+      buckets,
+      bucketSeconds,
+      ...(daily ? { dayZone: days?.zone ?? 'UTC' } : {}),
+      total: buckets.reduce((sum, bucket) => sum + bucket.total, 0),
       from: filter.from,
       to: filter.to,
     };
     await CacheManager.set(cacheKey, response, CACHE_TTL.QUERY);
     return response;
+  }
+
+  /** The engine's buckets over the filter, asked in pieces when they are more than one read gives. */
+  private async histogramPieces(filter: LogFilterParams, bucketSeconds: number) {
+    const step = bucketSeconds * 1000;
+    const out: LogHistogramResponse['buckets'] = [];
+    let piece = filter;
+    for (;;) {
+      const edge = Math.floor(piece.from.getTime() / step) * step + (MAX_HISTOGRAM_BUCKETS - 1) * step;
+      const last = edge >= filter.to.getTime();
+      const part = last ? piece : { ...piece, to: new Date(edge), toExclusive: true };
+      // TimescaleDB: whole minutes from the per-minute aggregate (log-volume.ts).
+      const result = STORAGE_ENGINE === 'timescale' && bucketSeconds % 60 === 0 && aggregateCanAnswer(part)
+        ? await histogramFromAggregate(db, reservoir, part, bucketSeconds)
+        : await reservoir.histogram({ ...part, bucketSeconds });
+      out.push(...result.buckets);
+      if (last) return out;
+      piece = { ...filter, from: new Date(edge), fromExclusive: false };
+    }
   }
 
   /**
@@ -511,8 +558,19 @@ export class QueryService {
     from: Date;
     to: Date;
     interval: '1m' | '5m' | '1h' | '1d';
+    /** Daily buckets by the days of this zone; UTC days without it. */
+    timeZone?: string;
   }) {
     const { projectId, service, from, to, interval } = params;
+
+    const days = interval === '1d' ? planDays(from, to, params.timeZone, 'logs') : null;
+    if (days) {
+      const perDay = await this.statsPerDay(days, projectId, service, from, to);
+      return {
+        timeseries: markPartialDay(perDay, from, days.starts[0], (d) => d.bucket.getTime()),
+        dayZone: days.zone,
+      };
+    }
 
     const aggResult = await reservoir.aggregate({
       projectId,
@@ -529,7 +587,35 @@ export class QueryService {
       by_level: bucket.byLevel ?? {},
     }));
 
-    return { timeseries };
+    if (interval !== '1d') return { timeseries };
+    return {
+      timeseries: markPartialDay(timeseries, from, startOfUtcDay(from).getTime(), (d) => d.bucket.getTime()),
+      dayZone: 'UTC',
+    };
+  }
+
+  /** Non-empty days of the zone, counting only the logs of [from, to]. */
+  private async statsPerDay(days: ZonedDays, projectId: string, service: string | undefined, from: Date, to: Date) {
+    const buckets = await readLogBuckets({
+      projectIds: [projectId],
+      service,
+      from,
+      to,
+      bucketSeconds: days.stepSeconds,
+    });
+    const perDay = days.starts.map(() => ({ total: 0, by_level: {} as Record<string, number> }));
+    for (const bucket of buckets) {
+      // A first bucket can start before `from`: what it counts is from `from` on.
+      const day = dayIndex(days.starts, Math.max(bucket.time.getTime(), from.getTime()));
+      if (day < 0) continue;
+      perDay[day].total += bucket.total;
+      for (const [level, count] of Object.entries(bucket.byLevel)) {
+        perDay[day].by_level[level] = (perDay[day].by_level[level] ?? 0) + Number(count);
+      }
+    }
+    return days.starts
+      .map((start, i) => ({ bucket: new Date(start), ...perDay[i] }))
+      .filter((d) => d.total > 0);
   }
 
   /**

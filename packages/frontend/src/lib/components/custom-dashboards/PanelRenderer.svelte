@@ -126,7 +126,7 @@
         </button>
         <button
           type="button"
-          class="p-1 rounded hover:bg-destructive/10 text-muted-foreground hover:text-destructive"
+          class="p-1 rounded hover:bg-destructive/10 text-muted-foreground hover:text-destructive-text"
           onclick={() => onRemove?.(panel.id)}
           title="Remove panel"
           aria-label="Remove panel"
@@ -144,7 +144,7 @@
         <Skeleton class="h-full w-full" />
       </div>
     {:else if error}
-      <div class="flex h-full items-center justify-center p-4 text-center text-sm text-destructive">
+      <div class="flex h-full items-center justify-center p-4 text-center text-sm text-destructive-text">
         {error}
       </div>
     {:else}
@@ -156,7 +156,7 @@
   {#if editMode}
     <button
       type="button"
-      class="absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize text-muted-foreground hover:text-primary z-20"
+      class="absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize text-muted-foreground hover:text-primary-text z-20"
       title="Drag to resize"
       onpointerdown={handleResizePointerDown}
       aria-label="Resize panel"

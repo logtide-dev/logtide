@@ -3,6 +3,9 @@
 	import { toastStore } from "$lib/stores/toast";
 	import { displayPreferences } from "$lib/stores/display-preferences";
 	import { toCsv } from "$lib/utils/csv";
+	import { totalPrefix } from "$lib/utils/total-prefix";
+	import TotalText from "./TotalText.svelte";
+	import type { TotalAccuracy } from "$lib/api/logs";
 	import { formatRange } from "$lib/utils/datetime";
 	import * as Dialog from "$lib/components/ui/dialog";
 	import Button from "$lib/components/ui/button/button.svelte";
@@ -19,6 +22,8 @@
 		/** What is exported, e.g. { one: "log", many: "logs" }. Also the start of the file name. */
 		noun: { one: string; many: string };
 		total: number;
+		/** Null or absent when `total` is exact. */
+		totalAccuracy?: TotalAccuracy | null;
 		/** Most rows one export may hold. */
 		max: number;
 		range: { from: string; to: string };
@@ -33,7 +38,7 @@
 		onOpenChange?: (open: boolean) => void;
 	}
 
-	let { open = $bindable(), noun, total, max, range, projects, filters, order, load, csv, onOpenChange }: Props = $props();
+	let { open = $bindable(), noun, total, totalAccuracy = null, max, range, projects, filters, order, load, csv, onOpenChange }: Props = $props();
 
 	const DEFAULT_LIMIT = 1000;
 
@@ -42,7 +47,8 @@
 	let isExporting = $state(false);
 	let exportProgress = $state({ current: 0, total: 0 });
 
-	const maxExportable = $derived(Math.min(total, max));
+	// A total that is not exact does not tell where the rows end: `load` stops there by itself.
+	const maxExportable = $derived(totalAccuracy ? max : Math.min(total, max));
 	const fmt = (n: number) => n.toLocaleString("en-US");
 	const countLabel = (n: number) => `${fmt(n)} ${n === 1 ? noun.one : noun.many}`;
 
@@ -53,7 +59,7 @@
 		if (isOpen && !wasOpen) {
 			untrack(() => {
 				format = "json";
-				exportLimit = Math.min(total, DEFAULT_LIMIT);
+				exportLimit = Math.min(maxExportable, DEFAULT_LIMIT);
 				isExporting = false;
 				exportProgress = { current: 0, total: 0 };
 			});
@@ -172,7 +178,7 @@
 					{/if}
 					<div class="mt-2 flex justify-between gap-4 border-t pt-1 font-medium">
 						<dt>Total matching</dt>
-						<dd>{countLabel(total)}</dd>
+						<dd><TotalText text={totalPrefix(totalAccuracy) + countLabel(total)} accuracy={totalAccuracy} /></dd>
 					</div>
 				</dl>
 			</div>

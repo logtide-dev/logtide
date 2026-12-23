@@ -32,7 +32,7 @@ export async function createTestMonitor(input: {
 export async function insertIncident(input: {
   organizationId: string;
   projectId?: string | null;
-  source?: 'sigma' | 'alert' | 'monitor' | 'manual';
+  source?: 'sigma' | 'alert' | 'monitor' | 'manual' | 'external';
   status?: IncidentStatus;
   severity?: Severity;
   title?: string;

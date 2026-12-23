@@ -4,10 +4,15 @@
  * Handles CRUD operations for exceptions, stack frames, and error groups.
  */
 
+import { markPartialDay } from '../../utils/date-range.js';
+import { startOfUtcDay } from '../../utils/time-buckets.js';
+import { dayIndex } from '@logtide/shared';
+import { planDays } from '../../utils/day-plan.js';
 import type { Expression, ExpressionBuilder, Kysely, Selectable, SqlBool } from 'kysely';
 import type { StoredLogRecord } from '@logtide/reservoir';
 import { sql } from 'kysely';
 import type { Database } from '../../database/types.js';
+import { issuesOfGroups, moveIssueToGroup } from '../integrations/issue-rows.js';
 import { reservoir } from '../../database/reservoir.js';
 import { ErrorGroupTriageService } from './triage-service.js';
 import type {
@@ -379,7 +384,9 @@ export class ExceptionService {
     }
 
     const results = await query.execute();
-    return { groups: results.map(mapErrorGroupRow), total };
+    const groups = results.map(mapErrorGroupRow);
+    const issues = await issuesOfGroups(filters.organizationId, groups.map((g) => g.id), this.db);
+    return { groups: groups.map((g) => ({ ...g, issue: issues.get(g.id) ?? null })), total };
   }
 
   /**
@@ -470,6 +477,17 @@ export class ExceptionService {
     organizationId: string
   ): Promise<ErrorGroup | null> {
     await this.db.transaction().execute(async (trx) => {
+      // Held until the end: an issue cannot be taken on a group while it is
+      // being merged away. Always in id order, so two merges cannot deadlock.
+      await trx
+        .selectFrom('error_groups')
+        .select('id')
+        .where('organization_id', '=', organizationId)
+        .where('id', 'in', [targetId, ...sourceIds])
+        .orderBy('id')
+        .forUpdate()
+        .execute();
+
       const target = await trx
         .selectFrom('error_groups')
         .select([
@@ -549,6 +567,9 @@ export class ExceptionService {
         .where('organization_id', '=', organizationId)
         .execute();
 
+      // Deleting a group drops its issue: the target takes one if it has none.
+      await moveIssueToGroup(trx, organizationId, sources.map((s) => s.id), targetId);
+
       await trx
         .deleteFrom('error_groups')
         .where('organization_id', '=', organizationId)
@@ -565,7 +586,9 @@ export class ExceptionService {
   async getErrorGroupTrend(
     groupId: string,
     interval: '1h' | '1d' = '1d',
-    days: number = 7
+    days: number = 7,
+    /** Daily buckets by the days of this zone; UTC days without it. */
+    timeZone?: string
   ): Promise<ErrorGroupTrendBucket[]> {
     const group = await this.db
       .selectFrom('error_groups')
@@ -579,10 +602,14 @@ export class ExceptionService {
     const startDate = new Date();
     startDate.setDate(startDate.getDate() - days);
 
+    // Zone days are added up from quarter hours, which every offset in use divides.
+    const local = interval === '1d' ? planDays(startDate, new Date(), timeZone, 'events') : null;
+    const width = local ? '15 minutes' : intervalStr;
+
     let query = this.db
       .selectFrom('exceptions')
       .select([
-        sql<Date>`time_bucket(${intervalStr}::interval, created_at)`.as('timestamp'),
+        sql<Date>`time_bucket(${width}::interval, created_at)`.as('timestamp'),
         sql<number>`count(*)::int`.as('count'),
       ])
       .where('fingerprint', '=', group.fingerprint)
@@ -598,10 +625,22 @@ export class ExceptionService {
       .orderBy('timestamp', 'asc')
       .execute();
 
-    return results.map((r) => ({
-      timestamp: r.timestamp,
-      count: r.count,
-    }));
+    if (!local) {
+      const trend = results.map((r) => ({
+        timestamp: r.timestamp,
+        count: r.count,
+      }));
+      if (interval !== '1d') return trend;
+      return markPartialDay(trend, startDate, startOfUtcDay(startDate).getTime(), (p) => new Date(p.timestamp).getTime());
+    }
+
+    const counts = new Map<number, number>();
+    for (const r of results) {
+      const day = dayIndex(local.starts, new Date(r.timestamp).getTime());
+      if (day >= 0) counts.set(day, (counts.get(day) ?? 0) + r.count);
+    }
+    const trend = [...counts].map(([day, count]) => ({ timestamp: new Date(local.starts[day]), count }));
+    return markPartialDay(trend, startDate, local.starts[0], (p) => p.timestamp.getTime());
   }
 
   /**

@@ -1,5 +1,6 @@
 <script lang="ts">
   import Lock from '@lucide/svelte/icons/lock';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     requiredRole?: 'admin' | 'owner';
@@ -13,11 +14,10 @@
   );
 </script>
 
-<div
-  class="flex items-start gap-2 rounded-md border border-border bg-muted/50 px-3 py-2 text-sm text-muted-foreground"
+<Notice
+  compact
   role="note"
+  icon={Lock}
+  text="Only {who} can change {what}. You can view the current configuration."
   data-testid="read-only-notice"
->
-  <Lock class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-  <p>Only {who} can change {what}. You can view the current configuration.</p>
-</div>
+/>

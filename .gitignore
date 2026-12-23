@@ -35,6 +35,8 @@ Thumbs.db
 
 # Testing
 coverage/
+# Source folders of the ATT&CK coverage page, not test reports
+!packages/frontend/src/**/coverage/
 .nyc_output/
 test-results/
 playwright-report/

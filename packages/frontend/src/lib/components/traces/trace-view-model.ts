@@ -13,6 +13,7 @@ import {
 export function viewStateFromPage(filters: TraceUrlFilters, range: TimeRangeValue): TraceViewState {
   const state: TraceViewState = {};
   if (filters.services.length > 0) state.services = [...filters.services];
+  if (filters.touches.length > 0) state.touches = [...filters.touches];
   if (filters.operation !== undefined) state.operation = filters.operation;
   if (filters.rootOperation !== undefined) state.rootOperation = filters.rootOperation;
   if (filters.status !== undefined) state.status = filters.status;
@@ -41,6 +42,7 @@ export function applyViewState(state: TraceViewState): {
 } {
   const filters: Partial<TraceUrlFilters> = {
     services: state.services ?? [],
+    touches: state.touches ?? [],
     // Not part of a view, but a leftover scope would narrow the numbers next to it.
     opService: undefined,
     operation: state.operation,
@@ -68,7 +70,7 @@ function normalize(state: TraceViewState): Record<string, unknown> {
   for (const [key, value] of Object.entries(state)) {
     if (value === undefined) continue;
     // Service order does not matter and an empty list is no filter.
-    if (key === 'services') {
+    if (key === 'services' || key === 'touches') {
       if ((value as string[]).length > 0) out[key] = [...(value as string[])].sort().join('\u0000');
       continue;
     }

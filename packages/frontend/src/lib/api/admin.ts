@@ -121,6 +121,17 @@ export interface RedisStats {
     connections: number;
 }
 
+export interface EmailStatus {
+    configured: boolean;
+    host: string | null;
+    port: number | null;
+    secure: boolean;
+    from: string | null;
+    lastSuccessAt: string | null;
+    lastFailureAt: string | null;
+    lastError: string | null;
+}
+
 export interface HealthStats {
     storageEngine: 'timescale' | 'clickhouse' | 'mongodb';
     database: {
@@ -146,6 +157,15 @@ export interface HealthStats {
         waitingRequests: number;
     };
     overall: 'healthy' | 'degraded' | 'down';
+    /** OTLP over gRPC on the instance that answered. */
+    /** A reverse proxy TRUST_PROXY does not name was seen by the instance that answers. */
+    ignoredProxy?: boolean;
+    otlpGrpc?: {
+        status: 'listening' | 'failed' | 'disabled' | 'stopped';
+        port: number | null;
+        tls: boolean;
+        error: string | null;
+    };
 }
 
 // User Management Interfaces
@@ -470,9 +490,11 @@ export interface EnrichmentSourceStatus {
 export interface IngestionHealthStats {
     counters24h: {
         piiRejected: number;
+        storageFailed: number;
         detectionEnqueueFailed: number;
         exceptionEnqueueFailed: number;
         identifierFailed: number;
+        pipelineFailed: number;
         timestampSkew: number;
         spanTimestampSkew: number;
         metricTimestampSkew: number;
@@ -666,6 +688,14 @@ export class AdminAPI {
 
     async getRedisStats(): Promise<RedisStats> {
         return this.fetch<RedisStats>('/stats/redis');
+    }
+
+    async getEmailStatus(): Promise<EmailStatus> {
+        return this.fetch<EmailStatus>('/email/status');
+    }
+
+    async sendTestEmail(): Promise<{ success: boolean; to: string }> {
+        return this.send('POST', '/email/test', undefined, 'Failed to send the test email');
     }
 
     async getHealthStats(): Promise<HealthStats> {

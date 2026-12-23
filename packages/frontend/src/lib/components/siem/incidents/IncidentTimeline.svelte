@@ -1,30 +1,21 @@
 <script lang="ts">
-	import type { OrganizationMemberWithUser } from '@logtide/shared';
-	import type { IncidentComment } from '@logtide/shared';
+	import type { IncidentComment, OrganizationMemberWithUser } from '@logtide/shared';
 	import { incidentsAPI } from '$lib/api/incidents';
 	import { toastStore } from '$lib/stores/toast';
-	import { levelTone } from '$lib/utils/severity';
 	import { isMobile } from '$lib/stores/media-query';
 	import Button from '$lib/components/ui/button/button.svelte';
 	import { Textarea } from '$lib/components/ui/textarea';
 	import Avatar from '$lib/components/app/Avatar.svelte';
 	import Timestamp from '$lib/components/app/Timestamp.svelte';
-	import KeyValueTable from '$lib/components/app/KeyValueTable.svelte';
-	import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
+	import DetectionItem from '$lib/components/siem/detections/DetectionItem.svelte';
 	import AlertTriangle from '@lucide/svelte/icons/triangle-alert';
 	import Bell from '@lucide/svelte/icons/bell';
 	import Activity from '@lucide/svelte/icons/activity';
 	import Cpu from '@lucide/svelte/icons/cpu';
 	import MessageSquare from '@lucide/svelte/icons/message-square';
 	import History from '@lucide/svelte/icons/history';
-	import ChevronDown from '@lucide/svelte/icons/chevron-down';
-	import ChevronUp from '@lucide/svelte/icons/chevron-up';
-	import {
-		buildTraceUrl,
-		describeHistoryEntry,
-		type TimelineEntry,
-		describeSourceEvent,
-	} from './incident-model';
+	import DetectionFold from './DetectionFold.svelte';
+	import { describeHistoryEntry, describeSourceEvent, foldTimeline, type TimelineEntry } from './incident-model';
 
 	interface Props {
 		entries: TimelineEntry[];
@@ -32,24 +23,47 @@
 		organizationId: string;
 		incidentId: string;
 		onCommentAdded: (comment: IncidentComment) => void;
+		/** False where a comment has no place; what was typed is kept. */
+		commentBox?: boolean;
+		/** Entries are still on their way: none are shown, so that nothing moves when they come. */
+		loading?: boolean;
+		empty?: string;
+		/** Detections older than the ones among the entries. */
+		older?: { count: number; busy: boolean; onMore: () => void };
+		selected?: ReadonlySet<string>;
+		/** Given: detections can be selected. */
+		onSelect?: (ids: string[], on: boolean) => void;
 	}
 
-	let { entries, members, organizationId, incidentId, onCommentAdded }: Props = $props();
+	let {
+		entries,
+		members,
+		organizationId,
+		incidentId,
+		onCommentAdded,
+		commentBox = true,
+		loading = false,
+		empty = 'Nothing has happened on this incident yet',
+		older,
+		selected,
+		onSelect,
+	}: Props = $props();
 
 	let draft = $state('');
 	let submitting = $state(false);
-	let expanded = $state<Record<string, boolean>>({});
+	// One line until it is wanted, so that the timeline starts high; what was typed keeps it open.
+	let focused = $state(false);
+	const writing = $derived(focused || draft !== '');
 
 	// Phones show the newest entries first and the rest on request: a burst of
 	// detections would otherwise be a wall of identical cards.
 	const PHONE_LIMIT = 10;
 	let showAll = $state(false);
-	const visibleEntries = $derived($isMobile && !showAll ? entries.slice(0, PHONE_LIMIT) : entries);
-	const hiddenCount = $derived(entries.length - visibleEntries.length);
-
-	function toggle(id: string) {
-		expanded = { ...expanded, [id]: !expanded[id] };
-	}
+	const rows = $derived(foldTimeline(entries));
+	const visibleRows = $derived($isMobile && !showAll ? rows.slice(0, PHONE_LIMIT) : rows);
+	const hiddenCount = $derived(rows.length - visibleRows.length);
+	/** What is not loaded is older than the last detection here. */
+	const olderAfter = $derived(older && older.count > 0 ? rows.map((r) => r.kind).lastIndexOf('detections') : -1);
 
 	function authorOf(c: IncidentComment): { name: string; email?: string } {
 		const member = members.find((m) => m.user.id === c.userId);
@@ -75,35 +89,44 @@
 </script>
 
 <section aria-label="Incident timeline" class="space-y-4">
-	<div class="space-y-2">
+	<div class="space-y-2" hidden={!commentBox}>
 		<label for="incident-comment" class="text-sm font-medium">Add a comment</label>
 		<Textarea
 			id="incident-comment"
 			bind:value={draft}
 			placeholder="Share what you found or what you are doing"
-			rows={3}
+			rows={1}
+			class={writing ? '' : 'h-10 min-h-0 resize-none overflow-hidden max-md:h-11'}
+			onfocus={() => (focused = true)}
+			onblur={() => (focused = false)}
 			disabled={submitting}
 		/>
-		<div class="flex justify-end">
-			<Button size="sm" onclick={submit} disabled={submitting || !draft.trim()}>
-				Add comment
-			</Button>
-		</div>
+		{#if writing}
+			<div class="flex justify-end">
+				<Button size="sm" onclick={submit} disabled={submitting || !draft.trim()}>
+					Add comment
+				</Button>
+			</div>
+		{/if}
 	</div>
 
-	{#if entries.length === 0}
+	{#if loading}
+		<div class="space-y-4 pl-6" role="status" aria-label="Loading the timeline">
+			{#each [1, 2, 3] as i (i)}<div class="h-24 animate-pulse rounded-lg border bg-muted/40"></div>{/each}
+		</div>
+	{:else if entries.length === 0}
 		<p class="rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
-			Nothing has happened on this incident yet
+			{empty}
 		</p>
 	{:else}
 		<ol class="relative space-y-4 border-l border-border pl-6">
-			{#each visibleEntries as entry (entry.id)}
+			{#each visibleRows as entry, i (entry.id)}
 				<li class="relative">
 					<span
 						class="absolute -left-[2.1rem] flex size-7 items-center justify-center rounded-full bg-muted text-muted-foreground"
 						aria-hidden="true"
 					>
-						{#if entry.kind === 'detection'}
+						{#if entry.kind === 'detections'}
 							<AlertTriangle class="size-4" />
 						{:else if entry.kind === 'alert_trigger'}
 							<Bell class="size-4" />
@@ -118,65 +141,16 @@
 						{/if}
 					</span>
 
-					{#if entry.kind === 'detection'}
-						{@const d = entry.detection}
-						<div class="rounded-lg border border-border bg-card p-3">
-							<div class="flex flex-wrap items-center gap-2">
-								<SeverityBadge kind="severity" value={d.severity} />
-								<span class="text-sm font-medium">{d.ruleTitle}</span>
-								<span class="font-mono text-xs text-muted-foreground">{d.service}</span>
-								<span class="ml-auto text-xs text-muted-foreground">
-									<Timestamp value={d.time} showZone />
-								</span>
-							</div>
-							<button
-								type="button"
-								class="mt-2 inline-flex items-center gap-1 text-xs text-primary-text hover:underline"
-								aria-expanded={!!expanded[entry.id]}
-								onclick={() => toggle(entry.id)}
-							>
-								{#if expanded[entry.id]}
-									<ChevronUp class="size-3.5" aria-hidden="true" />
-									Hide details
-								{:else}
-									<ChevronDown class="size-3.5" aria-hidden="true" />
-									Show details
-								{/if}
-							</button>
-							{#if expanded[entry.id]}
-								<div class="mt-3 space-y-3">
-									<p class="rounded border border-border bg-background p-2 font-mono text-sm break-words">
-										{d.logMessage}
-									</p>
-									<div class="flex flex-wrap items-center gap-3 text-xs">
-										<span class="rounded-full px-2 py-0.5 font-medium uppercase {levelTone(d.logLevel).badge}">
-											{d.logLevel}
-										</span>
-										{#if d.traceId}
-											<a
-												class="font-mono text-primary-text hover:underline"
-												href={buildTraceUrl(d.traceId, d.projectId)}
-											>
-												Trace {d.traceId}
-											</a>
-										{/if}
-										<a
-											class="text-primary-text hover:underline"
-											href={`/dashboard/logs?logId=${encodeURIComponent(d.logId)}${d.projectId ? `&project=${encodeURIComponent(d.projectId)}` : ''}`}
-										>
-											Open log
-										</a>
-									</div>
-									{#if d.ruleDescription}
-										<p class="text-xs text-muted-foreground">{d.ruleDescription}</p>
-									{/if}
-									{#if d.matchedFields && Object.keys(d.matchedFields).length > 0}
-										<KeyValueTable data={d.matchedFields} />
-									{/if}
-								</div>
-							{/if}
-						</div>
-					{:else if entry.kind === 'alert_trigger' || entry.kind === 'monitor_check' || entry.kind === 'hardware_check'}
+					{#if entry.kind === 'detections'}
+						{#if entry.detections.length === 1}
+							{@const d = entry.detections[0]}
+							<ul>
+								<DetectionItem detection={d} selected={selected?.has(d.id) ?? false} onSelect={onSelect && ((on) => onSelect([d.id], on))} />
+							</ul>
+						{:else}
+							<DetectionFold detections={entry.detections} {selected} {onSelect} />
+						{/if}
+					{:else if entry.kind === 'alert_trigger' || entry.kind === 'monitor_check' || entry.kind === 'hardware_check' || entry.kind === 'external_message'}
 						{@const body = describeSourceEvent(entry.event)}
 						<div class="rounded-lg border border-border bg-card p-3">
 							<div class="flex flex-wrap items-center gap-2">
@@ -185,7 +159,9 @@
 										? 'Alert triggered'
 										: entry.kind === 'hardware_check'
 											? 'Hardware health changed'
-											: 'Monitor check failed'}
+											: entry.kind === 'external_message'
+												? 'Message from the source'
+												: 'Monitor check failed'}
 								</span>
 								<span class="ml-auto text-xs text-muted-foreground">
 									<Timestamp value={entry.event.time} showZone />
@@ -219,6 +195,12 @@
 						</div>
 					{/if}
 				</li>
+				{#if older && i === olderAfter}
+					<li class="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+						{older.count.toLocaleString('en-US')} older {older.count === 1 ? 'detection is' : 'detections are'} not shown yet
+						<Button variant="outline" size="sm" class="max-md:h-11" disabled={older.busy} onclick={older.onMore}>Show older ones</Button>
+					</li>
+				{/if}
 			{/each}
 		</ol>
 		{#if hiddenCount > 0}

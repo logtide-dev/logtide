@@ -6,13 +6,15 @@
 	import { organizationStore } from '$lib/stores/organization';
 	import { notificationChannelsStore } from '$lib/stores/notification-channels';
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
+	import Button from '$lib/components/ui/button/button.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
+	import ListPanel from '$lib/components/app/ListPanel.svelte';
 	import DataTable from '$lib/components/app/DataTable.svelte';
 	import type { DataTableColumn } from '$lib/components/app/data-table';
 	import {
 		DefaultChannelsSettings,
-		DestinationTypeIcon,
 	} from '$lib/components/notification-channels';
+	import DestinationIcons from '$lib/components/notification-channels/DestinationIcons.svelte';
 	import type { RoutingOverride } from '$lib/api/notification-channels';
 	import type { OrganizationWithRole } from '@logtide/shared';
 	import { canManageMembers, NOTIFICATION_EVENT_LABELS } from '@logtide/shared';
@@ -40,6 +42,7 @@
 		}
 	});
 
+	let overridesError = $derived($notificationChannelsStore.overridesError);
 	let canManage = $derived(currentOrg ? canManageMembers(currentOrg.role) : false);
 	let overrides = $derived($notificationChannelsStore.overrides);
 	let overridesLoading = $derived($notificationChannelsStore.overridesLoading);
@@ -67,14 +70,14 @@
 	const asCell = (cell: unknown) => cell as Snippet<[RoutingOverride]>;
 
 	const columns: DataTableColumn<RoutingOverride>[] = [
-		{ key: 'rule', header: 'Rule', cell: asCell(ruleCell) },
-		{ key: 'event', header: 'Event', cell: asCell(eventCell) },
-		{ key: 'destinations', header: 'Destinations', cell: asCell(destinationsCell) },
+		{ key: 'rule', header: 'Rule', main: true, cell: asCell(ruleCell) },
+		{ key: 'event', header: 'Event', priority: 1, fold: 'plain', cell: asCell(eventCell) },
+		{ key: 'destinations', header: 'Destinations', priority: 2, fold: 'plain', cell: asCell(destinationsCell) },
 	];
 </script>
 
 {#snippet ruleCell(row: RoutingOverride)}
-	<a href={overrideHref(row)} class="font-medium hover:underline">{row.name}</a>
+	<a href={overrideHref(row)} class="block truncate font-medium hover:underline">{row.name}</a>
 {/snippet}
 
 {#snippet eventCell(row: RoutingOverride)}
@@ -82,14 +85,7 @@
 {/snippet}
 
 {#snippet destinationsCell(row: RoutingOverride)}
-	<div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-		{#each row.channels as channel (channel.id)}
-			<span class="inline-flex items-center gap-1.5 text-sm">
-				<DestinationTypeIcon type={channel.type} class="!size-6" />
-				{channel.name}
-			</span>
-		{/each}
-	</div>
+	<DestinationIcons destinations={row.channels} />
 {/snippet}
 
 <svelte:head>
@@ -103,7 +99,7 @@
 		appliesTo="organization"
 	/>
 
-	{#if !canManage}
+	{#if currentOrg && !canManage}
 		<p class="text-sm text-muted-foreground">
 			Only organization admins and owners can change routing.
 		</p>
@@ -113,21 +109,34 @@
 
 	<section class="space-y-3" aria-labelledby="overrides-heading">
 		<h2 id="overrides-heading" class="text-lg font-semibold">Rules with their own destinations</h2>
-		{#if !overridesLoading && overrides.length === 0}
+		{#if !overridesLoading && overridesError}
+			<EmptyState variant="error" title="Could not load rules" description={overridesError}>
+				{#snippet actions()}
+					<Button
+						variant="outline"
+						size="sm"
+						onclick={() => currentOrg && notificationChannelsStore.loadOverrides(currentOrg.id)}
+					>
+						Retry
+					</Button>
+				{/snippet}
+			</EmptyState>
+		{:else if !overridesLoading && overrides.length === 0}
 			<EmptyState
 				variant="no-data"
 				title="No rules override the defaults"
 				description="Rules, monitors and error groups that pick their own destinations show up here."
 			/>
 		{:else}
-			<div class="rounded-md border">
+			<ListPanel label="Rules with their own destinations" count={overrides.length} noun={['rule', 'rules']} loading={overridesLoading}>
 				<DataTable
 					{columns}
 					rows={overrides}
 					rowKey={(r: RoutingOverride) => `${r.kind}:${r.id}`}
+					rowHref={overrideHref}
 					loading={overridesLoading}
 				/>
-			</div>
+			</ListPanel>
 		{/if}
 	</section>
 </div>

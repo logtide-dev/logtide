@@ -1,9 +1,13 @@
+import { ABSURD_DATE_MESSAGE, hasAbsurdDate } from '../../utils/date-range.js';
+import { isValidTimeZone } from '@logtide/shared';
 import type { FastifyPluginAsync } from 'fastify';
 import { CONTEXT_DEFAULT_SIZE, CONTEXT_MAX_SIZE, LogNotFoundError, queryService } from './service.js';
 import type { LogLevel } from '@logtide/shared';
 import { db } from '../../database/index.js';
 import { buildLogFilter, LogQueryError, type SearchMode } from './build-log-filter.js';
+import { isEngineTimeout, SEARCH_TIMEOUT_MESSAGE } from './explorer-routes.js';
 import { logExplorerRoutes } from './explorer-routes.js';
+import { logPatternsRoutes } from '../log-patterns/routes.js';
 import {
   LOG_FILTER_QUERYSTRING_PROPERTIES,
   readLogFilterRequest,
@@ -12,6 +16,9 @@ import {
 import { requireFullAccess, resolveQueryProjectId } from '../auth/guards.js';
 import { auditLogService } from '../audit-log/service.js';
 import { resolveTraceLookupProjects } from '../traces/trace-scope.js';
+import { createSseStream } from '../streaming/bounded-stream.js';
+import { leftBeforeSetup, takeStreamSlot, TOO_MANY_STREAMS } from '../streaming/stream-slots.js';
+import { ACCESS_REMOVED, isActiveCaller, isActiveUser, watchAccess } from '../streaming/access-watch.js';
 
 
 async function verifyProjectAccess(projectId: string, userId: string): Promise<boolean> {
@@ -28,6 +35,7 @@ async function verifyProjectAccess(projectId: string, userId: string): Promise<b
 
 const queryRoutes: FastifyPluginAsync = async (fastify) => {
   await fastify.register(logExplorerRoutes);
+  await fastify.register(logPatternsRoutes);
 
   // GET /api/v1/logs - Search and filter logs
   fastify.get('/api/v1/logs', {
@@ -73,6 +81,12 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
       } catch (err) {
         if (err instanceof LogQueryError) {
           return reply.code(400).send({ error: err.message, position: err.position });
+        }
+        // A read that reaches the engine's own limit is the same answer to the user.
+        if (isEngineTimeout(err)) {
+          return reply.code(503).send({
+            error: SEARCH_TIMEOUT_MESSAGE,
+          });
         }
         throw err;
       }
@@ -312,6 +326,7 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
           from: { type: 'string', format: 'date-time' },
           to: { type: 'string', format: 'date-time' },
           interval: { type: 'string', enum: ['1m', '5m', '1h', '1d'], default: '1h' },
+          timezone: { type: 'string', maxLength: 64 },
         },
         required: ['from', 'to'],
       },
@@ -319,13 +334,21 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
     handler: async (request: any, reply) => {
       if (!await requireFullAccess(request, reply)) return;
 
-      const { service, from, to, interval, projectId: queryProjectId } = request.query as {
+      const { service, from, to, interval, timezone, projectId: queryProjectId } = request.query as {
         projectId?: string;
         service?: string;
         from: string;
         to: string;
         interval: '1m' | '5m' | '1h' | '1d';
+        timezone?: string;
       };
+      if (timezone !== undefined && !isValidTimeZone(timezone)) {
+        return reply.code(400).send({ error: 'Unknown time zone' });
+      }
+
+      if (hasAbsurdDate(new Date(from), new Date(to))) {
+        return reply.code(400).send({ error: ABSURD_DATE_MESSAGE });
+      }
 
       // Resolve projectId enforcing API-key tenant boundary
       const resolvedProjectId = await resolveQueryProjectId(request, reply, queryProjectId);
@@ -354,6 +377,7 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
         from: new Date(from),
         to: new Date(to),
         interval: interval || '1h',
+        timeZone: timezone,
       });
 
       void auditLogService.record({
@@ -681,6 +705,11 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
         organizationId: null,
       }, { buffered: true });
 
+      const release = await takeStreamSlot(request.user?.id ?? `key:${request.apiKeyId}`);
+      if (!release) return reply.code(429).send({ error: TOO_MANY_STREAMS });
+      if (leftBeforeSetup(reply, release)) return;
+      reply.raw.once('close', release);
+
       reply.raw.setHeader('Access-Control-Allow-Origin', '*');
       reply.raw.setHeader('Access-Control-Allow-Credentials', 'false');
 
@@ -694,14 +723,16 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
       let sentIds = new Set<string>();
 
       // Send initial connection message
-      reply.raw.write(`data: ${JSON.stringify({ type: 'connected', timestamp: new Date() })}\n\n`);
+      const stream = createSseStream(reply.raw);
+      stream.send(`data: ${JSON.stringify({ type: 'connected', timestamp: new Date() })}\n\n`);
 
       // Poll for new logs every second
       let polling = false;
       const intervalId = setInterval(async () => {
         // Re-entrancy guard: skip this tick if the previous poll is still running
         // (a slow query must not overlap and corrupt lastTimestamp/sentIds).
-        if (polling) return;
+        // A client that is behind is not read for: the next poll covers the gap.
+        if (polling || stream.full()) return;
         polling = true;
         try {
           const newLogs = await queryService.queryLogs({
@@ -743,25 +774,39 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
 
               // Send each new log as separate event
               for (const log of unseenLogs) {
-                reply.raw.write(`data: ${JSON.stringify({ type: 'log', data: log })}\n\n`);
+                stream.send(`data: ${JSON.stringify({ type: 'log', data: log })}\n\n`, 1);
               }
             }
           }
 
           // Send heartbeat to keep connection alive
-          reply.raw.write(`: heartbeat\n\n`);
+          stream.send(`: heartbeat\n\n`);
         } catch (error) {
           console.error('Error in SSE stream:', error);
           clearInterval(intervalId);
-          reply.raw.end();
+          stream.end();
         } finally {
           polling = false;
         }
       }, 1000);
 
+      const userId: string | undefined = request.user?.id;
+      const unwatch = watchAccess({
+        userId,
+        stillAllowed: async () =>
+          userId
+            ? (await isActiveUser(userId)) && (await verifyProjectAccess(projectId, userId))
+            : isActiveCaller(request.apiKeyId, request.projectId),
+        revoke: () => {
+          clearInterval(intervalId);
+          stream.end(`data: ${JSON.stringify({ type: 'stopped', reason: ACCESS_REMOVED })}\n\n`);
+        },
+      });
+
       // Clean up on client disconnect
       request.raw.on('close', () => {
         clearInterval(intervalId);
+        unwatch();
         console.log('SSE client disconnected');
       });
     },

@@ -235,6 +235,23 @@ describe('createLiveTail', () => {
     expect(t.last().logs.map((l) => l.time)).toEqual([T2, T1]);
   });
 
+  it('reconnects by itself after being let go for falling behind, and says rows may be missing', async () => {
+    const t = setup();
+    await goLive(t);
+    t.socket().drop(1013, 'Live tail fell behind');
+    expect(t.last().warning).toMatch(/fell behind/);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(t.connect).toHaveBeenCalledTimes(2);
+    t.socket().emit({ type: 'connected', subscriberId: 'sub-2' });
+    expect(t.last()).toMatchObject({ state: 'live', warning: expect.stringMatching(/fell behind/) });
+
+    // An ordinary drop later carries nothing over.
+    t.socket().drop(1006);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(t.last().warning).toBeNull();
+  });
+
   it('does not retry after a 1008 close', async () => {
     const t = setup();
     await goLive(t);
@@ -389,5 +406,27 @@ describe('createLiveTail', () => {
     expect(a).not.toBe(b);
     expect(a.logs).toHaveLength(1);
     expect(b.logs).toHaveLength(2);
+  });
+});
+
+describe('live tail with regex queries', () => {
+  it('leaves the regex to the server and keeps filtering the rest', async () => {
+    const t = setup({ query: query('level:info ~("h[0-9]+")') });
+    await goLive(t);
+    t.socket().emit({
+      type: 'logs',
+      logs: [makeLog({ level: 'info', message: 'h1' }), makeLog({ level: 'error', message: 'h2' })],
+    });
+    expect(t.last().logs.map((l) => l.message)).toEqual(['h1']);
+  });
+
+  it('shows a server warning until the next connection', async () => {
+    const t = setup();
+    await goLive(t);
+    t.socket().emit({ type: 'warning', error: 'Some logs were left out' });
+    expect(t.last()).toMatchObject({ state: 'live', warning: 'Some logs were left out', error: null });
+    t.tail.retry();
+    await flush();
+    expect(t.last().warning).toBeNull();
   });
 });

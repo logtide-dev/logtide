@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/svelte';
+import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { layoutTables, roomAt, tablesFit, WIDTHS } from '$lib/test-utils/table-width';
 import Harness from './IncidentsTable.harness.svelte';
 
 const base = {
@@ -24,6 +25,13 @@ describe('IncidentsTable', () => {
     expect(link.getAttribute('href')).toBe('/dashboard/incidents/abc');
   });
 
+  it('shows the account of a risk score when the API gave it', () => {
+    const path = '/dashboard/security/entities/detail?type=user&value=mario';
+    render(Harness, { props: { incidents: [inc('a', { riskAccount: { name: 'mario', path } }), inc('b')] } });
+    expect(screen.getByRole('link', { name: 'mario' }).getAttribute('href')).toBe(path);
+    expect(screen.getAllByText(/^Account/)).toHaveLength(1);
+  });
+
   it('shows Unknown user for an assignee outside members', () => {
     render(Harness, { props: { incidents: [inc('a', { assigneeId: 'gone' })], members } });
     expect(screen.getByText('Unknown user')).toBeTruthy();
@@ -43,14 +51,26 @@ describe('IncidentsTable', () => {
     expect(screen.getByText('Project One')).toBeTruthy();
   });
 
-  it('renders unknown source with neutral badge', () => {
+  it('shows an unknown source as it came', () => {
     render(Harness, { props: { incidents: [inc('a', { source: 'future' })] } });
-    expect(screen.getByText('future').className).toContain('bg-secondary');
+    expect(screen.getByText('future')).toBeTruthy();
   });
 
   it('shows Acknowledged for investigating', () => {
     render(Harness, { props: { incidents: [inc('a', { status: 'investigating' })] } });
     expect(screen.getByText('Acknowledged')).toBeTruthy();
+  });
+
+  it('never needs more room than its card, and keeps the state and the severity in sight', async () => {
+    for (const width of WIDTHS.filter((w) => w >= 768)) {
+      const undo = layoutTables(() => roomAt(width));
+      render(Harness, { props: { incidents: [inc('a')] } });
+      await waitFor(() => expect(tablesFit(), `at ${width}`).toBe(true));
+      expect(screen.getByText('Open')).toBeTruthy();
+      expect(screen.getByText('High')).toBeTruthy();
+      cleanup();
+      undo();
+    }
   });
 
   it('selecting a row updates bound selection', async () => {

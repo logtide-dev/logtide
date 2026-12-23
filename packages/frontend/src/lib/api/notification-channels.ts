@@ -7,10 +7,20 @@ import type {
   EmailChannelConfig,
   WebhookChannelConfig,
   PagerDutyChannelConfig,
+  TelegramChannelConfig,
+  PushoverChannelConfig,
+  NtfyChannelConfig,
+  JsmChannelConfig,
   ChannelDisplayType,
+  SecretState,
 } from '@logtide/shared';
 
 export type {
+  TelegramChannelConfig,
+  PushoverChannelConfig,
+  NtfyChannelConfig,
+  JsmChannelConfig,
+  SecretState,
   NotificationChannelType,
   NotificationEventType,
   ChannelConfig,
@@ -44,6 +54,8 @@ export interface NotificationChannel {
   config: ChannelConfig;
   /** Server-computed flavor; prefer it over deriving from the (host-only for members) URL. */
   displayType?: ChannelDisplayType;
+  /** How the server stores the secrets of this destination. */
+  secretState?: SecretState;
   description: string | null;
   createdBy: string | null;
   createdAt: string;
@@ -62,6 +74,23 @@ export interface UpdateNotificationChannelInput {
   enabled?: boolean;
   config?: ChannelConfig;
   description?: string | null;
+}
+
+export interface ChannelUsage {
+  rules: {
+    kind: RoutingOverride['kind'] | 'detector' | 'project_health';
+    id: string;
+    name: string;
+    /** Enabled destinations the rule keeps without this one. */
+    otherDestinations: number;
+    /** Without any destination it sends nothing: the routing defaults do not apply to it. */
+    noFallback?: boolean;
+  }[];
+  /** Incidents still open that send their updates here. */
+  openIncidents: number;
+  defaults: { eventType: NotificationEventType; otherDestinations: number }[];
+  lastDeliveredAt: string | null;
+  lastError: { message: string; at: string } | null;
 }
 
 export interface TestChannelResult {
@@ -86,12 +115,28 @@ async function fetchWithAuth(url: string, options: RequestInit = {}): Promise<Re
 }
 
 export const notificationChannelsAPI = {
+  /** Per destination id: where it is used, last delivery and last error. */
+  async getUsage(organizationId: string): Promise<Record<string, ChannelUsage>> {
+    const params = new URLSearchParams({ organizationId });
+    const response = await fetchWithAuth(`${getApiUrl()}/api/v1/notification-channels/usage?${params}`);
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({ error: 'Failed to fetch destination usage' }));
+      throw new Error(error.error || 'Failed to fetch destination usage');
+    }
+    return (await response.json()).usage;
+  },
+
   /**
    * List all notification channels for an organization
    */
   async list(
     organizationId: string,
-    options?: { enabledOnly?: boolean; type?: NotificationChannelType }
+    options?: {
+      enabledOnly?: boolean;
+      type?: NotificationChannelType;
+      /** Told whether the server has a key to encrypt destination secrets. */
+      onEncryption?: (available: boolean) => void;
+    }
   ): Promise<NotificationChannel[]> {
     const params = new URLSearchParams({ organizationId });
     if (options?.enabledOnly) params.set('enabled', 'true');
@@ -105,6 +150,9 @@ export const notificationChannelsAPI = {
     }
 
     const data = await response.json();
+    if (typeof data.encryptionAvailable === 'boolean') {
+      options?.onEncryption?.(data.encryptionAvailable);
+    }
     return data.channels;
   },
 

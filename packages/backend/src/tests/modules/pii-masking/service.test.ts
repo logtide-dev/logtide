@@ -765,11 +765,11 @@ describe('PiiMaskingService', () => {
                 { time: new Date(), service: 'api', level: 'info', message: 'third test@example.com' },
             ];
             const realMaskText = (service as any).maskText.bind(service);
-            const spy = vi.spyOn(service as any, 'maskText').mockImplementation((text: string, ruleSet: unknown) => {
+            const spy = vi.spyOn(service as any, 'maskText').mockImplementation((text: string, ...rest: unknown[]) => {
                 if (typeof text === 'string' && text.startsWith('second')) {
                     throw new Error('boom');
                 }
-                return realMaskText(text, ruleSet);
+                return realMaskText(text, ...rest);
             });
             try {
                 const failed = await service.maskLogBatch(logs, organizationId, projectId);
@@ -781,15 +781,15 @@ describe('PiiMaskingService', () => {
             }
         });
 
-        it('fails the whole batch when rule compilation fails', async () => {
+        it('throws when the rules cannot be read, for logs and for spans', async () => {
             const logs: LogInput[] = [
                 { time: new Date(), service: 'api', level: 'info', message: 'a' },
                 { time: new Date(), service: 'api', level: 'info', message: 'b' },
             ];
             const spy = vi.spyOn(service as any, 'getCompiledRules').mockRejectedValue(new Error('db down'));
             try {
-                const failed = await service.maskLogBatch(logs, organizationId, projectId);
-                expect(failed).toEqual([0, 1]);
+                await expect(service.maskLogBatch(logs, organizationId, projectId)).rejects.toThrow('db down');
+                await expect(service.maskSpanBatch([{ attributes: { a: 1 } }], organizationId, projectId)).rejects.toThrow('db down');
             } finally {
                 spy.mockRestore();
             }

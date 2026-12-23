@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { browser } from '$app/environment';
@@ -6,7 +7,7 @@
   import UnsavedChangesDialog from '$lib/components/app/UnsavedChangesDialog.svelte';
   import { currentOrganization } from '$lib/stores/organization';
   import { projectsAPI } from '$lib/api/projects';
-  import { apiKeysAPI, type ApiKey, type ApiKeyType } from '$lib/api/api-keys';
+  import { apiKeysAPI, type ApiKey, type ApiKeyPatch, type ApiKeyType } from '$lib/api/api-keys';
   import { firstSignalAPI } from '$lib/api/first-signal';
   import { toastStore } from '$lib/stores/toast';
   import { getApiUrl } from '$lib/config';
@@ -16,18 +17,21 @@
   import Spinner from '$lib/components/Spinner.svelte';
   import Switch from '$lib/components/ui/switch/switch.svelte';
   import CreateApiKeyDialog from '$lib/components/CreateApiKeyDialog.svelte';
-  import { CreateReceiverDialog, ReceiverEventsDialog } from '$lib/components/receivers';
+  import { CreateReceiverDialog, EditReceiverDialog, ReceiverEventsDialog } from '$lib/components/receivers';
+  import EditApiKeyDialog from '$lib/components/EditApiKeyDialog.svelte';
   import SettingsSection from '$lib/components/app/SettingsSection.svelte';
   import ProjectNotificationSettings from '$lib/components/projects/ProjectNotificationSettings.svelte';
   import ProjectTraceSampling from '$lib/components/projects/ProjectTraceSampling.svelte';
   import DangerZone from '$lib/components/app/DangerZone.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
+  import MoreActions from '$lib/components/app/MoreActions.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn } from '$lib/components/app/data-table';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
   import McpConfigSnippet from '$lib/components/access-tokens/McpConfigSnippet.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
+  import LoadError from '$lib/components/pipelines/LoadError.svelte';
   import { ConnectSnippets } from '$lib/components/connect';
   import { buildDsn, resolveEndpoints } from '$lib/components/connect/endpoints';
   import {
@@ -35,12 +39,17 @@
     type Receiver,
     type ReceiverAdapterType,
     type ReceiverFieldMapping,
+    type ReceiverPatch,
+    type ReceiverIncidentSettings,
   } from '$lib/api/receivers';
+  import type { ReceiverTestInput } from '$lib/api/receivers';
   import { PROJECT_TRASH_DIALOG_TEXT, PROJECT_TRASH_TOAST } from '$lib/utils/project-trash';
+  import Pencil from '@lucide/svelte/icons/pencil';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Plus from '@lucide/svelte/icons/plus';
   import ScrollText from '@lucide/svelte/icons/scroll-text';
   import { BrandIcon } from '$lib/components/brand';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   let project = $state<any>(null);
   let loading = $state(false);
@@ -61,6 +70,8 @@
   let showCreateApiKeyDialog = $state(false);
   let showMcpConfig = $state(false);
   let apiKeyToDelete = $state<ApiKey | null>(null);
+  let apiKeyToEdit = $state<ApiKey | null>(null);
+  let receiverToEdit = $state<Receiver | null>(null);
   let lastLoadedApiKeysKey = $state<string | null>(null);
   // Full key of the key created in this visit. Memory only: the server never
   // returns it again, so it is gone when the page is left.
@@ -68,6 +79,8 @@
 
   let receivers = $state<Receiver[]>([]);
   let loadingReceivers = $state(false);
+  let apiKeysError = $state<string | null>(null);
+  let receiversError = $state<string | null>(null);
   let showCreateReceiverDialog = $state(false);
   let receiverToDelete = $state<Receiver | null>(null);
   let eventsReceiver = $state<Receiver | null>(null);
@@ -230,8 +243,11 @@
       const response = await apiKeysAPI.list(projectId);
       apiKeys = response.apiKeys;
       lastLoadedApiKeysKey = projectId;
+      apiKeysError = null;
     } catch (e) {
-      toastStore.error(e instanceof Error ? e.message : 'Could not load API keys');
+      // Rows of another project must not stay under this one.
+      if (lastLoadedApiKeysKey !== projectId) apiKeys = [];
+      apiKeysError = e instanceof Error ? e.message : 'Could not load API keys';
     } finally {
       loadingApiKeys = false;
     }
@@ -247,6 +263,31 @@
     toastStore.success('API key created');
     await loadApiKeys();
     return response;
+  }
+
+  async function handleEditApiKey(patch: ApiKeyPatch & { expected: ApiKeyPatch }) {
+    if (!projectId || !apiKeyToEdit) return;
+    try {
+      await apiKeysAPI.update(projectId, apiKeyToEdit.id, patch);
+    } catch (e) {
+      // The dialog shows the message; the list behind it may be what was old.
+      await loadApiKeys();
+      throw e;
+    }
+    toastStore.success('API key updated');
+    await loadApiKeys();
+  }
+
+  async function handleEditReceiver(patch: ReceiverPatch & { expected: ReceiverPatch }) {
+    if (!projectId || !receiverToEdit) return;
+    try {
+      await receiversAPI.update(projectId, receiverToEdit.id, patch);
+    } catch (e) {
+      await loadReceivers();
+      throw e;
+    }
+    toastStore.success('Receiver updated');
+    await loadReceivers();
   }
 
   async function handleDeleteApiKey() {
@@ -273,8 +314,11 @@
       const response = await receiversAPI.list(projectId);
       receivers = response.receivers;
       lastLoadedReceiversKey = projectId;
+      receiversError = null;
     } catch (e) {
-      toastStore.error(e instanceof Error ? e.message : 'Could not load receivers');
+      // Rows of another project must not stay under this one.
+      if (lastLoadedReceiversKey !== projectId) receivers = [];
+      receiversError = e instanceof Error ? e.message : 'Could not load receivers';
     } finally {
       loadingReceivers = false;
     }
@@ -284,6 +328,8 @@
     name: string;
     adapterType: ReceiverAdapterType;
     fieldMapping?: ReceiverFieldMapping | null;
+    incidentSettings?: ReceiverIncidentSettings | null;
+    minLevel?: number | null;
   }) {
     if (!projectId) throw new Error('No project ID');
 
@@ -329,6 +375,10 @@
   function adapterLabel(type: ReceiverAdapterType): string {
     if (type === 'github') return 'GitHub';
     if (type === 'uptime') return 'Uptime';
+    if (type === 'odoo') return 'Odoo';
+    if (type === 'grafana') return 'Grafana';
+    if (type === 'alertmanager') return 'Alertmanager';
+    if (type === 'wazuh') return 'Wazuh';
     return 'Generic JSON';
   }
 
@@ -343,21 +393,21 @@
   const asCell = <T,>(snippet: unknown) => snippet as DataTableColumn<T>['cell'];
 
   const keyColumns = $derived<DataTableColumn<ApiKey>[]>([
-    { key: 'name', header: 'Name', cell: asCell<ApiKey>(keyNameCell) },
-    { key: 'prefix', header: 'Prefix', cell: asCell<ApiKey>(keyPrefixCell) },
-    { key: 'type', header: 'Type', cell: asCell<ApiKey>(keyTypeCell) },
-    { key: 'origins', header: 'Origins', cell: asCell<ApiKey>(keyOriginsCell) },
-    { key: 'created', header: 'Created', cell: asCell<ApiKey>(keyCreatedCell) },
-    { key: 'lastUsed', header: 'Last used', cell: asCell<ApiKey>(keyLastUsedCell) },
-    { key: 'actions', header: 'Actions', class: 'text-right', cell: asCell<ApiKey>(keyActionsCell) },
+    { key: 'name', header: 'Name', main: true, cell: asCell<ApiKey>(keyNameCell) },
+    { key: 'prefix', header: 'Prefix', priority: 3, fold: (k) => (k.keyPrefix ? `${k.keyPrefix}...` : null), cell: asCell<ApiKey>(keyPrefixCell) },
+    { key: 'type', header: 'Type', priority: 1, fold: 'plain', cell: asCell<ApiKey>(keyTypeCell) },
+    { key: 'origins', header: 'Origins', priority: 4, cell: asCell<ApiKey>(keyOriginsCell) },
+    { key: 'created', header: 'Created', priority: 5, cell: asCell<ApiKey>(keyCreatedCell) },
+    { key: 'lastUsed', header: 'Last used', priority: 2, cell: asCell<ApiKey>(keyLastUsedCell) },
+    { key: 'actions', header: 'Actions', cell: asCell<ApiKey>(keyActionsCell) },
   ]);
 
   const receiverColumns = $derived<DataTableColumn<Receiver>[]>([
-    { key: 'name', header: 'Name', cell: asCell<Receiver>(receiverNameCell) },
-    { key: 'source', header: 'Source', cell: asCell<Receiver>(receiverSourceCell) },
-    { key: 'enabled', header: 'Enabled', cell: asCell<Receiver>(receiverEnabledCell) },
-    { key: 'lastReceived', header: 'Last received', cell: asCell<Receiver>(receiverLastCell) },
-    { key: 'actions', header: 'Actions', class: 'text-right', cell: asCell<Receiver>(receiverActionsCell) },
+    { key: 'name', header: 'Name', main: true, cell: asCell<Receiver>(receiverNameCell) },
+    { key: 'source', header: 'Source', priority: 1, fold: 'plain', cell: asCell<Receiver>(receiverSourceCell) },
+    { key: 'enabled', header: 'Enabled', controls: true, cell: asCell<Receiver>(receiverEnabledCell) },
+    { key: 'lastReceived', header: 'Last received', priority: 2, cell: asCell<Receiver>(receiverLastCell) },
+    { key: 'actions', header: 'Actions', cell: asCell<Receiver>(receiverActionsCell) },
   ]);
 </script>
 
@@ -366,7 +416,7 @@
 </svelte:head>
 
 {#snippet keyNameCell(k: ApiKey)}
-  <span class="font-medium">{k.name}</span>
+  <span class="block truncate font-medium">{k.name}</span>
 {/snippet}
 
 {#snippet keyPrefixCell(k: ApiKey)}
@@ -400,32 +450,30 @@
 {/snippet}
 
 {#snippet keyCreatedCell(k: ApiKey)}
-  <span class="text-sm text-muted-foreground"><Timestamp value={k.createdAt} /></span>
+  <span class="text-sm text-muted-foreground"><Timestamp value={k.createdAt} relative /></span>
 {/snippet}
 
 {#snippet keyLastUsedCell(k: ApiKey)}
   <span class="text-sm text-muted-foreground">
-    {#if k.lastUsed}<Timestamp value={k.lastUsed} />{:else}Never{/if}
+    {#if k.lastUsed}<Timestamp value={k.lastUsed} relative />{:else}Never{/if}
   </span>
 {/snippet}
 
 {#snippet keyActionsCell(k: ApiKey)}
   {#if canManage}
-    <Button
-      variant="ghost"
-      size="sm"
-      aria-label="Delete API key {k.name}"
-      onclick={() => (apiKeyToDelete = k)}
-      class="gap-2 text-destructive-text hover:text-destructive-text"
-    >
-      <Trash2 class="h-4 w-4" aria-hidden="true" />
-      Delete
-    </Button>
+    <MoreActions
+      row
+      label="Actions for {k.name}"
+      actions={[
+        { label: 'Edit', icon: Pencil, onSelect: () => (apiKeyToEdit = k) },
+        { label: 'Delete', icon: Trash2, destructive: true, onSelect: () => (apiKeyToDelete = k) },
+      ]}
+    />
   {/if}
 {/snippet}
 
 {#snippet receiverNameCell(r: Receiver)}
-  <span class="font-medium">{r.name}</span>
+  <span class="block truncate font-medium">{r.name}</span>
 {/snippet}
 
 {#snippet receiverSourceCell(r: Receiver)}
@@ -446,29 +494,24 @@
 
 {#snippet receiverLastCell(r: Receiver)}
   <span class="text-sm text-muted-foreground">
-    {#if r.lastReceivedAt}<Timestamp value={r.lastReceivedAt} />{:else}Never{/if}
+    {#if r.lastReceivedAt}<Timestamp value={r.lastReceivedAt} relative />{:else}Never{/if}
   </span>
 {/snippet}
 
 {#snippet receiverActionsCell(r: Receiver)}
-  <div class="flex justify-end gap-1">
-    <Button variant="ghost" size="sm" aria-label="View events for {r.name}" onclick={() => openReceiverEvents(r)} class="gap-2">
-      <ScrollText class="h-4 w-4" aria-hidden="true" />
-      Events
-    </Button>
-    {#if canManage}
-      <Button
-        variant="ghost"
-        size="sm"
-        aria-label="Delete receiver {r.name}"
-        onclick={() => (receiverToDelete = r)}
-        class="gap-2 text-destructive-text hover:text-destructive-text"
-      >
-        <Trash2 class="h-4 w-4" aria-hidden="true" />
-        Delete
-      </Button>
-    {/if}
-  </div>
+  <MoreActions
+    row
+    label="Actions for {r.name}"
+    actions={[
+      { label: 'View events', icon: ScrollText, onSelect: () => openReceiverEvents(r) },
+      ...(canManage
+        ? [
+            { label: 'Edit', icon: Pencil, onSelect: () => (receiverToEdit = r) },
+            { label: 'Delete', icon: Trash2, destructive: true, onSelect: () => (receiverToDelete = r) },
+          ]
+        : []),
+    ]}
+  />
 {/snippet}
 
 <div class="space-y-8">
@@ -568,9 +611,7 @@
           </dl>
 
           {#if sessionKey}
-            <div class="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-warning-text" role="status">
-              The snippets below use the key you just created. It is shown once: copy it now, it is gone when you leave this page.
-            </div>
+            <Notice tone="warning" compact text="The snippets below use the key you just created. It is shown once: copy it now, it is gone when you leave this page." />
           {/if}
 
           <ConnectSnippets apiKey={sessionKey} service={project.slug ?? 'my-app'} />
@@ -596,37 +637,37 @@
       <SettingsSection title="API keys" description="Manage API keys for sending data to this project">
         <div class="space-y-4">
           <div class="space-y-2">
-            <p class="text-sm text-muted-foreground">
-              Full-access keys can also be used by AI agents through the MCP endpoint.
-              <button
-                type="button"
-                class="underline underline-offset-2 hover:text-foreground"
-                aria-expanded={showMcpConfig}
-                onclick={() => (showMcpConfig = !showMcpConfig)}
-              >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p class="text-sm text-muted-foreground">Full-access keys can also be used by AI agents through the MCP endpoint.</p>
+              <Button size="sm" variant="outline" class="h-8 max-md:h-11" aria-expanded={showMcpConfig} onclick={() => (showMcpConfig = !showMcpConfig)}>
                 {showMcpConfig ? "Hide MCP configuration" : "Show MCP configuration"}
-              </button>
-            </p>
+              </Button>
+            </div>
             {#if showMcpConfig}
               <McpConfigSnippet />
             {/if}
           </div>
           {#if canManage}
             <div class="flex justify-end">
-              <Button onclick={() => (showCreateApiKeyDialog = true)} class="gap-2">
+              <Button {@attach shortcutKey(PAGE_KEYS.create, 'New API key')} onclick={() => (showCreateApiKeyDialog = true)} class="gap-2">
                 <Plus class="h-4 w-4" aria-hidden="true" />
                 Create API key
               </Button>
             </div>
           {/if}
-          <DataTable columns={keyColumns} rows={apiKeys} rowKey={(k: ApiKey) => k.id} loading={loadingApiKeys}>
-            {#snippet empty()}
-              <div class="space-y-1 py-4">
-                <p>No API keys yet</p>
-                <p class="text-sm">Create your first API key to start sending data</p>
-              </div>
-            {/snippet}
-          </DataTable>
+          {#if apiKeysError}
+            <LoadError message="Could not load API keys" onRetry={loadApiKeys} />
+          {/if}
+          {#if !apiKeysError || apiKeys.length > 0}
+            <DataTable columns={keyColumns} rows={apiKeys} rowKey={(k: ApiKey) => k.id} loading={loadingApiKeys}>
+              {#snippet empty()}
+                <div class="space-y-1 py-4">
+                  <p>No API keys yet</p>
+                  <p class="text-sm">Create your first API key to start sending data</p>
+                </div>
+              {/snippet}
+            </DataTable>
+          {/if}
         </div>
       </SettingsSection>
     </div>
@@ -645,19 +686,24 @@
               </Button>
             </div>
           {/if}
-          <DataTable
-            columns={receiverColumns}
-            rows={receivers}
-            rowKey={(r: Receiver) => r.id}
-            loading={loadingReceivers}
-          >
-            {#snippet empty()}
-              <div class="space-y-1 py-4">
-                <p>No receivers yet</p>
-                <p class="text-sm">Create a receiver to ingest events from external tools</p>
-              </div>
-            {/snippet}
-          </DataTable>
+          {#if receiversError}
+            <LoadError message="Could not load receivers" onRetry={loadReceivers} />
+          {/if}
+          {#if !receiversError || receivers.length > 0}
+            <DataTable
+              columns={receiverColumns}
+              rows={receivers}
+              rowKey={(r: Receiver) => r.id}
+              loading={loadingReceivers}
+            >
+              {#snippet empty()}
+                <div class="space-y-1 py-4">
+                  <p>No receivers yet</p>
+                  <p class="text-sm">Create a receiver to ingest events from external tools</p>
+                </div>
+              {/snippet}
+            </DataTable>
+          {/if}
         </div>
       </SettingsSection>
     </div>
@@ -695,7 +741,9 @@
 
 <CreateApiKeyDialog bind:open={showCreateApiKeyDialog} onSubmit={handleCreateApiKey} />
 
-<CreateReceiverDialog bind:open={showCreateReceiverDialog} onSubmit={handleCreateReceiver} />
+<CreateReceiverDialog
+  onTest={(input: ReceiverTestInput) => receiversAPI.test(projectId!, input)}
+  bind:open={showCreateReceiverDialog} onSubmit={handleCreateReceiver} />
 
 <ReceiverEventsDialog bind:open={showEventsDialog} projectId={projectId ?? ''} receiver={eventsReceiver} />
 
@@ -724,4 +772,14 @@
   confirmLabel="Move to trash"
   requireText={project?.name}
   onConfirm={handleTrash}
+/>
+
+<EditApiKeyDialog apiKey={apiKeyToEdit} onSubmit={handleEditApiKey} onClose={() => (apiKeyToEdit = null)} />
+
+<EditReceiverDialog
+  projectId={projectId ?? ''}
+  receiver={receiverToEdit}
+  onSubmit={handleEditReceiver}
+  onTest={(input: ReceiverTestInput) => receiversAPI.test(projectId!, input)}
+  onClose={() => (receiverToEdit = null)}
 />

@@ -1,3 +1,4 @@
+import type { LogRegex } from '@logtide/shared';
 import type {
   StorageConfig,
   LogRecord,
@@ -32,6 +33,12 @@ import type {
   SpanConversationsParams,
   SpanConversationsResult,
   SpanConversationTurnsParams,
+  SpanModel,
+  SpanModelsParams,
+  SpanTokenUsage,
+  SpanTokenUsageParams,
+  SpanConversationOpening,
+  SpanConversationOpeningsParams,
   SpanConversationTurnsResult,
   SpanAggregateParams,
   SpanAggregateResult,
@@ -47,6 +54,7 @@ import type {
   TraceQueryResult,
   TraceQueryResultWithoutTotal,
   IngestSpansResult,
+  UpsertTracesResult,
   ServiceDependencyResult,
   ServiceHealthStat,
   SpanTimeseriesParams,
@@ -73,7 +81,11 @@ import type {
   LogHistogramResult,
   LogFacetsParams,
   LogFacetsResult,
+  LogSampleParams,
+  LogSampleResult,
   DiscoverMetadataKeysParams,
+  ServiceActivityParams,
+  ServiceActivityResult,
   MetadataKeyOccurrence,
   OperationStatsParams,
   OperationStat,
@@ -132,6 +144,11 @@ export abstract class StorageEngine {
 
   /** Get engine capabilities */
   abstract getCapabilities(): EngineCapabilities;
+
+  /** See IReservoir.regexProblem. An engine that knows all of it beforehand has nothing to ask. */
+  async regexProblem(_regexes: readonly LogRegex[]): Promise<string | null> {
+    return null;
+  }
 
   /** Get storage segments in a time range (for tiering) */
   abstract getSegments(startTime: Date, endTime: Date): Promise<StorageSegment[]>;
@@ -203,6 +220,11 @@ export abstract class StorageEngine {
     throw new NotImplementedError('facets', this.constructor.name);
   }
 
+  /** A random sample of the matching logs, spread over the range (1.10) */
+  async sampleLogs(_params: LogSampleParams): Promise<LogSampleResult> {
+    throw new NotImplementedError('sampleLogs', this.constructor.name);
+  }
+
   /** Distinct metric sources: values of one resource attribute (1.8) */
   async getMetricSources(_params: MetricSourcesParams): Promise<MetricSourcesResult> {
     throw new NotImplementedError('getMetricSources', this.constructor.name);
@@ -215,6 +237,11 @@ export abstract class StorageEngine {
   /** Metadata keys of the most recent logs, one nested level (1.6) */
   async discoverMetadataKeys(_params: DiscoverMetadataKeysParams): Promise<MetadataKeyOccurrence[]> {
     throw new NotImplementedError('discoverMetadataKeys', this.constructor.name);
+  }
+
+  /** When each service last wrote (see ServiceActivityResult). */
+  async getServiceActivity(_params: ServiceActivityParams): Promise<ServiceActivityResult> {
+    throw new NotImplementedError('getServiceActivity', this.constructor.name);
   }
 
   /** Sessions grouped from logs, cursor paginated (1.6) */
@@ -246,9 +273,10 @@ export abstract class StorageEngine {
    * and root service/operation names are set once known and never cleared by
    * a summary without them. The merge must not depend on the spans table, so
    * it is correct whatever order spans and summaries are written in. The same
-   * trace may appear more than once in `traces`.
+   * trace may appear more than once in `traces`. Rejects when it has to be done
+   * again; a summary that cannot be stored for what it contains is counted.
    */
-  abstract upsertTraces(traces: TraceRecord[]): Promise<void>;
+  abstract upsertTraces(traces: TraceRecord[]): Promise<UpsertTracesResult>;
 
   /** Query spans with filters and pagination */
   abstract querySpans(params: SpanQueryParams): Promise<SpanQueryResult>;
@@ -324,6 +352,20 @@ export abstract class StorageEngine {
   /** Conversations of the spans sharing a `gen_ai.conversation.id` (1.9 conversations) */
   async getSpanConversations(_params: SpanConversationsParams): Promise<SpanConversationsResult> {
     throw new NotImplementedError('getSpanConversations', this.constructor.name);
+  }
+
+  /** Tokens of the billed calls of the named conversations, grouped as they are priced. */
+  async getSpanConversationOpenings(_params: SpanConversationOpeningsParams): Promise<SpanConversationOpening[]> {
+    throw new NotImplementedError('getSpanConversationOpenings', this.constructor.name);
+  }
+
+  async getSpanTokenUsage(_params: SpanTokenUsageParams): Promise<SpanTokenUsage[]> {
+    throw new NotImplementedError('getSpanTokenUsage', this.constructor.name);
+  }
+
+  /** The models called in the range. */
+  async getSpanModels(_params: SpanModelsParams): Promise<SpanModel[]> {
+    throw new NotImplementedError('getSpanModels', this.constructor.name);
   }
 
   /** The turns of one conversation (1.9 conversations) */

@@ -21,6 +21,8 @@ import { metricAlertConfigSchema } from './metric-config.js';
 import { spanAlertConfigSchema } from './span-config.js';
 import { previewSpanAlert } from './span-preview.js';
 import { sendQueryError } from '../traces/query-errors.js';
+import { channelIdsSchema, emailRecipientsSchema } from '../../utils/input-limits.js';
+import { hostOnly } from '../sigma/webhook-address.js';
 
 const organizationsService = new OrganizationsService();
 
@@ -35,7 +37,7 @@ const createAlertRuleSchema = z.object({
   enabled: z.boolean().optional(),
   service: z.string().max(100).optional().nullable(),
   // Log rules only (threshold, rate_of_change): required there, ignored on metric rules.
-  level: z.array(levelEnum).optional(),
+  level: z.array(levelEnum).max(levelEnum.options.length).optional(),
   threshold: z.number().int().min(1).optional(),
   timeWindow: z.number().int().min(1).optional(),
   alertType: alertTypeEnum.optional(),
@@ -44,9 +46,9 @@ const createAlertRuleSchema = z.object({
   minBaselineValue: z.number().int().min(0).optional().nullable(),
   cooldownMinutes: z.number().int().min(5).max(1440).optional().nullable(),
   sustainedMinutes: z.number().int().min(1).max(60).optional().nullable(),
-  emailRecipients: z.array(z.string().email()).optional(),
-  webhookUrl: z.string().url().optional().nullable(),
-  channelIds: z.array(z.string().guid()).optional(),
+  emailRecipients: emailRecipientsSchema.optional(),
+  webhookUrl: z.string().url().max(2048).optional().nullable(),
+  channelIds: channelIdsSchema.optional(),
   metadataFilters: metadataFiltersSchema,
   query: z.string().max(2000).optional().nullable(),
   renotifyMinutes: z.number().int().min(5).max(1440).optional().nullable(),
@@ -98,7 +100,7 @@ const updateAlertRuleSchema = z.object({
   name: z.string().min(1).max(200).optional(),
   enabled: z.boolean().optional(),
   service: z.string().max(100).optional().nullable(),
-  level: z.array(levelEnum).min(1).optional(),
+  level: z.array(levelEnum).min(1).max(levelEnum.options.length).optional(),
   threshold: z.number().int().min(1).optional(),
   timeWindow: z.number().int().min(1).optional(),
   alertType: alertTypeEnum.optional(),
@@ -107,9 +109,9 @@ const updateAlertRuleSchema = z.object({
   minBaselineValue: z.number().int().min(0).optional().nullable(),
   cooldownMinutes: z.number().int().min(5).max(1440).optional().nullable(),
   sustainedMinutes: z.number().int().min(1).max(60).optional().nullable(),
-  emailRecipients: z.array(z.string().email()).optional(),
-  webhookUrl: z.string().url().optional().nullable(),
-  channelIds: z.array(z.string().guid()).optional(),
+  emailRecipients: emailRecipientsSchema.optional(),
+  webhookUrl: z.string().url().max(2048).optional().nullable(),
+  channelIds: channelIdsSchema.optional(),
   metadataFilters: metadataFiltersSchema.optional(),
   query: z.string().max(2000).optional().nullable(),
   renotifyMinutes: z.number().int().min(5).max(1440).optional().nullable(),
@@ -148,6 +150,7 @@ const parsePositiveInt = (val: string | undefined, fallback: number, max: number
 const getHistoryQuerySchema = z.object({
   organizationId: z.string().guid('organizationId must be a valid uuid'),
   projectId: z.string().guid().optional(),
+  ruleId: z.string().guid().optional(),
   limit: z
     .string()
     .optional()
@@ -166,7 +169,7 @@ const previewAlertRuleSchema = z.object({
   organizationId: z.string().guid(),
   projectId: z.string().guid().optional().nullable(),
   service: z.string().max(100).optional().nullable(),
-  level: z.array(levelEnum).min(1),
+  level: z.array(levelEnum).min(1).max(levelEnum.options.length),
   threshold: z.number().int().min(1),
   timeWindow: z.number().int().min(1).max(1440), // Max 24 hours
   previewRange: z.enum(['1d', '7d', '14d', '30d']),
@@ -238,6 +241,16 @@ const ADMIN_ONLY_ERROR = 'Only organization owners and admins can change alert r
 /** Alert rules are configured by owners and admins; members read them. */
 async function isRuleAdmin(request: any, organizationId: string): Promise<boolean> {
   return organizationsService.isOwnerOrAdmin(organizationId, request.user.id);
+}
+
+/** Members read the rules without what a webhook address can hold besides its host. */
+async function asSeenBy<T extends { webhookUrl: string | null }>(
+  request: any,
+  organizationId: string,
+  alertRules: T[]
+): Promise<T[]> {
+  if (await isRuleAdmin(request, organizationId)) return alertRules;
+  return alertRules.map((rule) => ({ ...rule, webhookUrl: hostOnly(rule.webhookUrl) }));
 }
 
 /**
@@ -373,7 +386,7 @@ export async function alertsRoutes(fastify: FastifyInstance) {
         organizationId,
         await enrichAlertRulesWithChannels(alertRules)
       );
-      return reply.send({ alertRules: enrichedRules });
+      return reply.send({ alertRules: await asSeenBy(request, organizationId, enrichedRules) });
     } catch (error) {
       if (error instanceof z.ZodError) {
         return reply.status(400).send({
@@ -402,6 +415,7 @@ export async function alertsRoutes(fastify: FastifyInstance) {
 
       const history = await alertsService.getAlertHistory(organizationId, {
         projectId: query.projectId,
+        ruleId: query.ruleId,
         limit: query.limit,
         offset: query.offset,
       });
@@ -555,7 +569,8 @@ export async function alertsRoutes(fastify: FastifyInstance) {
       const [enrichedRule] = await withTriggersLast24h(organizationId, [
         await enrichAlertRuleWithChannels(alertRule),
       ]);
-      return reply.send({ alertRule: enrichedRule });
+      const [shown] = await asSeenBy(request, organizationId, [enrichedRule]);
+      return reply.send({ alertRule: shown });
     } catch (error) {
       if (error instanceof z.ZodError) {
         return reply.status(400).send({

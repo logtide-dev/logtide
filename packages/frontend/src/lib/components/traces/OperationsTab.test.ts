@@ -1,3 +1,4 @@
+import { chooseRowAction, openRowMenu } from '$lib/test-utils/row-menu';
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/svelte';
 import OperationsTab from './OperationsTab.svelte';
@@ -161,23 +162,12 @@ describe('OperationsTab', () => {
     const alertProps = (over: Record<string, unknown> = {}): any =>
       props({ onCreateAlert: vi.fn(), alertProjectId: 'p1', ...over });
 
-    it('EP02: every row has the same fixed action cell, and a click seeds the alert without opening the row', async () => {
+    it('EP02: every row has a menu, and creating an alert does not open the row', async () => {
       const p = alertProps();
       const onOpen = vi.fn();
       render(OperationsTab, { ...p, onOpen });
-      const buttons = screen.getAllByRole('button', { name: /^Create alert for / });
-      expect(buttons).toHaveLength(rows.length);
-      const cells = dataRows().map((r) => r.lastElementChild as HTMLElement);
-      expect(new Set(cells.map((c) => c.className)).size).toBe(1);
-      expect(cells[0].className).toContain('w-10');
-      const before = cells.map((c) => c.className + c.firstElementChild!.className);
-      // hovering reveals the button by opacity only: nothing in the markup or the width changes
-      await fireEvent.mouseEnter(dataRows()[0]);
-      expect(cells.map((c) => c.className + c.firstElementChild!.className)).toEqual(before);
-      expect(buttons[0].className).toContain('opacity-0');
-      expect(buttons[0].className).toContain('focus-visible:opacity-100');
-
-      await fireEvent.click(screen.getByRole('button', { name: 'Create alert for POST /api/checkout' }));
+      expect(screen.getAllByRole('button', { name: /^Actions for / })).toHaveLength(rows.length);
+      await chooseRowAction('POST /api/checkout', 'Create alert');
       expect(p.onCreateAlert).toHaveBeenCalledTimes(1);
       expect(p.onCreateAlert).toHaveBeenCalledWith({
         projectId: 'p1',
@@ -195,23 +185,23 @@ describe('OperationsTab', () => {
     it('EP04: the actions are disabled with a reason when no single project is selected', async () => {
       const p = alertProps({ alertProjectId: null });
       render(OperationsTab, p);
-      for (const b of screen.getAllByRole('button', { name: /^Create alert for / })) {
-        expect(b).toBeDisabled();
-        expect(b).toHaveAttribute('title', 'Alerts watch one project at a time');
-      }
+      expect(await openRowMenu('POST /api/checkout')).toEqual([expect.stringMatching(/Create alert\s+Alerts watch one project at a time/)]);
+      await fireEvent.click(screen.getByRole('menuitem'));
+      expect(p.onCreateAlert).not.toHaveBeenCalled();
     });
 
     it('has no action column when the page does not offer alerts', () => {
       render(OperationsTab, props());
-      expect(screen.queryByRole('button', { name: /^Create alert for / })).toBeNull();
-      expect(dataRows()[0].children).toHaveLength(8);
+      expect(screen.queryByRole('button', { name: /^Actions for / })).toBeNull();
+      // Eight columns and the chevron.
+      expect(dataRows()[0].children).toHaveLength(9);
     });
 
     it('quotes an operation name that needs escaping as an attribute, not as markup', () => {
       const evil = '<img src=x onerror=alert(1)>';
       const { container } = render(OperationsTab, alertProps({ rows: [row({ operation: evil })] }));
       expect(container.querySelector('img')).toBeNull();
-      expect(screen.getByRole('button', { name: `Create alert for ${evil}` })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: `Actions for ${evil}` })).toBeInTheDocument();
     });
 
     it('on a phone the row shows a Create alert text action instead of the icon cell', async () => {
@@ -226,7 +216,7 @@ describe('OperationsTab', () => {
         const p = alertProps({ rows: [checkout] });
         const onOpen = vi.fn();
         render(OperationsTab, { ...p, onOpen });
-        expect(screen.queryByRole('button', { name: /^Create alert for / })).toBeNull();
+        expect(screen.queryByRole('button', { name: /^Actions for / })).toBeNull();
         const action = screen.getByRole('button', { name: 'Create alert' });
         expect(action.className).toContain('max-md:h-11');
         await fireEvent.click(action);

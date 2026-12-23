@@ -48,6 +48,9 @@ import { reservoir } from '../../../database/reservoir.js';
 import { MetricQueryValidationError, MetricScopeError } from './errors.js';
 import { resolveProjectScope } from './scope.js';
 import { buildGrid, QUERY_INTERVAL_MS, resolveInterval, type QueryInterval } from './interval.js';
+import { canFoldToDays, readMetricDays } from './local-days.js';
+import { planDays } from '../../../utils/day-plan.js';
+import type { ZonedDays } from '@logtide/shared';
 import {
   applyDeltaRate,
   applyRate,
@@ -128,12 +131,16 @@ export interface ResolvedMetricQuery extends Omit<MetricQueryRequest, 'projectId
    *   ones in that direction (mean of the points from `rank.from` on). Any
    *   dropped group is reported by a partial result warning
    *   (isPartialResultWarning).
+   * - engineReads lowers MAX_ENGINE_CONCURRENCY for this query.
+   * - signal: once it fires no further engine read starts.
    */
   internal?: {
     maxSeries?: number;
     unfoldedGroups?: boolean;
     maxRawSeries?: number;
     rank?: { direction: 'highest' | 'lowest'; from?: string };
+    engineReads?: number;
+    signal?: AbortSignal;
   };
 }
 
@@ -207,6 +214,8 @@ interface WindowContext {
   grid: number[];
   stepMs: number;
   interval: QueryInterval;
+  /** Set when the grid is the days of a time zone: engine reads are hourly and added up. */
+  days: ZonedDays | null;
   /** Added to engine bucket times (compareTo copies). */
   shiftMs: number;
   /** Grid buckets ending after this are still open (partial). */
@@ -388,20 +397,24 @@ async function aggregate(
   groupByAttrs: MetricAttrRef[],
   projectIds: string[] = ctx.projectIds,
 ): Promise<{ timeseries: MetricTimeBucket[]; metricType: string | null }> {
-  const result = await ctx.engine(() =>
-    reservoir.aggregateMetrics({
-      organizationId: ctx.organizationId,
-      projectId: projectIds,
-      metricName: spec.metricName,
-      ...(spec.metricType ? { metricType: spec.metricType } : {}),
-      from: ctx.from,
-      to: ctx.to,
-      interval: ctx.interval,
-      aggregation,
-      groupByAttrs: groupByAttrs.length > 0 ? groupByAttrs : undefined,
-      filters: filters.length > 0 ? filters : undefined,
-    }),
-  );
+  const read = (interval: QueryInterval, fn: MetricAggregationFn) =>
+    ctx.engine(() =>
+      reservoir.aggregateMetrics({
+        organizationId: ctx.organizationId,
+        projectId: projectIds,
+        metricName: spec.metricName,
+        ...(spec.metricType ? { metricType: spec.metricType } : {}),
+        from: ctx.from,
+        to: ctx.to,
+        interval,
+        aggregation: fn,
+        groupByAttrs: groupByAttrs.length > 0 ? groupByAttrs : undefined,
+        filters: filters.length > 0 ? filters : undefined,
+      }),
+    );
+  const result = ctx.days
+    ? await readMetricDays(ctx.days, aggregation, (fn) => read('1h', fn))
+    : await read(ctx.interval, aggregation);
   const timeseries = result?.timeseries ?? [];
   return { timeseries, metricType: timeseries.length > 0 ? (result?.metricType ?? null) : null };
 }
@@ -672,7 +685,7 @@ async function evaluateQuery(
     const direct = await aggregate(ctx, spec, filters, engineAgg, groupRefs);
     const hist = asHistogram(direct.metricType);
     if (hist) return hist;
-    return done(bucketsToSeries(direct.timeseries, ctx.grid, ctx.stepMs, ctx.shiftMs), direct.metricType);
+    return done(bucketsToSeries(direct.timeseries, ctx.grid, slotMs(ctx), ctx.shiftMs), direct.metricType);
   }
 
   const identityRefs = await seriesIdentity(ctx, spec, groupRefs, warnings);
@@ -681,7 +694,7 @@ async function evaluateQuery(
   const hist = asHistogram(perSeries.metricType);
   if (hist) return hist;
   let metricType = perSeries.metricType;
-  let series = bucketsToSeries(perSeries.timeseries, ctx.grid, ctx.stepMs, ctx.shiftMs);
+  let series = bucketsToSeries(perSeries.timeseries, ctx.grid, slotMs(ctx), ctx.shiftMs);
 
   const hasIdentity = identityRefs.length > groupRefs.length || partitions.length > 1;
   const cap = ctx.maxRawSeries;
@@ -702,14 +715,14 @@ async function evaluateQuery(
       warnings.push(`Query ${spec.id}: more than ${cap} series, aggregated in one step (space aggregation skipped)`);
       const grouped = await aggregate(ctx, spec, filters, engineAgg, groupRefs);
       metricType = grouped.metricType ?? metricType;
-      series = bucketsToSeries(grouped.timeseries, ctx.grid, ctx.stepMs, ctx.shiftMs);
+      series = bucketsToSeries(grouped.timeseries, ctx.grid, slotMs(ctx), ctx.shiftMs);
     }
   }
 
   if (isRate) {
     series = deltaRate
-      ? applyDeltaRate(series, ctx.grid, ctx.stepMs, ctx.openAfterMs)
-      : applyRate(series, ctx.grid, ctx.stepMs, ctx.openAfterMs);
+      ? applyDeltaRate(series, ctx.grid, ctx.stepMs, ctx.openAfterMs, dayEnds(ctx))
+      : applyRate(series, ctx.grid, ctx.stepMs, ctx.openAfterMs, dayEnds(ctx));
   }
   const result = done(series, metricType);
   return rankedCap ? capRankedGroups(ctx, spec, result, rawLabels, groupLabels) : result;
@@ -839,6 +852,46 @@ function emptyInfo(id: string): MetricQueryInfo {
   return { id, seriesTotal: 0, seriesShown: 0, metricType: null, unit: null };
 }
 
+/** Bucket width used to place a time on the grid: day reads already carry the day start. */
+function slotMs(ctx: WindowContext): number {
+  return ctx.days ? 1 : ctx.stepMs;
+}
+
+function dayEnds(ctx: WindowContext): number[] | undefined {
+  return ctx.days ? [...ctx.days.starts.slice(1), ctx.days.end] : undefined;
+}
+
+/**
+ * The viewer's days for a daily query, when every query of it can be added up
+ * from hours: percentiles and histograms cannot, and a comparison shifts by a
+ * fixed time, which days of 23 and 25 hours do not follow. Null keeps UTC days.
+ */
+function metricDays(
+  query: ResolvedMetricQuery,
+  interval: QueryInterval,
+  from: Date,
+  to: Date,
+  catalog: CatalogLookup,
+): ZonedDays | null {
+  if (interval !== '1d' || compareOffsetMs(query.compareTo) > 0) return null;
+  const foldable = (query.queries ?? []).every((q) => {
+    const info = catalog.entries.get(q.metricName);
+    return canFoldToDays(q.aggregation) && info !== undefined && !info.multipleTypes && !isHistogramType(info.type);
+  });
+  return foldable ? planDays(from, to, query.timezone, 'hourly') : null;
+}
+
+function engineLimiter(internal: ResolvedMetricQuery['internal']): Limiter {
+  const limiter = createLimiter(Math.min(internal?.engineReads ?? MAX_ENGINE_CONCURRENCY, MAX_ENGINE_CONCURRENCY));
+  const signal = internal?.signal;
+  if (!signal) return limiter;
+  return (fn) =>
+    limiter(async () => {
+      signal.throwIfAborted();
+      return fn();
+    });
+}
+
 export async function runMetricQuery(query: ResolvedMetricQuery, now: Date = new Date()): Promise<MetricQueryResponse> {
   const from = new Date(query.from);
   const to = new Date(query.to);
@@ -849,7 +902,7 @@ export async function runMetricQuery(query: ResolvedMetricQuery, now: Date = new
   const { interval, warning } = resolveInterval(query.interval ?? 'auto', from.getTime(), to.getTime());
   if (warning) warnings.push(warning);
   const stepMs = QUERY_INTERVAL_MS[interval];
-  const grid = buildGrid(from.getTime(), to.getTime(), stepMs);
+  let grid = buildGrid(from.getTime(), to.getTime(), stepMs);
 
   // copies: the catalog type is filled in below and the caller keeps its own specs
   const queries = (query.queries ?? []).map((q) => ({ ...q }));
@@ -886,6 +939,10 @@ export async function runMetricQuery(query: ResolvedMetricQuery, now: Date = new
     }
   }
 
+  const days = metricDays(query, interval, from, to, catalog);
+  if (days) grid = days.starts.filter((start) => start < to.getTime());
+  const dayZone = interval === '1d' ? (days?.zone ?? 'UTC') : undefined;
+
   const baseCtx: WindowContext = {
     organizationId: query.organizationId,
     projectIds: query.projectIds,
@@ -894,6 +951,7 @@ export async function runMetricQuery(query: ResolvedMetricQuery, now: Date = new
     grid,
     stepMs,
     interval,
+    days,
     shiftMs: 0,
     openAfterMs: now.getTime(),
     maxSeries: seriesLimitCap(query.internal),
@@ -902,7 +960,7 @@ export async function runMetricQuery(query: ResolvedMetricQuery, now: Date = new
     rank: rankOf(query.internal?.rank, grid),
     // One limiter for the whole request: partitions, queries, key discovery
     // and the compareTo copy all share it.
-    engine: createLimiter(MAX_ENGINE_CONCURRENCY),
+    engine: engineLimiter(query.internal),
   };
 
   const offset = compareOffsetMs(query.compareTo);
@@ -985,7 +1043,17 @@ export async function runMetricQuery(query: ResolvedMetricQuery, now: Date = new
     if (cmp) for (const s of cmp.series) series.push(toSeries(f.spec.id, s, grid, name, unit, true));
   }
 
-  return { series, interval, queries: infos, warnings: [...new Set(warnings)] };
+  // The first day, when the window starts inside it.
+  const partialDay = dayZone && grid.length > 0 && from.getTime() > grid[0] ? new Date(grid[0]).toISOString() : undefined;
+
+  return {
+    series,
+    interval,
+    queries: infos,
+    warnings: [...new Set(warnings)],
+    ...(dayZone ? { dayZone } : {}),
+    ...(partialDay ? { partialDay } : {}),
+  };
 }
 
 export const metricQueryService = {

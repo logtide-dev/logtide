@@ -1,5 +1,6 @@
+import { layoutTables, roomAt, tablesFit, WIDTHS } from '$lib/test-utils/table-width';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 import type { ErrorGroup } from '@logtide/shared';
 import { DEFAULT_ERRORS_LIST_STATE, type ErrorsListState } from './errors-url-state';
 
@@ -43,7 +44,6 @@ function setup(over: Record<string, unknown> = {}, state: Partial<ErrorsListStat
     onWidenRange: vi.fn(),
     onShowAllStatuses: vi.fn(),
     onClearFilters: vi.fn(),
-    onOpen: vi.fn(),
     onSort: vi.fn(),
   };
   const props = {
@@ -54,13 +54,13 @@ function setup(over: Record<string, unknown> = {}, state: Partial<ErrorsListStat
     selected: [] as string[],
     sort: { key: 'last_seen', dir: 'desc' as const },
     state: { ...DEFAULT_ERRORS_LIST_STATE, ...state },
-    rangeLabel: 'Last 24 hours',
+    rangePhrase: 'in the last 24 hours',
     scopeSearch: '?range=24h',
     ...handlers,
     ...over,
   };
-  render(ErrorsTable, props);
-  return { handlers, props };
+  const { unmount } = render(ErrorsTable, props);
+  return { handlers, props, unmount };
 }
 
 beforeEach(() => setOption.mockClear());
@@ -72,8 +72,7 @@ describe('ErrorsTable', () => {
     });
     expect(screen.getByText('TypeError')).toBeInTheDocument();
     expect(screen.getByText('x is undefined')).toBeInTheDocument();
-    expect(screen.getByText('Checkout')).toBeInTheDocument();
-    expect(screen.getByText('api')).toBeInTheDocument();
+    expect(screen.getByTestId('error-place')).toHaveTextContent('Checkout / api');
     expect(screen.getByText('Open')).toBeInTheDocument();
     expect(screen.getByRole('img', { name: /events over time/i })).toBeInTheDocument();
     expect(setOption).toHaveBeenCalled();
@@ -125,8 +124,8 @@ describe('ErrorsTable', () => {
   });
 
   it('no results state offers 24h, 7d, 30d and Show all statuses and each calls the right handler', async () => {
-    const { handlers } = setup({ groups: [], trends: {}, rangeLabel: 'Last 15 minutes' });
-    expect(screen.getByText('No errors match in Last 15 minutes')).toBeInTheDocument();
+    const { handlers } = setup({ groups: [], trends: {}, rangePhrase: 'in the last 15 minutes' });
+    expect(screen.getByText('No errors match in the last 15 minutes')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Last 24 hours' }));
     expect(handlers.onWidenRange).toHaveBeenLastCalledWith('24h');
     await fireEvent.click(screen.getByRole('button', { name: 'Last 7 days' }));
@@ -156,11 +155,23 @@ describe('ErrorsTable', () => {
   });
 
   it('row link uses the detail href with scope params', async () => {
-    const { handlers } = setup();
+    setup();
     const link = screen.getByRole('link', { name: /TypeError/ });
     expect(link).toHaveAttribute('href', '/dashboard/errors/g1?range=24h');
-    await fireEvent.click(link);
-    expect(handlers.onOpen).toHaveBeenCalledTimes(1);
-    expect(within(screen.getAllByRole('row')[1]).getByRole('link')).toBe(link);
+    const row = screen.getAllByRole('row')[1];
+    expect(within(row).getByRole('link')).toBe(link);
+  });
+
+  it('says the state in colour, shape and word, and never needs more room than its card', async () => {
+    for (const width of WIDTHS.filter((w) => w >= 768)) {
+      const undo = layoutTables(() => roomAt(width));
+      const { unmount } = setup();
+      await waitFor(() => expect(tablesFit(), `at ${width}`).toBe(true));
+      const [badge] = screen.getAllByTestId('state-badge');
+      expect(badge).toHaveTextContent('Open');
+      expect(badge).toHaveClass('text-warning-text');
+      unmount();
+      undo();
+    }
   });
 });

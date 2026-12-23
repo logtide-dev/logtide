@@ -26,14 +26,20 @@ const httpFixture: LogtideExtension = {
         email: request.extAdmin?.email,
       }));
 
-      app.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_request, body, done) => {
-        done(null, body);
+      // Registered as a billing webhook is: a scope of its own, with its own parser.
+      await app.register(async (webhooks) => {
+        webhooks.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_request, body, done) => {
+          done(null, body);
+        });
+
+        webhooks.post('/hook', async (request) => ({
+          isBuffer: Buffer.isBuffer(request.body),
+          raw: Buffer.isBuffer(request.body) ? request.body.toString('utf8') : null,
+        }));
       });
 
-      app.post('/hook', async (request) => ({
-        isBuffer: Buffer.isBuffer(request.body),
-        raw: Buffer.isBuffer(request.body) ? request.body.toString('utf8') : null,
-      }));
+      // No parser of its own here.
+      app.post('/echo', async (request) => ({ isBuffer: Buffer.isBuffer(request.body), body: request.body }));
     });
   },
 };

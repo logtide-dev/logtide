@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { invitationsService } from './service.js';
 import { authenticate } from '../auth/middleware.js';
+import { keyByIp } from '../../utils/rate-limit-key.js';
 import type { OrgRole } from '@logtide/shared';
 import { auditLogService } from '../audit-log/index.js';
 import { context } from '@logtide/shared/context';
@@ -40,7 +41,7 @@ const acceptInvitationSchema = z.object({
 
 export async function invitationsRoutes(fastify: FastifyInstance) {
   // Get invitation details by token (public - for accept page preview)
-  fastify.get('/token/:token', async (request: any, reply) => {
+  fastify.get('/token/:token', { config: { rateLimit: { keyGenerator: keyByIp } } }, async (request: any, reply) => {
     try {
       const { token } = z.object({ token: z.string().min(1) }).parse(request.params);
 
@@ -72,7 +73,7 @@ export async function invitationsRoutes(fastify: FastifyInstance) {
   });
 
   // Accept invitation (requires auth - user must be logged in)
-  fastify.post('/accept', { onRequest: authenticate }, async (request: any, reply) => {
+  fastify.post('/accept', { onRequest: authenticate, config: { rateLimit: { keyGenerator: keyByIp } } }, async (request: any, reply) => {
     try {
       const { token } = acceptInvitationSchema.parse(request.body);
 

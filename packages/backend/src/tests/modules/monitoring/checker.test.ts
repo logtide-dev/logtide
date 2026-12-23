@@ -54,17 +54,14 @@ import {
   runLogHeartbeatCheck,
 } from '../../../modules/monitoring/checker.js';
 import { SsrfBlockedError } from '../../../utils/ssrf-guard.js';
+import { CheckNotDoneError } from '../../../modules/monitoring/checker.js';
+import { readerRegexPool } from '../../../utils/regex/match-run.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 function makeResponse(status: number, text = 'ok') {
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    statusText: 'OK',
-    text: async () => text,
-  };
+  return new Response([204, 304].includes(status) ? null : text, { status, statusText: 'OK' });
 }
 
 /** Build a minimal fake socket (EventEmitter + destroy). */
@@ -257,6 +254,36 @@ describe('runHttpCheck', () => {
     // safe-regex2 flags this; result must be down, not up
     expect(result.status).toBe('down');
     expect(result.errorCode).toBe('http_error');
+  });
+
+  it('down when the regex does not finish in time, without holding the process', async () => {
+    safeFetchMock.mockResolvedValue(makeResponse(200, 'a'.repeat(60) + 'b'));
+    const started = performance.now();
+    const check = runHttpCheck('https://example.com', 10, { bodyAssertion: { type: 'regex', pattern: '(a|aa)+$' } });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(await check).toMatchObject({ status: 'down', errorCode: 'http_error' });
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
+  it('takes lookarounds and back references, on the first 10,000 characters', async () => {
+    const passes = async (pattern: string, body: string) => {
+      safeFetchMock.mockResolvedValue(makeResponse(200, body));
+      return (await runHttpCheck('https://example.com', 10, { bodyAssertion: { type: 'regex', pattern } })).status;
+    };
+    expect(await passes('"status":(?!"down")', '{"status":"ok"}')).toBe('up');
+    expect(await passes('"status":(?!"down")', '{"status":"down"}')).toBe('down');
+    expect(await passes('(\\w+) = \\1', 'x = x')).toBe('up');
+    expect(await passes('Ready', 'ready')).toBe('down');
+    expect(await passes('end$', 'x'.repeat(9_997) + 'end, and more')).toBe('up');
+  });
+
+  it('makes no result of a check for which there was no thread', async () => {
+    safeFetchMock.mockResolvedValue(makeResponse(200, 'x'));
+    vi.spyOn(readerRegexPool, 'run').mockResolvedValueOnce({ outcome: 'overload', groups: [], found: [undefined], elapsedMs: 0, waitedMs: 1 });
+    await expect(
+      runHttpCheck('https://example.com', 10, { bodyAssertion: { type: 'regex', pattern: 'x' } })
+    ).rejects.toBeInstanceOf(CheckNotDoneError);
   });
 
   it('down (http_error) when regex is invalid (throws during compile)', async () => {

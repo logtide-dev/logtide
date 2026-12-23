@@ -99,7 +99,7 @@
             >
               <span>{s.key}</span>
               {#if s.scope === 'resource'}
-                <span class="rounded bg-primary/10 px-1 text-[10px] font-medium uppercase tracking-wide text-primary" title="Attribute of the source (who sent the metric)">source</span>
+                <span class="rounded bg-primary/10 px-1 text-[10px] font-medium uppercase tracking-wide text-primary-text" title="Attribute of the source (who sent the metric)">source</span>
               {/if}
               <span class="text-xs text-muted-foreground">{s.capped ? `${s.count}+` : s.count} {s.count === 1 && !s.capped ? 'value' : 'values'}</span>
             </button>

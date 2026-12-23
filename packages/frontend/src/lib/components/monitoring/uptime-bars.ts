@@ -43,6 +43,26 @@ export function buildDaySlots(
   return slots;
 }
 
+/**
+ * One slot per day of a zone, oldest first. `today` is the zone's date and the
+ * history carries local dates, so this is calendar arithmetic only.
+ */
+export function buildLocalDaySlots(
+  history: Array<{ day: string; uptimePct: number; totalChecks: number }>,
+  days: number,
+  today: string
+): DaySlot[] {
+  const byDay = new Map(history.map((d) => [d.day, d]));
+  const end = Date.parse(`${today}T00:00:00Z`);
+  const slots: DaySlot[] = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const day = utcDay(new Date(end - i * DAY_MS));
+    const hit = byDay.get(day);
+    slots.push(hit ? { day, uptimePct: hit.uptimePct, totalChecks: hit.totalChecks } : { day, uptimePct: null });
+  }
+  return slots;
+}
+
 // Uptime buckets are UTC days, so this is the one formatter that deliberately
 // ignores the display time zone preference: shifting it would label a bucket
 // with the wrong calendar day.

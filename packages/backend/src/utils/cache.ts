@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { getConnection, isRedisAvailable } from '../queue/connection.js';
 import { config } from '../config/index.js';
+import { ask, tell } from './redis-ask.js';
 
 /**
  * Cache TTL constants (in seconds)
@@ -93,6 +94,15 @@ export function hashParams(params: Record<string, unknown>): string {
     .digest('hex')
     .substring(0, 16);
 }
+
+/** Logs a failed command; whoever waits for it gets the fallback. */
+const failed = (what: string, key: string) => (error: unknown) => {
+  console.error(`[Cache] Error ${what}:`, key, error);
+  throw error;
+};
+
+/** Patterns to delete as soon as Redis is back, once each however often they are asked for. */
+const pendingPatterns = new Set<string>();
 
 /**
  * CacheManager - Type-safe Redis caching utility
@@ -194,7 +204,7 @@ export const CacheManager = {
     }
 
     try {
-      const cached = await conn.get(key);
+      const cached = await ask(conn, () => conn.get(key).catch(failed('getting key', key)), null);
       if (cached) {
         cacheHits++;
         return JSON.parse(cached) as T;
@@ -218,14 +228,17 @@ export const CacheManager = {
     }
 
     try {
-      await conn.setex(key, getCacheTTL(ttl), JSON.stringify(value));
+      const text = JSON.stringify(value);
+      await ask(conn, () => conn.setex(key, getCacheTTL(ttl), text).catch(failed('setting key', key)), null);
     } catch (error) {
       console.error('[Cache] Error setting key:', key, error);
     }
   },
 
   /**
-   * Delete a specific key
+   * Delete a specific key. While Redis is away the delete is kept and sent when
+   * it is back, before any later read of this process: a revoked session or key
+   * is not found in the cache again.
    */
   async delete(key: string): Promise<void> {
     const conn = getConnection();
@@ -233,16 +246,13 @@ export const CacheManager = {
       return;
     }
 
-    try {
-      await conn.del(key);
-    } catch (error) {
-      console.error('[Cache] Error deleting key:', key, error);
-    }
+    await tell(conn, () => conn.del(key).catch(failed('deleting key', key)), 0);
   },
 
   /**
    * Delete keys matching a pattern using SCAN (non-blocking)
    * IMPORTANT: Uses SCAN instead of KEYS to avoid blocking Redis
+   * While Redis is away it is done when it is back, without being waited for.
    */
   async deletePattern(pattern: string): Promise<number> {
     const conn = getConnection();
@@ -250,7 +260,7 @@ export const CacheManager = {
       return 0;
     }
 
-    try {
+    const scanAndDelete = async (): Promise<number> => {
       let cursor = '0';
       let totalDeleted = 0;
 
@@ -271,10 +281,21 @@ export const CacheManager = {
       } while (cursor !== '0');
 
       return totalDeleted;
-    } catch (error) {
-      console.error('[Cache] Error deleting pattern:', pattern, error);
-      return 0;
+    };
+
+    if (conn.status === 'ready' || conn.status === undefined) {
+      return scanAndDelete().catch(failed('deleting pattern', pattern)).catch(() => 0);
     }
+    if (pendingPatterns.has(pattern)) return 0;
+    pendingPatterns.add(pattern);
+    return tell(
+      conn,
+      () =>
+        scanAndDelete()
+          .catch(failed('deleting pattern', pattern))
+          .finally(() => pendingPatterns.delete(pattern)),
+      0
+    );
   },
 
   /**

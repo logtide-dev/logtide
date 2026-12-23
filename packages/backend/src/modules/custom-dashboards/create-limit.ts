@@ -8,8 +8,16 @@ import { customDashboardsService } from './service.js';
  * goes through this so the capability check cannot be forgotten. A
  * CapabilityError propagates to the global error handler.
  */
-export async function createWithinLimit<T>(organizationId: string, create: () => Promise<T>): Promise<T> {
+export async function createWithinLimit<T>(
+  organizationId: string,
+  create: () => Promise<T>,
+  findExisting?: () => Promise<T | null>
+): Promise<T> {
   return withLimitLock(organizationId, 'dashboards.max_custom', async () => {
+    // Looked up under the lock, so two requests at once cannot both create.
+    // Reusing a dashboard adds none, so it works at the limit too.
+    const existing = await findExisting?.();
+    if (existing) return existing;
     await context.runAsSystem('dashboards:create-limit-check', async () => {
       await context.with({ organizationId }, async () => {
         const count = await customDashboardsService.countForOrg(organizationId);

@@ -2,35 +2,237 @@
  * SigmaFieldMatcher - Field matching with wildcards and modifier chains
  *
  * Implements the SigmaHQ field-modifier model:
- * - Transforms (rewrite the pattern, applied left to right): base64,
+ * - Transforms (rewrite the value, applied left to right): base64,
  *   base64offset, utf16le/utf16/utf16be/wide, windash
  * - Comparators (final match operator): contains, startswith, endswith, re,
  *   cidr, gt, gte, lt, lte, exists. Default (none) is equals-with-wildcards.
- * - Quantifier: all (over a value list, flips the default OR into AND)
+ * - Others: all (AND over a value list instead of OR), cased
  *
- * Whole modifier chains are honored (e.g. CommandLine|utf16le|base64offset|contains),
- * not just the first modifier.
+ * Matching is case-insensitive, except |re (case-sensitive unless |i) and
+ * |cased. What the matcher cannot do correctly is refused by support-check.ts.
  */
 
+import { BlockList, isIP } from 'node:net';
 import isSafeRegex from 'safe-regex2';
-import { boundedRegexTest } from './regex-guard.js';
+import { boundedRegexTest, isRegexPoisoned } from './regex-guard.js';
+import { MAX_REGEX_PATTERN_LENGTH, splitInlineFlags } from './regex-source.js';
+import { parseFieldKey, type Comparator, type ParsedKey } from './modifiers.js';
+import { literalText, textMatcher, tooLongToMatch, WINDASH_CHARS, type Tick, type TextMatcher } from './value-pattern.js';
 
-/** Longest |re pattern we compile; longer ones never match. */
-const MAX_REGEX_PATTERN_LENGTH = 512;
 const regexCache = new Map<string, boolean>();
+const cidrCache = new Map<string, BlockList | null>();
+/** Every text of a log, for keywords. */
+const textCache = new WeakMap<object, Compared>();
+/** Addresses and numbers read from values, so that a long value is read once. */
+const addressCache = new Map<string, { address: string; family: number }>();
+const numberCache = new Map<string, number>();
+
+/** Keywords and fields do not look deeper than this into a log. */
+const MAX_TEXT_DEPTH = 64;
+/**
+ * What one rule may do on one log. It gives up only when it has both run for
+ * longer than the limit and done more work than any healthy rule does, so that
+ * a loaded server does not cost a healthy rule its turn. Work is counted in
+ * units of about a nanosecond, also from inside a long wildcard search. Regular
+ * expressions cannot be counted that way: their own time is measured.
+ */
+export const RULE_LOG_LIMIT_MS = 250;
+export const MIN_GIVE_UP_WORK = 100_000_000;
+/** The clock is read this often, in work units. */
+const CHECK_EVERY = 1_000_000;
+/** What a selection may still do after its rule gave up, so a cheap one still answers. */
+export const GRACE_WORK = 1_000_000;
+
+/** Thrown, never answered as "no match": the rule could not be evaluated. */
+export class ComparisonBudgetError extends Error {
+  constructor() {
+    super('The rule needs too many comparisons on this log and could not be evaluated: use fewer or simpler values');
+    this.name = 'ComparisonBudgetError';
+  }
+}
+
+/** What one rule has done on one log. */
+export interface Budget {
+  limitMs: number;
+  /** Below this much work the time is not looked at. */
+  minWork: number;
+  started: number;
+  work: number;
+  nextCheck: number;
+  heavyMs: number;
+  heavyRuns: number;
+  exhausted: boolean;
+  grace: number;
+  /** A "not" filter could not be checked, so it was taken not to apply. */
+  unchecked: boolean;
+}
+
+export const newBudget = (limitMs: number = RULE_LOG_LIMIT_MS): Budget => ({
+  limitMs,
+  // A short try gives up as soon as its time is out, whatever work it has done.
+  minWork: limitMs < RULE_LOG_LIMIT_MS ? CHECK_EVERY : MIN_GIVE_UP_WORK,
+  started: performance.now(),
+  work: 0,
+  nextCheck: CHECK_EVERY,
+  heavyMs: 0,
+  heavyRuns: 0,
+  exhausted: false,
+  grace: 0,
+  unchecked: false,
+});
+
+function giveUp(budget: Budget): never {
+  budget.exhausted = true;
+  throw new ComparisonBudgetError();
+}
+
+function spend(budget: Budget, cost: number): void {
+  if (budget.exhausted) {
+    budget.grace -= cost;
+    if (budget.grace < 0) throw new ComparisonBudgetError();
+    return;
+  }
+  budget.work += cost;
+  if (budget.work < budget.nextCheck) return;
+  budget.nextCheck = budget.work + CHECK_EVERY;
+  if (budget.work > budget.minWork && performance.now() - budget.started > budget.limitMs) giveUp(budget);
+}
+
+/**
+ * Runs something whose cost cannot be told in advance, once the time such
+ * things already took on this log allows it. They all share it.
+ */
+function measured<T>(budget: Budget, work: () => T): T {
+  // More than two runs: one slow call on a busy server decides nothing.
+  if (budget.heavyRuns > 2 && budget.heavyMs > budget.limitMs) giveUp(budget);
+  const started = performance.now();
+  try {
+    return work();
+  } finally {
+    budget.heavyRuns++;
+    budget.heavyMs += performance.now() - started;
+  }
+}
+
+const textCost = (text: string) => 32 + (text.length >> 3);
+/** On top of the text: what a comparison of this kind costs by itself. */
+const ADDRESS_COST = 1000;
+const NUMBER_COST = 100;
+/** Walking one element of a list on the way to a field. */
+const WALK_COST = 50;
+
+/** The values of one field of one log, prepared once however many rules read it. */
+interface Compared {
+  values: unknown[];
+  /** Whether the log has the field at all, null and empty lists included. */
+  present: boolean;
+  /** As text, "" for an absent value. */
+  texts: string[];
+  folded?: string[];
+  set?: Set<string>;
+  foldedSet?: Set<string>;
+}
+
+const comparedCache = new WeakMap<object, Map<string, Compared>>();
+
+function compared(logData: Record<string, any>, field: string, budget: Budget): Compared {
+  let fields = comparedCache.get(logData);
+  if (!fields) comparedCache.set(logData, (fields = new Map()));
+  let known = fields.get(field);
+  if (!known) {
+    const walked = { elements: 0 };
+    const raw = SigmaFieldMatcher.getNestedField(logData, field, walked);
+    const values = candidates(raw);
+    const texts = values.map((v) => (v === null || v === undefined ? '' : String(v)));
+    fields.set(field, (known = { values, texts, present: raw !== undefined }));
+    spend(budget, (walked.elements + values.length) * WALK_COST);
+  }
+  return known;
+}
+
+const foldedTexts = (c: Compared) => (c.folded ??= c.texts.map((t) => t.toLowerCase()));
+
+/** The present values, to look plain rule values up in. */
+function textSet(c: Compared, cased: boolean): Set<string> {
+  const present = (texts: string[]) => new Set(texts.filter((_, i) => c.values[i] !== null && c.values[i] !== undefined));
+  return cased ? (c.set ??= present(c.texts)) : (c.foldedSet ??= present(foldedTexts(c)));
+}
+
+/** The rule values under one key, ready to be compared. */
+interface Wanted {
+  /** Plain equality: looked up in the set of the log's values. */
+  plain: string[];
+  /** Everything else, each distinct value once. */
+  others: unknown[];
+  matchers: Array<TextMatcher | undefined>;
+  /** How many texts each comparison searches for, and what it costs besides. */
+  searches: number[];
+  costs: number[];
+}
+
+const wantedCache = new WeakMap<object, Map<string, Wanted>>();
+
+function prepare(pattern: unknown[], key: ParsedKey, cased: boolean): Wanted {
+  const plain: string[] = [];
+  const others: unknown[] = [];
+  const matchers: Wanted['matchers'] = [];
+  const searches: number[] = [];
+  const costs: number[] = [];
+  const equality = !key.comparator && !key.windash && key.encodings.length === 0;
+  const comparator = key.comparator;
+  const position =
+    !comparator || comparator === 'contains' || comparator === 'startswith' || comparator === 'endswith';
+
+  for (const value of new Set(pattern)) {
+    const literal = equality && value !== null ? literalText(String(value)) : null;
+    if (literal !== null) {
+      plain.push(cased ? literal : literal.toLowerCase());
+      continue;
+    }
+    others.push(value);
+    let matcher: TextMatcher | undefined;
+    let count = 1;
+    if (value !== null && position && key.encodings.length > 0) {
+      // Each way the value can look once encoded; base64 alone implies contains.
+      const forms = SigmaFieldMatcher.encode(String(value), key).map((form) =>
+        cased ? form : form.toLowerCase()
+      );
+      const at = comparator ?? 'contains';
+      count = forms.length;
+      matcher = (text) =>
+        forms.some((form) =>
+          at === 'startswith' ? text.startsWith(form) : at === 'endswith' ? text.endsWith(form) : text.includes(form)
+        );
+    } else if (value !== null && position) {
+      const wanted = String(value);
+      if (!tooLongToMatch(wanted)) {
+        matcher = textMatcher(cased ? wanted : wanted.toLowerCase(), comparator ?? 'exact', true, key.windash);
+      }
+    }
+    matchers.push(matcher);
+    searches.push(count);
+    costs.push(comparator === 'cidr' ? ADDRESS_COST : position || comparator === 're' ? 0 : NUMBER_COST);
+  }
+  return { plain, others, matchers, searches, costs };
+}
+
+function wantedFor(pattern: unknown, name: string, key: ParsedKey, cased: boolean): Wanted {
+  if (!Array.isArray(pattern)) return prepare([pattern], key, cased);
+  let keys = wantedCache.get(pattern);
+  if (!keys) wantedCache.set(pattern, (keys = new Map()));
+  const id = `${cased ? 1 : 0}|${name}`;
+  let wanted = keys.get(id);
+  if (!wanted) keys.set(id, (wanted = prepare(pattern, key, cased)));
+  return wanted;
+}
+
+/** |windash before base64 writes out every combination, for this many dashes. */
+export const MAX_ENCODED_DASHES = 3;
 
 export type FieldModifier =
-  | 'contains'
-  | 'startswith'
-  | 'endswith'
+  | Comparator
   | 'base64'
   | 'base64offset'
-  | 're'
-  | 'cidr'
-  | 'gt'
-  | 'gte'
-  | 'lt'
-  | 'lte'
   | 'all'
   | 'exists'
   | 'utf16le'
@@ -44,21 +246,20 @@ export interface FieldMatchOptions {
   modifier?: FieldModifier;
 }
 
-type Comparator = 'contains' | 'startswith' | 'endswith' | 're' | 'cidr' | 'gt' | 'gte' | 'lt' | 'lte';
-
-const TRANSFORMS = new Set(['base64', 'base64offset', 'utf16le', 'utf16', 'utf16be', 'wide', 'windash']);
-const COMPARATORS = new Set<Comparator>(['contains', 'startswith', 'endswith', 're', 'cidr', 'gt', 'gte', 'lt', 'lte']);
-
-// Windows dash variants for the |windash modifier (ASCII hyphen, slash, and the
-// unicode dashes accepted by Windows command parsers).
-const WINDASH_CHARS = ['-', '/', '–', '—', '―'];
+/** Problems met while matching, such as a regular expression that was not run. */
+export type MatchIssues = string[];
 
 // Warn at most once per unknown modifier token so a malformed rule never throws
 // and never silently disappears.
 const warnedModifiers = new Set<string>();
 
-/** Intermediate pattern representation while running the transform chain. */
-type Candidate = { text: string } | { bytes: Buffer };
+interface ScalarContext {
+  key: ParsedKey;
+  cased: boolean;
+  /** Case-sensitive |re, from the rule or the caller. */
+  reCased: boolean;
+  issues?: MatchIssues;
+}
 
 export class SigmaFieldMatcher {
   /**
@@ -81,286 +282,265 @@ export class SigmaFieldMatcher {
       return pattern.some((p) => this.match(fieldValue, p, options));
     }
 
-    if (modifier) {
-      return this.applyModifierChain(fieldValue, pattern, [modifier], caseSensitive);
-    }
-
-    return this.matchWithWildcards(String(fieldValue), String(pattern), caseSensitive);
+    const key = parseFieldKey(modifier ? `field|${modifier}` : 'field');
+    return this.matchScalar(fieldValue, pattern, {
+      key,
+      cased: caseSensitive,
+      reCased: caseSensitive,
+    });
   }
 
   /**
-   * Match a Sigma selection block against log data.
+   * Match a Sigma selection map against log data.
    *
-   * @param logData - Log entry data (flattened object)
-   * @param selection - Sigma selection block (field: value pairs)
-   * @param caseSensitive - Case-sensitive matching
    * @returns true if ALL fields in selection match (AND logic)
    */
   static matchSelection(
     logData: Record<string, any>,
     selection: Record<string, any>,
-    caseSensitive: boolean = false
+    caseSensitive: boolean = false,
+    issues?: MatchIssues,
+    budget: Budget = newBudget()
   ): boolean {
     if (!selection || Object.keys(selection).length === 0) {
       return false;
     }
 
-    return Object.entries(selection).every(([field, pattern]) => {
-      const { fieldName, modifiers } = this.parseFieldWithModifier(field);
-      const fieldValue = this.getNestedField(logData, fieldName);
+    return Object.entries(selection).every(([name, pattern]) => {
+      const key = parseFieldKey(name);
+      for (const problem of key.problems) {
+        if (problem.code === 'unknown_modifier' && !warnedModifiers.has(problem.message)) {
+          warnedModifiers.add(problem.message);
+          console.warn(`[SigmaFieldMatcher] ${problem.message} ignored`);
+        }
+      }
+
+      if (key.field === '') {
+        return this.matchKeywords(logData, Array.isArray(pattern) ? pattern : [pattern], key, caseSensitive, issues, budget);
+      }
 
       // |exists is a presence check, not a value match.
-      if (modifiers.includes('exists')) {
-        const exists = fieldValue !== null && fieldValue !== undefined;
+      if (key.exists) {
+        const exists = compared(logData, key.field, budget).present;
         return pattern === true ? exists : !exists;
       }
 
-      const requireAll = modifiers.includes('all');
-      const chain = modifiers.filter((m) => m !== 'all');
-
-      if (Array.isArray(pattern)) {
-        // |all flips the default OR over a value list into AND.
-        return requireAll
-          ? pattern.every((p) => this.applyModifierChain(fieldValue, p, chain, caseSensitive))
-          : pattern.some((p) => this.applyModifierChain(fieldValue, p, chain, caseSensitive));
-      }
-
-      return this.applyModifierChain(fieldValue, pattern, chain, caseSensitive);
+      const context: ScalarContext = {
+        key,
+        cased: caseSensitive || key.cased,
+        reCased: true,
+        issues,
+      };
+      const found = compared(logData, key.field, budget);
+      const wanted = wantedFor(pattern, name, key, context.cased);
+      return this.holds(found, wanted, context, budget);
     });
   }
 
-  /**
-   * Apply an ordered chain of modifiers (transforms + a final comparator) to a
-   * single scalar pattern.
-   */
-  private static applyModifierChain(
-    fieldValue: any,
-    pattern: any,
-    modifiers: string[],
-    caseSensitive: boolean
-  ): boolean {
-    if (fieldValue === null || fieldValue === undefined) {
-      return false;
+  /** Whether the values of a field hold one (with |all: each) of the rule values. */
+  private static holds(found: Compared, wanted: Wanted, context: ScalarContext, budget: Budget): boolean {
+    const { all } = context.key;
+    if (wanted.plain.length > 0) {
+      spend(budget, wanted.plain.length + found.texts.length);
+      const set = textSet(found, context.cased);
+      // |all flips the default OR over a value list into AND.
+      if (all ? !wanted.plain.every((p) => set.has(p)) : wanted.plain.some((p) => set.has(p))) return !all;
     }
-
-    const transforms: string[] = [];
-    let comparator: Comparator | undefined;
-
-    for (const m of modifiers) {
-      if (TRANSFORMS.has(m)) {
-        transforms.push(m);
-      } else if (COMPARATORS.has(m as Comparator)) {
-        comparator = m as Comparator; // last comparator wins
-      } else if (m !== 'exists' && m !== 'all') {
-        if (!warnedModifiers.has(m)) {
-          warnedModifiers.add(m);
-          console.warn(`[SigmaFieldMatcher] Unknown field modifier ignored: ${m}`);
-        }
+    const tick: Tick = (steps) => spend(budget, steps);
+    const test = (pattern: unknown, i: number) => {
+      const matcher = wanted.matchers[i];
+      const texts = matcher && !context.cased ? foldedTexts(found) : found.texts;
+      if (!matcher && context.key.comparator !== 're' && typeof pattern === 'string' && tooLongToMatch(pattern)) {
+        context.issues?.push('A value with wildcards is too long and was not searched');
+        return false;
       }
-    }
-
-    const candidates = this.expandTransforms(String(pattern), transforms);
-
-    // base64/base64offset are substring transforms in practice: imply contains
-    // when no explicit comparator follows them.
-    const hasEncoding = transforms.includes('base64') || transforms.includes('base64offset');
-    const cmp = comparator ?? (hasEncoding ? 'contains' : undefined);
-
-    return candidates.some((c) => this.matchComparator(fieldValue, c, cmp, caseSensitive));
+      return found.values.some((value, j) => {
+        spend(budget, textCost(texts[j]) * wanted.searches[i] + wanted.costs[i]);
+        if (!matcher) {
+          return context.key.comparator === 're'
+            ? measured(budget, () => this.matchScalar(value, pattern, context))
+            : this.matchScalar(value, pattern, context);
+        }
+        return value !== null && value !== undefined && matcher(texts[j], tick);
+      });
+    };
+    return all ? wanted.others.every(test) : wanted.others.some(test);
   }
 
   /**
-   * Run the pattern through the ordered transform list, fanning out into the set
-   * of candidate strings that the comparator should be tested against.
+   * Values searched anywhere in the log: every one of them with |all, else any
+   * one of them.
    */
-  private static expandTransforms(pattern: string, transforms: string[]): string[] {
-    let items: Candidate[] = [{ text: pattern }];
-
-    for (const t of transforms) {
-      const next: Candidate[] = [];
-      for (const item of items) {
-        const asText = 'text' in item ? item.text : item.bytes.toString('latin1');
-
-        switch (t) {
-          case 'utf16le':
-          case 'utf16': // treated as utf16le for matching purposes
-          case 'wide':
-            next.push({ bytes: Buffer.from(asText, 'utf16le') });
-            break;
-          case 'utf16be':
-            next.push({ bytes: this.toUtf16be(asText) });
-            break;
-          case 'windash':
-            for (const variant of this.windashVariants(asText)) {
-              next.push({ text: variant });
-            }
-            break;
-          case 'base64': {
-            const buf = 'bytes' in item ? item.bytes : Buffer.from(item.text, 'utf8');
-            next.push({ text: buf.toString('base64') });
-            break;
-          }
-          case 'base64offset': {
-            const buf = 'bytes' in item ? item.bytes : Buffer.from(item.text, 'utf8');
-            for (const v of this.base64Offsets(buf)) {
-              next.push({ text: v });
-            }
-            break;
-          }
-          default:
-            next.push(item);
-        }
-      }
-      items = next;
+  static matchKeywords(
+    logData: Record<string, any>,
+    keywords: unknown[],
+    key: ParsedKey = parseFieldKey(''),
+    caseSensitive: boolean = false,
+    issues?: MatchIssues,
+    budget: Budget = newBudget()
+  ): boolean {
+    let texts = textCache.get(logData);
+    if (!texts) {
+      const raw: string[] = [];
+      this.collectText(logData, raw, 0);
+      // Metadata is in a flattened log twice over, by path and by name: once is enough.
+      const distinct = [...new Set(raw)];
+      textCache.set(logData, (texts = { values: distinct, texts: distinct, present: true }));
     }
-
-    return items.map((i) => ('text' in i ? i.text : i.bytes.toString('latin1')));
+    const context: ScalarContext = {
+      key: { ...key, comparator: key.comparator ?? 'contains' },
+      cased: caseSensitive || key.cased,
+      reCased: true,
+      issues,
+    };
+    const wanted = wantedFor(keywords, `keywords ${[key.comparator, key.windash, key.all, key.encodings, key.reFlags].join()}`, context.key, context.cased);
+    return this.holds(texts, wanted, context, budget);
   }
 
-  /** Apply a single comparator between the field value and a candidate pattern. */
-  private static matchComparator(
-    fieldValue: any,
-    candidate: string,
-    comparator: Comparator | undefined,
-    caseSensitive: boolean
-  ): boolean {
-    const valueStr = String(fieldValue);
+  private static collectText(value: unknown, into: string[], depth: number): void {
+    if (typeof value === 'string') into.push(value);
+    else if (typeof value === 'number') into.push(String(value));
+    else if (value && typeof value === 'object' && depth < MAX_TEXT_DEPTH) {
+      for (const inner of Object.values(value)) this.collectText(inner, into, depth + 1);
+    }
+  }
+
+  /** One field value against one rule value. */
+  private static matchScalar(fieldValue: any, pattern: any, context: ScalarContext): boolean {
+    const { key } = context;
+    const absent = fieldValue === null || fieldValue === undefined;
+    // "field: null" asks for a field that is missing or null.
+    if (pattern === null) return absent && !key.comparator;
+    if (absent) return false;
+
+    const comparator = key.comparator;
+    const value = String(fieldValue);
 
     switch (comparator) {
-      case undefined:
-        return this.matchWithWildcards(valueStr, candidate, caseSensitive);
-      case 'contains':
-      case 'startswith':
-      case 'endswith':
-        return this.matchStringOp(valueStr, candidate, comparator, caseSensitive);
       case 're':
-        return this.matchRegex(valueStr, candidate, caseSensitive);
+        return this.matchRegex(value, String(pattern), context);
       case 'cidr':
-        return this.matchCidr(valueStr, candidate);
+        return this.matchCidr(value, String(pattern));
       case 'gt':
       case 'gte':
       case 'lt':
       case 'lte':
-        return this.matchNumeric(fieldValue, candidate, comparator);
+        return this.matchNumeric(fieldValue, String(pattern), comparator);
       default:
-        return false;
-    }
-  }
-
-  /** contains / startswith / endswith */
-  private static matchStringOp(
-    value: string,
-    pattern: string,
-    op: 'contains' | 'startswith' | 'endswith',
-    caseSensitive: boolean
-  ): boolean {
-    const v = caseSensitive ? value : value.toLowerCase();
-    const p = caseSensitive ? pattern : pattern.toLowerCase();
-
-    switch (op) {
-      case 'contains':
-        return v.includes(p);
-      case 'startswith':
-        return v.startsWith(p);
-      case 'endswith':
-        return v.endsWith(p);
-    }
-  }
-
-  /**
-   * Match with wildcards (* and ?)
-   */
-  private static matchWithWildcards(
-    value: string,
-    pattern: string,
-    caseSensitive: boolean
-  ): boolean {
-    const comparePattern = caseSensitive ? pattern : pattern.toLowerCase();
-    const compareValue = caseSensitive ? value : value.toLowerCase();
-
-    if (!comparePattern.includes('*') && !comparePattern.includes('?')) {
-      return compareValue === comparePattern;
+        break;
     }
 
-    const regexPattern = this.wildcardToRegex(comparePattern);
-    const regex = new RegExp(`^${regexPattern}$`, caseSensitive ? '' : 'i');
-
-    return regex.test(value);
+    // One value on its own, as match() asks: the same matcher a rule would use.
+    const matcher = prepare([String(pattern)], key, context.cased);
+    const text = context.cased ? value : value.toLowerCase();
+    if (matcher.plain.length > 0) return matcher.plain[0] === text;
+    return matcher.matchers[0]?.(text) ?? false;
   }
 
-  /**
-   * Convert wildcard pattern to regex
-   */
-  private static wildcardToRegex(pattern: string): string {
-    return pattern
-      .replace(/[.+^${}()|[\]\\]/g, '\\$&') // Escape regex special chars
-      .replace(/\*/g, '.*') // * -> .*
-      .replace(/\?/g, '.'); // ? -> .
-  }
+  /** The strings a value can look like once the transforms are applied. */
+  static encode(pattern: string, key: ParsedKey): string[] {
+    const text = literalText(pattern) ?? pattern;
+    let items: Buffer[] = (key.windash ? this.windashVariants(text) : [text]).map((t) => Buffer.from(t, 'utf8'));
+    const results: string[] = [];
 
-  /**
-   * Match with regex pattern
-   */
-  private static matchRegex(
-    value: string,
-    pattern: string,
-    caseSensitive: boolean
-  ): boolean {
-    try {
-      const flags = caseSensitive ? '' : 'i';
-      const key = `${flags}/${pattern}`;
-      let allowed = regexCache.get(key);
-      if (allowed === undefined) {
-        // Cheap static pre-filter. It is NOT sufficient (overlapping alternation
-        // like (a|aa)+$ passes it), so the match itself is also time-boxed.
-        allowed = pattern.length <= MAX_REGEX_PATTERN_LENGTH && isSafeRegex(pattern);
-        if (regexCache.size >= 1000) regexCache.clear();
-        regexCache.set(key, allowed);
+    for (const encoding of key.encodings) {
+      switch (encoding) {
+        case 'utf16le':
+        case 'wide':
+          items = items.map((b) => Buffer.from(b.toString('utf8'), 'utf16le'));
+          break;
+        case 'utf16':
+          items = items.map((b) =>
+            Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(b.toString('utf8'), 'utf16le')])
+          );
+          break;
+        case 'utf16be':
+          items = items.map((b) => Buffer.from(b.toString('utf8'), 'utf16le').swap16());
+          break;
+        case 'base64':
+          results.push(...items.map((b) => b.toString('base64')));
+          break;
+        case 'base64offset':
+          results.push(...items.flatMap((b) => this.base64Offsets(b)));
+          break;
       }
-      return allowed ? boundedRegexTest(pattern, flags, value) : false;
-    } catch (error) {
-      console.warn(`[SigmaFieldMatcher] Invalid regex pattern: ${pattern}`, error);
-      return false;
     }
+    return results.length > 0 ? results : items.map((b) => b.toString('latin1'));
   }
 
-  /** IPv4 CIDR membership test. Non-IPv4 input or malformed CIDR -> no match. */
+  private static windashVariants(text: string): string[] {
+    const parts = text.split(/[-/\u2013\u2014\u2015]/);
+    if (parts.length === 1) return [text];
+    // Every combination for a few dashes, the same character everywhere beyond.
+    if (parts.length - 1 > MAX_ENCODED_DASHES) return WINDASH_CHARS.map((c) => parts.join(c));
+    return parts.reduce<string[]>(
+      (variants, part, i) =>
+        i === 0 ? [part] : variants.flatMap((v) => WINDASH_CHARS.map((c) => `${v}${c}${part}`)),
+      []
+    );
+  }
+
+  private static matchRegex(value: string, source: string, context: ScalarContext): boolean {
+    const inline = splitInlineFlags(source);
+    let flags = [...new Set(inline.flags + context.key.reFlags)].sort().join('');
+    if (!context.reCased && !flags.includes('i')) flags = [...`${flags}i`].sort().join('');
+
+    const pattern = inline.pattern;
+    const key = `${flags}/${pattern}`;
+    let allowed = regexCache.get(key);
+    if (allowed === undefined) {
+      // Cheap static pre-filter. It is NOT sufficient (overlapping alternation
+      // like (a|aa)+$ passes it), so the match itself is also time-boxed.
+      allowed = pattern.length <= MAX_REGEX_PATTERN_LENGTH && isSafeRegex(pattern);
+      if (regexCache.size >= 1000) regexCache.clear();
+      regexCache.set(key, allowed);
+    }
+    if (!allowed) {
+      context.issues?.push('A regular expression is invalid or too expensive and was not run');
+      return false;
+    }
+    const matched = boundedRegexTest(pattern, flags, value);
+    if (!matched && isRegexPoisoned(pattern, flags, undefined, value)) {
+      context.issues?.push('A regular expression took too long on a long value and is skipped for a few minutes');
+    }
+    return matched;
+  }
+
+  /** IPv4 and IPv6 range membership. Not an address or a malformed range: no match. */
   private static matchCidr(value: string, cidr: string): boolean {
-    const slash = cidr.indexOf('/');
-    if (slash === -1) {
-      // Bare address: treat as /32 equality.
-      const ip = this.ipv4ToInt(value);
-      const range = this.ipv4ToInt(cidr);
-      return ip !== null && range !== null && ip === range;
+    const list = this.cidrList(cidr);
+    if (!list) return false;
+    let parsed = addressCache.get(value);
+    if (!parsed) {
+      const address = normalizeIp(value);
+      if (addressCache.size >= 1000) addressCache.clear();
+      addressCache.set(value, (parsed = { address, family: isIP(address) }));
     }
-
-    const range = this.ipv4ToInt(cidr.slice(0, slash));
-    const bits = Number(cidr.slice(slash + 1));
-    const ip = this.ipv4ToInt(value);
-    if (ip === null || range === null || !Number.isInteger(bits) || bits < 0 || bits > 32) {
-      return false;
-    }
-
-    const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
-    return (ip & mask) === (range & mask);
+    const { address, family } = parsed;
+    if (family === 0) return false;
+    return list.check(address, family === 4 ? 'ipv4' : 'ipv6');
   }
 
-  private static ipv4ToInt(ip: string): number | null {
-    const parts = ip.trim().split('.');
-    if (parts.length !== 4) return null;
-    let result = 0;
-    for (const part of parts) {
-      if (!/^\d{1,3}$/.test(part)) return null;
-      const n = Number(part);
-      if (n > 255) return null;
-      result = (result << 8) | n;
+  /** The range as a BlockList, or null when it is not a valid CIDR or address. */
+  static cidrList(cidr: string): BlockList | null {
+    let list = cidrCache.get(cidr);
+    if (list === undefined) {
+      list = buildCidr(cidr);
+      if (cidrCache.size >= 1000) cidrCache.clear();
+      cidrCache.set(cidr, list);
     }
-    return result >>> 0;
+    return list;
   }
 
   /** Numeric comparison (gt/gte/lt/lte). Non-numeric input -> no match. */
   private static matchNumeric(value: any, pattern: string, op: 'gt' | 'gte' | 'lt' | 'lte'): boolean {
-    const a = typeof value === 'number' ? value : Number(value);
+    if (typeof value !== 'number' && typeof value !== 'string') return false;
+    let a = typeof value === 'number' ? value : numberCache.get(value);
+    if (a === undefined) {
+      a = (value as string).trim() === '' ? Number.NaN : Number(value);
+      if (numberCache.size >= 1000) numberCache.clear();
+      numberCache.set(value as string, a);
+    }
     const b = Number(pattern);
     if (Number.isNaN(a) || Number.isNaN(b)) return false;
 
@@ -376,78 +556,120 @@ export class SigmaFieldMatcher {
     }
   }
 
-  /** Encode a string as UTF-16BE bytes. */
-  private static toUtf16be(text: string): Buffer {
-    const le = Buffer.from(text, 'utf16le');
-    const be = Buffer.alloc(le.length);
-    for (let i = 0; i < le.length; i += 2) {
-      be[i] = le[i + 1];
-      be[i + 1] = le[i];
-    }
-    return be;
-  }
-
-  /** Replace every ASCII hyphen with each Windows dash variant. */
-  private static windashVariants(pattern: string): string[] {
-    if (!pattern.includes('-')) return [pattern];
-    return WINDASH_CHARS.map((c) => pattern.split('-').join(c));
-  }
-
   /**
    * SigmaHQ base64offset: produce the three encodings covering the possible
    * byte alignments of the pattern inside a larger base64 blob.
    */
   private static base64Offsets(buf: Buffer): string[] {
     const startOffsets = [0, 2, 3];
-    const endOffsets: Array<number | null> = [null, -3, -2];
     const results: string[] = [];
 
     for (let i = 0; i < 3; i++) {
-      const prefixed = Buffer.concat([Buffer.alloc(i, 0x20), buf]);
-      const encoded = prefixed.toString('base64');
-      const start = startOffsets[i];
-      const end = endOffsets[i];
-      results.push(end === null ? encoded.slice(start) : encoded.slice(start, end));
+      const encoded = Buffer.concat([Buffer.alloc(i, 0x20), buf]).toString('base64');
+      // The trailing characters depend on what follows the value.
+      const end = [0, 3, 2][(buf.length + i) % 3];
+      results.push(encoded.slice(startOffsets[i], encoded.length - end));
     }
 
     return results;
   }
 
   /**
-   * Parse a field name with its (possibly chained) modifiers.
-   * Example: "CommandLine|utf16le|base64offset|contains" ->
-   *   { fieldName: "CommandLine", modifiers: ["utf16le", "base64offset", "contains"] }
-   */
-  private static parseFieldWithModifier(field: string): {
-    fieldName: string;
-    modifiers: string[];
-  } {
-    const parts = field.split('|');
-    return { fieldName: parts[0], modifiers: parts.slice(1) };
-  }
-
-  /**
    * Get nested field value using dot notation
    * Example: "metadata.user.id" -> logData.metadata.user.id
    */
-  private static getNestedField(
-    obj: Record<string, any>,
-    path: string
-  ): any {
-    if (path in obj) {
+  static getNestedField(obj: Record<string, any>, path: string, walked?: { elements: number }): any {
+    if (Object.prototype.hasOwnProperty.call(obj, path)) {
       return obj[path];
     }
 
-    const parts = path.split('.');
-    let current: any = obj;
-
-    for (const part of parts) {
-      if (current === null || current === undefined) {
-        return undefined;
-      }
-      current = current[part];
-    }
-
-    return current;
+    return follow(obj, path.split('.'), 0, 0, walked);
   }
+}
+
+/**
+ * Walk a path. A list met on the way stands for each of its elements, and what
+ * they hold is returned as one list.
+ */
+function follow(
+  current: any,
+  parts: string[],
+  index: number,
+  depth: number,
+  walked?: { elements: number }
+): any {
+  if (index === parts.length) return current;
+  if (current === null || typeof current !== 'object' || depth > MAX_TEXT_DEPTH) return undefined;
+  if (Object.prototype.hasOwnProperty.call(current, parts[index])) {
+    return follow(current[parts[index]], parts, index + 1, depth + 1, walked);
+  }
+  if (!Array.isArray(current)) return undefined;
+  const found: unknown[] = [];
+  for (const item of current) {
+    if (walked) walked.elements++;
+    const value = follow(item, parts, index, depth + 1, walked);
+    if (Array.isArray(value)) {
+      for (const inner of value) found.push(inner);
+    } else if (value !== undefined) {
+      found.push(value);
+    }
+  }
+  return found.length > 0 ? found : undefined;
+}
+
+/** An object as the text a rule can search; empty when it is too deep to write. */
+function asJson(value: object): string {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The values a rule value is compared with: each element of a list, and the
+ * list joined into one text as earlier versions compared it. Objects are
+ * compared as JSON.
+ */
+function candidates(value: unknown): unknown[] {
+  if (value === null || typeof value !== 'object' || value instanceof Date) return [value];
+  if (!Array.isArray(value)) return [asJson(value)];
+  const out: unknown[] = [];
+  let scalars = true;
+  const add = (items: unknown[], depth: number) => {
+    for (const item of items) {
+      if (Array.isArray(item)) {
+        scalars = false;
+        if (depth < MAX_TEXT_DEPTH) add(item, depth + 1);
+      } else if (item !== null && typeof item === 'object') {
+        scalars = false;
+        out.push(asJson(item));
+      } else if (item !== null && item !== undefined) {
+        out.push(item);
+      }
+    }
+  };
+  add(value, 0);
+  if (scalars && value.length !== 1) out.push(value.join(','));
+  return out;
+}
+
+/** Drop a zone id and leading zeros, which node:net refuses. */
+function normalizeIp(value: string): string {
+  const address = value.trim().split('%')[0];
+  return address.includes('.') ? address.replace(/(^|[.:])0+(?=\d)/g, '$1') : address;
+}
+
+function buildCidr(cidr: string): BlockList | null {
+  const [network, prefix, extra] = cidr.trim().split('/');
+  const address = normalizeIp(network);
+  const family = isIP(address);
+  if (family === 0 || extra !== undefined) return null;
+  const max = family === 4 ? 32 : 128;
+  if (prefix !== undefined && !/^\d{1,3}$/.test(prefix)) return null;
+  const bits = prefix === undefined ? max : Number(prefix);
+  if (bits > max) return null;
+  const list = new BlockList();
+  list.addSubnet(address, bits, family === 4 ? 'ipv4' : 'ipv6');
+  return list;
 }

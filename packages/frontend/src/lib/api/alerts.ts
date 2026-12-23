@@ -65,9 +65,11 @@ export interface AlertRule {
   metricConfig?: MetricAlertConfig | null;
   /** Span rules (alertType 'span', 1.9): the rule definition. The project is `projectId`. */
   spanConfig?: SpanAlertConfig | null;
-  /** Span rules: the last failed evaluation (a timeout, say), null when the last one worked. */
+  /** The last failed evaluation (a timeout, say), null when the last one worked. `state` is then as of `lastEvaluatedAt`. */
   lastError?: string | null;
   lastErrorAt?: string | null;
+  /** The last time nobody checked the rule for, null when never. */
+  lastGap?: { from: string; to: string } | null;
   triggersLast24h?: number;
   createdAt: string;
   updatedAt: string;
@@ -160,6 +162,7 @@ export interface AlertHistory {
 
 export interface GetHistoryOptions {
   projectId?: string;
+  ruleId?: string;
   limit?: number;
   offset?: number;
 }
@@ -369,6 +372,7 @@ export class AlertsAPI {
   ): Promise<{ history: AlertHistory[]; total: number }> {
     const params = new URLSearchParams({ organizationId });
     if (options.projectId) params.append('projectId', options.projectId);
+    if (options.ruleId) params.append('ruleId', options.ruleId);
     if (options.limit) params.append('limit', options.limit.toString());
     if (options.offset) params.append('offset', options.offset.toString());
 

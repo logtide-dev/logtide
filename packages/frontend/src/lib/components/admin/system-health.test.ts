@@ -11,7 +11,7 @@ import {
 describe('system-health helpers', () => {
   it('maps health status', () => {
     expect(healthState('healthy').label).toBe('Healthy');
-    expect(healthState('degraded').state).toBe('acknowledged');
+    expect(healthState('degraded').state).toBe('warning');
     expect(healthState('down').state).toBe('down');
     expect(healthState('not_configured').label).toBe('Not configured');
     expect(healthState(undefined).label).toBe('Unknown');

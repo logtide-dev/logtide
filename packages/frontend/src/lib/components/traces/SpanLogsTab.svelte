@@ -7,6 +7,7 @@
   import { tracesAPI, type SpanRecord, type TraceRecord, type SpanLog } from '$lib/api/traces';
   import { paddedWindow, traceLogsUrl, spanLogsUrl } from '$lib/utils/trace-links';
   import { createLatest } from '$lib/utils/latest';
+  import GoLink from '$lib/components/app/GoLink.svelte';
 
   interface Props {
     projectId: string;
@@ -101,11 +102,8 @@
         </li>
       {/each}
     </ul>
-    <a
-      href={spanLogsUrl(span, trace, projectId)}
-      class="text-xs text-primary underline-offset-2 hover:underline"
-    >
+    <GoLink class="text-xs" href={spanLogsUrl(span, trace, projectId)}>
       Open in Logs
-    </a>
+    </GoLink>
   </div>
 {/if}

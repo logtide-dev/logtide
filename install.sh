@@ -146,17 +146,41 @@ generate_password() {
     fi
 }
 
+# Key for the secrets LogTide stores: exactly 32 bytes in base64
+generate_encryption_key() {
+    if command_exists openssl; then
+        openssl rand -base64 32
+    else
+        head -c 32 /dev/urandom | base64
+    fi
+}
+
+# An existing docker/.env is never given a key without the user doing it
+encryption_key_hint() {
+    echo -e "${YELLOW}⚠${NC}  LOGTIDE_ENCRYPTION_KEY is not set: notification secrets are stored unencrypted."
+    echo "   To encrypt them add it to docker/.env (openssl rand -base64 32) and restart."
+}
+
 # Setup .env file
 setup_env() {
+    ENCRYPTION_KEY=""
+    FRESH_INSTALL=true
+
     echo ""
     echo -e "${BLUE}→${NC} Setting up environment configuration..."
 
     if [ -f "docker/.env" ]; then
+        FRESH_INSTALL=false
+        # Losing the key makes stored secrets unreadable: carry it over
+        ENCRYPTION_KEY=$(sed -n 's/^LOGTIDE_ENCRYPTION_KEY=//p' docker/.env | head -n 1 | tr -d '\r')
         echo -e "${YELLOW}⚠${NC}  docker/.env already exists"
         read -p "Do you want to overwrite it? (y/N): " -n 1 -r
         echo
         if [[ ! $REPLY =~ ^[Yy]$ ]]; then
             echo "Using existing docker/.env"
+            if [ -z "$ENCRYPTION_KEY" ]; then
+                encryption_key_hint
+            fi
             return 0
         fi
     fi
@@ -165,6 +189,9 @@ setup_env() {
     DB_PASSWORD=$(generate_password)
     REDIS_PASSWORD=$(generate_password)
     API_KEY_SECRET=$(generate_password)
+    if [ "$FRESH_INSTALL" = true ]; then
+        ENCRYPTION_KEY=$(generate_encryption_key)
+    fi
 
     # Create .env file in docker directory
     cat > docker/.env << EOF
@@ -182,6 +209,10 @@ REDIS_PASSWORD=$REDIS_PASSWORD
 # API
 API_KEY_SECRET=$API_KEY_SECRET
 
+# Encrypts the tokens of notification channels and integrations.
+# Keep a copy: if it is lost or changed those destinations must be reconnected.
+LOGTIDE_ENCRYPTION_KEY=$ENCRYPTION_KEY
+
 # SMTP (Optional - Configure for email alerts)
 # SMTP_HOST=smtp.example.com
 # SMTP_PORT=587
@@ -198,8 +229,10 @@ INTERNAL_LOGGING_ENABLED=false
 # The logging profile also provides the syslog listener (port 514 UDP/TCP) for
 # network devices; it does NOT start by default, see "Useful commands" below.
 # FLUENT_BIT_API_KEY=
-# Timezone offset in hours for RFC 3164 syslog timestamps (e.g. 2 for CEST, 8 for UTC+8)
-# SYSLOG_TZ_OFFSET=0
+# Time zone of the containers. Syslog times without a zone (RFC 3164) are read in it.
+# TZ=Europe/Rome
+# Only if the syslog devices use another zone: a fixed number of hours, wins over TZ
+# SYSLOG_TZ_OFFSET=8
 
 # Hardware agent (Optional - SMART, ECC, temperatures, fans, IPMI on bare-metal hosts)
 # Project-scoped ingestion key; falls back to FLUENT_BIT_API_KEY when empty.
@@ -209,6 +242,9 @@ EOF
 
     echo -e "${GREEN}✓${NC} Environment file created at docker/.env"
     echo -e "${YELLOW}⚠${NC}  Secure passwords have been generated automatically"
+    if [ -z "$ENCRYPTION_KEY" ]; then
+        encryption_key_hint
+    fi
 }
 
 # Pull Docker images

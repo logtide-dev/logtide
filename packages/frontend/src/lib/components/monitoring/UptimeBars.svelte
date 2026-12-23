@@ -6,9 +6,11 @@
     slots: DaySlot[];
     /** Thinner bars for the public status page. */
     dense?: boolean;
+    /** The zone whose days the slots are. */
+    zone?: string;
   }
 
-  let { slots, dense = false }: Props = $props();
+  let { slots, dense = false, zone = 'UTC' }: Props = $props();
 
   const up = stateTone('up');
   const down = stateTone('down');
@@ -21,7 +23,7 @@
   }
 
   function cellTitle(slot: DaySlot): string {
-    const day = `${formatBucketDay(slot.day)} (UTC)`;
+    const day = `${formatBucketDay(slot.day)} (${zone})`;
     if (slot.uptimePct === null || !('totalChecks' in slot)) return `${day}: No data`;
     const pct = slot.uptimePct.toLocaleString('en-US', {
       minimumFractionDigits: 1,
@@ -33,7 +35,7 @@
 
 <div
   role="img"
-  aria-label="Uptime for each of the last {slots.length} days, by UTC day"
+  aria-label="Uptime for each of the last {slots.length} days, by {zone} day"
   class="flex items-stretch gap-0.5 {dense ? 'h-8' : 'h-12'}"
 >
   {#each slots as slot (slot.day)}

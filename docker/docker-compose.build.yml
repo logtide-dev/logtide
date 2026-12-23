@@ -29,6 +29,7 @@ x-backend-env: &backend-env
   REDIS_PORT: 6379
   REDIS_PASSWORD: ${REDIS_PASSWORD}
   API_KEY_SECRET: ${API_KEY_SECRET}
+  LOGTIDE_ENCRYPTION_KEY: ${LOGTIDE_ENCRYPTION_KEY:-}
   PORT: 8080
   HOST: 0.0.0.0
   SMTP_HOST: ${SMTP_HOST:-}
@@ -36,10 +37,21 @@ x-backend-env: &backend-env
   SMTP_USER: ${SMTP_USER:-}
   SMTP_PASS: ${SMTP_PASS:-}
   SMTP_FROM: ${SMTP_FROM:-noreply@logtide.local}
+  SIGMA_REPOSITORIES_ALLOW_PRIVATE: ${SIGMA_REPOSITORIES_ALLOW_PRIVATE:-false}
+  AI_PRICES_DOWNLOAD_ENABLED: ${AI_PRICES_DOWNLOAD_ENABLED:-true}
   INTERNAL_LOGGING_ENABLED: ${INTERNAL_LOGGING_ENABLED:-false}
   INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
   INTERNAL_DSN: ${INTERNAL_DSN:-}
   DOCKER_CONTAINER: "true"
+  # OTLP over gRPC (see .env.example)
+  OTLP_GRPC_PORT: ${OTLP_GRPC_PORT:-4317}
+  OTLP_MAX_BODY_BYTES: ${OTLP_MAX_BODY_BYTES:-}
+  OTLP_GRPC_ENABLED: ${OTLP_GRPC_ENABLED:-true}
+  OTLP_GRPC_TLS_CERT: ${OTLP_GRPC_TLS_CERT:-}
+  OTLP_GRPC_TLS_KEY: ${OTLP_GRPC_TLS_KEY:-}
+  OTLP_GRPC_PUBLIC_URL: ${OTLP_GRPC_PUBLIC_URL:-}
+  OTLP_GRPC_MAX_CONNECTIONS: ${OTLP_GRPC_MAX_CONNECTIONS:-}
+  OTLP_GRPC_MAX_CONCURRENT_REQUESTS: ${OTLP_GRPC_MAX_CONCURRENT_REQUESTS:-}
   # Hosting seams: empty = inert (see https://logtide.dev/docs/hosting/)
   CAPABILITY_DEFAULTS_JSON: ${CAPABILITY_DEFAULTS_JSON:-}
   LOGTIDE_ADMIN_SERVICE_TOKEN: ${LOGTIDE_ADMIN_SERVICE_TOKEN:-}
@@ -61,6 +73,7 @@ x-backend-env: &backend-env
   RESERVED_ORGANIZATION_SLUGS: ${RESERVED_ORGANIZATION_SLUGS:-}
   ANALYTICS_TIMEOUT_MS: ${ANALYTICS_TIMEOUT_MS:-}
   SPAN_ALERT_CONCURRENCY: ${SPAN_ALERT_CONCURRENCY:-3}
+  LOG_ALERT_CONCURRENCY: ${LOG_ALERT_CONCURRENCY:-5}
   CLICKHOUSE_INSERT_FLUSH_MS: ${CLICKHOUSE_INSERT_FLUSH_MS:-}
   CLICKHOUSE_TRACE_SUMMARY_FLUSH_MS: ${CLICKHOUSE_TRACE_SUMMARY_FLUSH_MS:-}
   CLICKHOUSE_DAILY_PARTITIONS: ${CLICKHOUSE_DAILY_PARTITIONS:-}
@@ -79,6 +92,7 @@ x-backend-env: &backend-env
   MONGODB_USERNAME: ${MONGODB_USERNAME:-}
   MONGODB_PASSWORD: ${MONGODB_PASSWORD:-}
   MONGODB_AUTH_SOURCE: ${MONGODB_AUTH_SOURCE:-}
+  MONGODB_AUTH: ${MONGODB_AUTH:-}
 
 # Time zone of the LogTide containers (TZ in .env). The databases stay on
 # UTC: ClickHouse refuses an empty TZ and returns times in its own zone.
@@ -96,8 +110,10 @@ services:
       POSTGRES_DB: ${DB_NAME}
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
+    # Only this host (the containers use their own network). Up to 1.9 open on
+    # every interface: DATABASE_BIND_ADDRESS=0.0.0.0 in .env opens it again.
     ports:
-      - "${DB_PORT:-5432}:5432"
+      - "${DATABASE_BIND_ADDRESS:-127.0.0.1}:${DB_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     command:
@@ -145,8 +161,10 @@ services:
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD}
     command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
+    # Only this host (the containers use their own network). Up to 1.9 open on
+    # every interface: DATABASE_BIND_ADDRESS=0.0.0.0 in .env opens it again.
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "${DATABASE_BIND_ADDRESS:-127.0.0.1}:${REDIS_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -159,12 +177,18 @@ services:
       - logtide-network
 
   backend:
+    # Time to finish the requests in progress and write what is buffered.
+    stop_grace_period: 30s
     build:
       context: ..
       dockerfile: packages/backend/Dockerfile
     container_name: logtide-backend
     ports:
       - "${BACKEND_PORT:-8080}:8080"
+      # OTLP over gRPC. Uncomment to send to it from outside the docker network.
+      # Not published by default: a collector on this host may hold port 4317,
+      # then set OTLP_GRPC_PORT to a free one.
+      # - "${OTLP_GRPC_PORT:-4317}:${OTLP_GRPC_PORT:-4317}"
     environment:
       <<: [*tz-conf, *backend-env]
       SERVICE_NAME: logtide-backend
@@ -184,13 +208,19 @@ services:
       - logtide-network
 
   worker:
+    # Time to finish the requests in progress and write what is buffered.
+    stop_grace_period: 30s
     build:
       context: ..
       dockerfile: packages/backend/Dockerfile
     container_name: logtide-worker
     command: ["worker"]
     healthcheck:
-      disable: true
+      test: ["CMD", "node", "-e", "const f = require('fs').statSync(require('os').tmpdir() + '/logtide-worker-alive', { throwIfNoEntry: false }); process.exit(!f || Date.now() - f.mtimeMs < 120000 ? 0 : 1)"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 60s
     environment:
       <<: [*tz-conf, *backend-env]
       SERVICE_NAME: logtide-worker
@@ -236,9 +266,11 @@ services:
       CLICKHOUSE_USER: ${CLICKHOUSE_USERNAME:-default}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    # Only this host (the containers use their own network). Up to 1.9 open on
+    # every interface: DATABASE_BIND_ADDRESS=0.0.0.0 in .env opens it again.
     ports:
-      - "${CLICKHOUSE_PORT:-8123}:8123"
-      - "9000:9000"
+      - "${DATABASE_BIND_ADDRESS:-127.0.0.1}:${CLICKHOUSE_PORT:-8123}:8123"
+      - "${DATABASE_BIND_ADDRESS:-127.0.0.1}:9000:9000"
     volumes:
       - clickhouse_data:/var/lib/clickhouse
       - ./clickhouse-system-logs.xml:/etc/clickhouse-server/config.d/logtide-system-logs.xml:ro
@@ -258,9 +290,75 @@ services:
     profiles:
       - mongodb
     environment:
-      MONGO_INITDB_DATABASE: ${MONGODB_DATABASE:-logtide}
+      MONGODB_DATABASE: ${MONGODB_DATABASE:-logtide}
+      MONGODB_USERNAME: ${MONGODB_USERNAME:-}
+      MONGODB_PASSWORD: ${MONGODB_PASSWORD:-}
+      MONGODB_AUTH: ${MONGODB_AUTH:-}
+      MONGODB_AUTH_SOURCE: ${MONGODB_AUTH_SOURCE:-}
+    # Creates the user of .env when the database has none (a new volume, or one
+    # that never had a user), then requires authentication. With users made by
+    # hand it requires authentication when the user of .env can sign in, or when
+    # a command of your own has --auth. Options of such a command are kept.
+    entrypoint:
+      - bash
+      - -c
+      - |
+        set -e
+        own=()
+        own_auth=""
+        bind="--bind_ip_all"
+        case "$$0" in
+          bash|mongod) ;;
+          *) set -- "$$0" "$$@" ;;
+        esac
+        for option in "$$@"; do
+          case "$$option" in
+            --auth) own_auth=1 ;;
+            --bind_ip_all) ;;
+            --bind_ip|--bind_ip=*) bind=""; own+=("$$option") ;;
+            *) own+=("$$option") ;;
+          esac
+        done
+        if [ "$$MONGODB_AUTH" = "none" ]; then
+          echo "LogTide: MongoDB runs without authentication (MONGODB_AUTH=none)."
+          exec docker-entrypoint.sh mongod $$bind "$${own[@]}"
+        fi
+        if [ -z "$$MONGODB_USERNAME" ] || [ -z "$$MONGODB_PASSWORD" ]; then
+          echo "LogTide: set MONGODB_USERNAME and MONGODB_PASSWORD in .env, the user is created at the first start." >&2
+          echo "LogTide: to run MongoDB without authentication set MONGODB_AUTH=none." >&2
+          exit 1
+        fi
+        cd /data/db
+        if [ ! -e .logtide-auth-ready ]; then
+          chown -R mongodb:mongodb /data/db
+          gosu mongodb mongod --dbpath /data/db --bind_ip 127.0.0.1 --fork --logpath /tmp/mongod-setup.log >/dev/null \
+            || { cat /tmp/mongod-setup.log >&2; exit 1; }
+          users=$$(mongosh --quiet --eval 'db.getSiblingDB("admin").system.users.countDocuments()')
+          if [ "$$users" = "0" ]; then
+            touch .logtide-auth
+            mongosh --quiet --eval 'db.getSiblingDB(process.env.MONGODB_AUTH_SOURCE || process.env.MONGODB_DATABASE).createUser({ user: process.env.MONGODB_USERNAME, pwd: process.env.MONGODB_PASSWORD, roles: [{ role: "root", db: "admin" }] })' >/dev/null
+            echo "LogTide: created the MongoDB user of .env."
+          elif mongosh --quiet --eval 'db.getSiblingDB(process.env.MONGODB_AUTH_SOURCE || process.env.MONGODB_DATABASE).auth(process.env.MONGODB_USERNAME, process.env.MONGODB_PASSWORD)' >/dev/null 2>&1; then
+            touch .logtide-auth
+            echo "LogTide: the MongoDB user of .env exists, authentication is required."
+          fi
+          if [ -e .logtide-auth ]; then touch .logtide-auth-ready; fi
+          gosu mongodb mongod --dbpath /data/db --shutdown >/dev/null
+        fi
+        if [ -e .logtide-auth-ready ]; then
+          exec docker-entrypoint.sh mongod --auth $$bind "$${own[@]}"
+        fi
+        echo "LogTide: MongoDB has users made by hand and the user of .env cannot sign in. Correct MONGODB_USERNAME, MONGODB_PASSWORD and MONGODB_AUTH_SOURCE." >&2
+        if [ -n "$$own_auth" ]; then
+          exec docker-entrypoint.sh mongod --auth $$bind "$${own[@]}"
+        fi
+        echo "LogTide: until then MongoDB starts WITHOUT authentication." >&2
+        exec docker-entrypoint.sh mongod $$bind "$${own[@]}"
+    # Only this host: the containers reach it on their own network. Up to 1.9 it
+    # was open on every interface. Another machine that used this port no longer
+    # reaches it: set DATABASE_BIND_ADDRESS=0.0.0.0 in .env to open it again.
     ports:
-      - "${MONGODB_PORT:-27017}:27017"
+      - "${DATABASE_BIND_ADDRESS:-127.0.0.1}:${MONGODB_PORT:-27017}:27017"
     volumes:
       - mongodb_data:/data/db
     healthcheck:
@@ -273,14 +371,19 @@ services:
       - logtide-network
 
   fluent-bit:
-    image: ${FLUENT_BIT_IMAGE:-fluent/fluent-bit:4.2.2}
+    image: ${FLUENT_BIT_IMAGE:-fluent/fluent-bit:5.2.2}
     container_name: logtide-fluent-bit
     profiles:
       - logging
     ports:
       - "${SYSLOG_PORT:-514}:514/udp"
       - "${SYSLOG_PORT:-514}:514/tcp"
+      # Syslog over TCP with octet counting (RFC 6587). Not published by default:
+      # remove the "#" if a sender needs it, and send only that framing to it.
+      # - "${SYSLOG_FRAMED_PORT:-601}:601/tcp"
     volumes:
+      # fluent-bit.conf, parsers.conf and map_syslog_level.lua belong together:
+      # at an upgrade take all three from the same version.
       - ./fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
       - ./parsers.conf:/fluent-bit/etc/parsers.conf:ro
       - ./extract_container_id.lua:/fluent-bit/etc/extract_container_id.lua:ro
@@ -292,7 +395,9 @@ services:
       <<: *tz-conf
       LOGTIDE_API_KEY: ${FLUENT_BIT_API_KEY:-}
       LOGTIDE_API_HOST: backend
-      SYSLOG_TZ_OFFSET: ${SYSLOG_TZ_OFFSET:-0}
+      # RFC 3164 times have no zone. Empty: they are read in the zone of TZ, summer
+      # time included. A number of hours (1, -5, 0 for UTC) wins over TZ.
+      SYSLOG_TZ_OFFSET: ${SYSLOG_TZ_OFFSET:-}
     depends_on:
       - backend
     restart: unless-stopped
@@ -300,7 +405,7 @@ services:
       - logtide-network
 
   fluent-bit-metrics:
-    image: ${FLUENT_BIT_IMAGE:-fluent/fluent-bit:4.2.2}
+    image: ${FLUENT_BIT_IMAGE:-fluent/fluent-bit:5.2.2}
     container_name: logtide-fluent-bit-metrics
     profiles:
       - metrics

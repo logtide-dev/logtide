@@ -24,10 +24,11 @@
   import Label from '$lib/components/ui/label/label.svelte';
   import { Checkbox } from '$lib/components/ui/checkbox';
   import { SelectField } from '$lib/components/ui/select';
-  import * as Alert from '$lib/components/ui/alert';
   import Spinner from '$lib/components/Spinner.svelte';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import MoreActions from '$lib/components/app/MoreActions.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import { Badge } from '$lib/components/ui/badge';
@@ -36,6 +37,7 @@
   import McpConfigSnippet from './McpConfigSnippet.svelte';
   import Plus from '@lucide/svelte/icons/plus';
   import Trash2 from '@lucide/svelte/icons/trash-2';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     mode: 'organization' | 'personal';
@@ -67,6 +69,9 @@
   ];
   const READ_ONLY_HINT = 'This data kind is read-only';
   const WRITE_WARNING = 'This token can change data in LogTide. Give it only to agents you trust.';
+
+  const ADMIN_TOKEN_NOTE =
+    'With Security this token counts as an admin: it also reads the risk scores of people, and their names, while those scores are on. It keeps working when the person who made it changes role or leaves.';
 
   const canWrite = (scope: AccessTokenScope) =>
     (ACCESS_TOKEN_WRITABLE_SCOPES as readonly AccessTokenScope[]).includes(scope);
@@ -268,21 +273,21 @@
   const asCell = <T,>(snippet: unknown) => snippet as DataTableColumn<T>['cell'];
 
   const columns = $derived<DataTableColumn<AccessTokenDto>[]>([
-    { key: 'name', header: 'Name', cell: asCell<AccessTokenDto>(nameCell) },
-    { key: 'scopes', header: 'Data kinds', cell: asCell<AccessTokenDto>(scopesCell) },
-    { key: 'projects', header: 'Projects', class: 'whitespace-nowrap', cell: asCell<AccessTokenDto>(projectsCell) },
-    { key: 'lastUsed', header: 'Last used', class: 'whitespace-nowrap', cell: asCell<AccessTokenDto>(lastUsedCell) },
-    { key: 'expires', header: 'Expires', class: 'whitespace-nowrap', cell: asCell<AccessTokenDto>(expiresCell) },
-    { key: 'actions', header: '', class: 'w-10 text-right', cell: asCell<AccessTokenDto>(actionsCell) },
+    { key: 'name', header: 'Name', main: true, cell: asCell<AccessTokenDto>(nameCell) },
+    { key: 'scopes', header: 'Data kinds', priority: 1, fold: 'plain', cell: asCell<AccessTokenDto>(scopesCell) },
+    { key: 'projects', header: 'Projects', priority: 4, fold: 'plain', cell: asCell<AccessTokenDto>(projectsCell) },
+    { key: 'lastUsed', header: 'Last used', priority: 3, cell: asCell<AccessTokenDto>(lastUsedCell) },
+    { key: 'expires', header: 'Expires', priority: 2, cell: asCell<AccessTokenDto>(expiresCell) },
+    { key: 'actions', header: '', cell: asCell<AccessTokenDto>(actionsCell) },
   ]);
 </script>
 
 {#snippet nameCell(t: AccessTokenDto)}
   <div class="min-w-0 space-y-0.5">
-    <div class="font-medium">{t.name}</div>
+    <div class="truncate font-medium">{t.name}</div>
     <code class="block font-mono text-xs text-muted-foreground">{t.tokenPrefix}...</code>
     {#if mode === 'organization'}
-      <div class="whitespace-nowrap text-xs text-muted-foreground">
+      <div class="truncate text-xs text-muted-foreground">
         Created by <span>{t.createdBy ? t.createdBy.name : 'Former member'}</span>
       </div>
     {/if}
@@ -292,17 +297,17 @@
 {#snippet scopesCell(t: AccessTokenDto)}
   {@const write = kindLabels(t, true)}
   {@const read = kindLabels(t, false)}
-  <dl class="min-w-[11rem] space-y-0.5 text-sm">
+  <dl class="min-w-0 space-y-0.5">
     {#if write.length > 0}
       <div class="flex gap-2">
         <dt class="w-10 shrink-0 text-muted-foreground">Write</dt>
-        <dd>{write.join(', ')}</dd>
+        <dd class="min-w-0 truncate">{write.join(', ')}</dd>
       </div>
     {/if}
     {#if read.length > 0}
       <div class="flex gap-2">
         <dt class="w-10 shrink-0 text-muted-foreground">Read</dt>
-        <dd class={write.length > 0 ? 'text-muted-foreground' : ''}>{read.join(', ')}</dd>
+        <dd class="min-w-0 truncate {write.length > 0 ? 'text-muted-foreground' : ''}">{read.join(', ')}</dd>
       </div>
     {/if}
   </dl>
@@ -336,16 +341,11 @@
 {/snippet}
 
 {#snippet actionsCell(t: AccessTokenDto)}
-  <Button
-    variant="ghost"
-    size="icon"
-    aria-label="Revoke access token {t.name}"
-    title="Revoke"
-    onclick={() => (tokenToRevoke = t)}
-    class="h-8 w-8 text-destructive-text hover:text-destructive-text"
-  >
-    <Trash2 class="h-4 w-4" aria-hidden="true" />
-  </Button>
+  <MoreActions
+    row
+    label="Actions for {t.name}"
+    actions={[{ label: 'Revoke', icon: Trash2, destructive: true, onSelect: () => (tokenToRevoke = t) }]}
+  />
 {/snippet}
 
 {#snippet mobileRow(t: AccessTokenDto)}
@@ -375,8 +375,9 @@
   </div>
 
   {#if loadError}
-    <div class="text-sm text-destructive bg-destructive/10 p-3 rounded-md" role="alert">{loadError}</div>
+    <Notice tone="danger" compact text={loadError} />
   {:else}
+    <ListPanel label="Access tokens" count={tokens.length} noun={['token', 'tokens']} {loading}>
     <DataTable {columns} rows={tokens} rowKey={(t: AccessTokenDto) => t.id} {loading} mobileRow={asCell<AccessTokenDto>(mobileRow)}>
       {#snippet empty()}
         <div class="space-y-1 py-4">
@@ -385,6 +386,7 @@
         </div>
       {/snippet}
     </DataTable>
+    </ListPanel>
   {/if}
 </div>
 
@@ -443,15 +445,16 @@
                   {/each}
                 </div>
               </div>
+              {#if scope === 'security' && mode === 'organization'}
+                <p class="px-3 py-2 text-xs text-muted-foreground">{ADMIN_TOKEN_NOTE}</p>
+              {/if}
             {/each}
           </div>
           <p class="text-xs text-muted-foreground">
             Pick at least one. Read lets the agent look at the data. Read and write also lets it change it.
           </p>
           {#if writeScopes.length > 0}
-            <Alert.Root variant="destructive">
-              <Alert.Description>{WRITE_WARNING}</Alert.Description>
-            </Alert.Root>
+            <Notice tone="warning" compact text={WRITE_WARNING} />
           {/if}
         </fieldset>
 
@@ -492,7 +495,7 @@
               {#if projectsLoading}
                 <div class="flex items-center gap-2 text-sm text-muted-foreground"><Spinner size="sm" /> Loading projects...</div>
               {:else if projectsError}
-                <p class="text-sm text-destructive" role="alert">{projectsError}</p>
+                <p class="text-sm text-destructive-text" role="alert">{projectsError}</p>
               {:else if visibleGroups.length === 0}
                 <p class="text-sm text-muted-foreground">
                   {search.trim() ? 'No projects match your search' : 'No projects to select yet'}
@@ -535,7 +538,7 @@
         </div>
 
         {#if error}
-          <div class="text-sm text-destructive bg-destructive/10 p-3 rounded-md" role="alert">{error}</div>
+          <Notice tone="danger" compact text={error} />
         {/if}
         </div>
 
@@ -562,13 +565,10 @@
       </DialogHeader>
 
       <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">
-        <Alert.Root variant="destructive">
-          <Alert.Title>Save this token now</Alert.Title>
-          <Alert.Description>
+        <Notice tone="warning" compact title="Save this token now">
             This is the only time you'll see this token. It will not be shown again. Copy it and store it
             securely. If you lose it, create a new one.
-          </Alert.Description>
-        </Alert.Root>
+          </Notice>
 
         <div class="space-y-2">
           <Label>Your access token</Label>

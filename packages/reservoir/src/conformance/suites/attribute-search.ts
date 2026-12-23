@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { metadataValueText, resolveMetadataPath } from '@logtide/shared';
 import type { MetadataFilter, SpanRecord } from '../../core/types.js';
 import type { ConformanceContext } from '../harness.js';
+import { slow } from '../../test-time.js';
 
 const BASE = Date.UTC(2026, 0, 13, 23, 30, 0);
 const P1 = '00000000-0000-4000-8000-0000000f0801';
@@ -199,14 +200,14 @@ export function describeAttributeSearchConformance(ctx: ConformanceContext): voi
     it('AS01 equals', async () => {
       await checkEach(SEARCHES.flatMap(([key, values]) => both(key).flatMap((k) =>
         values.map((value): MetadataFilter => ({ key: k, op: 'equals', value, include_missing: false })))));
-    }, 120_000);
+    }, slow(120_000));
 
     it('AS02 in', async () => {
       await checkEach([
         ...SEARCHES.flatMap(([key, values]) => both(key).map((k): MetadataFilter => ({ key: k, op: 'in', values: [...values, 'x'], include_missing: false }))),
         { key: 'user.id', op: 'in', values: [...Array.from({ length: 300 }, (_, i) => `v${i}`), '123'], include_missing: false },
       ]);
-    }, 120_000);
+    }, slow(120_000));
 
     it('AS03 not_equals, not_in, exists, not_exists', async () => {
       await checkEach(SEARCHES.flatMap(([key, values]) => both(key).flatMap((k): MetadataFilter[] => [
@@ -217,12 +218,12 @@ export function describeAttributeSearchConformance(ctx: ConformanceContext): voi
         { key: k, op: 'exists', include_missing: false },
         { key: k, op: 'not_exists', include_missing: true },
       ])));
-    }, 120_000);
+    }, slow(120_000));
 
     it('AS04 contains', async () => {
       const searches = [['user.id', '12'], ['user.id', 'u-'], ['user.id', 'RU'], ['http.response.status_code', '0'], ['body', 'LONG LONG'], ['%_*', '%_'], ['名前', '値']];
       await checkEach(searches.flatMap(([key, value]) => both(key).map((k): MetadataFilter => ({ key: k, op: 'contains', value, include_missing: false }))));
-    }, 60_000);
+    }, slow(60_000));
 
     it('AS05 several filters apply to one span', async () => {
       const eq = (key: string, value: string): MetadataFilter => ({ key, op: 'equals', value, include_missing: false });

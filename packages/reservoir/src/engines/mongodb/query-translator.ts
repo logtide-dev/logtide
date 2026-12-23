@@ -13,6 +13,7 @@ import type {
   TopValuesParams,
 } from '../../core/types.js';
 
+import { compileExpression } from './expression.js';
 import { compileTextQuery, resolveTextQuery } from './text-query.js';
 import { compileJsonFilters, resolvedValueExpr, scalarTextExpr } from './json-path.js';
 
@@ -201,6 +202,10 @@ export class MongoDBQueryTranslator extends QueryTranslator {
 
     if (params.exclude) {
       and.push(...excludeClauses(params.exclude));
+    }
+
+    if (params.expression) {
+      and.push(compileExpression(params.expression));
     }
 
     if (and.length > 0) filter.$and = and;

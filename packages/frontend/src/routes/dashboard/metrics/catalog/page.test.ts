@@ -50,7 +50,7 @@ function visit(search = '') {
   (page as { url: URL }).url = new URL(`http://localhost/dashboard/metrics/catalog${search}`);
 }
 
-const names = () => screen.getAllByTestId('catalog-row').map((r) => within(r).getAllByRole('button')[0].textContent?.trim());
+const names = () => screen.getAllByTestId('catalog-name').map((b) => b.textContent?.trim());
 
 beforeEach(() => {
   localStorage.clear();
@@ -78,7 +78,7 @@ beforeEach(() => {
 describe('catalog page', () => {
   it('lists metrics sorted by name with their columns', async () => {
     render(CatalogPage);
-    await waitFor(() => expect(screen.getAllByTestId('catalog-row')).toHaveLength(4));
+    await waitFor(() => expect(screen.getAllByTestId('catalog-name')).toHaveLength(4));
     expect(names()).toEqual(['http.server.request.duration', 'orders_total', 'system.cpu.utilization', 'system.network.io']);
     expect(h.getCatalog).toHaveBeenCalledWith({ organizationId: 'org1', projectIds: null, search: undefined });
   });
@@ -122,7 +122,7 @@ describe('catalog page', () => {
 
   it('derives prefix chips from the data and filters by them', async () => {
     render(CatalogPage);
-    await waitFor(() => expect(screen.getAllByTestId('catalog-row')).toHaveLength(4));
+    await waitFor(() => expect(screen.getAllByTestId('catalog-name')).toHaveLength(4));
     const group = screen.getByRole('group', { name: 'Filter by prefix' });
     expect(within(group).getByRole('button', { name: /^system\./ })).toBeInTheDocument();
     expect(within(group).getByRole('button', { name: /^other/ })).toBeInTheDocument();
@@ -141,7 +141,7 @@ describe('catalog page', () => {
 
   it('sorts by a column and flips direction', async () => {
     render(CatalogPage);
-    await waitFor(() => expect(screen.getAllByTestId('catalog-row')).toHaveLength(4));
+    await waitFor(() => expect(screen.getAllByTestId('catalog-name')).toHaveLength(4));
     await fireEvent.click(screen.getByRole('button', { name: 'Projects' }));
     expect(names()[0]).toBe('system.network.io');
     expect(screen.getByRole('columnheader', { name: /Projects/ })).toHaveAttribute('aria-sort', 'descending');
@@ -152,7 +152,7 @@ describe('catalog page', () => {
   it('opens the drawer with attributes, sources and dashboards, and builds the Explore link', async () => {
     visit('?range=6h');
     render(CatalogPage);
-    await waitFor(() => expect(screen.getAllByTestId('catalog-row')).toHaveLength(4));
+    await waitFor(() => expect(screen.getAllByTestId('catalog-name')).toHaveLength(4));
     await fireEvent.click(screen.getByRole('button', { name: 'system.network.io' }));
     const drawer = await screen.findByRole('dialog');
     await waitFor(() => expect(within(drawer).getByText('host.name')).toBeInTheDocument());
@@ -173,7 +173,7 @@ describe('catalog page', () => {
 
   it('uses avg for gauges and p95 for histograms in the Explore link', async () => {
     render(CatalogPage);
-    await waitFor(() => expect(screen.getAllByTestId('catalog-row')).toHaveLength(4));
+    await waitFor(() => expect(screen.getAllByTestId('catalog-name')).toHaveLength(4));
     for (const [name, agg] of [['system.cpu.utilization', 'avg'], ['http.server.request.duration', 'p95']] as const) {
       await fireEvent.click(screen.getByRole('button', { name }));
       const link = await screen.findByRole('link', { name: 'Open in Explore' });

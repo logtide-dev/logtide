@@ -1,10 +1,12 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { ignoredWebhookWarnings } from '../sigma/webhook-address.js';
 import { SIGMA_LEVELS } from '@logtide/shared';
 import { detectionPacksService, DetectionPackChannelsError } from './service.js';
 import { getPackById } from './pack-definitions.js';
 import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
+import { boundedRecord, channelIdsSchema, emailRecipientsSchema } from '../../utils/input-limits.js';
 
 const organizationsService = new OrganizationsService();
 
@@ -14,19 +16,23 @@ const thresholdOverrideSchema = z.object({
   webhookEnabled: z.boolean().optional(),
 });
 
+const thresholdsSchema = boundedRecord(thresholdOverrideSchema, 100, 'At most 100 thresholds');
+
 const enablePackSchema = z.object({
   organizationId: z.string().guid(),
-  customThresholds: z.record(z.string(), thresholdOverrideSchema).optional(),
+  customThresholds: thresholdsSchema.optional(),
   /** @deprecated Use channelIds instead */
-  emailRecipients: z.array(z.string().email()).optional(),
-  /** @deprecated Use channelIds instead */
-  webhookUrl: z.string().url().optional().nullable(),
-  channelIds: z.array(z.string().guid()).optional(),
+  emailRecipients: emailRecipientsSchema.optional(),
+  /** Ignored, whatever it holds: old clients still send it. */
+  webhookUrl: z.unknown().optional(),
+  channelIds: channelIdsSchema.optional(),
+  /** Start in test: the rules record detections apart and notify nobody. */
+  startInTest: z.boolean().optional(),
 });
 
 const updateThresholdsSchema = z.object({
   organizationId: z.string().guid(),
-  customThresholds: z.record(z.string(), thresholdOverrideSchema),
+  customThresholds: thresholdsSchema,
 });
 
 const packIdSchema = z.object({
@@ -145,8 +151,8 @@ export async function detectionPacksRoutes(fastify: FastifyInstance) {
         packId,
         body.customThresholds,
         body.emailRecipients,
-        body.webhookUrl,
-        body.channelIds
+        body.channelIds,
+        { startInTest: body.startInTest, userId: request.user.id }
       );
 
       const updatedPack = await detectionPacksService.getPackWithStatus(
@@ -154,7 +160,7 @@ export async function detectionPacksRoutes(fastify: FastifyInstance) {
         packId
       );
 
-      return reply.status(201).send({ pack: updatedPack });
+      return reply.status(201).send({ pack: updatedPack, warnings: ignoredWebhookWarnings(body.webhookUrl) });
     } catch (error) {
       if (error instanceof z.ZodError) {
         return reply.status(400).send({
@@ -207,7 +213,7 @@ export async function detectionPacksRoutes(fastify: FastifyInstance) {
         });
       }
 
-      await detectionPacksService.disablePack(organizationId, packId);
+      await detectionPacksService.disablePack(organizationId, packId, request.user.id);
 
       return reply.status(204).send();
     } catch (error) {

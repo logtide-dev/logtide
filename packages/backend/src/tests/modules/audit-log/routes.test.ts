@@ -515,6 +515,28 @@ describe('Audit Log Routes', () => {
       expect(lines[1]).toContain('"{""foo"":""bar""}"');
     });
 
+    it('writes a cell that starts like a formula as text', async () => {
+      await insertAuditEntry({
+        organization_id: testOrg.id,
+        user_agent: '=1+1',
+        resource_type: '  @SUM(A1)',
+        resource_id: '-2,3',
+        action: 'plain.action',
+      });
+
+      const response = await app.inject({
+        method: 'GET',
+        url: `/api/v1/admin/audit-log/export?organizationId=${testOrg.id}`,
+        headers: { authorization: `Bearer ${adminToken}` },
+      });
+
+      const line = response.body.split('\n').find((row) => row.includes('plain.action'))!;
+      expect(line).toContain(",'=1+1,");
+      expect(line).toContain(",'  @SUM(A1),");
+      expect(line).toContain(`,"'-2,3",`);
+      expect(line).toContain(',plain.action,');
+    });
+
     it('should filter export by category', async () => {
       await insertAuditEntry({
         organization_id: testOrg.id,

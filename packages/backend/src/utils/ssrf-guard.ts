@@ -5,7 +5,9 @@
  * the backend at internal services. It resolves hostnames and rejects loopback,
  * private, link-local (incl. cloud metadata), CGNAT, multicast, and reserved
  * IPv4/IPv6 ranges. HTTP redirects are followed manually and every hop is
- * revalidated. TCP connects are pinned to the validated address.
+ * revalidated. TCP connects are pinned to the validated address. A redirect to
+ * another origin takes no credential and no body with it, except the upgrade
+ * from http to https on the same host.
  *
  * Private/internal targets are blocked by default. Self-hosted deployments that
  * legitimately monitor internal services can opt back in with
@@ -21,6 +23,28 @@ export class SsrfBlockedError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'SsrfBlockedError';
+  }
+}
+
+/**
+ * A request this server will not make although the address is allowed. The
+ * message is written for the owner of the address and quotes no secret.
+ */
+export class RequestRefusedError extends Error {
+  constructor(
+    message: string,
+    /** Status of the redirect that was not followed. */
+    readonly status?: number,
+  ) {
+    super(message);
+    this.name = 'RequestRefusedError';
+  }
+}
+
+/** The address redirected more times than are followed. */
+export class TooManyRedirectsError extends SsrfBlockedError {
+  constructor() {
+    super('Too many redirects');
   }
 }
 
@@ -44,34 +68,49 @@ function isBlockedIpv4(ip: string): boolean {
   return false;
 }
 
-/** Strip an IPv6 zone id (fe80::1%eth0) and lower-case. */
-function normalizeIpv6(ip: string): string {
-  return ip.toLowerCase().split('%')[0];
+/** The eight 16-bit groups of a valid IPv6 literal, however it is written. A zone id is dropped. */
+function ipv6Groups(ip: string): number[] {
+  let addr = ip.split('%')[0];
+  const dotted = addr.match(/(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (dotted) {
+    const [a, b, c, d] = dotted.slice(1).map(Number);
+    addr = `${addr.slice(0, dotted.index)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const [head, tail] = addr.split('::');
+  const parse = (part: string) => (part ? part.split(':').map((group) => parseInt(group, 16)) : []);
+  const left = parse(head);
+  if (tail === undefined) return left;
+  const right = parse(tail);
+  return [...left, ...new Array<number>(8 - left.length - right.length).fill(0), ...right];
 }
 
-/** True if an IPv6 address is loopback/unspecified/ULA/link-local/multicast or a blocked IPv4-mapped address. */
+const dottedQuad = (hi: number, lo: number): string => `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
+
+/**
+ * True if an IPv6 address is not a public one. Forms that carry an IPv4 address
+ * to a translator or tunnel (mapped, translated, NAT64, 6to4) are judged by
+ * that address, so a public one stays reachable.
+ */
 function isBlockedIpv6(ip: string): boolean {
-  const addr = normalizeIpv6(ip);
-  if (addr === '::1') return true; // loopback
-  if (addr === '::') return true; // unspecified
+  const g = ipv6Groups(ip);
+  const zero = (from: number, to: number) => g.slice(from, to).every((group) => group === 0);
 
-  // IPv4-mapped: ::ffff:127.0.0.1
-  const mappedDotted = addr.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
-  if (mappedDotted) return isBlockedIpv4(mappedDotted[1]);
-
-  // IPv4-mapped hex form: ::ffff:7f00:0001
-  const mappedHex = addr.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-  if (mappedHex) {
-    const hi = parseInt(mappedHex[1], 16);
-    const lo = parseInt(mappedHex[2], 16);
-    const v4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-    return isBlockedIpv4(v4);
+  // ::/96: unspecified, loopback and the deprecated IPv4-compatible form
+  if (zero(0, 6)) return true;
+  // ::ffff:a.b.c.d (mapped) and ::ffff:0:a.b.c.d (translated)
+  if (zero(0, 4) && ((g[4] === 0 && g[5] === 0xffff) || (g[4] === 0xffff && g[5] === 0))) {
+    return isBlockedIpv4(dottedQuad(g[6], g[7]));
   }
+  if (g[0] === 0x64 && g[1] === 0xff9b) {
+    if (zero(2, 6)) return isBlockedIpv4(dottedQuad(g[6], g[7])); // 64:ff9b::/96 NAT64
+    if (g[2] === 1) return true; // 64:ff9b:1::/48 local-use NAT64
+  }
+  if (g[0] === 0x2002) return isBlockedIpv4(dottedQuad(g[1], g[2])); // 2002::/16 6to4
 
-  const firstHextet = parseInt(addr.split(':')[0] || '0', 16);
-  if ((firstHextet & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
-  if ((firstHextet & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
-  if ((firstHextet & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
+  if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((g[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local
+  if ((g[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
   return false;
 }
 
@@ -138,6 +177,59 @@ export async function assertHttpTargetAllowed(rawUrl: string, allowPrivate: bool
 interface SafeFetchOptions {
   allowPrivate: boolean;
   maxRedirects?: number;
+  /** false hands a redirect back to the caller, for requests that carry a credential. */
+  followRedirects?: boolean;
+  /** Refuses any hop, redirects included, that is not https. */
+  httpsOnly?: boolean;
+  /**
+   * 301 and 302 leave a POST as it is instead of turning it into a GET, which
+   * would report a message as delivered without sending it.
+   */
+  keepPost?: boolean;
+}
+
+/** The only headers that follow a redirect to another origin. Any other one may be a credential. */
+const CROSS_ORIGIN_HEADERS = ['accept', 'user-agent'];
+
+/** The same origin, or http turned into https on the same host, both on their default ports. */
+function isSameDestination(from: URL, to: URL): boolean {
+  if (from.origin === to.origin) return true;
+  // URL leaves port empty when it is the default of the scheme.
+  return (
+    from.protocol === 'http:' && to.protocol === 'https:' && from.hostname === to.hostname && !from.port && !to.port
+  );
+}
+
+/**
+ * fetch quotes a header it cannot send, secret and all, in its error. Refuse it
+ * first, naming the header only when the name itself is well formed.
+ */
+function assertSendableHeaders(init: HeadersInit | undefined): void {
+  if (!init || init instanceof Headers) return;
+  for (const [name, value] of Array.isArray(init) ? init : Object.entries(init)) {
+    try {
+      new Headers([[name, value]]);
+    } catch {
+      const named = /^[A-Za-z0-9-]{1,64}$/.test(name) ? `The header "${name}"` : 'A header';
+      throw new RequestRefusedError(
+        `${named} cannot be sent. Check its name and value for line breaks or special characters`,
+      );
+    }
+  }
+}
+
+/** The request for the next hop, with method and body as the Fetch standard has them. */
+function redirectedInit(init: RequestInit, status: number, keepPost: boolean): RequestInit {
+  const method = (init.method ?? 'GET').toUpperCase();
+  const toGet =
+    (status === 303 && method !== 'GET' && method !== 'HEAD') ||
+    ((status === 301 || status === 302) && method === 'POST' && !keepPost);
+  if (!toGet) return init;
+  const headers = new Headers(init.headers);
+  for (const name of ['content-encoding', 'content-language', 'content-location', 'content-type', 'content-length']) {
+    headers.delete(name);
+  }
+  return { ...init, method: 'GET', body: undefined, headers };
 }
 
 /**
@@ -183,6 +275,10 @@ export function __setSafeFetchImpl(fn: FetchImpl | null): void {
  * undici dispatcher, which closes the resolve-then-connect (DNS rebinding)
  * window for both HTTP and HTTPS. TLS still uses the original hostname for SNI
  * and certificate validation.
+ *
+ * A redirect to another origin (scheme, host or port) drops every header but
+ * Accept and User-Agent, and is refused when there is a body to send. Going
+ * from http to https on the same host counts as the same origin.
  */
 export async function safeFetch(
   rawUrl: string,
@@ -191,6 +287,8 @@ export async function safeFetch(
 ): Promise<Response> {
   const maxRedirects = options.maxRedirects ?? 5;
   let currentUrl = rawUrl;
+  let currentInit = init;
+  assertSendableHeaders(init.headers);
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
     let url: URL;
@@ -202,6 +300,15 @@ export async function safeFetch(
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
       throw new SsrfBlockedError('Only http and https targets are allowed');
     }
+    if (options.httpsOnly && url.protocol !== 'https:') {
+      throw new SsrfBlockedError('Only https targets are allowed');
+    }
+    // fetch refuses these too, with a message that quotes the password.
+    if (url.username || url.password) {
+      throw new RequestRefusedError(
+        'A user name or password inside the address is not supported; send them in an Authorization header',
+      );
+    }
     const addresses = await resolveAndValidateHost(url.hostname, options.allowPrivate);
 
     // Pin the socket to the validated address so a hostname that re-resolves to
@@ -210,7 +317,7 @@ export async function safeFetch(
 
     let response: Response;
     try {
-      response = await fetchImpl(url, { ...init, redirect: 'manual', dispatcher });
+      response = await fetchImpl(url, { ...currentInit, redirect: 'manual', dispatcher });
     } catch (err) {
       void dispatcher.close().catch(() => {});
       throw err;
@@ -219,17 +326,38 @@ export async function safeFetch(
     // does not abort the body the caller is about to read.
     void dispatcher.close().catch(() => {});
 
+    if (options.followRedirects === false) return response;
+
     const isRedirect = response.status >= 300 && response.status < 400;
     const location = isRedirect ? response.headers?.get('location') ?? null : null;
     if (isRedirect && location) {
       // Discard the redirect body and revalidate the next hop.
       await response.body?.cancel?.().catch(() => {});
-      currentUrl = new URL(location, url).toString();
+      if (hop === maxRedirects) break;
+      const next = new URL(location, url);
+      currentInit = redirectedInit(currentInit, response.status, options.keepPost === true);
+      if (!isSameDestination(url, next)) {
+        if (currentInit.body != null) {
+          throw new RequestRefusedError(
+            `The address answered with a redirect (HTTP ${response.status}) to another site, ${next.protocol}//${next.host}. ` +
+              'The message was not sent there. If that is the right destination, use its address instead',
+            response.status,
+          );
+        }
+        const configured = new Headers(currentInit.headers);
+        const headers: Record<string, string> = {};
+        for (const name of CROSS_ORIGIN_HEADERS) {
+          const value = configured.get(name);
+          if (value !== null) headers[name] = value;
+        }
+        currentInit = { ...currentInit, headers };
+      }
+      currentUrl = next.toString();
       continue;
     }
 
     return response;
   }
 
-  throw new SsrfBlockedError('Too many redirects');
+  throw new TooManyRedirectsError();
 }

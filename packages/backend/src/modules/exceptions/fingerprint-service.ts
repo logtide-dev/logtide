@@ -18,6 +18,13 @@ import { ParserFactory } from './parsers/parser-factory.js';
 const JS_BUNDLE_EXT = new Set(['js', 'mjs', 'cjs']);
 const HASH_PLACEHOLDER = '[hash]';
 
+/** The last line of `path` cut where `mark` first stands in it, like `.replace(/<mark>.*$/, '')`. */
+export function withoutTail(path: string, mark: RegExp): string {
+  const lineStart = path.length - path.split(/[\n\r\u2028\u2029]/).pop()!.length;
+  const at = path.slice(lineStart).search(mark);
+  return at === -1 ? path : path.slice(0, lineStart + at);
+}
+
 const hasDigit = (s: string) => /\d/.test(s);
 const hasLetter = (s: string) => /[a-z]/i.test(s);
 
@@ -75,7 +82,7 @@ function frameParts(frame: StackFrame, language: string): { file: string; func: 
   let p = raw.trim();
   const noOrigin = p.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, '');
   const hadOrigin = noOrigin !== p;
-  p = noOrigin.replace(/[?#].*$/, '');
+  p = withoutTail(noOrigin, /[?#]/);
   p = FingerprintService.normalizeFilePath(p);
   if (hadOrigin) p = p.replace(/^\/+/, '');
 
@@ -203,8 +210,9 @@ export class FingerprintService {
       .replace(/0x[0-9a-f]+/gi, '0xHEX')
       .replace(/'[^']*'/g, "'STRING'")
       .replace(/"[^"]*"/g, '"STRING"')
-      .replace(/\[[^\]]*\]/g, '[ARRAY]')
-      .replace(/\{[^}]*\}/g, '{OBJECT}')
+      // Only up to the last closing bracket: an open one after it has no end to look for.
+      .replace(/^[^]*\]/, (text) => text.replace(/\[[^\]]*\]/g, '[ARRAY]'))
+      .replace(/^[^]*\}/, (text) => text.replace(/\{[^}]*\}/g, '{OBJECT}'))
       .trim();
   }
 }

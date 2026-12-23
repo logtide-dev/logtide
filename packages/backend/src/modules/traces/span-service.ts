@@ -1,4 +1,5 @@
-import { timeSeriesBucketSeconds } from '@logtide/shared';
+import { dayIndex, timeSeriesBucketSeconds, type ZonedDays } from '@logtide/shared';
+import { planDays } from '../../utils/day-plan.js';
 import type {
   SpanAggregateGroup,
   SpanAggregateOrderBy,
@@ -53,6 +54,8 @@ export interface SpanAggregateBody {
   /** Whether a returned group counts sampled spans: its counts are estimates. */
   estimated: boolean;
   bucketSeconds: number | null;
+  /** Daily series only. */
+  dayZone?: string;
 }
 
 export interface SpanHeatmapBody {
@@ -61,6 +64,10 @@ export interface SpanHeatmapBody {
   /** Whether a cell counts sampled spans. */
   estimated: boolean;
   bucketSeconds: number;
+  /** Daily columns only: the zone whose days they are. */
+  dayZone?: string;
+  /** Starts of those days when they are not UTC days, which are not all as long. */
+  starts?: string[];
 }
 
 const rate = (errors: number, count: number) => (count > 0 ? errors / count : 0);
@@ -101,6 +108,24 @@ function toListItem(s: Awaited<ReturnType<typeof reservoir.querySpans>>['spans']
     scope_name: s.scopeName ?? null,
     scope_version: s.scopeVersion ?? null,
   };
+}
+
+/** Hourly cells added up into the days of a zone. */
+function foldHeatmapDays(days: ZonedDays, cells: SpanHeatmapBody['cells']): SpanHeatmapBody['cells'] {
+  const out = new Map<string, SpanHeatmapBody['cells'][number]>();
+  for (const cell of cells) {
+    const day = dayIndex(days.starts, Date.parse(cell.time));
+    if (day < 0) continue;
+    const key = `${day}:${cell.bucket}`;
+    const sum = out.get(key);
+    if (sum) {
+      sum.count += cell.count;
+      sum.errorCount += cell.errorCount;
+    } else {
+      out.set(key, { ...cell, time: new Date(days.starts[day]).toISOString() });
+    }
+  }
+  return [...out.values()];
 }
 
 export class SpansService {
@@ -152,22 +177,33 @@ export class SpansService {
       percentiles: result.percentiles,
       estimated: result.estimated,
       bucketSeconds,
+      // Percentiles of hours do not add up to percentiles of a day: daily series stay in UTC.
+      ...(bucketSeconds === 86400 ? { dayZone: 'UTC' } : {}),
     };
   }
 
-  async heatmap(scope: SpanScope): Promise<SpanHeatmapBody> {
+  /** Daily columns are the days of `timeZone` when hourly counts can give them, else UTC days. */
+  async heatmap(scope: SpanScope, timeZone?: string): Promise<SpanHeatmapBody> {
     const bucketSeconds = timeSeriesBucketSeconds(scope.to.getTime() - scope.from.getTime());
-    const result = await reservoir.getSpanHeatmap({ ...filterParams(scope), bucketSeconds });
+    const daily = bucketSeconds === 86400;
+    const days = daily ? planDays(scope.from, scope.to, timeZone, 'hourly') : null;
+    const result = await reservoir.getSpanHeatmap({
+      ...filterParams(scope),
+      bucketSeconds: days ? days.stepSeconds : bucketSeconds,
+    });
+    const cells = result.cells.map((c) => ({
+      time: c.time.toISOString(),
+      bucket: c.bucket,
+      count: c.count,
+      errorCount: c.errorCount,
+    }));
     return {
       bounds: result.bounds,
-      cells: result.cells.map((c) => ({
-        time: c.time.toISOString(),
-        bucket: c.bucket,
-        count: c.count,
-        errorCount: c.errorCount,
-      })),
+      cells: days ? foldHeatmapDays(days, cells) : cells,
       estimated: result.estimated,
       bucketSeconds,
+      ...(daily ? { dayZone: days?.zone ?? 'UTC' } : {}),
+      ...(days ? { starts: days.starts.map((start) => new Date(start).toISOString()) } : {}),
     };
   }
 

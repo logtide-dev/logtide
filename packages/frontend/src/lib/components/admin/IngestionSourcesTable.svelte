@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import type { IngestionSource } from '$lib/api/admin';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import type { DataTableColumn } from '$lib/components/app/data-table';
@@ -20,14 +21,15 @@
   let { kind, rows, loading, emptyText, showLast = false }: Props = $props();
 
   const asCell = (s: unknown) => s as Snippet<[Source]>;
+  const many = $derived(kind === 'project' ? 'Projects' : 'Organizations');
   const number = 'whitespace-nowrap text-right tabular-nums';
   const columns = $derived<DataTableColumn<Source>[]>([
-    { key: 'name', header: kind === 'project' ? 'Project' : 'Organization', cell: asCell(nameCell) },
-    { key: 'bytes', header: 'Data', class: number, cell: asCell(bytesCell) },
-    { key: 'logs', header: 'Logs', class: number, cell: asCell(logsCell) },
-    { key: 'spans', header: 'Spans', class: number, cell: asCell(spansCell) },
-    { key: 'metrics', header: 'Metrics', class: number, cell: asCell(metricsCell) },
-    ...(showLast ? [{ key: 'last', header: 'Last data', class: 'whitespace-nowrap text-right', cell: asCell(lastCell) }] : []),
+    { key: 'name', header: kind === 'project' ? 'Project' : 'Organization', main: true, cell: asCell(nameCell) },
+    { key: 'bytes', header: 'Data', priority: 1, class: number, cell: asCell(bytesCell) },
+    { key: 'logs', header: 'Logs', priority: 2, class: number, cell: asCell(logsCell) },
+    { key: 'spans', header: 'Spans', priority: 3, class: number, cell: asCell(spansCell) },
+    { key: 'metrics', header: 'Metrics', priority: 4, class: number, cell: asCell(metricsCell) },
+    ...(showLast ? [{ key: 'last', header: 'Last data', priority: 5, class: 'whitespace-nowrap text-right', cell: asCell(lastCell) }] : []),
   ]);
 </script>
 
@@ -35,9 +37,9 @@
   {#if r.name === null}
     <span class="text-muted-foreground">Deleted {kind}</span>
   {:else}
-    <a href="/dashboard/admin/{kind}s/{r.id}" class="font-medium underline-offset-4 hover:text-primary hover:underline">{r.name}</a>
+    <a href="/dashboard/admin/{kind}s/{r.id}" class="block truncate font-medium underline-offset-4 hover:text-primary-text hover:underline">{r.name}</a>
   {/if}
-  {#if r.organizationName}<span class="block text-xs text-muted-foreground">{r.organizationName}</span>{/if}
+  {#if r.organizationName}<span class="block truncate text-xs text-muted-foreground">{r.organizationName}</span>{/if}
 {/snippet}
 {#snippet bytesCell(r: Source)}{formatBytes(r.bytes)}{/snippet}
 {#snippet logsCell(r: Source)}<span title={formatCount(r.logs)}>{formatCompact(r.logs)}</span>{/snippet}
@@ -57,6 +59,15 @@
   </div>
 {/snippet}
 
-<DataTable {columns} {rows} {loading} rowKey={(r) => r.id} mobileRow={asCell(mobile)}>
-  {#snippet empty()}{emptyText}{/snippet}
-</DataTable>
+<ListPanel label={many} count={rows.length} noun={[kind, many.toLowerCase()]} {loading}>
+  <DataTable
+    {columns}
+    {rows}
+    {loading}
+    rowKey={(r) => r.id}
+    rowHref={(r) => (r.name === null ? undefined : `/dashboard/admin/${kind}s/${r.id}`)}
+    mobileRow={asCell(mobile)}
+  >
+    {#snippet empty()}{emptyText}{/snippet}
+  </DataTable>
+</ListPanel>

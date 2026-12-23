@@ -49,7 +49,12 @@ export function redactTarget(target: string | null): string | null {
 /** Monitor fields an agent needs. No headers, body assertion, full target or channel data. */
 export function toMonitorView(m: Monitor) {
   const http = m.httpConfig;
-  const check = m.checkConfig as { warnDays?: number; recordType?: string } | null;
+  const check = m.checkConfig as {
+    warnDays?: number;
+    recordType?: string;
+    warningDays?: number;
+    criticalDays?: number;
+  } | null;
   return {
     id: m.id,
     projectId: m.projectId,
@@ -75,6 +80,8 @@ export function toMonitorView(m: Monitor) {
       ? {
           ...(check.warnDays !== undefined ? { warnDays: check.warnDays } : {}),
           ...(check.recordType !== undefined ? { recordType: check.recordType } : {}),
+          ...(check.warningDays !== undefined ? { warningDays: check.warningDays } : {}),
+          ...(check.criticalDays !== undefined ? { criticalDays: check.criticalDays } : {}),
         }
       : null,
     status: m.status

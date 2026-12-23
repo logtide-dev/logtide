@@ -12,7 +12,6 @@
   import Input from '$lib/components/ui/input/input.svelte';
   import Label from '$lib/components/ui/label/label.svelte';
   import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '$lib/components/ui/card';
-  import { Alert, AlertDescription } from '$lib/components/ui/alert';
   import Spinner from '$lib/components/Spinner.svelte';
   import Footer from '$lib/components/Footer.svelte';
   import ProviderSelector from '$lib/components/auth/ProviderSelector.svelte';
@@ -20,7 +19,8 @@
   import { smallLogoPath } from '$lib/utils/theme';
   import PasswordStrengthField from '$lib/components/auth/PasswordStrengthField.svelte';
   import { isStrongPassword } from '$lib/utils/password-check';
-  import { isSafeInternalPath, rememberPostAuthRedirect, safeRedirect } from '$lib/utils/redirect';
+  import { isSafeInternalPath, rememberPostAuthRedirect, rememberSignInStart, safeRedirect } from '$lib/utils/redirect';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   // Get redirect URL from query params (e.g., for invitation flow)
   let redirectUrl = $derived(page.url.searchParams.get('redirect'));
@@ -192,10 +192,11 @@
     error = '';
 
     try {
-      const { url } = await authAPI.getOidcAuthorizationUrl(provider.slug);
+      const { url, state } = await authAPI.getOidcAuthorizationUrl(provider.slug);
       // Redirect to OIDC provider; /auth/callback picks the destination
       // (e.g. an invitation) back up.
       rememberPostAuthRedirect(redirectUrl);
+      rememberSignInStart(state);
       window.location.href = url;
     } catch (e) {
       const errorMsg = e instanceof Error ? e.message : 'Failed to start SSO registration';
@@ -249,16 +250,12 @@
             </div>
         </CardHeader>
         <CardContent class="space-y-4">
-          <Alert variant="destructive">
-            <AlertDescription>
-              User registration is currently disabled. Please contact an administrator if you need access.
-            </AlertDescription>
-          </Alert>
+          <Notice text="User registration is currently disabled. Please contact an administrator if you need access." />
         </CardContent>
         <CardFooter class="flex flex-col gap-4">
           <p class="text-sm text-muted-foreground text-center">
             Already have an account?
-            <a href="/login{redirectUrl ? `?redirect=${encodeURIComponent(redirectUrl)}` : ''}" class="text-primary hover:underline">Sign in</a>
+            <a href="/login{redirectUrl ? `?redirect=${encodeURIComponent(redirectUrl)}` : ''}" class="text-primary-text hover:underline">Sign in</a>
           </p>
         </CardFooter>
       </Card>
@@ -274,9 +271,7 @@
 
       <CardContent class="space-y-4">
         {#if error}
-          <Alert variant="destructive">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
+          <Notice tone="danger" compact text={error} />
         {/if}
 
         {#if mode === 'select'}
@@ -304,7 +299,7 @@
                   class={nameError ? 'border-destructive' : ''}
                 />
                 {#if nameError}
-                  <p class="text-sm text-destructive">{nameError}</p>
+                  <p class="text-sm text-destructive-text">{nameError}</p>
                 {/if}
               </div>
 
@@ -320,7 +315,7 @@
                   class={emailError ? 'border-destructive' : ''}
                 />
                 {#if emailError}
-                  <p class="text-sm text-destructive">{emailError}</p>
+                  <p class="text-sm text-destructive-text">{emailError}</p>
                 {/if}
               </div>
 
@@ -349,9 +344,9 @@
                   />
                   <label for="acceptTerms" class="text-sm text-muted-foreground">
                     I agree to the
-                    <a href={termsUrl} target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">Terms of Service</a>
+                    <a href={termsUrl} target="_blank" rel="noopener noreferrer" class="text-primary-text hover:underline">Terms of Service</a>
                     and the
-                    <a href={privacyUrl} target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">Privacy Policy</a>
+                    <a href={privacyUrl} target="_blank" rel="noopener noreferrer" class="text-primary-text hover:underline">Privacy Policy</a>
                   </label>
                 </div>
               {/if}
@@ -381,7 +376,7 @@
       <CardFooter class="flex flex-col gap-4">
         <p class="text-sm text-muted-foreground text-center">
           Already have an account?
-          <a href="/login{redirectUrl ? `?redirect=${encodeURIComponent(redirectUrl)}` : ''}" class="text-primary hover:underline">Sign in</a>
+          <a href="/login{redirectUrl ? `?redirect=${encodeURIComponent(redirectUrl)}` : ''}" class="text-primary-text hover:underline">Sign in</a>
         </p>
       </CardFooter>
     </Card>

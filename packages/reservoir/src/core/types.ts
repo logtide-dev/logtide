@@ -5,7 +5,18 @@
  * They align with @logtide/shared types but are designed to be storage-agnostic.
  */
 
-import type { LogLevel, SpanKind, SpanStatusCode, MetadataFilter, NumericComparison, LogSearchQuery } from '@logtide/shared';
+import type {
+  LogLevel,
+  SpanKind,
+  SpanStatusCode,
+  MetadataFilter,
+  NumericComparison,
+  LogSearchQuery,
+  BuiltinField,
+  FieldRef,
+  LogRegex,
+  TextTerm,
+} from '@logtide/shared';
 export type { LogLevel, SpanKind, SpanStatusCode, MetadataFilter, NumericComparison };
 
 /** Sentinel for log queries that intentionally span all projects (admin / platform). */
@@ -69,6 +80,19 @@ export interface Filter {
 export type TextQuery = LogSearchQuery['text'];
 
 /**
+ * The boolean part of a parsed log query (groups, OR across fields, regex).
+ * Every leaf is true or false, never unknown: a log without the value does not
+ * match a leaf, so `not` of it does.
+ */
+export type CompiledNode =
+  | { kind: 'and' | 'or'; nodes: CompiledNode[] }
+  | { kind: 'not'; node: CompiledNode }
+  | { kind: 'text'; term: TextTerm }
+  | { kind: 'builtin'; field: BuiltinField; values: string[] }
+  | { kind: 'metadata'; filter: MetadataFilter }
+  | { kind: 'regex'; field: FieldRef | 'message'; regex: LogRegex };
+
+/**
  * Exclusions on typed fields. A log is dropped when its value is in the list;
  * `hostname` exclusions keep logs that have no hostname.
  */
@@ -101,6 +125,8 @@ export interface LogFilterParams {
   textQuery?: TextQuery;
   exclude?: LogExclude;
   metadataFilters?: MetadataFilter[];
+  /** ANDed with every other filter. Engines refuse a regex they cannot bound (RegexNotSupportedError). */
+  expression?: CompiledNode;
   /**
    * Set by `mergeCompiledSearch` when the filters cannot match any log (empty
    * intersection). Answered by the client, never sent to engines.
@@ -159,12 +185,34 @@ export interface AggregateResult {
 /** Result of a batch ingestion */
 export interface IngestResult {
   ingested: number;
+  /** Rows not stored. Read it with isWriteFailed, which tells a failed write from a row nobody can store. */
   failed: number;
   durationMs: number;
+  /** What the database said. The text can quote a row: do not log it or answer with it. */
   errors?: Array<{
     index: number;
     error: string;
+    /** The error code of the engine, when there is one. */
+    code?: string;
   }>;
+  /**
+   * The rows that are not stored, by position, when every other row is known
+   * to be. Without it a write with `failed` rows confirms nothing.
+   */
+  unstored?: UnstoredRow[];
+}
+
+export interface UnstoredRow {
+  /** Position in the batch. */
+  index: number;
+  /** The database refuses the row for what it contains: sending it again cannot help. */
+  refused: boolean;
+  /**
+   * id_taken: a span with the same time and id belongs to another project.
+   * unsearched: the batch had too many refused rows to look at them all; this
+   * one may be fine, and sent without them it is stored.
+   */
+  reason?: 'id_taken' | 'unsearched';
 }
 
 /** Result of a batch ingestion with returned records */
@@ -223,6 +271,9 @@ export interface GetByIdParams {
 export interface GetByIdsParams {
   ids: string[];
   projectId: string;
+  /** When the caller knows when the logs are: only that stretch of the storage is read. Inclusive. */
+  from?: Date;
+  to?: Date;
 }
 
 /** Parameters for counting logs */
@@ -230,9 +281,23 @@ export interface CountParams extends LogFilterParams {
   filters?: Filter[];
 }
 
+/**
+ * How far a total is from the truth, when it is not exact:
+ * - `estimate`: a guess that may be above or below (the planner's).
+ * - `lowerBound`: there are at least this many, the count stopped early. 0 is
+ *   a valid one: it says nothing was counted.
+ * An exact total carries no mark.
+ */
+export type TotalAccuracy = 'estimate' | 'lowerBound';
+
 /** Result of a count query */
 export interface CountResult {
   count: number;
+  /**
+   * Absent: `count` is exact. Only countEstimate may set it; count() is whole or
+   * it fails, so nothing that decides on a number ever gets a part of it.
+   */
+  accuracy?: TotalAccuracy;
   executionTimeMs?: number;
 }
 
@@ -368,6 +433,18 @@ export interface TraceRecord {
   durationMs: number;
   spanCount: number;
   error: boolean;
+  /**
+   * Some spans of this summary were stored before this batch (see
+   * IngestSpansResult.repeated): an engine that can tells how many the trace
+   * has from the stored spans instead of adding `spanCount`.
+   */
+  recount?: boolean;
+}
+
+/** What became of a batch of trace summaries. */
+export interface UpsertTracesResult {
+  /** Summaries the database cannot hold for what they contain, left out. */
+  refused: number;
 }
 
 /**
@@ -530,7 +607,7 @@ export interface SpanAggregateResult {
 }
 
 /** Sort keys of getSpanConversations; `tokens` is input plus output. */
-export type SpanConversationSortBy = 'lastAt' | 'turns' | 'tokens' | 'errors';
+export type SpanConversationSortBy = 'lastAt' | 'turns' | 'calls' | 'tokens' | 'errors';
 
 /**
  * Parameters of getSpanConversations. A conversation is the spans of the
@@ -547,11 +624,17 @@ export interface SpanConversationsParams {
   service?: string | string[];
   /** Case-insensitive substring of the conversation id; `%`, `_` and the backslash are plain characters. */
   search?: string;
+  /** Only conversations with a span of one of these services. Unlike `service`, the numbers stay whole. */
+  hasService?: string | string[];
+  /** Only conversations with a billed call of this model (the name getSpanModels returns). */
+  model?: string;
+  /** Only conversations with a span of status ERROR. */
+  hasErrors?: boolean;
   /** Default `lastAt`. */
   sortBy?: SpanConversationSortBy;
   /** Default `desc`. Ties break by id ascending in byte order, whatever the direction. */
   sortOrder?: 'asc' | 'desc';
-  /** 1 to SPAN_CONVERSATIONS_MAX_LIMIT, default SPAN_CONVERSATIONS_DEFAULT_LIMIT. */
+  /** 1 to SPAN_CONVERSATIONS_MAX_CANDIDATES, default SPAN_CONVERSATIONS_DEFAULT_LIMIT. */
   limit?: number;
   /** 0 to SPAN_CONVERSATIONS_MAX_OFFSET. */
   offset?: number;
@@ -590,6 +673,91 @@ export interface SpanConversationsResult {
   conversations: SpanConversation[];
   /** Conversations before limit and offset, capped at SPAN_AGGREGATE_TOTAL_GROUPS_CAP. */
   total: number;
+}
+
+/**
+ * Parameters of getSpanConversationOpenings: the model calls of the named
+ * conversations inside the named traces, `from` and `to` bounding the span
+ * `time`. At most SPAN_CONVERSATIONS_MAX_LIMIT ids and as many traces; none
+ * of either reads nothing.
+ */
+export interface SpanConversationOpeningsParams {
+  projectId: string | string[];
+  from: Date;
+  to: Date;
+  conversationIds: string[];
+  traceIds: string[];
+}
+
+/** One of those calls, with what its messages are read from and nothing else. */
+export interface SpanConversationOpening {
+  conversationId: string;
+  projectId: string;
+  traceId: string;
+  attributes: Record<string, unknown> | undefined;
+  events: Array<Record<string, unknown>> | undefined;
+}
+
+/**
+ * Parameters of getSpanTokenUsage: the billed spans (SPAN_TOKEN_USAGE_OPERATIONS)
+ * of the named conversations, over the projects, range and services of the
+ * conversation reads.
+ */
+export interface SpanTokenUsageParams {
+  projectId: string | string[];
+  from: Date;
+  to: Date;
+  service?: string | string[];
+  /** At most SPAN_CONVERSATIONS_MAX_LIMIT ids, each matched exactly; none reads nothing. */
+  conversationIds: string[];
+  /** One row per trace too. */
+  groupByTrace: boolean;
+  /** Input sizes above which a call is priced differently: non-negative integers, in any order. */
+  contextThresholds: number[];
+}
+
+/** The tokens of the calls of one conversation that are priced alike. */
+export interface SpanTokenUsage {
+  conversationId: string;
+  projectId: string;
+  /** Null unless `groupByTrace`. */
+  traceId: string | null;
+  model: string | null;
+  provider: string | null;
+  /** UTC day of the span `time`, `YYYY-MM-DD`. */
+  day: string;
+  /** How many of the thresholds the input tokens of each call exceed; 0 is below the first. */
+  contextBand: number;
+  calls: number;
+  /**
+   * Input tokens at full price, call by call: the reported input less the cached
+   * read and write it includes, or all of it when they exceed it (the emitter
+   * did not include them).
+   */
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  /** A call reported reasoning or audio tokens, whose own price is not applied. */
+  hasUnpricedTokens: boolean;
+  /** Calls with no usable input tokens, or (embeddings aside) no usable output tokens. */
+  callsWithoutUsage: number;
+  /** A call reported more cached tokens than input tokens. */
+  cacheOutsideInput: boolean;
+}
+
+/** Parameters of getSpanModels: the range is at most SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS. */
+export interface SpanModelsParams {
+  projectId: string | string[];
+  from: Date;
+  to: Date;
+}
+
+/** A model called in the range, with its provider when the spans name one. */
+export interface SpanModel {
+  provider: string | null;
+  model: string;
+  calls: number;
 }
 
 /** Parameters of getSpanConversationTurns: the turns of one conversation over one or more projects. */
@@ -749,6 +917,12 @@ export interface TraceQueryParams {
    */
   operation?: string;
   attributeFilters?: MetadataFilter[];
+  /**
+   * Traces that touch any of these services: one span of theirs, starting
+   * inside [from, to]; the same span as `operation` and `attributeFilters`
+   * when those are set.
+   */
+  spanServiceName?: string | string[];
   /** Root service of the trace summary; the trace's own `serviceName` when the root span was not seen yet. Any of a list. */
   rootServiceName?: string | string[];
   /** Root operation of the trace summary equals this (1 to OPERATION_EXACT_MAX_LENGTH chars). Looks at the summary only, never at spans. */
@@ -837,11 +1011,13 @@ export interface TraceQueryResult {
 export type TraceQueryResultWithoutTotal = Omit<TraceQueryResult, 'total'> & { total?: undefined };
 
 /** Result of a batch span ingestion */
-export interface IngestSpansResult {
-  ingested: number;
-  failed: number;
-  durationMs: number;
-  errors?: Array<{ index: number; error: string }>;
+export interface IngestSpansResult extends IngestResult {
+  /**
+   * Positions of the spans counted in `ingested` that were there already, for
+   * an engine that keeps one of each (TimescaleDB): empty when all are new.
+   * Left out by the others, which store the span again and read it once.
+   */
+  repeated?: number[];
 }
 
 /** A service dependency edge */
@@ -1262,12 +1438,7 @@ export interface MetricLabelResult {
 }
 
 /** Result of batch metric ingestion */
-export interface IngestMetricsResult {
-  ingested: number;
-  failed: number;
-  durationMs: number;
-  errors?: Array<{ index: number; error: string }>;
-}
+export type IngestMetricsResult = IngestResult;
 
 /** Parameters for deleting metrics by time range */
 export interface DeleteMetricsByTimeRangeParams {
@@ -1374,6 +1545,53 @@ export interface LogFacetsResult {
   sampleSize: number;
 }
 
+/** A random sample of the logs matching the filters, spread over the whole range (log-sample.ts). */
+export interface LogSampleParams extends LogFilterParams {
+  /** Logs to return, default and maximum LOG_SAMPLE_SIZE. */
+  size: number;
+  /** A non-negative integer: the same seed over the same logs gives the same sample. */
+  seed: number;
+  /** Logs to read from, about; default and maximum LOG_SAMPLE_SCAN_LIMIT. */
+  scanLimit?: number;
+  /** Time for all the reads of the sample together; never more than the limit of one log read. */
+  timeoutMs?: number;
+}
+
+export interface SampledLog {
+  id: string;
+  time: Date;
+  service: string;
+  level: LogLevel;
+  /** The first LOG_SAMPLE_MESSAGE_CHARS characters. */
+  message: string;
+}
+
+export interface LogSampleResult {
+  /** In no particular order. */
+  logs: SampledLog[];
+  /** Logs matching the filters. */
+  total: number;
+  /** True when `logs` are all of them. */
+  exact: boolean;
+  /** True when `total` was worked out from a part of the range instead of counted. */
+  totalEstimated: boolean;
+  /**
+   * Present when the logs come from random time windows and not from the whole
+   * range: they are not independent of each other (a burst is in a window or
+   * it is not), and something short may be missed altogether.
+   */
+  windows?: LogSampleWindows;
+}
+
+export interface LogSampleWindows {
+  /** Equal parts of the range, each with one window: `floor((time - from) * strata / span)`. */
+  strata: number;
+  /** Part of the range the windows cover. */
+  coverage: number;
+  /** Matching logs in the windows, of which `logs` are a sample. */
+  matched: number;
+}
+
 /** Metadata keys seen in the most recent `sampleSize` logs of the range (at most DISCOVER_MAX_KEYS keys). */
 export interface DiscoverMetadataKeysParams {
   projectId: string | string[];
@@ -1381,10 +1599,50 @@ export interface DiscoverMetadataKeysParams {
   to: Date;
   /** Default DISCOVER_DEFAULT_SAMPLE_SIZE, clamped to 1..DISCOVER_MAX_SAMPLE_SIZE. */
   sampleSize?: number;
+  /**
+   * Only logs of these services. Applied before the sample is taken, so a
+   * quiet service is not lost next to a busy one.
+   */
+  service?: string | string[];
+  /** Levels of nested objects spelled out in a key. Default 2, clamped to 1..DISCOVER_MAX_DEPTH. */
+  depth?: number;
+  /**
+   * Only logs of these minutes (any instant of each), at most
+   * DISCOVER_MAX_MINUTES: what getServiceActivity says about a service. The
+   * read is then bound by those minutes, not by the range.
+   */
+  minutes?: Date[];
+}
+
+export interface ServiceActivityParams {
+  projectId: string | string[];
+  /** Whole minutes: the range grows to the minutes `from` and `to` are in. */
+  from: Date;
+  to: Date;
+  /** Newest minutes given per service, default SERVICE_ACTIVITY_DEFAULT_MINUTES, 1..DISCOVER_MAX_MINUTES. */
+  minutes?: number;
+  /** Most services, the most recently active first. Default SERVICE_ACTIVITY_DEFAULT_LIMIT. */
+  limit?: number;
+}
+
+export interface ServiceActivity {
+  service: string;
+  /** Starts of the newest minutes with a log of the service, newest first. */
+  minutes: Date[];
+}
+
+export interface ServiceActivityResult {
+  /** Most recently active first, then by name. */
+  services: ServiceActivity[];
+  /**
+   * False when part of the range could not be answered without reading its
+   * logs: a service that is not listed may still have some there.
+   */
+  complete: boolean;
 }
 
 export interface MetadataKeyOccurrence {
-  /** Top-level key, or `parent.child` for one nested level (the child name may contain dots). */
+  /** Top-level key, or a dotted path through nested objects up to `depth` (names may contain dots). */
   key: string;
   /** Number of sampled logs that have the key. */
   occurrences: number;

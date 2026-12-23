@@ -1,3 +1,4 @@
+import type { LogRegex } from '@logtide/shared';
 import type { Reservoir } from '../client.js';
 import type { StorageEngine } from '../core/storage-engine.js';
 import type { IReservoir } from '../core/reservoir-interface.js';
@@ -38,6 +39,8 @@ export class ReservoirBuffered implements IReservoir {
       config.retry,
       this.metrics,
       this.breaker,
+      undefined,
+      config.onLost,
     );
   }
 
@@ -140,11 +143,16 @@ export class ReservoirBuffered implements IReservoir {
   deleteSpansByTimeRange(...args: Parameters<Reservoir['deleteSpansByTimeRange']>): ReturnType<Reservoir['deleteSpansByTimeRange']> { return this.inner.deleteSpansByTimeRange(...args); }
   histogram(...args: Parameters<Reservoir['histogram']>): ReturnType<Reservoir['histogram']> { return this.inner.histogram(...args); }
   facets(...args: Parameters<Reservoir['facets']>): ReturnType<Reservoir['facets']> { return this.inner.facets(...args); }
+  sampleLogs(...args: Parameters<Reservoir['sampleLogs']>): ReturnType<Reservoir['sampleLogs']> { return this.inner.sampleLogs(...args); }
   discoverMetadataKeys(...args: Parameters<Reservoir['discoverMetadataKeys']>): ReturnType<Reservoir['discoverMetadataKeys']> { return this.inner.discoverMetadataKeys(...args); }
+  getServiceActivity(...args: Parameters<Reservoir['getServiceActivity']>): ReturnType<Reservoir['getServiceActivity']> { return this.inner.getServiceActivity(...args); }
   getOperationStats(...args: Parameters<Reservoir['getOperationStats']>): ReturnType<Reservoir['getOperationStats']> { return this.inner.getOperationStats(...args); }
   getLatencyHistogram(...args: Parameters<Reservoir['getLatencyHistogram']>): ReturnType<Reservoir['getLatencyHistogram']> { return this.inner.getLatencyHistogram(...args); }
   aggregateSpans(...args: Parameters<Reservoir['aggregateSpans']>): ReturnType<Reservoir['aggregateSpans']> { return this.inner.aggregateSpans(...args); }
   getSpanConversations(...args: Parameters<Reservoir['getSpanConversations']>): ReturnType<Reservoir['getSpanConversations']> { return this.inner.getSpanConversations(...args); }
+  getSpanConversationOpenings(...args: Parameters<Reservoir['getSpanConversationOpenings']>): ReturnType<Reservoir['getSpanConversationOpenings']> { return this.inner.getSpanConversationOpenings(...args); }
+  getSpanTokenUsage(...args: Parameters<Reservoir['getSpanTokenUsage']>): ReturnType<Reservoir['getSpanTokenUsage']> { return this.inner.getSpanTokenUsage(...args); }
+  getSpanModels(...args: Parameters<Reservoir['getSpanModels']>): ReturnType<Reservoir['getSpanModels']> { return this.inner.getSpanModels(...args); }
   getSpanConversationTurns(...args: Parameters<Reservoir['getSpanConversationTurns']>): ReturnType<Reservoir['getSpanConversationTurns']> { return this.inner.getSpanConversationTurns(...args); }
   getSpanHeatmap(...args: Parameters<Reservoir['getSpanHeatmap']>): ReturnType<Reservoir['getSpanHeatmap']> { return this.inner.getSpanHeatmap(...args); }
   getSpanDurationRank(...args: Parameters<Reservoir['getSpanDurationRank']>): ReturnType<Reservoir['getSpanDurationRank']> { return this.inner.getSpanDurationRank(...args); }
@@ -178,6 +186,10 @@ export class ReservoirBuffered implements IReservoir {
       payload: payload as BufferRecord['payload'],
       enqueuedAt: Date.now(),
     };
+  }
+
+  regexProblem(regexes: readonly LogRegex[]): Promise<string | null> {
+    return this.inner.regexProblem(regexes);
   }
 
   private countEnqueued(kind: BufferRecordKind, records: BufferRecord[]): void {

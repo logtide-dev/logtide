@@ -4,13 +4,15 @@
   import { resolveMetadataPath, formatMetadataCell, type LogSearchQuery } from "@logtide/shared";
   import { formatTimestamp, formatRelative, getDisplayZoneLabel } from "$lib/utils/datetime";
   import { displayPreferences, type DisplayPreferences } from "$lib/stores/display-preferences";
-  import { isMobile, isNarrow } from "$lib/stores/media-query";
+  import { isMobile, isNarrow, mediaQuery } from "$lib/stores/media-query";
   import SeverityBadge from "$lib/components/app/SeverityBadge.svelte";
   import Button from "$lib/components/ui/button/button.svelte";
   import Spinner from "$lib/components/Spinner.svelte";
   import { messageHighlights } from "./query-highlight";
   import { logHostname, rowKey } from "./log-fields";
+  import { levelTone, levelLabel } from "$lib/utils/severity";
   import { BUILTIN_COLUMN_LABELS, type BuiltinColumn } from "./builtin-columns";
+  import { fitColumns, CUSTOM_WIDTH_REM } from "./log-columns-fit";
   import {
     ROW_HEIGHT,
     centerScrollTop,
@@ -57,17 +59,9 @@
     onScrollTopChange,
   }: Props = $props();
 
-  // Column widths in rem; the message column takes whatever is left.
-  const WIDTHS: Record<BuiltinColumn, number | null> = {
-    time: 13.5,
-    project: 8,
-    service: 9,
-    host: 9,
-    level: 6,
-    message: null,
-  };
-  const CUSTOM_WIDTH = 8;
-  const MESSAGE_MIN_WIDTH = 20;
+  /** Below this window the table gives way to the phone rows. */
+  const belowTable = mediaQuery("(max-width: 899.98px)");
+
   // A row is one truncated line, so the text beyond this is never visible.
   const MAX_MESSAGE_CHARS = 2000;
   const AT_TOP_PX = 8;
@@ -80,18 +74,23 @@
   let header = $state<HTMLTableSectionElement | null>(null);
   let scrollTop = $state(0);
   let viewportHeight = $state(0);
+  let viewportWidth = $state(0);
   let atTop = true;
   let centeredFor: string | null = null;
 
-  const rowHeight = $derived($isMobile ? ($isNarrow ? NARROW_ROW_HEIGHT : MOBILE_ROW_HEIGHT) : ROW_HEIGHT[density]);
+  const emptyHost = $derived(logs.length > 0 && logs.every((log) => !logHostname(log)));
+  const fit = $derived(fitColumns(columns, customColumns.length, viewportWidth / 16, emptyHost));
+  /** The table does not fit its box. */
+  const tooNarrow = $derived(viewportWidth > 0 && viewportWidth / 16 < fit.minRem);
+  // Phone rows below 900px, and where even the tightest table would not fit (the details panel
+  // beside it). With columns of the person's own the table stays, and scrolls.
+  const stacked = $derived($isMobile || (customColumns.length === 0 && ($belowTable || tooNarrow)));
+  const rowHeight = $derived(stacked ? ($isNarrow ? NARROW_ROW_HEIGHT : MOBILE_ROW_HEIGHT) : ROW_HEIGHT[density]);
   const win = $derived(computeWindow({ scrollTop, viewportHeight, rowHeight, count: logs.length }));
   const keys = $derived(uniqueKeys(logs));
   const visible = $derived(logs.slice(win.start, win.end));
-  const colCount = $derived(columns.length + customColumns.length);
+  const colCount = $derived(fit.columns.length + customColumns.length);
   const projectNames = $derived(new Map(projects.map((p) => [p.id, p.name])));
-  const minWidth = $derived(
-    columns.reduce((sum, c) => sum + (WIDTHS[c] ?? MESSAGE_MIN_WIDTH), 0) + customColumns.length * CUSTOM_WIDTH,
-  );
   // Reading the store re-renders the header when the zone preference changes.
   const zoneLabel = $derived.by(() => {
     $displayPreferences;
@@ -121,6 +120,13 @@
     return formatTimestamp(time, { precision: 'second', withDate: day !== today });
   }
 
+  /** The narrowest table: the day of an older row above its time. */
+  function timeLines(time: string, _prefs: DisplayPreferences): string[] {
+    const day = formatTimestamp(time, { dateOnly: true });
+    const clock = formatTimestamp(time, { precision: 'second', withDate: false });
+    return day === formatTimestamp(new Date(), { dateOnly: true }) ? [clock] : [day, clock];
+  }
+
   function relativeText(time: string, _prefs: DisplayPreferences): string {
     return formatRelative(time);
   }
@@ -139,6 +145,7 @@
     if (!scroller) return;
     // The sticky header sits inside the scroll container and covers the first pixels.
     viewportHeight = Math.max(0, scroller.clientHeight - (header?.offsetHeight ?? 0));
+    viewportWidth = scroller.clientWidth;
   }
 
   function syncScroll() {
@@ -190,6 +197,38 @@
     setScroll(revealScrollTop(index, rowHeight, viewportHeight, scroller.scrollTop));
   }
 
+  /** The full names behind one "Source" cell. */
+  function sourceText(log: LogEntry): string {
+    return fit.merged
+      .map((col) => {
+        const value =
+          col === "project" ? (projectNames.get(log.projectId) ?? "Unknown") : col === "host" ? logHostname(log) : log.service;
+        return value ? `${BUILTIN_COLUMN_LABELS[col]}: ${value}` : "";
+      })
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  /** Under the service in a "Source" cell: the project, or the host when projects are not shown. */
+  function sourceSecond(log: LogEntry): string {
+    if (fit.merged.includes("project")) return projectNames.get(log.projectId) ?? "Unknown";
+    return logHostname(log) ?? "";
+  }
+
+  /** The quiet line under the message, where there is no room for a "Source" column. */
+  function underText(log: LogEntry): string {
+    const parts = [fit.merged.includes("service") ? log.service : "", sourceSecond(log)];
+    return parts.filter(Boolean).join(" · ");
+  }
+
+  /** A click on that line filters by the first thing it names. */
+  function filterSource(log: LogEntry) {
+    const host = logHostname(log);
+    if (fit.merged.includes("service")) onFilter("service", log.service);
+    else if (fit.merged.includes("project")) onProjectFilter(log.projectId);
+    else if (host) onFilter("host", host);
+  }
+
   function handleRowKeydown(event: KeyboardEvent, log: LogEntry) {
     if (event.key !== "Enter" || event.target !== event.currentTarget) return;
     event.preventDefault();
@@ -229,6 +268,27 @@
   });
 </script>
 
+{#snippet message(log: LogEntry)}
+  {#each messageHighlights(messageText(log.message), highlightQuery) as seg}
+    {#if seg.match}<mark class="rounded-sm bg-warning/30 text-inherit">{seg.text}</mark
+      >{:else}{seg.text}{/if}
+  {/each}
+{/snippet}
+
+<!-- What a truncated cell stands for, on hover and on keyboard focus. -->
+{#snippet fullName(text: string)}
+  <span
+    aria-hidden="true"
+    class="pointer-events-none absolute left-2 top-full z-20 hidden w-max max-w-[20rem] whitespace-pre-line break-all rounded-md border bg-popover px-2 py-1 font-sans text-xs text-popover-foreground shadow-md peer-hover:block peer-focus-visible:block"
+    >{text}</span
+  >
+{/snippet}
+
+{#if !stacked && tooNarrow}
+  <p class="pb-1 text-right text-xs text-muted-foreground" data-testid="scroll-hint">
+    Scroll sideways to see all columns
+  </p>
+{/if}
 <div class="overflow-hidden md:rounded-md md:border">
   <div
     bind:this={scroller}
@@ -237,7 +297,7 @@
     style="height: {$isMobile ? 'max(420px, calc(100dvh - 12rem))' : 'max(420px, calc(100dvh - 22rem))'};"
     onscroll={handleScroll}
   >
-    {#if $isMobile}
+    {#if stacked}
       <div data-testid="log-results-list">
         {#if win.padTop > 0}
           <div aria-hidden="true" style="height: {win.padTop}px;"></div>
@@ -288,20 +348,24 @@
         {/if}
       </div>
     {:else}
-    <table class="table-fixed w-full text-sm" style="min-width: {minWidth}rem;">
+    <table class="table-fixed w-full text-sm" style="min-width: {fit.minRem}rem;">
       <colgroup>
-        {#each columns as col (col)}
-          <col style={WIDTHS[col] === null ? undefined : `width: ${WIDTHS[col]}rem;`} />
+        {#each fit.columns as col (col)}
+          <col style={col === "message" ? undefined : `width: ${fit.widths[col]}rem;`} />
         {/each}
         {#each customColumns as col (col)}
-          <col style="width: {CUSTOM_WIDTH}rem;" />
+          <col style="width: {CUSTOM_WIDTH_REM}rem;" />
         {/each}
       </colgroup>
       <thead bind:this={header} class="sticky top-0 z-10 bg-muted">
         <tr class="h-9 border-b">
-          {#each columns as col (col)}
+          {#each fit.columns as col (col)}
             <th scope="col" class="px-3 text-left align-middle text-xs font-medium text-muted-foreground truncate">
-              {col === "time" ? `Time (${zoneLabel})` : BUILTIN_COLUMN_LABELS[col]}
+              {#if col === "level" && fit.levelDot}
+                <span class="sr-only">{BUILTIN_COLUMN_LABELS[col]}</span>
+              {:else}
+                {col === "time" ? (fit.stackedTime ? zoneLabel : `Time (${zoneLabel})`) : col === "source" ? "Source" : BUILTIN_COLUMN_LABELS[col]}
+              {/if}
             </th>
           {/each}
           {#each customColumns as col (col)}
@@ -336,50 +400,72 @@
             onclick={() => onSelect(log)}
             onkeydown={(e) => handleRowKeydown(e, log)}
           >
-            {#each columns as col (col)}
+            {#each fit.columns as col (col)}
               {#if col === "time"}
                 <td class="px-3 py-0 align-middle truncate font-mono text-xs">
-                  <span title={relativeText(log.time, $displayPreferences)}
-                    >{timeText(log.time, $displayPreferences)}</span
-                  >
+                  <span title={relativeText(log.time, $displayPreferences)}>
+                    {#if fit.stackedTime}
+                      {#each timeLines(log.time, $displayPreferences) as line}
+                        <span class="block truncate leading-[13px]">{line}</span>
+                      {/each}
+                    {:else}
+                      {fit.shortTime ? phoneTimeText(log.time, $displayPreferences) : timeText(log.time, $displayPreferences)}
+                    {/if}
+                  </span>
                 </td>
               {:else if col === "project"}
                 {@const name = projectNames.get(log.projectId) ?? "Unknown"}
-                <td class="px-3 py-0 align-middle truncate">
+                <td class="relative px-3 py-0 align-middle whitespace-nowrap">
                   <button
                     type="button"
-                    class="max-w-full truncate rounded-md border border-input bg-background px-2 py-0.5 text-xs font-medium hover:bg-accent hover:text-accent-foreground"
+                    class="peer max-w-full truncate rounded-md border border-input bg-background px-2 py-0.5 align-middle text-xs font-medium hover:bg-accent hover:text-accent-foreground"
                     aria-label="Filter by project {name}"
-                    title="Filter by project {name}"
                     onclick={(e) => filterClick(e, () => onProjectFilter(log.projectId))}
                   >
                     {name}
                   </button>
+                  {@render fullName(name)}
                 </td>
               {:else if col === "service"}
-                <td class="px-3 py-0 align-middle truncate">
+                <td class="relative px-3 py-0 align-middle whitespace-nowrap">
                   <button
                     type="button"
-                    class="max-w-full truncate text-left hover:underline underline-offset-2"
+                    class="peer max-w-full truncate text-left align-middle hover:underline underline-offset-2"
                     aria-label="Filter by service {log.service}"
-                    title="Filter by service {log.service}"
                     onclick={(e) => filterClick(e, () => onFilter("service", log.service))}
                   >
                     {log.service}
                   </button>
+                  {@render fullName(log.service)}
+                </td>
+              {:else if col === "source"}
+                {@const second = sourceSecond(log)}
+                <td class="relative px-3 py-0 align-middle whitespace-nowrap">
+                  <button
+                    type="button"
+                    class="peer block w-full text-left leading-[13px] hover:underline underline-offset-2"
+                    aria-label="Filter by service {log.service}. {sourceText(log)}"
+                    onclick={(e) => filterClick(e, () => onFilter("service", log.service))}
+                  >
+                    <span class="block truncate text-xs leading-[13px]">{log.service}</span>
+                    <span class="block truncate text-[11px] leading-[13px] text-muted-foreground" data-testid="source-second"
+                      >{second}</span
+                    >
+                  </button>
+                  {@render fullName(sourceText(log))}
                 </td>
               {:else if col === "host"}
-                <td class="px-3 py-0 align-middle truncate font-mono text-xs">
+                <td class="relative px-3 py-0 align-middle whitespace-nowrap font-mono text-xs">
                   {#if host}
                     <button
                       type="button"
-                      class="max-w-full truncate text-left text-muted-foreground hover:text-foreground hover:underline underline-offset-2"
+                      class="peer max-w-full truncate text-left align-middle text-muted-foreground hover:text-foreground hover:underline underline-offset-2"
                       aria-label="Filter by host {host}"
-                      title="Filter by host {host}"
                       onclick={(e) => filterClick(e, () => onFilter("host", host))}
                     >
                       {host}
                     </button>
+                    {@render fullName(host)}
                   {:else}
                     <span class="text-muted-foreground">-</span>
                   {/if}
@@ -393,16 +479,30 @@
                     title="Filter by level {log.level}"
                     onclick={(e) => filterClick(e, () => onFilter("level", log.level))}
                   >
-                    <SeverityBadge kind="level" value={log.level} />
+                    {#if fit.levelDot}
+                      <span class="block size-2 rounded-full {levelTone(log.level).dot}" data-testid="level-dot" aria-hidden="true"></span>
+                      <span class="sr-only">{levelLabel(log.level)}</span>
+                    {:else}
+                      <SeverityBadge kind="level" value={log.level} />
+                    {/if}
+                  </button>
+                </td>
+              {:else if fit.under}
+                <td class="px-3 py-0 align-middle">
+                  <span class="block truncate leading-[14px]">{@render message(log)}</span>
+                  <button
+                    type="button"
+                    class="block max-w-full truncate text-left text-[11px] leading-[12px] text-muted-foreground hover:underline underline-offset-2"
+                    aria-label="Filter by {fit.merged.includes('service') ? `service ${log.service}` : underText(log)}. {sourceText(log)}"
+                    title={sourceText(log)}
+                    data-testid="source-under"
+                    onclick={(e) => filterClick(e, () => filterSource(log))}
+                  >
+                    {underText(log)}
                   </button>
                 </td>
               {:else}
-                <td class="px-3 py-0 align-middle truncate">
-                  {#each messageHighlights(messageText(log.message), highlightQuery) as seg}
-                    {#if seg.match}<mark class="rounded-sm bg-warning/30 text-inherit">{seg.text}</mark
-                      >{:else}{seg.text}{/if}
-                  {/each}
-                </td>
+                <td class="px-3 py-0 align-middle truncate">{@render message(log)}</td>
               {/if}
             {/each}
             {#each customColumns as col (col)}

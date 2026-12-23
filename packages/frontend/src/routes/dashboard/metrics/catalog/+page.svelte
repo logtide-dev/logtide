@@ -1,6 +1,10 @@
 <script lang="ts">
-  import ListKeys from '$lib/components/app/ListKeys.svelte';
-  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import DataTable from '$lib/components/app/DataTable.svelte';
+  import type { DataTableColumn } from '$lib/components/app/data-table';
+  import type { Snippet } from 'svelte';
+  import ListFilters from '$lib/components/app/ListFilters.svelte';
+  import ListSearch from '$lib/components/app/ListSearch.svelte';
   import RefreshControl from '$lib/components/app/RefreshControl.svelte';
   import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import { untrack } from 'svelte';
@@ -18,27 +22,27 @@
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ScopeBar from '$lib/components/app/ScopeBar.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
-  import { Input } from '$lib/components/ui/input';
   import { Badge } from '$lib/components/ui/badge';
   import MetricDetailPanel from '$lib/components/metrics/catalog/MetricDetailPanel.svelte';
   import CatalogSourceList from '$lib/components/metrics/catalog/CatalogSourceList.svelte';
-  import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
   import { parseCatalogSource, sourceHref } from '$lib/components/metrics/sources/source-model';
-  import ArrowDown from '@lucide/svelte/icons/arrow-down';
 
   const maxWidthClass = layoutStore.maxWidthClass;
   const containerPadding = layoutStore.containerPadding;
 
   type SortKey = 'name' | 'type' | 'unit' | 'projects' | 'lastSeen';
-  let listEl = $state<HTMLElement | null>(null);
 
-  const COLUMNS: Array<{ key: SortKey; label: string; class?: string }> = [
-    { key: 'name', label: 'Name' },
-    { key: 'type', label: 'Type' },
-    { key: 'unit', label: 'Unit' },
-    { key: 'projects', label: 'Projects', class: 'text-right' },
-    { key: 'lastSeen', label: 'Last seen' },
+  // Snippets declared in the template are typed loosely by svelte-check.
+  const snip = (s: unknown) => s as Snippet<[MetricCatalogEntry]>;
+
+  const COLUMNS: DataTableColumn<MetricCatalogEntry>[] = [
+    { key: 'name', header: 'Name', sortable: true, main: true, cell: snip(nameCell) },
+    { key: 'type', header: 'Type', sortable: true, priority: 1, fold: 'plain', cell: snip(typeCell) },
+    { key: 'unit', header: 'Unit', sortable: true, priority: 3, cell: snip(unitCell) },
+    { key: 'projects', header: 'Projects', sortable: true, priority: 4, class: 'text-right tabular-nums', cell: snip(projectsCell) },
+    { key: 'lastSeen', header: 'Last seen', sortable: true, priority: 2, cell: snip(lastSeenCell) },
+    { key: 'description', header: 'Description', priority: 5, fold: (e) => e.description, cell: snip(descriptionCell) },
   ];
 
   const initial = untrack(() => page.url.searchParams);
@@ -163,12 +167,13 @@
 
   const selected = $derived(selectedName ? (entries.find((e) => e.name === selectedName) ?? null) : null);
 
-  function toggleSort(key: SortKey) {
-    if (sortKey === key) sortDir = sortDir === 'asc' ? 'desc' : 'asc';
-    else {
-      sortKey = key;
-      sortDir = key === 'lastSeen' || key === 'projects' ? 'desc' : 'asc';
-    }
+  /** A column of numbers or times is first wanted with the largest on top. */
+  function setSort(next: { key: string; dir: 'asc' | 'desc' } | undefined) {
+    if (!next) return;
+    const key = next.key as SortKey;
+    const descFirst = key === 'lastSeen' || key === 'projects';
+    sortDir = key === sortKey ? next.dir : descFirst ? 'desc' : 'asc';
+    sortKey = key;
   }
 
   // ---- URL state (search, prefix and the open metric) ----
@@ -193,6 +198,22 @@
 <svelte:head>
   <title>Metric catalog - LogTide</title>
 </svelte:head>
+
+{#snippet nameCell(e: MetricCatalogEntry)}
+  <button
+    type="button"
+    data-testid="catalog-name"
+    class="break-all rounded-sm text-left font-mono text-xs hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    onclick={() => (selectedName = e.name)}
+  >
+    {e.name}
+  </button>
+{/snippet}
+{#snippet typeCell(e: MetricCatalogEntry)}<Badge variant="outline">{e.type}</Badge>{/snippet}
+{#snippet unitCell(e: MetricCatalogEntry)}<span class="text-muted-foreground">{e.unit || '-'}</span>{/snippet}
+{#snippet projectsCell(e: MetricCatalogEntry)}{e.projectIds.length.toLocaleString('en-US')}{/snippet}
+{#snippet lastSeenCell(e: MetricCatalogEntry)}<span class="text-muted-foreground"><Timestamp value={e.lastSeen} relative /></span>{/snippet}
+{#snippet descriptionCell(e: MetricCatalogEntry)}<span class="text-muted-foreground">{e.description ?? ''}</span>{/snippet}
 
 <div class="container mx-auto {$containerPadding} {$maxWidthClass}">
   <PageHeader title="Metric catalog" description="Every metric your sources send, with its type, unit and attributes">
@@ -219,16 +240,9 @@
   </aside>
 
   <section class="min-w-0">
-  <div class="mb-3 flex flex-wrap items-center gap-2">
-    <div class="relative w-72">
-<Input
-      {@attach shortcutKey(PAGE_KEYS.search, 'Search metrics')} type="search"
-      class="h-9"
-      placeholder="Search metrics"
-      aria-label="Search metrics"
-      bind:value={searchInput}
-    />
-</div>
+  <div class="mb-3">
+  <ListFilters>
+    <ListSearch label="Search metrics" placeholder="Search metrics" bind:value={searchInput} />
     <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by prefix">
       <button
         type="button"
@@ -250,6 +264,7 @@
         </button>
       {/each}
     </div>
+  </ListFilters>
   </div>
 
   {#if source}
@@ -273,59 +288,17 @@
         : 'Metrics show up here as soon as a source sends them.'}
     />
   {:else}
-    <ListKeys list={listEl} />
-    <div bind:this={listEl} class="overflow-x-auto rounded-lg border border-border">
-      <table class="w-full text-sm" aria-label="Metrics">
-        <thead>
-          <tr class="border-b border-border bg-muted/40 text-left text-xs text-muted-foreground">
-            {#each COLUMNS as c (c.key)}
-              <th
-                class="px-3 py-2 font-medium {c.class ?? ''}"
-                aria-sort={sortKey === c.key ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
-              >
-                <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" onclick={() => toggleSort(c.key)}>
-                  {c.label}
-                  {#if sortKey === c.key}
-                    {#if sortDir === 'asc'}<ArrowUp class="h-3 w-3" aria-hidden="true" />{:else}<ArrowDown class="h-3 w-3" aria-hidden="true" />{/if}
-                  {/if}
-                </button>
-              </th>
-            {/each}
-            <th class="px-3 py-2 font-medium">Description</th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each rows as e (e.name)}
-            <tr
-              data-list-row
-              data-list-open
-              class="cursor-pointer border-b border-border/60 last:border-0 hover:bg-muted/40"
-              data-testid="catalog-row"
-              onclick={() => (selectedName = e.name)}
-            >
-              <td class="px-3 py-1.5">
-                <button
-                  type="button"
-                  class="text-left font-mono text-xs hover:underline"
-                  onclick={(ev) => {
-                    ev.stopPropagation();
-                    selectedName = e.name;
-                  }}
-                >
-                  {e.name}
-                </button>
-              </td>
-              <td class="px-3 py-1.5"><Badge variant="outline">{e.type}</Badge></td>
-              <td class="px-3 py-1.5 text-muted-foreground">{e.unit || '-'}</td>
-              <td class="px-3 py-1.5 text-right tabular-nums">{e.projectIds.length.toLocaleString('en-US')}</td>
-              <td class="whitespace-nowrap px-3 py-1.5 text-muted-foreground"><Timestamp value={e.lastSeen} relative /></td>
-              <td class="max-w-xs truncate px-3 py-1.5 text-muted-foreground" title={e.description ?? ''}>{e.description ?? ''}</td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
-    <p class="mt-2 text-xs text-muted-foreground">{rows.length.toLocaleString('en-US')} {rows.length === 1 ? 'metric' : 'metrics'}</p>
+    <ListPanel label="Metrics" count={rows.length} noun={['metric', 'metrics']}>
+      <DataTable
+        label="Metrics"
+        columns={COLUMNS}
+        {rows}
+        rowKey={(e: MetricCatalogEntry) => e.name}
+        bind:sort={() => ({ key: sortKey, dir: sortDir }), setSort}
+        onRowClick={(e: MetricCatalogEntry) => (selectedName = e.name)}
+        rowActive={(e: MetricCatalogEntry) => e.name === selectedName}
+      />
+    </ListPanel>
   {/if}
   </section>
   </div>

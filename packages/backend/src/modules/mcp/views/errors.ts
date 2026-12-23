@@ -1,4 +1,4 @@
-import type { ErrorGroup, ErrorGroupEvent, ErrorGroupTrendBucket, StackFrameRecord } from '@logtide/shared';
+import type { ErrorGroup, ErrorGroupEvent, ErrorGroupIssue, ErrorGroupTrendBucket, StackFrameRecord } from '@logtide/shared';
 import { truncateLog } from '../output.js';
 
 export const MAX_RAW_STACK_CHARS = 4000;
@@ -13,6 +13,25 @@ function cut(text: string | null, max: number): string | null {
 }
 
 const iso = (v: Date | string | null | undefined): string | null => (v == null ? null : new Date(v).toISOString());
+
+const ISSUE_NOTES: Partial<Record<ErrorGroupIssue['state'], string>> = {
+  creating: 'The tracker is being asked right now.',
+  needs_check:
+    'The tracker gave no clear answer: the issue may exist. A person looks for it in the tracker, then links it with link_error_issue or tries again in LogTide.',
+};
+
+/** The issue in the tracker. The attempt id stays out: only a person tries again, in the app. */
+export function viewIssue(issue: ErrorGroupIssue) {
+  return {
+    state: issue.state,
+    tracker: issue.provider,
+    destination: issue.destinationName,
+    key: issue.key,
+    url: issue.url,
+    issueState: issue.issueState,
+    ...(ISSUE_NOTES[issue.state] && { note: ISSUE_NOTES[issue.state] }),
+  };
+}
 
 /** Group fields an agent needs. Assignee and resolver are display names only, never emails. */
 export function viewErrorGroup(g: ErrorGroup, messageLimit: number = MAX_LIST_MESSAGE_CHARS) {
@@ -35,6 +54,7 @@ export function viewErrorGroup(g: ErrorGroup, messageLimit: number = MAX_LIST_ME
     ignoredUntil: iso(g.ignoredUntil),
     ignoreUntilCount: g.ignoreUntilCount ?? null,
     sampleLogId: g.sampleLogId,
+    issue: g.issue ? viewIssue(g.issue) : null,
   };
 }
 

@@ -2,7 +2,7 @@ import { hub } from '@logtide/core';
 import type { AlertEvaluationResult, AlertNotificationJobData } from '../../modules/alerts/types.js';
 import { isInternalLoggingEnabled } from '../../utils/internal-logger.js';
 import { createQueue } from '../connection.js';
-import { enqueueAlertNotifications } from './alert-evaluation.js';
+import { enqueueAlertResults } from './alert-evaluation.js';
 
 /** `fn`, skipped while an earlier call of it is still running in this process. */
 export function singleFlight(name: string, fn: () => Promise<void>): () => Promise<void> {
@@ -21,7 +21,10 @@ export function singleFlight(name: string, fn: () => Promise<void>): () => Promi
   };
 }
 
-/** Queue the notifications of an evaluation run (one key per notification, see alert-evaluation.ts). */
+/**
+ * Queue the notifications of an evaluation run (one key per notification, see alert-evaluation.ts).
+ * Rejects when the queue did not take them all.
+ */
 export async function queueAlertResults(results: AlertEvaluationResult[], durationMs: number): Promise<void> {
   if (results.length === 0) {
     if (isInternalLoggingEnabled()) {
@@ -30,7 +33,7 @@ export async function queueAlertResults(results: AlertEvaluationResult[], durati
     return;
   }
 
-  const byKind = { triggered: 0, renotify: 0, resolved: 0 };
+  const byKind = { triggered: 0, renotify: 0, resolved: 0, checks_failing: 0, checks_recovered: 0, checks_stopped: 0 };
   for (const result of results) byKind[result.kind]++;
   if (isInternalLoggingEnabled()) {
     hub.captureLog('warn', `${results.length} alert notification(s): ${byKind.triggered} triggered, ${byKind.renotify} renotify, ${byKind.resolved} resolved`, {
@@ -38,18 +41,20 @@ export async function queueAlertResults(results: AlertEvaluationResult[], durati
       triggeredCount: byKind.triggered,
       renotifyCount: byKind.renotify,
       resolvedCount: byKind.resolved,
+      checksFailingCount: byKind.checks_failing,
       alertRuleIds: results.map((a) => a.rule_id),
       checkDuration_ms: durationMs,
     });
   }
 
-  const queued = await enqueueAlertNotifications(results, createQueue<AlertNotificationJobData>('alert-notifications'));
+  const queued = await enqueueAlertResults(results, (name) => createQueue<AlertNotificationJobData>(name));
   if (isInternalLoggingEnabled()) {
     hub.captureLog(queued === results.length ? 'info' : 'error', `${queued} of ${results.length} alert notification(s) queued`, {
       queuedCount: queued,
       alertCount: results.length,
     });
   }
+  if (queued < results.length) throw new Error(`The queue refused ${results.length - queued} of ${results.length} alert notification(s)`);
 }
 
 /** A failed run is logged and never ends the worker. */

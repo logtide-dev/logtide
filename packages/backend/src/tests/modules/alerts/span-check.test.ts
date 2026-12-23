@@ -7,7 +7,6 @@ import { capabilities } from '../../../capabilities/index.js';
 import { hooks, HookRejectionError } from '../../../hooks/index.js';
 import { alertsService } from '../../../modules/alerts/service.js';
 import {
-  deliverSpanResults,
   mayStartInPass,
   runFairly,
   SPAN_ALERT_ERROR_MESSAGE,
@@ -15,6 +14,8 @@ import {
   spanAlertConcurrency,
   timeoutPauseMinutes,
 } from '../../../modules/alerts/span-pass.js';
+import { databaseNotices, handOver } from '../../../modules/alerts/hand-over.js';
+import type { AlertNotice } from '../../../modules/alerts/pending-notices.js';
 import type { AlertEvaluationResult } from '../../../modules/alerts/types.js';
 import { singleFlight } from '../../../queue/jobs/alert-pass.js';
 import { createTestAlertRule, createTestContext, createTestProject } from '../../helpers/factories.js';
@@ -101,7 +102,7 @@ describe('runFairly', () => {
 
   it('the limit leaves most of the pool to everyone else', () => {
     expect(spanAlertConcurrency(3, 20)).toBe(3);
-    expect(spanAlertConcurrency(16, 20)).toBe(5);
+    expect(spanAlertConcurrency(16, 20)).toBe(3);
     expect(spanAlertConcurrency(3, 5)).toBe(1);
     expect(spanAlertConcurrency(3, 1)).toBe(1);
   });
@@ -197,6 +198,52 @@ describe('span alert pass', () => {
     await alertsService.checkSpanAlertRules({ now: new Date(at(0).getTime() + 20_000) });
     expect(await ruleInstances(rule)).toMatchObject([{ state: 'ok', consecutive_breaches: 1 }]);
     expect(await check(1)).toHaveLength(1);
+  });
+
+  it.each([
+    ['one worker, passes that cross a minute', [50]],
+    ['two workers', [50, 10]],
+    ['two workers close to each other', [58, 1]],
+  ])('every window of a rule is evaluated exactly once: %s', async (_name, seconds) => {
+    const rules = [await spanRule(spanConfig(), { name: 'a' }), await spanRule(spanConfig(), { name: 'b' }), await spanRule(spanConfig(), { name: 'c' })];
+    const windows = new Map<string, number[]>();
+    const base = Math.floor(T0.getTime() / 60_000) * 60_000;
+    vi.useFakeTimers({ toFake: ['Date'], now: base });
+    vi.spyOn(reservoir, 'aggregateSpans').mockImplementation(async ({ projectId, to }) => {
+      windows.set(projectId as string, [...(windows.get(projectId as string) ?? []), (to.getTime() + 1 - base) / 60_000]);
+      vi.setSystemTime(Date.now() + 8_000);
+      return { groups: [], totalGroups: 0 } as never;
+    });
+    try {
+      const starts = Array.from({ length: 8 }, (_, minute) => seconds.map((second) => minute * 60 + second)).flat().sort((a, b) => a - b);
+      for (const start of starts) {
+        // A pass of the other worker may still have been going.
+        vi.setSystemTime(Math.max(Date.now(), base + start * 1000));
+        await alertsService.checkSpanAlertRules();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    for (const { scope } of rules) {
+      const seen = windows.get(scope.projectId)!;
+      expect(seen).toEqual(seen.map((_, i) => seen[0] + i));
+      // The first pass can reach a new rule only after the minute changed.
+      expect(seen.length).toBeGreaterThanOrEqual(7);
+    }
+  });
+
+  it('a window whose query failed is taken at the next pass, and a long gap brings the last three only', async () => {
+    const { scope } = await spanRule(spanConfig({ forEvaluations: 3 }));
+    await seedSpans(scope, [{ at: inside(0), count: 12, durationMs: 600 }]);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(await check(0)).toEqual([]);
+    const spy = vi.spyOn(reservoir, 'aggregateSpans').mockRejectedValueOnce(new Error('down'));
+    expect(await check(1)).toEqual([]);
+    // Minutes 1 and 2: the third breach in a row, none lost and none counted twice.
+    expect((await check(2)).map((r) => r.kind)).toEqual(['triggered']);
+    spy.mockClear();
+    await check(60);
+    expect(spy).toHaveBeenCalledTimes(3);
   });
 
   it('only one pass runs at a time across workers, and the lock is released', async () => {
@@ -377,30 +424,31 @@ describe('delivery', () => {
   it.each(['disabled', 'deleted', 'project deleted'])('%s after the run was applied: only resolves go out', async (how) => {
     const { rule, scope } = await breachingRule();
     const row = await getRuleRow(rule.id);
-    const [fired] = await check(0);
-    const resolved = { ...fired, kind: 'resolved' } as AlertEvaluationResult;
+    const [fired] = (await check(0)) as AlertNotice[];
+    const resolved = { ...fired, kind: 'resolved' } as AlertNotice;
     if (how === 'disabled') await alertsService.updateAlertRule(rule.id, scope.organizationId, { enabled: false });
     else if (how === 'deleted') await alertsService.deleteAlertRule(rule.id, scope.organizationId);
     else await db.updateTable('projects').set({ deleted_at: new Date() }).where('id', '=', scope.projectId).execute();
 
     const sent: AlertEvaluationResult[] = [];
-    await deliverSpanResults(row, [fired, resolved], deliverTo(sent));
+    await handOver(databaseNotices, row, [fired, resolved], deliverTo(sent));
     expect(sent).toEqual([resolved]);
   });
 
-  it('delivers everything once for a live rule, and also when the lock cannot be taken', async () => {
+  it('delivers everything once for a live rule, and keeps it when the lock cannot be taken', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const { rule } = await breachingRule();
-    const results = await check(0);
+    const results = (await check(0)) as AlertNotice[];
     const row = await getRuleRow(rule.id);
     const sent: AlertEvaluationResult[] = [];
-    await deliverSpanResults(row, results, deliverTo(sent));
-    expect(sent).toEqual(results);
-    vi.spyOn(db, 'transaction').mockImplementation(() => {
+    const broken = vi.spyOn(db, 'transaction').mockImplementation(() => {
       throw new Error('timeout exceeded when trying to connect');
     });
-    sent.length = 0;
-    await deliverSpanResults(row, results, deliverTo(sent));
+    await expect(handOver(databaseNotices, row, results, deliverTo(sent))).rejects.toThrow('timeout');
+    expect(sent).toEqual([]);
+    broken.mockRestore();
+    await handOver(databaseNotices, row, results, deliverTo(sent));
+    await handOver(databaseNotices, row, results, deliverTo(sent));
     expect(sent).toEqual(results);
   });
 });
@@ -409,9 +457,9 @@ describe('a queue that does not answer', () => {
   it('holds the rule and the project for a bounded time only', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const { rule, scope } = await breachingRule();
-    const results = await check(0);
+    const results = (await check(0)) as AlertNotice[];
     const deliver = vi.fn(() => new Promise<void>(() => {}));
-    await deliverSpanResults(await getRuleRow(rule.id), results, deliver, 50);
+    expect(await handOver(databaseNotices, await getRuleRow(rule.id), results, deliver, 50)).toBe('late');
     // Handed over once: the queue client still holds the jobs and sends them when it is back.
     expect(deliver).toHaveBeenCalledTimes(1);
     await db.updateTable('projects').set({ name: 'renamed' }).where('id', '=', scope.projectId).execute();

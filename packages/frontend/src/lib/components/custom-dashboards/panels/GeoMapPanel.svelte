@@ -263,7 +263,7 @@
       <p class="max-w-md text-xs text-muted-foreground">{emptyState.hint}</p>
     </div>
   {:else if mapError}
-    <div class="flex flex-1 items-center justify-center text-sm text-destructive">
+    <div class="flex flex-1 items-center justify-center text-sm text-destructive-text">
       {mapError}
     </div>
   {:else}

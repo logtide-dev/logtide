@@ -261,6 +261,32 @@ describe('Alerts Routes', () => {
         });
     });
 
+    describe('webhook address of a rule', () => {
+        it('is shown whole to owners and admins, and as its host to members', async () => {
+            const rule = await createTestAlertRule({ organizationId: testOrganization.id, projectId: testProject.id });
+            const address = 'https://hooks.example.test/services/T000/opaque-part';
+            await db.updateTable('alert_rules').set({ webhook_url: address }).where('id', '=', rule.id).execute();
+            const member = await createTestUser({ email: 'member@example.com' });
+            await db
+                .insertInto('organization_members')
+                .values({ organization_id: testOrganization.id, user_id: member.id, role: 'member' })
+                .execute();
+            const read = async (token: string) => {
+                const headers = { Authorization: `Bearer ${token}` };
+                const query = `organizationId=${testOrganization.id}`;
+                const list = await app.inject({ method: 'GET', url: `/api/v1/alerts?${query}`, headers });
+                const one = await app.inject({ method: 'GET', url: `/api/v1/alerts/${rule.id}?${query}`, headers });
+                return [list.json().alertRules[0].webhookUrl, one.json().alertRule.webhookUrl];
+            };
+
+            expect(await read((await createTestSession(member.id)).token)).toEqual([
+                'https://hooks.example.test/…',
+                'https://hooks.example.test/…',
+            ]);
+            expect(await read(authToken)).toEqual([address, address]);
+        });
+    });
+
     describe('GET /api/v1/alerts/:id', () => {
         it('should get alert rule by ID', async () => {
             const rule = await createTestAlertRule({

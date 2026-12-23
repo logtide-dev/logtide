@@ -18,6 +18,7 @@
   import { isStrongPassword } from '$lib/utils/password-check';
   import Save from '@lucide/svelte/icons/save';
   import Trash2 from '@lucide/svelte/icons/trash-2';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   let token = $state<string | null>(null);
   let userEmail = $state('');
@@ -241,7 +242,7 @@
       </p>
     </div>
     {#if accountError}
-      <p class="text-sm text-destructive">Could not load your organizations. Reload the page to delete your account.</p>
+      <p class="text-sm text-destructive-text">Could not load your organizations. Reload the page to delete your account.</p>
     {:else if account && account.ownedOrganizations.length > 0}
       <div class="space-y-2 text-sm">
         <p>Organizations you own:</p>
@@ -263,7 +264,7 @@
           {/each}
         </ul>
         {#if blockingOrgs.length > 0}
-          <p class="text-destructive">
+          <p class="text-destructive-text">
             Other people still work in {blockingOrgs.map((o) => o.name).join(', ')}. Transfer ownership to one of
             them before deleting your account.
           </p>
@@ -271,12 +272,9 @@
       </div>
     {/if}
     {#if reauthRequired}
-      <p class="text-sm text-destructive" role="alert">
-        Sign in again to delete your account. For your safety this needs a sign-in from the last 15 minutes.
-        <button type="button" class="font-medium underline underline-offset-2" onclick={signInAgain}>
-          Sign in again
-        </button>
-      </p>
+      <Notice tone="danger" compact text="Sign in again to delete your account. For your safety this needs a sign-in from the last 15 minutes.">
+        {#snippet actions()}<Button size="sm" variant="outline" class="h-8 max-md:h-11" onclick={signInAgain}>Sign in again</Button>{/snippet}
+      </Notice>
     {/if}
     <Button
       variant="destructive"

@@ -28,7 +28,7 @@ function rule(over: Partial<AlertRule> = {}): AlertRule {
     metadataFilters: [{ key: 'tenant', operator: 'eq', value: 'hidden-filter-value' }] as any,
     query: null, state: 'ok', lastTriggeredAt: new Date('2026-01-02T03:04:05Z'), lastEvaluatedAt: null,
     lastNotifiedAt: null, snoozedUntil: null, renotifyMinutes: null, metricConfig: null,
-    spanConfig: null, lastError: null, lastErrorAt: null,
+    spanConfig: null, lastError: null, lastErrorAt: null, lastGap: null,
     createdAt: new Date(), updatedAt: new Date(),
     ...over,
   };
@@ -108,6 +108,24 @@ describe('toAlertRuleView', () => {
     expect(view.condition.metric).toBeNull();
     expect(view.condition.threshold).toBeNull();
     expect(view.condition.timeWindowMinutes).toBeNull();
+    expect(JSON.stringify(view)).not.toMatch(/MARKER/);
+  });
+
+  it('says when a rule could not be checked, without the reason', () => {
+    const view = toAlertRuleView(
+      rule({
+        state: 'firing',
+        lastEvaluatedAt: new Date('2026-01-02T03:00:00Z'),
+        lastError: 'ERROR-MARKER',
+        lastErrorAt: '2026-01-02T03:20:00.000Z',
+      }),
+      ctx(),
+    );
+    expect(view).toMatchObject({
+      state: 'firing',
+      lastEvaluatedAt: '2026-01-02T03:00:00.000Z',
+      lastErrorAt: '2026-01-02T03:20:00.000Z',
+    });
     expect(JSON.stringify(view)).not.toMatch(/MARKER/);
   });
 

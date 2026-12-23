@@ -1,8 +1,6 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { describe, it, expect } from 'vitest';
+import { render, screen } from '@testing-library/svelte';
 import IncidentSourcePanel from './IncidentSourcePanel.svelte';
-
-const members = [{ id: 'm1', user: { id: 'u1', name: 'Ada Lovelace', email: 'ada@example.com' } }] as never;
 
 function incident(over: Record<string, unknown> = {}) {
   return {
@@ -47,7 +45,7 @@ const rule = {
 
 describe('IncidentSourcePanel', () => {
   it('sigma shows MITRE and affected services', () => {
-    render(IncidentSourcePanel, { props: { incident: incident(), members, onAssign: vi.fn() } });
+    render(IncidentSourcePanel, { props: { incident: incident() } });
     expect(screen.getByText('Affected services')).toBeTruthy();
     expect(screen.getByText('auth-api')).toBeTruthy();
     expect(screen.getByText(/MITRE ATT/)).toBeTruthy();
@@ -55,7 +53,7 @@ describe('IncidentSourcePanel', () => {
 
   it('alert shows rule summary and Show matched logs link with query, levels and window', () => {
     render(IncidentSourcePanel, {
-      props: { incident: incident({ source: 'alert', alertRuleId: 'r1' }), members, rule, onAssign: vi.fn() },
+      props: { incident: incident({ source: 'alert', alertRuleId: 'r1' }), rule },
     });
     expect(screen.getByText('Too many 500s')).toBeTruthy();
     expect(screen.getByText('10 logs in 5 minutes')).toBeTruthy();
@@ -90,10 +88,8 @@ describe('IncidentSourcePanel', () => {
     render(IncidentSourcePanel, {
       props: {
         incident: incident({ source: 'alert', alertRuleId: 'r2', organizationId: 'org1' }),
-        members,
         rule: null,
         metricAlert,
-        onAssign: vi.fn(),
       },
     });
     expect(screen.getByTestId('metric-incident-source')).toBeTruthy();
@@ -104,7 +100,7 @@ describe('IncidentSourcePanel', () => {
 
   it('alert with missing rule shows the fallback', () => {
     render(IncidentSourcePanel, {
-      props: { incident: incident({ source: 'alert' }), members, rule: null, onAssign: vi.fn() },
+      props: { incident: incident({ source: 'alert' }), rule: null },
     });
     expect(screen.getByText(/Rule no longer exists/)).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Show matched logs' })).toBeNull();
@@ -112,7 +108,7 @@ describe('IncidentSourcePanel', () => {
 
   it('monitor shows View monitor link to /dashboard/uptime/<monitorId>', () => {
     render(IncidentSourcePanel, {
-      props: { incident: incident({ source: 'monitor', monitorId: 'm9' }), members, onAssign: vi.fn() },
+      props: { incident: incident({ source: 'monitor', monitorId: 'm9' }) },
     });
     expect((screen.getByRole('link', { name: 'View monitor' }) as HTMLAnchorElement).getAttribute('href')).toBe(
       '/dashboard/uptime/m9'
@@ -127,8 +123,6 @@ describe('IncidentSourcePanel', () => {
           hardwareHostId: 'h1',
           sourceRef: { kind: 'hardware', id: 'h1', name: 'db-01' },
         }),
-        members,
-        onAssign: vi.fn(),
       },
     });
     expect(screen.getByText('Hardware host')).toBeTruthy();
@@ -141,7 +135,7 @@ describe('IncidentSourcePanel', () => {
 
   it('hardware keeps the id redirect link when only the host id is known', () => {
     render(IncidentSourcePanel, {
-      props: { incident: incident({ source: 'hardware', hardwareHostId: 'h 2' }), members, onAssign: vi.fn() },
+      props: { incident: incident({ source: 'hardware', hardwareHostId: 'h 2' }) },
     });
     expect((screen.getByRole('link', { name: 'View host' }) as HTMLAnchorElement).getAttribute('href')).toBe(
       '/dashboard/hardware/h%202'
@@ -150,25 +144,9 @@ describe('IncidentSourcePanel', () => {
 
   it('hardware says the host no longer exists after it was forgotten', () => {
     render(IncidentSourcePanel, {
-      props: { incident: incident({ source: 'hardware', hardwareHostId: null }), members, onAssign: vi.fn() },
+      props: { incident: incident({ source: 'hardware', hardwareHostId: null }) },
     });
     expect(screen.getByText(/Host no longer exists/)).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'View host' })).toBeNull();
-  });
-
-  it('shows All projects when the incident has no project', () => {
-    render(IncidentSourcePanel, {
-      props: { incident: incident({ project: null, projectId: null }), members, onAssign: vi.fn() },
-    });
-    expect(screen.getByText('All projects')).toBeTruthy();
-  });
-
-  it('unassign emits null', async () => {
-    const onAssign = vi.fn();
-    render(IncidentSourcePanel, { props: { incident: incident(), members, onAssign } });
-    await fireEvent.keyDown(screen.getByRole('button', { name: /Assignee:/ }), { key: 'Enter' });
-    await waitFor(() => expect(screen.getAllByRole('menuitem').length).toBeGreaterThan(0));
-    await fireEvent.click(screen.getByRole('menuitem', { name: 'Unassigned' }));
-    expect(onAssign).toHaveBeenCalledWith(null);
   });
 });

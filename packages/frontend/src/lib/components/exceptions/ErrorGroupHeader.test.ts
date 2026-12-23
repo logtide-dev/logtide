@@ -109,7 +109,7 @@ describe('ErrorGroupHeader', () => {
 
   it('assignee change calls onAssign', async () => {
     const h = setup();
-    const trigger = screen.getByRole('button', { name: 'Assign error' });
+    const trigger = screen.getByRole('button', { name: /^Assignee: / });
     await fireEvent.keyDown(trigger, { key: 'Enter' });
     await fireEvent.click(await screen.findByRole('menuitem', { name: /Grace Hopper/ }));
     expect(h.onAssign).toHaveBeenCalledWith('u2');

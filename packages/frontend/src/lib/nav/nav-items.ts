@@ -9,6 +9,10 @@ export interface NavItem {
   label: string;
   /** Unambiguous name for the command palette when the sidebar label relies on its section (e.g. Overview) */
   paletteLabel?: string;
+  /** Title of the page when the menu says it differently (All rules). */
+  title?: string;
+  /** Other words the command palette finds it by. */
+  keywords?: string[];
   href: string;
   /** Full key sequence, e.g. 'g l' */
   shortcut?: string;
@@ -25,7 +29,7 @@ export interface NavItem {
    * claims the page: the item that owns the path is not active there.
    */
   activeQuery?: { pathPrefix: string; param: string; value: string };
-  /** With `exact`: also active on pages under these prefixes. */
+  /** Also active on these paths and the pages under them, which are then of no other entry. */
   activePrefixes?: string[];
   /**
    * A group: the sidebar shows the children under it, open inside the group's
@@ -33,6 +37,8 @@ export interface NavItem {
    * itself is never the active item; flatNavItems lists the children instead.
    */
   children?: NavItem[];
+  /** A group whose pages do not share a path: its area is the pages of its children, not what is below its href. */
+  areaOfChildren?: boolean;
   adminOnly?: boolean;
   badge?: {
     id: string;
@@ -93,7 +99,7 @@ export const NAV_SECTIONS: NavSection[] = [
             href: '/dashboard/metrics',
             shortcut: 'g m',
             exact: true,
-            activePrefixes: ['/dashboard/metrics/hosts/', '/dashboard/metrics/services/'],
+            activePrefixes: ['/dashboard/metrics/hosts', '/dashboard/metrics/services'],
           },
           { id: 'metrics-explore', label: 'Explore', paletteLabel: 'Metrics explorer', href: '/dashboard/metrics/explore', shortcut: 'g q' },
           { id: 'metrics-catalog', label: 'Catalog', paletteLabel: 'Metric catalog', href: '/dashboard/metrics/catalog', shortcut: 'g c' },
@@ -133,7 +139,46 @@ export const NAV_SECTIONS: NavSection[] = [
         shortcut: 'g r',
         exact: true,
       },
-      { id: 'security-rules', label: 'Rules', paletteLabel: 'Detection rules', href: '/dashboard/security/rules', shortcut: 'g n' },
+      { id: 'security-detections', label: 'Detections', href: '/dashboard/security/detections', shortcut: 'g f' },
+      { id: 'security-entities', label: 'Entities', paletteLabel: 'Entity risk scores', href: '/dashboard/security/entities', shortcut: 'g j' },
+      {
+        id: 'rules',
+        label: 'Rules',
+        href: '/dashboard/security/rules',
+        areaOfChildren: true,
+        children: [
+          { id: 'security-rules', label: 'All rules', title: 'Rules', paletteLabel: 'Detection rules', href: '/dashboard/security/rules', shortcut: 'g n' },
+          { id: 'security-detectors', label: 'Detectors', href: '/dashboard/security/detectors', shortcut: 'g 1' },
+          { id: 'security-exceptions', label: 'Exceptions', paletteLabel: 'Rule exceptions', href: '/dashboard/security/exceptions', shortcut: 'g 2' },
+        ],
+      },
+      {
+        id: 'reports',
+        label: 'Reports',
+        href: '/dashboard/security/coverage',
+        areaOfChildren: true,
+        children: [
+          { id: 'security-coverage', label: 'ATT&CK coverage', href: '/dashboard/security/coverage', shortcut: 'g k' },
+          { id: 'security-compliance', label: 'Compliance', href: '/dashboard/security/compliance', shortcut: 'g 3' },
+        ],
+      },
+      {
+        id: 'setup',
+        label: 'Setup',
+        href: '/dashboard/security/log-sources',
+        areaOfChildren: true,
+        children: [
+          { id: 'security-log-sources', label: 'Log sources', href: '/dashboard/security/log-sources', shortcut: 'g z' },
+          {
+            id: 'security-sources',
+            label: 'Rule sources',
+            href: '/dashboard/security/rules/sources',
+            shortcut: 'g 4',
+            activePrefixes: ['/dashboard/security/rules/sync-results'],
+            keywords: ['sigmahq', 'repositories', 'sync results'],
+          },
+        ],
+      },
     ],
   },
   {
@@ -164,6 +209,7 @@ export const ADMIN_NAV_ITEM: NavItem = {
   id: 'admin',
   label: 'Instance admin',
   href: '/dashboard/admin',
+  shortcut: 'g 5',
   adminOnly: true,
 };
 
@@ -172,9 +218,12 @@ export function flatNavItems(): NavItem[] {
   return NAV_SECTIONS.flatMap((s) => s.items.flatMap((i) => i.children ?? [i]));
 }
 
-/** The pages of a group: its href and everything below it. */
+/** The path itself or a page below it. */
+const isAtOrBelow = (pathname: string, path: string) => pathname === path || pathname.startsWith(path + '/');
+
+/** The pages of a group: its href and everything below it, or the pages of its children. */
 export function isInNavGroup(group: NavItem, pathname: string): boolean {
-  return pathname === group.href || pathname.startsWith(group.href + '/');
+  return group.areaOfChildren ? isNavGroupActive(group, pathname) : isAtOrBelow(pathname, group.href);
 }
 
 /** One of the group's children is the active item. */
@@ -198,10 +247,12 @@ export function isNavItemActive(item: NavItem, pathname: string, search = ''): b
   if (claimed) return false;
   // A page with an entry of its own does not light up the entry above it too.
   const ownEntry = flatNavItems().some(
-    (other) => other.href.startsWith(item.href + '/') && (pathname === other.href || pathname.startsWith(other.href + '/')),
+    (other) =>
+      other !== item &&
+      [other.href, ...(other.activePrefixes ?? [])].some((p) => p.startsWith(item.href + '/') && isAtOrBelow(pathname, p)),
   );
   if (ownEntry) return false;
-  if (item.exact) return pathname === item.href || (item.activePrefixes ?? []).some((p) => pathname.startsWith(p));
-  const base = item.activePath ?? item.href;
-  return pathname === base || pathname.startsWith(base + '/') || pathname === item.href;
+  if (item.activePrefixes?.some((p) => isAtOrBelow(pathname, p))) return true;
+  if (item.exact) return pathname === item.href;
+  return isAtOrBelow(pathname, item.activePath ?? item.href) || pathname === item.href;
 }

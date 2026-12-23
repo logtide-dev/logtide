@@ -7,6 +7,7 @@
 import type { Kysely } from 'kysely';
 import type { Database } from '../../database/types.js';
 import { isValidReleaseName, type SourceMapStorage } from './storage.js';
+import { withoutTail } from '../exceptions/fingerprint-service.js';
 import path from 'node:path';
 
 export interface SourceMapRecord {
@@ -185,7 +186,7 @@ export class SourceMapsService {
   async findMap(projectId: string, release: string, jsFileName: string): Promise<Buffer | null> {
     // The stack frame has a file path like "/assets/main.abc123.js" or "https://example.com/assets/main.abc123.js"
     // The source map is stored as "main.abc123.js.map"
-    const basename = path.basename(jsFileName).replace(/\?.*$/, '');
+    const basename = withoutTail(path.basename(jsFileName), /\?/);
     const mapName = basename + '.map';
 
     return this.getMapContent(projectId, release, mapName);

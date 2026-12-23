@@ -3,7 +3,7 @@
 	import { tick, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import type { DetectionEvent } from '@logtide/shared';
+	import type { ChannelDisplayType, DetectionEvent } from '@logtide/shared';
 	import { currentOrganization } from '$lib/stores/organization';
 	import { scopeStore, readScopeFromUrl } from '$lib/stores/scope';
 	import { toastStore } from '$lib/stores/toast';
@@ -16,11 +16,14 @@
 	import { getRecentDetections } from '$lib/api/siem';
 	import { projectsAPI } from '$lib/api/projects';
 	import { notificationChannelsAPI } from '$lib/api/notification-channels';
+	import { displayTypeOf } from '$lib/components/notification-channels/destination-types';
 	import { parseAlertPrefill, stripPrefillParams } from '$lib/components/alerts/alert-model';
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
+	import MoreActions from '$lib/components/app/MoreActions.svelte';
 	import RefreshControl from '$lib/components/app/RefreshControl.svelte';
 	import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
+	import LoadError from '$lib/components/pipelines/LoadError.svelte';
 	import ScopeBar from '$lib/components/app/ScopeBar.svelte';
 	import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
 	import Button from '$lib/components/ui/button/button.svelte';
@@ -28,6 +31,15 @@
 	import DetectionPacksGalleryDialog from '$lib/components/DetectionPacksGalleryDialog.svelte';
 	import CreateAlertDialog from '$lib/components/CreateAlertDialog.svelte';
 	import EditAlertDialog from '$lib/components/EditAlertDialog.svelte';
+	import {
+		filterRules,
+		matchesText,
+		STATE_OPTIONS,
+		TYPE_OPTIONS,
+	} from '$lib/components/alerts/alert-filters';
+	import ListFilters from '$lib/components/app/ListFilters.svelte';
+	import ListSearch from '$lib/components/app/ListSearch.svelte';
+	import { SelectField } from '$lib/components/ui/select';
 	import AlertRulesTable from '$lib/components/alerts/AlertRulesTable.svelte';
 	import AlertHistoryTable from '$lib/components/alerts/AlertHistoryTable.svelte';
 	import CreateMetricAlertDialog from '$lib/components/alerts/metric/CreateMetricAlertDialog.svelte';
@@ -48,13 +60,18 @@
 	let history = $state<AlertHistory[]>([]);
 	let historyTotal = $state(0);
 	let detections = $state<DetectionEvent[]>([]);
+	let historyError = $state(false);
+	let detectionsError = $state(false);
+	const historyFailed = $derived(historyError || detectionsError);
 	let projects = $state<{ id: string; name: string }[]>([]);
-	let channelNames = $state<Record<string, string>>({});
+	let channels = $state<Record<string, { name: string; type: ChannelDisplayType }>>({});
 	let loading = $state(true);
 	let loadingMore = $state(false);
+	let historyLoading = $state(false);
 	let loadError = $state('');
 	let loadedOrg = $state<string | null>(null);
 	let loadedProject = $state<string | null>(null);
+	let loadedRule = $state<string | null>(null);
 	let busyIds = $state<string[]>([]);
 
 	let showCreate = $state(false);
@@ -113,10 +130,139 @@
 	// so a quiet project is not buried under a busy one's newest 50 rows.
 	const serverProjectId = $derived(scopeIds.length === 1 ? scopeIds[0] : null);
 
+	// ?tab=history&rule=<id>: the history of one rule. The server filters it, so old triggers are found too.
+	const historyRuleId = $derived(page.url.searchParams.get('tab') === 'history' ? page.url.searchParams.get('rule') : null);
+	const historyRule = $derived(rules.find((r) => r.id === historyRuleId) ?? null);
+	const historyRuleName = $derived(historyRule?.name ?? history.find((h) => h.ruleId === historyRuleId)?.ruleName ?? null);
+
+	function historyHref(rule: AlertRule): string {
+		const url = new URL(page.url);
+		for (const name of ['q', 'state', 'type']) url.searchParams.delete(name);
+		url.searchParams.set('tab', 'history');
+		url.searchParams.set('rule', rule.id);
+		return `${url.pathname}${url.search}`;
+	}
+
+	/** The query of the history, shared by every load. */
+	const historyOptions = (pid: string | null, ruleId: string | null) => ({
+		limit: HISTORY_PAGE,
+		...(pid ? { projectId: pid } : {}),
+		...(ruleId ? { ruleId } : {}),
+	});
+
 	const visibleRules = $derived(rules.filter((r) => inScope(r.projectId)));
-	const visibleHistory = $derived(history.filter((h) => inScope(h.projectId)));
-	const visibleDetections = $derived(detections.filter((d) => inScope(d.projectId)));
+	const visibleHistory = $derived(history.filter((h) => inScope(h.projectId) && (!historyRuleId || h.ruleId === historyRuleId)));
+	const visibleDetections = $derived(historyRuleId ? [] : detections.filter((d) => inScope(d.projectId)));
 	const projectNames = $derived(Object.fromEntries(projects.map((p) => [p.id, p.name])));
+	// Tab, search and filters live in the URL, so a view can be linked to.
+	let tab = $state('rules');
+	let search = $state('');
+	let stateFilter = $state('');
+	let typeFilter = $state('');
+	$effect(() => {
+		const params = page.url.searchParams;
+		tab = params.get('tab') === 'history' ? 'history' : 'rules';
+		search = params.get('q') ?? '';
+		stateFilter = params.get('state') ?? '';
+		typeFilter = params.get('type') ?? '';
+	});
+
+	function setParam(name: string, value: string) {
+		const url = new URL(page.url);
+		if (value) url.searchParams.set(name, value);
+		else url.searchParams.delete(name);
+		void goto(`${url.pathname}${url.search}`, { replaceState: true, keepFocus: true, noScroll: true });
+	}
+
+	function chooseTab(value: string) {
+		tab = value;
+		const url = new URL(page.url);
+		// One rule is chosen from its row; the tab itself shows all of them.
+		url.searchParams.delete('rule');
+		if (value === 'history') url.searchParams.set('tab', value);
+		else url.searchParams.delete('tab');
+		void goto(`${url.pathname}${url.search}`, { replaceState: true, keepFocus: true, noScroll: true });
+	}
+
+	const filtering = $derived(search.trim() !== '' || stateFilter !== '' || typeFilter !== '');
+	const shownRules = $derived(
+		filterRules(visibleRules, { q: search, state: stateFilter, type: typeFilter })
+	);
+	const shownHistory = $derived(visibleHistory.filter((h) => matchesText(search, h.ruleName, h.service)));
+	const shownDetections = $derived(
+		visibleDetections.filter((d) => matchesText(search, d.ruleTitle, d.service))
+	);
+
+	function clearFilters() {
+		search = stateFilter = typeFilter = '';
+		const url = new URL(page.url);
+		for (const name of ['q', 'state', 'type']) url.searchParams.delete(name);
+		void goto(`${url.pathname}${url.search}`, { replaceState: true, keepFocus: true, noScroll: true });
+	}
+
+	let selectedIds = $state<string[]>([]);
+	let bulkBusy = $state(false);
+	let showBulkDelete = $state(false);
+	// A rule that is filtered out is not acted on.
+	const chosen = $derived(shownRules.filter((r) => selectedIds.includes(r.id)));
+	const countRules = (n: number) => `${n.toLocaleString('en-US')} alert ${n === 1 ? 'rule' : 'rules'}`;
+
+	/** There is no bulk API for alert rules: one call each, and the result says how many worked. */
+	async function setEnabled(organizationId: string, targets: AlertRule[], enabled: boolean, undoable = true) {
+		bulkBusy = true;
+		const done: AlertRule[] = [];
+		let failed = 0;
+		for (const rule of targets.filter((r) => r.enabled !== enabled)) {
+			try {
+				const res = await alertsAPI.updateAlertRule(organizationId, rule.id, { enabled });
+				patchRow(res.alertRule);
+				done.push(res.alertRule);
+			} catch {
+				failed++;
+			}
+		}
+		bulkBusy = false;
+		if (failed > 0) toastStore.error(`${countRules(failed)} could not be changed`);
+		const message = `${countRules(done.length)} turned ${enabled ? 'on' : 'off'}`;
+		if (undoable && done.length > 0) {
+			toastStore.successWithAction(
+				message,
+				{ label: 'Undo', onClick: () => void setEnabled(organizationId, done, !enabled, false) },
+				10_000
+			);
+		} else {
+			toastStore.success(message);
+		}
+	}
+
+	async function bulkToggle(enabled: boolean) {
+		if (!orgId) return;
+		const targets = chosen;
+		selectedIds = [];
+		await setEnabled(orgId, targets, enabled);
+	}
+
+	async function bulkDelete() {
+		if (!orgId) return;
+		const id = orgId;
+		const targets = chosen;
+		let deleted = 0;
+		for (const rule of targets) {
+			try {
+				await alertsAPI.deleteAlertRule(rule.id, id);
+				rules = rules.filter((r) => r.id !== rule.id);
+				deleted++;
+			} catch {
+				// Counted below.
+			}
+		}
+		selectedIds = [];
+		if (deleted > 0) toastStore.success(`${countRules(deleted)} deleted`);
+		if (deleted < targets.length) {
+			toastStore.error(`${countRules(targets.length - deleted)} could not be deleted`);
+		}
+	}
+
 	// Deep link from the command palette and elsewhere: ?rule=<id>.
 	const ruleParam = $derived(page.url.searchParams.get('rule'));
 	const highlightRuleId = $derived(
@@ -142,7 +288,9 @@
 	/** A tick (`quiet`) keeps what is on screen: no loading state, and what failed to load stays as it was. */
 	async function loadAll(id: string, quiet = false) {
 		const mine = ++seq;
+		historyLoading = false;
 		const pid = serverProjectId;
+		const ruleId = historyRuleId;
 		if (!quiet) {
 			loading = true;
 			loadError = '';
@@ -150,7 +298,7 @@
 		try {
 			const [rulesRes, historyRes, detectionsRes, projectsRes, channelsRes] = await Promise.allSettled([
 				alertsAPI.getAlertRules(id),
-				alertsAPI.getAlertHistory(id, { limit: HISTORY_PAGE, ...(pid ? { projectId: pid } : {}) }),
+				alertsAPI.getAlertHistory(id, historyOptions(pid, ruleId)),
 				getRecentDetections({
 					organizationId: id,
 					...(pid ? { projectId: pid } : {}),
@@ -174,32 +322,42 @@
 			if (historyRes.status === 'fulfilled') {
 				history = historyRes.value.history ?? [];
 				historyTotal = historyRes.value.total ?? history.length;
+				historyError = false;
 			} else if (!quiet) {
 				history = [];
 				historyTotal = 0;
+				historyError = true;
 			}
-			if (detectionsRes.status === 'fulfilled') detections = detectionsRes.value.detections ?? [];
-			else if (!quiet) detections = [];
+			if (detectionsRes.status === 'fulfilled') {
+				detections = detectionsRes.value.detections ?? [];
+				detectionsError = false;
+			} else if (!quiet) {
+				detections = [];
+				detectionsError = true;
+			}
 			if (projectsRes.status === 'fulfilled') projects = projectsRes.value.projects.map((p) => ({ id: p.id, name: p.name }));
 			else if (!quiet) projects = [];
 			if (channelsRes.status === 'fulfilled') {
-				channelNames = Object.fromEntries(channelsRes.value.map((c) => [c.id, `${c.type}: ${c.name}`]));
+				channels = Object.fromEntries(channelsRes.value.map((c) => [c.id, { name: c.name, type: displayTypeOf(c) }]));
 			} else if (!quiet) {
-				channelNames = {};
+				channels = {};
 			}
 			loadedOrg = id;
 			loadedProject = pid;
+			loadedRule = ruleId;
 		} finally {
 			if (mine === seq) loading = false;
 		}
 	}
 
-	// The scope narrowed to (or away from) one project: reload what the server filters.
-	async function reloadScoped(id: string, pid: string | null) {
+	// The scope narrowed to (or away from) one project or one rule: reload what the server filters.
+	async function reloadScoped(id: string, pid: string | null, ruleId: string | null) {
 		const mine = ++seq;
 		loadedProject = pid;
+		loadedRule = ruleId;
+		historyLoading = true;
 		const [historyRes, detectionsRes] = await Promise.allSettled([
-			alertsAPI.getAlertHistory(id, { limit: HISTORY_PAGE, ...(pid ? { projectId: pid } : {}) }),
+			alertsAPI.getAlertHistory(id, historyOptions(pid, ruleId)),
 			getRecentDetections({
 				organizationId: id,
 				...(pid ? { projectId: pid } : {}),
@@ -208,6 +366,7 @@
 			}),
 		]);
 		if (mine !== seq) return;
+		historyLoading = false;
 		if (historyRes.status === 'fulfilled') {
 			history = historyRes.value.history ?? [];
 			historyTotal = historyRes.value.total ?? history.length;
@@ -216,13 +375,17 @@
 			historyTotal = 0;
 		}
 		detections = detectionsRes.status === 'fulfilled' ? (detectionsRes.value.detections ?? []) : [];
+		historyError = historyRes.status === 'rejected';
+		detectionsError = detectionsRes.status === 'rejected';
 	}
 
 	$effect(() => {
 		const pid = serverProjectId;
+		const ruleId = historyRuleId;
 		const id = orgId;
-		if (!id || id !== loadedOrg || pid === untrack(() => loadedProject)) return;
-		untrack(() => void reloadScoped(id, pid));
+		if (!id || id !== loadedOrg) return;
+		if (pid === untrack(() => loadedProject) && ruleId === untrack(() => loadedRule)) return;
+		untrack(() => void reloadScoped(id, pid, ruleId));
 	});
 
 	$effect(() => {
@@ -246,14 +409,14 @@
 	async function loadMoreHistory() {
 		if (!orgId || loadingMore) return;
 		const id = orgId;
+		const forRule = loadedRule;
 		loadingMore = true;
 		try {
 			const res = await alertsAPI.getAlertHistory(id, {
-				limit: HISTORY_PAGE,
+				...historyOptions(loadedProject, loadedRule),
 				offset: history.length,
-				...(loadedProject ? { projectId: loadedProject } : {}),
 			});
-			if (id !== orgId) return;
+			if (id !== orgId || forRule !== loadedRule) return;
 			history = [...history, ...(res.history ?? [])];
 			historyTotal = res.total ?? historyTotal;
 		} catch (e) {
@@ -378,7 +541,7 @@
 			try {
 				const res = await alertsAPI.updateAlertRule(id, rule.id, { enabled: !rule.enabled });
 				patchRow(res.alertRule);
-				toastStore.success(rule.enabled ? 'Alert disabled' : 'Alert enabled');
+				toastStore.success(rule.enabled ? 'Alert turned off' : 'Alert turned on');
 			} catch (e) {
 				toastStore.error(e instanceof Error ? e.message : 'Could not update the alert');
 			}
@@ -458,18 +621,72 @@
 			{/snippet}
 		</EmptyState>
 	{:else}
-		<Tabs value="rules" class="space-y-4">
+		<Tabs value={tab} onValueChange={chooseTab} class="space-y-4">
 			<TabsList>
 				<TabsTrigger value="rules">Rules</TabsTrigger>
 				<TabsTrigger value="history">History</TabsTrigger>
 			</TabsList>
 
+			<ListFilters>
+				<ListSearch
+					label="Search alerts"
+					placeholder="Search by name or service"
+					value={search}
+					oninput={(e) => {
+						search = e.currentTarget.value;
+						setParam('q', search);
+					}}
+				/>
+				{#if tab === 'rules'}
+					<SelectField
+						aria-label="State"
+						class="w-auto max-md:h-11 max-md:w-full"
+						value={stateFilter}
+						options={STATE_OPTIONS}
+						onValueChange={(v) => {
+							stateFilter = v;
+							setParam('state', v);
+						}}
+					/>
+					<SelectField
+						aria-label="Type"
+						class="w-auto max-md:h-11 max-md:w-full"
+						value={typeFilter}
+						options={TYPE_OPTIONS}
+						onValueChange={(v) => {
+							typeFilter = v;
+							setParam('type', v);
+						}}
+					/>
+				{/if}
+				{#if filtering}
+					<Button variant="ghost" size="sm" onclick={clearFilters}>Clear filters</Button>
+				{/if}
+			</ListFilters>
+
 			<TabsContent value="rules" class="space-y-4">
+				{#if canManage && chosen.length > 0}
+					<div
+						class="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/50 px-3 py-2"
+						role="region"
+						aria-label="Bulk actions"
+					>
+						<span class="text-sm" role="status">{chosen.length.toLocaleString('en-US')} selected</span>
+						<Button size="sm" variant="outline" disabled={bulkBusy} onclick={() => bulkToggle(true)}>Turn on</Button>
+						<Button size="sm" variant="outline" disabled={bulkBusy} onclick={() => bulkToggle(false)}>Turn off</Button>
+						<Button size="sm" variant="destructive" disabled={bulkBusy} onclick={() => (showBulkDelete = true)}>Delete</Button>
+						<Button size="sm" variant="ghost" onclick={() => (selectedIds = [])}>Clear selection</Button>
+					</div>
+				{/if}
 				<AlertRulesTable
-					rules={visibleRules}
+					rules={shownRules}
+					selectable={canManage}
+					bind:selected={selectedIds}
 					{history}
+					historyUnknown={historyError}
 					{projectNames}
-					{channelNames}
+					{channels}
+					{historyHref}
 					{highlightRuleId}
 					{loading}
 					{busyIds}
@@ -482,6 +699,13 @@
 					{canManage}
 				>
 					{#snippet empty()}
+					{#if filtering && visibleRules.length > 0}
+						<EmptyState variant="no-results" title="No alerts match these filters">
+							{#snippet actions()}
+								<Button variant="outline" onclick={clearFilters}>Clear filters</Button>
+							{/snippet}
+						</EmptyState>
+					{:else}
 					<EmptyState
 						variant="no-data"
 						title="No alert rules"
@@ -496,20 +720,50 @@
 							<Button variant="outline" href="/dashboard/security/rules">Open detection rules</Button>
 						{/snippet}
 					</EmptyState>
+					{/if}
 					{/snippet}
 				</AlertRulesTable>
 			</TabsContent>
 
 			<TabsContent value="history" class="space-y-4">
-				<AlertHistoryTable
-					alerts={visibleHistory}
-					detections={visibleDetections}
-					{rules}
-					{projectNames}
-					{loading}
-					hasMore={hasMoreHistory && !loadingMore}
-					onLoadMore={loadMoreHistory}
-				/>
+				{#if historyRuleId}
+					<div class="flex flex-wrap items-center gap-2" data-testid="history-of-rule">
+						<p class="min-w-0 flex-1 truncate text-sm">
+							{#if historyRuleName}
+								History of <span class="font-medium">{historyRuleName}</span>
+							{:else if loading || historyLoading}
+								History of one rule
+							{:else}
+								This rule no longer exists
+							{/if}
+						</p>
+						{#if canManage && historyRule}
+							<Button variant="outline" size="sm" onclick={() => historyRule && edit(historyRule)}>Edit rule</Button>
+						{/if}
+						<Button variant="ghost" size="sm" onclick={() => chooseTab('history')}>Show all alerts</Button>
+					</div>
+				{/if}
+				{#if historyFailed && !loading}
+					<LoadError message={historyError ? 'Could not load alert history' : 'Could not load detections'} onRetry={reloadRules} />
+				{/if}
+				{#if !historyFailed || loading || shownHistory.length + shownDetections.length > 0}
+					<AlertHistoryTable
+						alerts={shownHistory}
+						detections={shownDetections}
+						{rules}
+						{projectNames}
+						loading={loading || historyLoading}
+						hasMore={hasMoreHistory && !loadingMore}
+						onLoadMore={loadMoreHistory}
+					>
+						{#snippet empty()}
+							<EmptyState
+								variant={filtering ? 'no-results' : 'no-data'}
+								title={filtering ? 'No alerts match this search' : historyRuleId ? 'This rule has not triggered yet' : 'No alerts yet'}
+							/>
+						{/snippet}
+					</AlertHistoryTable>
+				{/if}
 			</TabsContent>
 		</Tabs>
 	{/if}
@@ -538,11 +792,8 @@
 		{#snippet actions()}
 			<ScopeBar mode="multi" {projects} showTime={false} canonicalUrl={canonicalScopeUrl} />
 			<RefreshControl refresh={autoRefresh} busy={loading} />
-			<Button variant="outline" class="gap-2" onclick={() => (showPacks = true)}>
-				<Package class="w-4 h-4" aria-hidden="true" />
-				Detection packs
-			</Button>
 			{@render createButton()}
+			<MoreActions actions={[{ label: 'Detection packs', icon: Package, onSelect: () => (showPacks = true) }]} />
 		{/snippet}
 	</PageHeader>
 	<div class="space-y-4">
@@ -593,6 +844,14 @@
 		onSaved={reloadRules}
 	/>
 {/if}
+
+<ConfirmDialog
+	bind:open={showBulkDelete}
+	title="Delete alert rules"
+	description={`This permanently deletes ${countRules(chosen.length)} and stops their notifications. Past alerts stay in History.`}
+	confirmLabel="Delete"
+	onConfirm={bulkDelete}
+/>
 
 <ConfirmDialog
 	bind:open={showDelete}

@@ -33,6 +33,7 @@
   import MetricSeriesView from '$lib/components/metrics/v2/MetricSeriesView.svelte';
   import TraceVolumePanel from '$lib/components/custom-dashboards/panels/TraceVolumePanel.svelte';
   import TraceLatencyPanel from '$lib/components/custom-dashboards/panels/TraceLatencyPanel.svelte';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     kind: MetricSourceKind;
@@ -139,9 +140,7 @@
 
 <div class="space-y-6" data-testid="source-template">
   {#if error}
-    <p class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive-text" role="alert">
-      Could not load the panels: {error}
-    </p>
+    <Notice tone="danger" compact text="Could not load the panels: {error}" />
   {/if}
 
   {#each sections as section, si (section.title)}

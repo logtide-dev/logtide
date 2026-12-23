@@ -1,9 +1,10 @@
+import { viewerTimeZone } from '$lib/utils/day-buckets';
 import { getApiUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
 import { apiErrorWithCode } from '$lib/utils/capability-error';
 import { projectIdsParam } from '$lib/utils/scope-ids';
 
-export type MonitorType = 'http' | 'tcp' | 'heartbeat' | 'log_heartbeat' | 'ssl' | 'dns';
+export type MonitorType = 'http' | 'tcp' | 'heartbeat' | 'log_heartbeat' | 'ssl' | 'dns' | 'domain';
 export type MonitorStatus = 'up' | 'down' | 'unknown';
 
 export interface HttpConfig {
@@ -24,7 +25,24 @@ export interface DnsCheckConfig {
   expectedValue?: string;
 }
 
-export type CheckConfig = SslCheckConfig | DnsCheckConfig;
+export interface DomainCheckConfig {
+  warningDays: number;
+  criticalDays: number;
+  /** YYYY-MM-DD, used where the registry publishes no expiry. */
+  manualExpiresAt?: string;
+}
+
+export type CheckConfig = SslCheckConfig | DnsCheckConfig | DomainCheckConfig;
+
+export type DomainPhase = 'ok' | 'warning' | 'critical' | 'expired';
+
+export interface DomainPreview {
+  domain: string;
+  unicode: string;
+  /** True when a subdomain was reduced to its registrable domain. */
+  reduced: boolean;
+  manualDateRequired: boolean;
+}
 
 export type MonitorSeverity = 'critical' | 'high' | 'medium' | 'low' | 'informational';
 
@@ -36,6 +54,12 @@ export interface MonitorDetail {
   subject?: string;
   /** dns */
   records?: string[];
+  /** domain (with expiresAt and daysRemaining above) */
+  domain?: string;
+  source?: 'rdap' | 'whois' | 'manual' | null;
+  readAt?: string | null;
+  phase?: DomainPhase | null;
+  lookup?: 'ok' | 'not_published' | 'not_found' | 'unavailable';
 }
 
 export interface Monitor {
@@ -213,6 +237,10 @@ export async function getMonitor(
   return request(`/api/v1/monitors/${id}?${params}`);
 }
 
+export async function previewDomain(domain: string): Promise<DomainPreview> {
+  return request(`/api/v1/monitors/domain-preview?${new URLSearchParams({ domain })}`);
+}
+
 export async function createMonitor(input: CreateMonitorInput): Promise<{ monitor: Monitor }> {
   return request('/api/v1/monitors', {
     method: 'POST',
@@ -246,12 +274,18 @@ export async function getMonitorResults(
   return request(`/api/v1/monitors/${id}/results?${params}`);
 }
 
+/** The last 30 days by the days of the viewer's zone, when those are not UTC days. */
+export interface LocalUptimeHistory {
+  timeZone: string;
+  days: Array<{ day: string; totalChecks: number; successfulChecks: number; uptimePct: number }>;
+}
+
 export async function getMonitorUptime(
   id: string,
   organizationId: string,
   days = 90
-): Promise<{ history: UptimeBucket[] }> {
-  const params = new URLSearchParams({ organizationId, days: String(days) });
+): Promise<{ history: UptimeBucket[]; localHistory?: LocalUptimeHistory }> {
+  const params = new URLSearchParams({ organizationId, days: String(days), timezone: viewerTimeZone() });
   return request(`/api/v1/monitors/${id}/uptime?${params}`);
 }
 

@@ -80,3 +80,14 @@ describe('PublicMonitorGroup', () => {
     expect(screen.getByLabelText('Down')).toBeInTheDocument();
   });
 });
+
+describe('PublicMonitorGroup without an uptime', () => {
+  it('shows no percentage and no day bars for a domain', () => {
+    render(PublicMonitorGroup, {
+      props: { groups: groupMonitors([monitor('Domain', null, { hasUptime: false })]) },
+    });
+    const card = screen.getByTestId('public-monitor');
+    expect(within(card).queryByTestId('uptime-pct')).toBeNull();
+    expect(card.textContent?.trim()).toBe('Domain');
+  });
+});

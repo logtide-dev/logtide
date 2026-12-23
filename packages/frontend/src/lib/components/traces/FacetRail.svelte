@@ -5,11 +5,13 @@
   import PanelLeftClose from '@lucide/svelte/icons/panel-left-close';
   import PanelLeftOpen from '@lucide/svelte/icons/panel-left-open';
   import Button from '$lib/components/ui/button/button.svelte';
+  import { SelectField } from '$lib/components/ui/select';
   import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
   import SpanBadge from './SpanBadge.svelte';
   import { formatDuration } from './format';
   import { parseHttpMethod, methodBadgeFor } from './trace-row';
   import { canExclude, withSelected, type DurationPreset } from './facet-model';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     facets: TraceFacets | null;
@@ -17,17 +19,24 @@
     error?: string | null;
     selected: {
       services: string[];
+      touches?: string[];
       rootOperation?: string;
       status?: 'errors' | 'ok';
       minDuration?: number;
       maxDuration?: number;
     };
     serviceOrder: string[];
+    /** Services of any span, for "Touches service": most of them start no trace. */
+    touchServices?: string[];
+    /** What the list of those services does not cover. */
+    touchNote?: string | null;
     durationPresets: DurationPreset[];
     /** True means the facets request used limit 100 instead of 20. */
     expanded: { services: boolean; operations: boolean };
     onToggleService: (value: string) => void;
     onExcludeService: (value: string) => void;
+    /** Keep the traces that pass through this service; '' for any. */
+    onTouches?: (value: string) => void;
     onToggleOperation: (value: string) => void;
     onToggleStatus: (status: 'errors' | 'ok') => void;
     onDuration: (range: { minMs: number | null; maxMs: number | null }) => void;
@@ -45,10 +54,13 @@
     error = null,
     selected,
     serviceOrder,
+    touchServices = [],
+    touchNote = null,
     durationPresets,
     expanded,
     onToggleService,
     onExcludeService,
+    onTouches,
     onToggleOperation,
     onToggleStatus,
     onDuration,
@@ -170,9 +182,9 @@
     {#if raw.length >= MAX_PAGE && expanded[section]}
       <p class="px-2 py-1 text-xs text-muted-foreground">Showing the top {MAX_PAGE}</p>
     {:else if raw.length >= FIRST_PAGE && !expanded[section]}
-      <button type="button" class="px-2 py-1 text-xs text-primary-text hover:underline" aria-label="Show more {section}" onclick={() => onExpand(section, true)}>Show more</button>
+      <Button size="sm" variant="ghost" class="h-7 px-2 text-xs max-md:h-11" aria-label="Show more {section}" onclick={() => onExpand(section, true)}>Show more</Button>
     {:else if expanded[section] && raw.length > FIRST_PAGE}
-      <button type="button" class="px-2 py-1 text-xs text-primary-text hover:underline" aria-label="Show fewer {section}" onclick={() => onExpand(section, false)}>Show fewer</button>
+      <Button size="sm" variant="ghost" class="h-7 px-2 text-xs max-md:h-11" aria-label="Show fewer {section}" onclick={() => onExpand(section, false)}>Show fewer</Button>
     {/if}
   {/if}
 {/snippet}
@@ -201,11 +213,9 @@
   {#if !collapsed}
   <div class="space-y-4">
   {#if error}
-    <div role="alert" class="space-y-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm">
-      <p class="font-medium text-destructive-text">Could not load facets</p>
-      <p class="break-words text-xs text-muted-foreground">{error}</p>
-      <Button variant="outline" size="sm" onclick={() => onRetry?.()}>Retry</Button>
-    </div>
+    <Notice tone="danger" compact title="Could not load facets" text={error}>
+      {#snippet actions()}<Button size="sm" variant="outline" class="h-8 max-md:h-11" onclick={() => onRetry?.()}>Retry</Button>{/snippet}
+    </Notice>
   {/if}
 
   {#if !facetsFailed}
@@ -274,6 +284,28 @@
     <h3 class={titleClass}>Service</h3>
     {@render list(serviceRows, facets?.services ?? [], 'service', 'services')}
   </section>
+  {/if}
+
+  {#if onTouches && (serviceOrder.length > 0 || touchServices.length > 0 || (selected.touches?.length ?? 0) > 0)}
+  <section class="space-y-1">
+    <h3 class={titleClass}>Touches service</h3>
+    <SelectField
+      class="w-full max-md:h-11"
+      size="sm"
+      aria-label="Touches service"
+      value={selected.touches?.[0] ?? ''}
+      onValueChange={onTouches}
+      options={[
+        { value: '', label: 'Any service' },
+        ...[...new Set([...(selected.touches ?? []), ...touchServices, ...serviceOrder])].sort().map((v) => ({ value: v, label: v })),
+      ]}
+    />
+    <p class="px-2 text-xs text-muted-foreground">Also when the trace starts elsewhere.</p>
+    {#if touchNote}<p class="px-2 text-xs text-muted-foreground">{touchNote}</p>{/if}
+  </section>
+  {/if}
+
+  {#if !facetsFailed}
 
   <section class="space-y-1 {loading && facets ? 'opacity-60' : ''}">
     <h3 class={titleClass}>Operation</h3>

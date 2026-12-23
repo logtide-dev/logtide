@@ -9,6 +9,9 @@ describe('buildPartialSuccess', () => {
   it('uses the singular for one span', () => {
     expect(buildPartialSuccess(1, 0).partialSuccess.errorMessage).toBe('1 span with invalid ids');
     expect(buildPartialSuccess(0, 1).partialSuccess.errorMessage).toBe('1 span failed PII masking');
+    expect(buildPartialSuccess(0, 0, 3, 1)).toEqual({
+      partialSuccess: { rejectedSpans: 3, errorMessage: '1 span with the id and start time of a span of another project, 2 spans not stored' },
+    });
     expect(buildPartialSuccess(1, 1)).toEqual({
       partialSuccess: { rejectedSpans: 2, errorMessage: '1 span with invalid ids, 1 span failed PII masking' },
     });

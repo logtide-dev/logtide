@@ -93,7 +93,7 @@ test.describe('SIEM Journey', () => {
 
     // The detection we caused is listed in the recent events and in the top threats
     await expect(page.getByText('Recent security events')).toBeVisible();
-    await expect(page.getByRole('button', { name: sigmaRuleTitle })).toBeVisible();
+    await expect(page.getByRole('button', { name: sigmaRuleTitle }).first()).toBeVisible();
     await expect(page.getByRole('table').getByText(sigmaRuleTitle, { exact: true })).toBeVisible();
   });
 
@@ -127,7 +127,7 @@ test.describe('SIEM Journey', () => {
     await expect(rowOf(page, resolvedTitle)).toHaveCount(0);
 
     // Narrow to Acknowledged only
-    await page.getByRole('button', { name: /Status:/ }).click();
+    await page.getByRole('button', { name: /^Status:/ }).click();
     await page.getByRole('checkbox', { name: 'Open', exact: true }).click();
     await page.keyboard.press('Escape');
     await expect(page).toHaveURL(/[?&]status=investigating(&|$)/);
@@ -136,7 +136,7 @@ test.describe('SIEM Journey', () => {
     await expect(rowOf(page, resolvedTitle)).toHaveCount(0);
 
     // Add Resolved
-    await page.getByRole('button', { name: /Status:/ }).click();
+    await page.getByRole('button', { name: /^Status:/ }).click();
     await page.getByRole('checkbox', { name: 'Resolved', exact: true }).click();
     await page.keyboard.press('Escape');
     await expect(page).toHaveURL(/status=investigating(%2C|,)resolved/);
@@ -153,7 +153,7 @@ test.describe('SIEM Journey', () => {
     await expect(rowOf(page, lowTitle)).toHaveCount(1, { timeout: 15000 });
     await expect(rowOf(page, manualTitle)).toHaveCount(1);
 
-    await page.getByRole('button', { name: /Severity:/ }).click();
+    await page.getByRole('button', { name: /^Severity:/ }).click();
     await page.getByRole('checkbox', { name: 'Low', exact: true }).click();
     await page.keyboard.press('Escape');
 
@@ -182,7 +182,7 @@ test.describe('SIEM Journey', () => {
 
     await page.getByRole('button', { name: 'Acknowledge' }).click();
     // The UI calls the "investigating" status Acknowledged
-    await expect(page.getByText('Acknowledged', { exact: true })).toBeVisible();
+    await expect(page.getByText('Acknowledged', { exact: true }).first()).toBeVisible();
     await expect(page.getByRole('button', { name: 'Acknowledge' })).toHaveCount(0);
     expect((await apiClient.getSiemIncident(id, organizationId)).incident.status).toBe('investigating');
 
@@ -224,17 +224,21 @@ test.describe('SIEM Journey', () => {
     await expect(timeline.getByText('Status changed from Acknowledged to Resolved', { exact: true })).toHaveCount(0);
   });
 
-  test('9. Incident built from a detection lists the detection in its timeline', async ({ page }) => {
+  test('9. Incident built from a detection lists the detection', async ({ page }) => {
     await page.goto(`${TEST_FRONTEND_URL}/dashboard/incidents/${sigmaIncidentId}`);
     await expect(page.getByRole('heading', { name: sigmaIncidentTitle, level: 1 })).toBeVisible({ timeout: 30000 });
 
-    const timeline = page.getByRole('region', { name: 'Incident timeline' });
-    await expect(timeline.getByText(sigmaRuleTitle, { exact: true })).toBeVisible();
-    await expect(timeline.getByText('siem-service', { exact: true })).toBeVisible();
+    const detection = page
+      .getByRole('region', { name: 'Incident timeline' })
+      .getByRole('listitem')
+      .filter({ hasText: sigmaLogMessage })
+      .last();
+    await expect(detection.getByText(sigmaRuleTitle, { exact: true })).toBeVisible();
+    await expect(detection.getByRole('link', { name: 'siem-service', exact: true })).toBeVisible();
 
-    await timeline.getByRole('button', { name: 'Show details' }).click();
-    await expect(timeline.getByText(sigmaLogMessage, { exact: true })).toBeVisible();
-    await expect(timeline.getByRole('link', { name: 'Open log' })).toBeVisible();
+    await detection.getByRole('button', { name: 'Show details' }).click();
+    await expect(detection.getByRole('paragraph').filter({ hasText: sigmaLogMessage })).toBeVisible();
+    await expect(detection.getByRole('link', { name: 'Open log' })).toBeVisible();
 
     const detail = await apiClient.getSiemIncident(sigmaIncidentId, organizationId);
     expect(detail.detections.map((d: { ruleTitle: string }) => d.ruleTitle)).toEqual([sigmaRuleTitle]);

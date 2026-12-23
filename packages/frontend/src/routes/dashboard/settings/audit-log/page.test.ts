@@ -5,6 +5,10 @@ const h = vi.hoisted(() => ({
   goto: vi.fn(),
   getAuditLog: vi.fn(),
   getAuditLogActions: vi.fn(),
+  getMembers: vi.fn(),
+}));
+vi.mock('$lib/api/organizations', () => ({
+  organizationsAPI: { getOrganizationMembers: h.getMembers },
 }));
 
 vi.mock('$app/navigation', () => ({ goto: h.goto }));
@@ -49,6 +53,7 @@ describe('audit log page', () => {
   beforeEach(() => {
     localStorage.clear();
     h.getAuditLog.mockReset();
+    h.getMembers.mockResolvedValue({ members: [] });
     h.getAuditLogActions.mockReset();
     h.getAuditLog.mockResolvedValue({ entries: [entry], total: 1 });
     h.getAuditLogActions.mockResolvedValue(['org.ownership_transferred']);
@@ -76,16 +81,27 @@ describe('audit log page', () => {
     expect(screen.getByText('Applies to: Organization')).toBeInTheDocument();
   });
 
-  it('ownership_transferred has a readable label', async () => {
+  it('says who did what, and opens the details from the row or its button', async () => {
     organizationStore.setCurrentOrganization(org('owner') as never);
     render(Page);
     await screen.findByText('1 event');
-    // appears in the table and the action filter
-    expect(screen.getAllByText('Ownership transferred').length).toBeGreaterThan(0);
-    await fireEvent.click(screen.getByText('owner@example.com'));
-    expect(
-      await screen.findByText('owner@example.com transferred ownership of the organization')
-    ).toBeInTheDocument();
+    const sentence = screen.getByRole('button', { name: 'owner@example.com transferred ownership of the organization' });
+    expect(sentence).toHaveAttribute('aria-expanded', 'false');
+    await fireEvent.click(sentence);
+    expect(sentence).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('Resource ID')).toBeInTheDocument();
+    // A click beside the button closes it again.
+    await fireEvent.click(sentence.closest('tr')!.querySelector('time')!);
+    expect(screen.queryByText('Resource ID')).toBeNull();
+  });
+
+  it('says the name of the person, the email in the tooltip, and that it failed', async () => {
+    organizationStore.setCurrentOrganization(org('owner') as never);
+    h.getMembers.mockResolvedValue({ members: [{ user: { id: 'user-1', name: 'Olivia Owner' } }] });
+    h.getAuditLog.mockResolvedValue({ entries: [{ ...entry, outcome: 'failure' }], total: 1 });
+    render(Page);
+    expect(await screen.findByText('Olivia Owner')).toHaveAttribute('title', 'owner@example.com');
+    expect(screen.getByText('Failed')).toBeInTheDocument();
   });
 
   it('loads all events first, then filters by the range picked in the controlled picker', async () => {
@@ -95,7 +111,7 @@ describe('audit log page', () => {
     expect(h.getAuditLog.mock.calls[0][0].from).toBeUndefined();
     expect(h.getAuditLog.mock.calls[0][0].to).toBeUndefined();
 
-    await fireEvent.click(screen.getByRole('button', { name: /Last 24 hours/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /All time/ }));
     await fireEvent.click(await screen.findByText('Last 7 days'));
 
     await waitFor(() => expect(h.getAuditLog).toHaveBeenCalledTimes(2));
@@ -109,6 +125,7 @@ describe('audit log refresh control', () => {
   beforeEach(() => {
     localStorage.clear();
     h.getAuditLog.mockReset();
+    h.getMembers.mockResolvedValue({ members: [] });
     h.getAuditLogActions.mockReset();
     h.getAuditLog.mockResolvedValue({ entries: [entry], total: 1 });
     h.getAuditLogActions.mockResolvedValue([]);

@@ -49,6 +49,11 @@ describe('StorageEngineFactory', () => {
       .toThrow('username is required');
   });
 
+  it('accepts MongoDB without a user: it may run without authentication', () => {
+    expect(() => StorageEngineFactory.create('mongodb', { ...validConfig, username: '', password: '' }))
+      .not.toThrow();
+  });
+
   it('allows empty password (ClickHouse default)', () => {
     expect(() => StorageEngineFactory.create('timescale', { ...validConfig, password: '' }))
       .not.toThrow();

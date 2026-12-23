@@ -6,6 +6,7 @@
  * @see https://opentelemetry.io/docs/specs/otel/logs/data-model/
  */
 
+import { MAX_JSON_DEPTH } from '@logtide/reservoir';
 import { mapSeverityToLevel, type LogTideLevel } from './severity-mapper.js';
 
 // ============================================================================
@@ -189,14 +190,14 @@ export function transformLogRecord(
   return {
     time: nanosToIso(record.timeUnixNano ?? record.observedTimeUnixNano),
     service: serviceName,
-    level: mapSeverityToLevel(record.severityNumber, record.severityText),
+    level: mapSeverityToLevel(boundedNumber(record.severityNumber), record.severityText),
     message: extractMessage(record.body),
     metadata: {
       ...(hostname !== undefined && { hostname }),
       ...baseMetadata,
       ...logMetadata,
       // Preserve original severity for debugging
-      ...(record.severityNumber !== undefined && {
+      ...(boundedNumber(record.severityNumber) !== undefined && {
         'otel.severity_number': record.severityNumber,
       }),
       ...(record.severityText && {
@@ -209,7 +210,7 @@ export function transformLogRecord(
       ...(Object.keys(resourceAttrs).length > 0 && { resource: resourceAttrs }),
     },
     trace_id: normalizeTraceId(record.traceId),
-    span_id: record.spanId || undefined,
+    span_id: boundedId(record.spanId) || undefined,
   };
 }
 
@@ -262,6 +263,26 @@ export function extractServiceName(attributes?: OtlpKeyValue[]): string {
   return 'unknown';
 }
 
+/** A 64-bit integer or a double written out takes about 20 characters. */
+export const MAX_NUMBER_LENGTH = 32;
+/** Trace and span ids are 32 and 16 hex characters. */
+export const MAX_ID_LENGTH = 64;
+/** Names of spans, events and metrics, and attribute keys. */
+export const MAX_NAME_LENGTH = 1024;
+
+/** A number field as it came, unless it is text too long to be a number. */
+export function boundedNumber<T>(value: T): T | undefined {
+  return typeof value === 'string' && value.length > MAX_NUMBER_LENGTH ? undefined : value;
+}
+
+export function boundedId<T>(id: T): T | undefined {
+  return typeof id === 'string' && id.length > MAX_ID_LENGTH ? undefined : id;
+}
+
+export function boundedName(name: string): string {
+  return name.length > MAX_NAME_LENGTH ? name.slice(0, MAX_NAME_LENGTH) : name;
+}
+
 /**
  * Nanoseconds as a bigint. The OTLP/JSON mapping writes 64-bit integers as
  * strings, but some senders write a JSON number (Proxmox VE does) or a number
@@ -269,6 +290,8 @@ export function extractServiceName(attributes?: OtlpKeyValue[]): string {
  */
 export function toNanos(nanos: string | bigint | number): bigint {
   if (typeof nanos === 'bigint') return nanos;
+  // Before BigInt, whose cost grows faster than the length of the text.
+  if (typeof nanos === 'string' && nanos.length > MAX_NUMBER_LENGTH) throw new Error('not a timestamp');
   if (typeof nanos === 'string') {
     try {
       return BigInt(nanos);
@@ -313,7 +336,7 @@ export function nanosToIso(nanos?: string | bigint | number): string {
  * @returns Trace ID string or undefined if invalid/empty
  */
 export function normalizeTraceId(traceId?: string): string | undefined {
-  if (!traceId) {
+  if (!traceId || !boundedId(traceId)) {
     return undefined;
   }
 
@@ -356,7 +379,11 @@ export function extractMessage(body?: OtlpAnyValue): string {
 
   // Array value - stringify
   if (body.arrayValue?.values) {
-    return JSON.stringify(body.arrayValue.values.map(extractMessage));
+    // Lists and objects in the list as JSON, not as JSON text: that would escape
+    // the inner levels again at each one, and 30 of them make a gigabyte.
+    return JSON.stringify(
+      body.arrayValue.values.map((item) => (item?.arrayValue || item?.kvlistValue ? anyValueToJs(item) : extractMessage(item)))
+    );
   }
 
   // KVList value - stringify as object
@@ -389,7 +416,7 @@ export function extractStructuredBody(
   if (!body) return undefined;
 
   if (body.arrayValue?.values) {
-    return body.arrayValue.values.map(anyValueToJs) as unknown[];
+    return body.arrayValue.values.map((item) => anyValueToJs(item));
   }
 
   if (body.kvlistValue?.values) {
@@ -415,13 +442,13 @@ export function attributesToRecord(
   if (!Array.isArray(attributes)) {
     // logtide-php <= 0.8.2 sends event attributes as a plain { key: value } object.
     for (const [key, value] of Object.entries(attributes as Record<string, unknown>)) {
-      result[key] = typeof value === 'string' ? sanitizeForPostgres(value) : value;
+      result[boundedName(key)] = typeof value === 'string' ? sanitizeForPostgres(value) : value;
     }
     return result;
   }
   for (const attr of attributes) {
     if (!attr || typeof attr.key !== 'string') continue;
-    result[attr.key] = anyValueToJs(attr.value);
+    result[boundedName(attr.key)] = anyValueToJs(attr.value);
   }
   return result;
 }
@@ -448,10 +475,12 @@ function withCamelCaseKeys(value: OtlpAnyValue): OtlpAnyValue {
 }
 
 /**
- * Convert OTLP AnyValue to JavaScript value.
+ * Convert OTLP AnyValue to JavaScript value. What is nested over the limit of
+ * the storage is cut just past it: enough for the record to be refused for it,
+ * alone, and not so deep that this overflows the stack for the whole request.
  */
-export function anyValueToJs(input?: OtlpAnyValue): unknown {
-  if (!input) return null;
+export function anyValueToJs(input?: OtlpAnyValue, depth = 0): unknown {
+  if (!input || depth > MAX_JSON_DEPTH) return null;
   const value = withCamelCaseKeys(input);
 
   if (value.stringValue !== undefined) return sanitizeForPostgres(value.stringValue);
@@ -461,6 +490,7 @@ export function anyValueToJs(input?: OtlpAnyValue): unknown {
     // lose precision when converted to Number, so keep them as strings so
     // downstream consumers (metadata) still see the exact value.
     if (typeof value.intValue === 'string') {
+      if (value.intValue.length > MAX_NUMBER_LENGTH) return value.intValue;
       const n = Number(value.intValue);
       return Number.isSafeInteger(n) ? n : value.intValue;
     }
@@ -470,13 +500,13 @@ export function anyValueToJs(input?: OtlpAnyValue): unknown {
   if (value.bytesValue !== undefined) return value.bytesValue;
 
   if (value.arrayValue?.values) {
-    return value.arrayValue.values.map(anyValueToJs);
+    return value.arrayValue.values.map((item) => anyValueToJs(item, depth + 1));
   }
 
   if (value.kvlistValue?.values) {
     const obj: Record<string, unknown> = {};
     for (const kv of value.kvlistValue.values) {
-      obj[kv.key] = anyValueToJs(kv.value);
+      obj[kv.key] = anyValueToJs(kv.value, depth + 1);
     }
     return obj;
   }

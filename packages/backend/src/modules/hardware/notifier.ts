@@ -9,6 +9,7 @@
  * delivery is logged and never throws.
  */
 import nodemailer, { type TransportOptions } from 'nodemailer';
+import { instrumentTransport } from '../../lib/email-status.js';
 import type { HardwareFinding } from '@logtide/shared';
 import { config, isSmtpConfigured } from '../../config/index.js';
 import { db } from '../../database/connection.js';
@@ -17,11 +18,14 @@ import {
   resolveChannelsForEvent,
   resolveFallbackEmails,
   toDeliveryTargets,
+  destinationTag,
   type DeliveryTargets,
 } from '../notification-channels/resolver.js';
-import { notifyPagerDutyTargets, hostOf } from '../notification-channels/dispatch.js';
+import { notifyOnCallTargets, notifyMessagingTargets, hostOf } from '../notification-channels/dispatch.js';
 import { webhookDispatcher, buildEnvelope } from '../webhooks/index.js';
 import { generateHardwareHealthEmail, getFrontendUrl } from '../../lib/email-templates.js';
+import { restrictedIncident, restrictedNotice, type IncidentRefs } from '../../modules/incidents/outgoing.js';
+import { generateRestrictedIncidentEmail } from '../../lib/email-templates.js';
 
 export type HardwareNotificationKind = 'degraded' | 'recovered';
 
@@ -94,13 +98,14 @@ function createTransporter() {
   if (config.SMTP_USER && config.SMTP_PASS) {
     opts.auth = { user: config.SMTP_USER, pass: config.SMTP_PASS };
   }
-  return nodemailer.createTransport(opts as TransportOptions);
+  return instrumentTransport(nodemailer.createTransport(opts as TransportOptions));
 }
 
 async function sendWebhook(
   target: DeliveryTargets['webhooks'][number],
   host: NotifiableHardwareHost,
-  n: HardwareNotification
+  n: HardwareNotification,
+  about: IncidentRefs
 ): Promise<void> {
   const type = eventTypeOf(n.kind);
   const envelope = buildEnvelope({
@@ -117,6 +122,7 @@ async function sendWebhook(
     organizationId: host.organizationId,
     eventType: type,
     eventId: `hardware:${host.id}:${n.status}:${n.changedAt.toISOString()}:${target.url}`,
+    about,
     payload: envelope,
   });
 }
@@ -138,6 +144,7 @@ export async function notifyHardware(host: NotifiableHardwareHost, n: HardwareNo
   });
   const targets = toDeliveryTargets(routing.channels);
   const data = buildHardwareHealthData(host, n);
+  const about: IncidentRefs = n.incidentId ? { incidentIds: [n.incidentId] } : { hardwareHostId: host.id };
 
   // In-app bell: on degradation only, for owners and admins, independent of routing.
   if (n.kind === 'degraded') {
@@ -187,15 +194,19 @@ export async function notifyHardware(host: NotifiableHardwareHost, n: HardwareNo
       link: data.link,
     });
     const prefix = n.kind === 'recovered' ? 'RESOLVED' : n.status === 'critical' ? 'CRITICAL' : 'WARNING';
+    const held = await restrictedIncident(host.organizationId, about);
+    const notice = held && restrictedNotice(held.incidentId);
+    const mail = notice
+      ? generateRestrictedIncidentEmail({ organizationName: org.name, message: notice.message, url: notice.link })
+      : { subject: `[${prefix}] ${data.title}`, html, text };
     await Promise.all(
       emailRecipients.map((email) =>
         transporter
           .sendMail({
+            ...destinationTag(routing.channels, [email]),
             from: config.SMTP_FROM,
             to: email,
-            subject: `[${prefix}] ${data.title}`,
-            html,
-            text,
+            ...mail,
           })
           .catch((err) => console.error(`[Hardware] email to ${email} failed:`, err))
       )
@@ -204,15 +215,32 @@ export async function notifyHardware(host: NotifiableHardwareHost, n: HardwareNo
 
   await Promise.all(
     targets.webhooks.map((target) =>
-      sendWebhook(target, host, n).catch((err) =>
+      sendWebhook(target, host, n, about).catch((err) =>
         console.error(`[Hardware] webhook failed for ${hostOf(target.url)}:`, err)
       )
     )
   );
 
-  if (targets.pagerDuty.length > 0) {
-    await notifyPagerDutyTargets(targets.pagerDuty, {
+  await notifyMessagingTargets(targets.messaging, {
+    organizationId: host.organizationId,
+    eventType: eventTypeOf(n.kind),
+    eventKey: `hardware:${host.id}:${n.status}:${n.changedAt.toISOString()}`,
+    about,
+    message: {
+      title: data.title,
+      body: data.message,
+      severity: n.status === 'critical' ? 'critical' : n.status === 'warning' ? 'medium' : 'informational',
+      link: data.link,
+      action: n.kind === 'degraded' ? 'trigger' : 'resolve',
+      dedupKey: `hardware:${n.incidentId ?? host.id}`,
+      occurredAt: n.changedAt.toISOString(),
+    },
+  });
+
+  if (targets.onCall.length > 0) {
+    await notifyOnCallTargets(targets.onCall, {
       organizationId: host.organizationId,
+      about,
       action: n.kind === 'degraded' ? 'trigger' : 'resolve',
       // One PagerDuty incident per LogTide incident (escalations update it).
       dedupKey: `hardware:${n.incidentId ?? host.id}`,
@@ -250,9 +278,10 @@ export async function resolveHardwarePagerDuty(
       projectId: host.projectId,
     });
     const targets = toDeliveryTargets(routing.channels);
-    if (targets.pagerDuty.length === 0) return;
-    await notifyPagerDutyTargets(targets.pagerDuty, {
+    if (targets.onCall.length === 0) return;
+    await notifyOnCallTargets(targets.onCall, {
       organizationId: host.organizationId,
+      about: { incidentIds: [incidentId] },
       action: 'resolve',
       dedupKey: `hardware:${incidentId}`,
       eventType: 'hardware.health.recovered',

@@ -1,27 +1,63 @@
-import type { GeoIpStep, LogForPipeline } from '../types.js';
+import type { GeoIpHitOptions, GeoIpStep, LogForPipeline } from '../types.js';
 import { buildGeoHit, buildGeoLabel, buildGeoPlace, normalizeHitHost } from '../geo-place.js';
+import { isMaskingLabel } from '../../pii-masking/masked-text.js';
 
-// Lazy import to avoid crashing when GeoLite2 DB is not present
-async function tryGeoLookup(ip: string): Promise<Record<string, unknown> | null> {
+export type GeoLookup = (ip: string) => object | null;
+
+let geoLookup: GeoLookup | null = null;
+
+/**
+ * The lookup, null when it is not available. Imported on first use to avoid
+ * crashing when GeoLite2 DB is not present, then kept: an import per log is
+ * far slower than the lookup itself.
+ */
+export async function loadGeoLookup(): Promise<GeoLookup | null> {
+  if (geoLookup) return geoLookup;
   try {
     const { geoLite2Service } = await import('../../siem/geolite2-service.js');
-    const geo = geoLite2Service.lookup(ip);
-    return geo ? (geo as unknown as Record<string, unknown>) : null;
+    geoLookup = (ip) => geoLite2Service.lookup(ip);
+    return geoLookup;
   } catch {
     return null;
   }
+}
+
+export function hitHostField(hit: GeoIpHitOptions): string {
+  return hit.hostField || 'http_host';
+}
+
+/**
+ * Value of `<target>_hit`, or null without a host. Exported because it is
+ * built again from the masked host and role once PII masking has run.
+ */
+export function buildHitField(
+  hit: GeoIpHitOptions,
+  label: string,
+  meta: Record<string, unknown>
+): string | null {
+  const value = meta[hitHostField(hit)];
+  const host = isMaskingLabel(value) ? value : normalizeHitHost(value);
+  if (!host) return null;
+  return buildGeoHit(label, host, hit.roleField ? meta[hit.roleField] : undefined);
 }
 
 export async function runGeoIpStep(
   step: GeoIpStep,
   log: LogForPipeline
 ): Promise<Record<string, unknown>> {
-  const meta = log.metadata ?? {};
+  return extractGeoFields(step, log.metadata ?? {}, await loadGeoLookup());
+}
+
+export function extractGeoFields(
+  step: GeoIpStep,
+  meta: Record<string, unknown>,
+  lookup: GeoLookup | null
+): Record<string, unknown> {
   const ip = meta[step.field];
   if (typeof ip !== 'string' || !ip) return {};
 
   try {
-    const geo = await tryGeoLookup(ip);
+    const geo = lookup?.(ip) as Record<string, unknown> | null | undefined;
     if (!geo) return {};
 
     // Nested object (backward compatible) plus flat keys the dashboard geo map
@@ -60,11 +96,8 @@ export async function runGeoIpStep(
       if (label) {
         out[`${step.target}_label`] = label;
         if (step.hit) {
-          const host = normalizeHitHost(meta[step.hit.hostField || 'http_host']);
-          if (host) {
-            const role = step.hit.roleField ? meta[step.hit.roleField] : undefined;
-            out[`${step.target}_hit`] = buildGeoHit(label, host, role);
-          }
+          const hit = buildHitField(step.hit, label, meta);
+          if (hit) out[`${step.target}_hit`] = hit;
         }
       }
     }

@@ -2,6 +2,7 @@
 // Custom Dashboards API client
 // ============================================================================
 
+import { viewerTimeZone } from '$lib/utils/day-buckets';
 import { getApiUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
 import type {
@@ -220,7 +221,13 @@ class CustomDashboardsAPI {
       `/${dashboardId}/panels/data`,
       {
         method: 'POST',
-        body: JSON.stringify({ organizationId, panelIds, timeRange, variables }),
+        body: JSON.stringify({
+          organizationId,
+          panelIds,
+          timeRange,
+          variables,
+          timezone: viewerTimeZone(),
+        }),
       }
     );
   }

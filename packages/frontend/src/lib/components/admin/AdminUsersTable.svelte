@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import type { UserBasic } from '$lib/api/admin';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn, DataTableSort } from '$lib/components/app/data-table';
   import Avatar from '$lib/components/app/Avatar.svelte';
@@ -14,20 +15,24 @@
     sort?: DataTableSort;
     loading?: boolean;
     empty?: Snippet;
+    /** How many there are over all pages. */
+    total?: number;
+    /** The pages, at the foot of the card. */
+    footer?: Snippet;
   }
 
-  let { users, sort = $bindable(undefined), loading = false, empty }: Props = $props();
+  let { users, sort = $bindable(undefined), loading = false, empty, total = users.length, footer }: Props = $props();
 
   // Snippets declared in the template are typed loosely by svelte-check.
   const asCell = (s: unknown) => s as Snippet<[UserBasic]>;
 
   const columns: DataTableColumn<UserBasic>[] = [
-    { key: 'email', header: 'User', sortable: true, class: 'min-w-[14rem] max-w-[24rem]', cell: asCell(userCell) },
-    { key: 'role', header: 'Role', cell: asCell(roleCell) },
-    { key: 'status', header: 'Status', cell: asCell(statusCell) },
-    { key: 'orgs', header: 'Organizations', class: 'text-right tabular-nums', cell: asCell(orgsCell) },
-    { key: 'last_login', header: 'Last login', sortable: true, class: 'whitespace-nowrap', cell: asCell(lastLoginCell) },
-    { key: 'created_at', header: 'Created', sortable: true, class: 'whitespace-nowrap', cell: asCell(createdCell) },
+    { key: 'email', header: 'User', sortable: true, main: true, cell: asCell(userCell) },
+    { key: 'role', header: 'Role', priority: 2, fold: 'plain', cell: asCell(roleCell) },
+    { key: 'status', header: 'Status', priority: 1, fold: 'plain', cell: asCell(statusCell) },
+    { key: 'orgs', header: 'Organizations', priority: 4, class: 'text-right tabular-nums', cell: asCell(orgsCell) },
+    { key: 'last_login', header: 'Last login', sortable: true, priority: 3, cell: asCell(lastLoginCell) },
+    { key: 'created_at', header: 'Created', sortable: true, priority: 5, cell: asCell(createdCell) },
   ];
 </script>
 
@@ -37,7 +42,7 @@
     <div class="min-w-0">
       <a
         href="/dashboard/admin/users/{u.id}"
-        class="block truncate font-medium underline-offset-4 hover:text-primary hover:underline"
+        class="block truncate font-medium underline-offset-4 hover:text-primary-text hover:underline"
       >
         {u.email}
       </a>
@@ -79,7 +84,7 @@
 {#snippet mobileRow(u: UserBasic)}
   <div class="space-y-1.5">
     <div class="flex items-start justify-between gap-2">
-      <a href="/dashboard/admin/users/{u.id}" class="min-w-0 truncate font-medium hover:text-primary">{u.email}</a>
+      <a href="/dashboard/admin/users/{u.id}" class="min-w-0 truncate font-medium hover:text-primary-text">{u.email}</a>
       <SeverityBadge kind="state" value={u.disabled ? 'disabled' : 'active'} />
     </div>
     <p class="text-xs text-muted-foreground">
@@ -91,12 +96,15 @@
   </div>
 {/snippet}
 
-<DataTable
-  {columns}
-  rows={users}
-  {loading}
-  rowKey={(u) => u.id}
-  bind:sort
-  mobileRow={asCell(mobileRow)}
-  {empty}
-/>
+<ListPanel label="Users" count={total} noun={['user', 'users']} {loading} {footer}>
+  <DataTable
+    {columns}
+    rows={users}
+    {loading}
+    rowKey={(u) => u.id}
+    rowHref={(u) => `/dashboard/admin/users/${u.id}`}
+    bind:sort
+    mobileRow={asCell(mobileRow)}
+    {empty}
+  />
+</ListPanel>

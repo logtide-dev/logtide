@@ -51,6 +51,8 @@
 
   let liveRows = $state<LogTableRow[]>([]);
   let liveStatus = $state<'connecting' | 'live' | 'reconnecting' | 'failed'>('connecting');
+  /** The server left logs out, or let the connection go, because it was not keeping up. */
+  let behind = $state(false);
   let ws: WebSocket | null = null;
   let destroyed = false;
   let retries = 0;
@@ -91,12 +93,13 @@
         // Paused panels freeze what they already show. The socket stays open
         // so resuming picks the stream back up without a reconnect.
         if (paused) return;
-        let parsed: { type?: string; logs?: WsLog[] };
+        let parsed: { type?: string; logs?: WsLog[]; skipped?: number };
         try {
           parsed = JSON.parse(ev.data as string);
         } catch {
           return;
         }
+        if (parsed.type === 'warning' && parsed.skipped !== undefined) behind = true;
         if (parsed.type !== 'logs' || !Array.isArray(parsed.logs)) return;
         // The WS helper only forwards a single level filter, so multi-level
         // configs filter here on the client.
@@ -107,7 +110,16 @@
         // Newest first, capped at maxRows.
         liveRows = [...incoming.map(toRow).reverse(), ...liveRows].slice(0, config.maxRows);
       };
-      socket.onclose = () => scheduleReconnect();
+      socket.onclose = (ev) => {
+        if (ev?.code === 1013) behind = true;
+        // Refused: access, sign-in or the query. Trying again changes nothing.
+        if (ev?.code === 1008) {
+          ws = null;
+          liveStatus = 'failed';
+          return;
+        }
+        scheduleReconnect();
+      };
       socket.onerror = () => socket.close();
     } catch {
       scheduleReconnect();
@@ -135,6 +147,7 @@
     if (!live) return;
     destroyed = false;
     retries = 0;
+    behind = false;
     liveStatus = 'connecting';
     void connect();
     return () => {
@@ -181,9 +194,12 @@
           ? stateTone('ok').dot
           : liveStatus === 'failed'
             ? stateTone('failed').dot
-            : stateTone('acknowledged').dot + ' animate-pulse'}"
+            : stateTone('warning').dot + ' animate-pulse'}"
       ></span>
       {liveStatus === 'live' ? 'live' : liveStatus === 'failed' ? 'stream unavailable' : 'connecting'}
+      {#if behind}
+        <span role="status" class="normal-case text-warning-text">some logs were skipped: the connection is slow</span>
+      {/if}
     </div>
   {/if}
   {#if rows.length === 0}

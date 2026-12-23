@@ -89,6 +89,12 @@ describe('capability registry', () => {
     if (def.kind === 'limit') expect(def.defaultLimit).toBeNull();
   });
 
+  it('sigma.repositories.max is a limit with unlimited default', () => {
+    const def = CAPABILITIES['sigma.repositories.max'];
+    expect(def.kind).toBe('limit');
+    if (def.kind === 'limit') expect(def.defaultLimit).toBeNull();
+  });
+
   it('defaults every quota to null (unlimited) so OSS never blocks', () => {
     const quotas: CapabilityName[] = [
       'ingestion.max_bytes_monthly',

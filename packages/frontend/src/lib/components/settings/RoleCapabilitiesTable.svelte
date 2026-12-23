@@ -14,7 +14,7 @@
       <tr class="border-b border-border text-left text-muted-foreground">
         <th scope="col" class="py-2 pr-4 font-medium">Capability</th>
         {#each COLUMNS as role (role)}
-          <th scope="col" class="px-3 py-2 text-center font-medium">{roleLabel(role)}</th>
+          <th scope="col" class="px-1.5 py-2 text-center font-medium sm:px-3">{roleLabel(role)}</th>
         {/each}
       </tr>
     </thead>
@@ -23,7 +23,7 @@
         <tr class="border-b border-border last:border-0" data-testid="role-capability-row">
           <th scope="row" class="py-2 pr-4 text-left font-normal">{cap.label}</th>
           {#each COLUMNS as role (role)}
-            <td class="px-3 py-2 text-center">
+            <td class="px-1.5 py-2 text-center sm:px-3">
               {#if cap.roles.includes(role)}
                 <span role="img" aria-label="Allowed" class="inline-flex text-success-text">
                   <Check class="w-4 h-4" aria-hidden="true" />

@@ -37,9 +37,12 @@ describe('DataTable on phones', () => {
     expect(screen.getAllByTestId('mobile-row').map((el) => el.textContent)).toEqual(['Alpha (a)', 'Bravo (b)']);
   });
 
-  it('keeps the table when no phone row is given', () => {
+  it('makes a card of the columns when no phone row is given', () => {
     render(Harness, { rows });
-    expect(screen.getByRole('table')).toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    const [card] = screen.getAllByRole('listitem');
+    expect(card).toHaveTextContent('Alpha');
+    expect(card).toHaveTextContent('Identifier a');
   });
 
   it('selects rows and all rows with labelled checkboxes', async () => {

@@ -170,6 +170,116 @@ describe('metric rule evaluation (ungrouped)', () => {
     expect((await getRuleRow(rule.id)).state).toBe('ok');
   });
 
+  it('every window is evaluated exactly once, also when a pass crosses a minute', async () => {
+    const rules = [await metricRule(config()), await metricRule(config()), await metricRule(config())];
+    const base = Math.floor(NOW.getTime() / 60_000) * 60_000;
+    const windows = new Map<string, number[]>();
+    vi.useFakeTimers({ toFake: ['Date'], now: base });
+    runSpy.mockImplementation(async (req) => {
+      const { organizationId, to } = req as { organizationId: string; to: string };
+      windows.set(organizationId, [...(windows.get(organizationId) ?? []), (Date.parse(to) - base) / 60_000]);
+      vi.setSystemTime(Date.now() + 8_000);
+      return response(req);
+    });
+    try {
+      for (let minute = 0; minute < 8; minute++) {
+        vi.setSystemTime(base + minute * 60_000 + 50_000);
+        await alertsService.checkAlertRules();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    for (const { organization } of rules) {
+      const seen = windows.get(organization.id)!;
+      expect(seen).toEqual(seen.map((_, i) => seen[0] + i));
+      expect(seen.length).toBeGreaterThanOrEqual(8);
+    }
+  });
+
+  it.each([
+    ['the rule itself', async (id: string, organizationId: string, enabled: boolean) => void (await alertsService.updateAlertRule(id, organizationId, { enabled }))],
+    ['what it follows (linked Sigma rules, packs)', async (id: string, organizationId: string, enabled: boolean) =>
+      void (await db.transaction().execute((trx) => alertsService.switchWithin(trx, id, organizationId, enabled)))],
+  ])('a rule that was off does not fire for the time it was off: switched with %s', async (_name, turn) => {
+    const { rule, organization } = await metricRule(config({ forEvaluations: 2 }));
+    const base = Math.floor(NOW.getTime() / 60_000) * 60_000;
+    const asked: number[] = [];
+    runSpy.mockImplementation(async (req) => {
+      const minute = (Date.parse((req as { to: string }).to) - base) / 60_000;
+      asked.push(minute);
+      values = { '': minute >= 2 && minute <= 9 ? 0.95 : 0.1 };
+      return response(req);
+    });
+    await run(NOW);
+    await turn(rule.id, organization.id, false);
+    expect(await run(plus(NOW, 5))).toEqual([]);
+    await turn(rule.id, organization.id, true);
+    expect(await run(plus(NOW, 10))).toEqual([]);
+    expect(await run(plus(NOW, 11))).toEqual([]);
+    expect(asked).toEqual([0, 10, 11]);
+    // Saving a rule that is on already loses nothing.
+    await turn(rule.id, organization.id, true);
+    await run(plus(NOW, 13));
+    expect(asked).toEqual([0, 10, 11, 12, 13]);
+  });
+
+  it('breaches before a hole do not count with those after it, and the owner sees the hole', async () => {
+    const { rule, organization } = await metricRule(config({ forEvaluations: 3 }));
+    const base = Math.floor(NOW.getTime() / 60_000) * 60_000;
+    runSpy.mockImplementation(async (req) => {
+      const minute = (Date.parse((req as { to: string }).to) - base) / 60_000;
+      values = { '': [0, 1, 58].includes(minute) ? 0.95 : 0.1 };
+      return response(req);
+    });
+    await run(NOW);
+    await run(plus(NOW, 1));
+    expect((await alertsService.getAlertRule(rule.id, organization.id))!.lastGap).toBeNull();
+    expect(await run(plus(NOW, 60))).toEqual([]);
+    expect((await alertsService.getAlertRule(rule.id, organization.id))!.lastGap).toEqual({
+      from: plus(NOW, 1).toISOString(),
+      to: plus(NOW, 58).toISOString(),
+    });
+  });
+
+  it('a hole ends the count also when the first window after it has no data', async () => {
+    const { rule, organization } = await metricRule(config({ forEvaluations: 3 }));
+    values = { '': 0.95 };
+    await run(NOW);
+    await run(plus(NOW, 1));
+    values = {};
+    await run(plus(NOW, 60));
+    expect(await instances(rule.id, organization.id)).toEqual([]);
+    values = { '': 0.95 };
+    expect(await run(plus(NOW, 61))).toEqual([]);
+    expect(await instances(rule.id, organization.id)).toMatchObject([{ consecutive_breaches: 1 }]);
+  });
+
+  it.each([[0, 20], [0, 50], [1, 0], [2, 0]])('two workers whose clocks differ by %i min %i s count each minute once', async (minutes, seconds) => {
+    const { rule, organization } = await metricRule(config({ forEvaluations: 100 }));
+    values = { '': 0.95 };
+    for (let minute = 0; minute < 10; minute++) {
+      await run(plus(NOW, minute));
+      await run(new Date(plus(NOW, minute + minutes).getTime() + seconds * 1000));
+    }
+    const asked = runSpy.mock.calls.map(([req]) => (req as { to: string }).to);
+    expect(new Set(asked).size).toBe(asked.length);
+    expect(await instances(rule.id, organization.id)).toMatchObject([{ consecutive_breaches: asked.length }]);
+  });
+
+  it('an edit of the definition starts the count again, saving the same one does not', async () => {
+    values = { '': 0.95 };
+    const cfg = config({ forEvaluations: 3 });
+    const { rule, organization } = await metricRule(cfg);
+    await run(NOW);
+    await run(plus(NOW, 1));
+    await alertsService.updateAlertRule(rule.id, organization.id, { name: 'Renamed', metricConfig: { ...cfg } });
+    expect(await instances(rule.id, organization.id)).toMatchObject([{ consecutive_breaches: 2 }]);
+    await alertsService.updateAlertRule(rule.id, organization.id, { metricConfig: { ...cfg, threshold: 0.5 } });
+    expect(await run(plus(NOW, 2))).toEqual([]);
+    expect(await run(plus(NOW, 3))).toEqual([]);
+    expect((await run(plus(NOW, 4))).map((r) => r.kind)).toEqual(['triggered']);
+  });
+
   it('fires after N breaching runs, stays quiet while firing, resolves once', async () => {
     const { rule, organization } = await metricRule(config({ forEvaluations: 2 }));
     values = { '': 0.95 };
@@ -262,16 +372,16 @@ describe('metric rule evaluation (ungrouped)', () => {
     expect(await run(NOW)).toHaveLength(1);
 
     values = {};
-    // Streak starts at minute 6; the 10th run at minute 66 reaches 10 evaluations and 60 minutes.
-    for (let i = 1; i <= 9; i++) {
-      expect(await run(plus(NOW, i * 6))).toEqual([]);
+    // Streak starts at minute 1 and reaches 60 minutes at minute 61, long after 10 evaluations.
+    for (let minute = 1; minute <= 60; minute++) {
+      expect(await run(plus(NOW, minute))).toEqual([]);
     }
     expect(await instances(rule.id, organization.id)).toMatchObject([
-      { state: 'firing', no_data_evaluations: 9 },
+      { state: 'firing', no_data_evaluations: 60 },
     ]);
     expect(resolveSpy).not.toHaveBeenCalled();
 
-    const out = await run(plus(NOW, 66));
+    const out = await run(plus(NOW, 61));
     expect(out).toEqual([
       expect.objectContaining({
         kind: 'resolved',
@@ -456,6 +566,8 @@ describe('metric rule evaluation (grouped)', () => {
       unfoldedGroups: true,
       maxRawSeries: MAX_INTERNAL_RAW_SERIES,
       rank: { direction: 'lowest', from: new Date(to - 5 * 60_000).toISOString() },
+      engineReads: 2,
+      signal: expect.any(AbortSignal),
     });
   });
 
@@ -476,7 +588,7 @@ describe('metric rule evaluation (grouped)', () => {
 
     // Without the partial warning the same absence is no data again.
     warnings = [];
-    await run(plus(NOW, 96));
+    await run(plus(NOW, 91));
     expect(await instances(rule.id, organization.id)).toMatchObject([
       { group_key: 'host.name=web-1', no_data_evaluations: 1 },
       { group_key: 'host.name=web-2', no_data_evaluations: 0 },

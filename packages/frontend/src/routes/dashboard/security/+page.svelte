@@ -13,7 +13,7 @@
 		dashboardStats,
 		dashboardLoading,
 		dashboardError,
-		realtimeEnabled,
+		sseStatus,
 		lastSseEvent,
 	} from '$lib/stores/siem';
 	import {
@@ -21,7 +21,7 @@
 		type DetectionEvent,
 		type TopThreat,
 		type AffectedService,
-		type MitreHeatmapCell,
+		getCoverage,
 	} from '$lib/api/siem';
 	import { projectsAPI } from '$lib/api/projects';
 	import { layoutStore } from '$lib/stores/layout';
@@ -36,12 +36,13 @@
 	import RecentEventsTable from '$lib/components/siem/dashboard/RecentEventsTable.svelte';
 	import TopThreatsCompact from '$lib/components/siem/dashboard/TopThreatsCompact.svelte';
 	import AffectedServicesCompact from '$lib/components/siem/dashboard/AffectedServicesCompact.svelte';
-	import MitreHeatmap from '$lib/components/siem/dashboard/MitreHeatmap.svelte';
+	import SeverityChart from '$lib/components/siem/dashboard/SeverityChart.svelte';
+	import CoverageCard from '$lib/components/siem/dashboard/CoverageCard.svelte';
 	import DetectionPacksGalleryDialog from '$lib/components/DetectionPacksGalleryDialog.svelte';
 	import Radio from '@lucide/svelte/icons/radio';
-	import { incidentsLink, detectionLink, toSecurityRange } from './overview-links';
-
-	const SCOPE_PRESETS = ['24h', '7d', '30d'] as const;
+	import { incidentsLink, detectionLink } from '$lib/components/siem/shared/security-links';
+	import { toSecurityWindow, windowBounds, windowSpanMs } from '$lib/utils/security-window';
+	import type { CoverageSummary } from '@logtide/shared';
 
 	let maxWidthClass = $state('max-w-7xl');
 	let containerPadding = $state('px-4 py-6');
@@ -58,7 +59,14 @@
 	// projects (the SIEM dashboard accepts a single project only).
 	const projectId = $derived($scopeStore.projectIds.length === 1 ? $scopeStore.projectIds[0] : undefined);
 	const severalProjects = $derived($scopeStore.projectIds.length > 1);
-	const securityRange = $derived(toSecurityRange($scopeStore.range));
+	const timeWindow = $derived(toSecurityWindow($scopeStore.range));
+
+	// A range chosen by hand is fixed: nothing new arrives in it.
+	const reachesNow = $derived($scopeStore.range.kind === 'preset');
+
+	let coverage = $state<CoverageSummary | null>(null);
+	let coverageFailed = $state(false);
+	let coverageSequence = 0;
 
 	let loadKey = '';
 	let eventsSequence = 0;
@@ -66,15 +74,22 @@
 	// A burst of detections arrives as one stream event each: reload once
 	// after the burst instead of once per event.
 	const REALTIME_RELOAD_DELAY_MS = 1000;
+	// Events that never pause must not keep the reload waiting for ever.
+	const REALTIME_RELOAD_MAX_WAIT_MS = 5000;
+	let burstStartedAt = 0;
 	let realtimeReloadTimer: ReturnType<typeof setTimeout> | null = null;
 
 	function scheduleRealtimeReload() {
 		if (realtimeReloadTimer) clearTimeout(realtimeReloadTimer);
-		realtimeReloadTimer = setTimeout(() => {
-			realtimeReloadTimer = null;
-			loadDashboard();
-			loadRecentEvents();
-		}, REALTIME_RELOAD_DELAY_MS);
+		else burstStartedAt = Date.now();
+		const left = burstStartedAt + REALTIME_RELOAD_MAX_WAIT_MS - Date.now();
+		realtimeReloadTimer = setTimeout(
+			() => {
+				realtimeReloadTimer = null;
+				loadAll();
+			},
+			Math.max(0, Math.min(REALTIME_RELOAD_DELAY_MS, left))
+		);
 	}
 
 	onDestroy(() => {
@@ -95,7 +110,7 @@
 	async function loadDashboard() {
 		const org = $currentOrganization;
 		if (!org) return;
-		siemStore.setTimeRange(securityRange);
+		siemStore.setWindow(timeWindow);
 		await siemStore.loadDashboard(org.id, projectId);
 	}
 
@@ -109,6 +124,7 @@
 				organizationId: org.id,
 				projectId,
 				category: 'security',
+				...windowBounds(timeWindow),
 				limit: 10,
 			});
 			if (sequence === eventsSequence) recentEvents = result.detections;
@@ -119,15 +135,33 @@
 		}
 	}
 
+	async function loadCoverage() {
+		const org = $currentOrganization;
+		if (!org) return;
+		const sequence = ++coverageSequence;
+		coverageFailed = false;
+		try {
+			const result = await getCoverage({ organizationId: org.id, projectId, window: timeWindow });
+			if (sequence === coverageSequence) coverage = result.summary;
+		} catch (e) {
+			console.error('Failed to load the coverage:', e);
+			if (sequence === coverageSequence) coverageFailed = true;
+		}
+	}
+
+	function loadAll() {
+		return Promise.all([loadDashboard(), loadRecentEvents(), loadCoverage()]);
+	}
+
 	// The stream keeps the page live; the control adds a manual reload and an optional interval (off).
 	const autoRefresh = createAutoRefresh({
 		key: 'security-overview',
-		onRefresh: () => Promise.all([loadDashboard(), loadRecentEvents()]),
+		onRefresh: loadAll,
 		disabled: () => !$currentOrganization,
 	});
 
 	async function retry() {
-		await Promise.all([loadDashboard(), loadRecentEvents()]);
+		await loadAll();
 	}
 
 	function handleThreatClick(threat: TopThreat) {
@@ -136,10 +170,6 @@
 
 	function handleServiceClick(service: AffectedService) {
 		goto(incidentsLink({ service: service.serviceName }));
-	}
-
-	function handleMitreClick(cell: MitreHeatmapCell) {
-		goto(incidentsLink({ technique: cell.technique }));
 	}
 
 	function handleEventClick(event: DetectionEvent) {
@@ -163,18 +193,19 @@
 		if (!browser || !org) {
 			siemStore.clear();
 			recentEvents = [];
+			coverage = null;
 			loadKey = '';
 			return;
 		}
 
-		const key = `${org.id}|${projectId ?? ''}|${securityRange}`;
+		const key = `${org.id}|${projectId ?? ''}|${JSON.stringify(timeWindow)}`;
 		if (key === loadKey) return;
 		const orgChanged = !loadKey.startsWith(`${org.id}|`);
 		loadKey = key;
 
 		untrack(() => {
-			loadDashboard();
-			loadRecentEvents();
+			if (orgChanged) coverage = null;
+			loadAll();
 			if (orgChanged) siemStore.startRealtimeUpdates(org.id);
 		});
 	});
@@ -192,12 +223,11 @@
 		}
 	});
 
-	let isEmpty = $derived(
-		$dashboardStats !== null &&
-			!$dashboardStats.totalDetections &&
-			!$dashboardStats.totalIncidents &&
-			(!$dashboardStats.topThreats || $dashboardStats.topThreats.length === 0)
+	const quiet = $derived(
+		$dashboardStats !== null && !$dashboardStats.totalDetections && !$dashboardStats.totalIncidents
 	);
+	// Nothing found and nothing looking: the way out is to switch rules on.
+	const noRules = $derived(quiet && !$dashboardStats?.enabledRules);
 </script>
 
 <svelte:head>
@@ -210,16 +240,28 @@
 		description="Detections and incidents found by your detection rules."
 	>
 		{#snippet meta()}
-			{#if $realtimeEnabled}
-				<span class="flex items-center gap-1 text-xs {stateTone('ok').text}">
-					<Radio class="w-3 h-3 animate-pulse" aria-hidden="true" />
-					<span>Live</span>
-				</span>
-			{/if}
+			<span role="status" class="text-xs">
+				{#if !reachesNow}
+					<span class="text-muted-foreground">Not live: a past range</span>
+				{:else if $sseStatus === 'live'}
+					<span class="flex items-center gap-1 {stateTone('ok').text}">
+						<Radio class="w-3 h-3 animate-pulse" aria-hidden="true" />
+						Live
+					</span>
+				{:else if $sseStatus === 'reconnecting'}
+					<span class="text-warning-text">Reconnecting</span>
+				{:else if $sseStatus === 'disconnected'}
+					<span class="text-muted-foreground">Not live</span>
+				{/if}
+			</span>
 		{/snippet}
 		{#snippet actions()}
-			<ScopeBar mode="multi" {projects} presets={[...SCOPE_PRESETS]} hideZoneOnMobile />
-			<RefreshControl refresh={autoRefresh} busy={$dashboardLoading} note="This page updates live" />
+			<ScopeBar mode="multi" {projects} hideZoneOnMobile />
+			<RefreshControl
+				refresh={autoRefresh}
+				busy={$dashboardLoading}
+				note={reachesNow && $sseStatus === 'live' ? 'Also reloads when an incident changes' : 'Not updating by itself'}
+			/>
 			<Button variant="outline" size="sm" class="h-8 max-md:h-11 max-md:flex-1" href={incidentsLink({})}>View incidents</Button>
 		{/snippet}
 	</PageHeader>
@@ -246,24 +288,45 @@
 			<Skeleton class="h-48 rounded-lg" />
 			<Skeleton class="h-48 rounded-lg" />
 		</div>
-	{:else if isEmpty}
+	{:else if noRules}
 		<EmptyState
 			variant="setup"
-			title="No detections yet"
-			description="Enable detection rules to start finding threats in your logs"
+			title="No detection rules are on"
+			description="Turn on detection rules to start finding threats in your logs"
 		>
 			{#snippet actions()}
 				<Button onclick={() => goto('/dashboard/security/rules')}>Open detection rules</Button>
 				<Button variant="outline" onclick={() => (showPacks = true)}>Browse detection packs</Button>
 			{/snippet}
 		</EmptyState>
+	{:else if quiet}
+		<div class="mb-4">
+			<EmptyState
+				variant="no-data"
+				title="No detections in this period"
+				description="{$dashboardStats.enabledRules.toLocaleString('en-US')} detection rules are on and found nothing. Try a longer period, or check that they can match your logs."
+			>
+				{#snippet actions()}
+					<Button variant="outline" href="/dashboard/security/coverage">Open ATT&CK coverage</Button>
+					<Button variant="outline" href="/dashboard/security/log-sources">Open log sources</Button>
+				{/snippet}
+			</EmptyState>
+		</div>
+		<CoverageCard summary={coverage} failed={coverageFailed} />
 	{:else}
 		<div class="mb-4">
 			<StatsBar stats={$dashboardStats} />
 		</div>
 
+		<div class="mb-4 grid gap-4 lg:grid-cols-3">
+			<div class="min-w-0 lg:col-span-2">
+				<TimelineWidget data={$dashboardStats?.timeline} spanMs={windowSpanMs(timeWindow)} />
+			</div>
+			<SeverityChart distribution={$dashboardStats?.severityDistribution} />
+		</div>
+
 		<div class="mb-4">
-			<TimelineWidget data={$dashboardStats?.timeline} timeRange={securityRange} />
+			<CoverageCard summary={coverage} failed={coverageFailed} />
 		</div>
 
 		<div class="mb-4">
@@ -274,7 +337,7 @@
 			/>
 		</div>
 
-		<div class="grid gap-4 md:grid-cols-2 mb-4">
+		<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
 			<TopThreatsCompact
 				threats={$dashboardStats?.topThreats}
 				onThreatClick={handleThreatClick}
@@ -283,10 +346,6 @@
 				services={$dashboardStats?.affectedServices}
 				onServiceClick={handleServiceClick}
 			/>
-		</div>
-
-		<div>
-			<MitreHeatmap cells={$dashboardStats?.mitreHeatmap} onCellClick={handleMitreClick} />
 		</div>
 	{/if}
 

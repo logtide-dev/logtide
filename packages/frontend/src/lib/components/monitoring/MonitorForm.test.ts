@@ -2,8 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
 const store = vi.hoisted(() => ({ create: vi.fn(), update: vi.fn() }));
-const api = vi.hoisted(() => ({ getMonitorChannels: vi.fn(), setMonitorChannels: vi.fn() }));
+const api = vi.hoisted(() => ({ getMonitorChannels: vi.fn(), setMonitorChannels: vi.fn(), previewDomain: vi.fn() }));
 const logs = vi.hoisted(() => ({ getServices: vi.fn() }));
+const projectsApi = vi.hoisted(() => ({ getProjects: vi.fn() }));
 const caps = vi.hoisted(() => ({ floor: null as number | null }));
 
 vi.mock('$lib/stores/monitoring', () => ({ monitoringStore: store }));
@@ -11,6 +12,7 @@ vi.mock('$lib/stores/toast', () => ({
   toastStore: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
 }));
 vi.mock('$lib/api/monitoring', () => api);
+vi.mock('$lib/api/projects', () => ({ projectsAPI: projectsApi }));
 vi.mock('$lib/api/logs', () => ({ logsAPI: logs }));
 vi.mock('$lib/stores/capabilities', () => ({
   capabilitiesStore: { limitOf: (key: string) => (key === 'monitors.min_interval_seconds' ? caps.floor : null) },
@@ -81,6 +83,7 @@ async function chooseType(type: string) {
 }
 
 beforeEach(() => {
+  projectsApi.getProjects.mockReset().mockResolvedValue({ projects: [] });
   caps.floor = null;
   store.create.mockReset().mockImplementation(async (input) => ({ ...existing(), id: 'new-1', ...input }));
   store.update.mockReset().mockImplementation(async (id, _org, patch) => ({ ...existing(), id, ...patch }));
@@ -239,11 +242,37 @@ describe('MonitorForm', () => {
     expect(box.checked).toBe(true);
   });
 
-  it('public display name and group inputs are present under "Status page"', () => {
+  it('explains the two public status page fields', () => {
     renderForm();
-    expect(screen.getByText('Status page')).toBeInTheDocument();
-    expect(screen.getByLabelText('Public display name')).toBeInTheDocument();
-    expect(screen.getByLabelText('Group')).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Public status page' })).toBeInTheDocument();
+    const name = screen.getByLabelText('Public display name');
+    expect(name).toHaveAccessibleDescription(/visitors see this instead of the internal name.*incidents/i);
+    const group = screen.getByLabelText('Group');
+    expect(group).toHaveAccessibleDescription(/listed together under this heading/i);
+    expect(group).toHaveAttribute('placeholder', 'e.g. Website, API');
+  });
+
+  const withVisibility = (statusPageVisibility: string) => [{ id: 'proj-1', name: 'Main', statusPageVisibility }];
+
+  it('says so when the project has no public status page, with a link to set it up', () => {
+    renderForm({ projects: withVisibility('disabled') });
+    expect(screen.getByTestId('no-status-page').textContent).toContain('no public status page');
+    const link = screen.getByRole('link', { name: /set it up/i });
+    expect(link).toHaveAttribute('href', '/dashboard/uptime?tab=status-page&project=proj-1');
+    expect(link).toHaveAttribute('target', '_blank');
+  });
+
+  it.each(['public', 'password', 'members_only'])('says nothing about a %s status page', (visibility) => {
+    renderForm({ projects: withVisibility(visibility) });
+    expect(screen.queryByTestId('no-status-page')).toBeNull();
+    expect(projectsApi.getProjects).not.toHaveBeenCalled();
+  });
+
+  it('reads the project when the caller does not give it', async () => {
+    projectsApi.getProjects.mockResolvedValue({ projects: withVisibility('disabled') });
+    renderForm({ projects: [] });
+    expect(await screen.findByTestId('no-status-page')).toBeInTheDocument();
+    expect(projectsApi.getProjects).toHaveBeenCalledWith('org-1');
   });
 
   it('header remove buttons have aria-labels', async () => {
@@ -323,5 +352,35 @@ describe('MonitorForm', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Create monitor' }));
     expect(store.create).not.toHaveBeenCalled();
     expect(screen.getAllByText("Checks every 5 minutes or slower on this organization's plan.").length).toBeGreaterThan(0);
+  });
+});
+
+describe('MonitorForm for a domain', () => {
+  const domain = () =>
+    existing({
+      type: 'domain',
+      target: 'google.de',
+      intervalSeconds: 43200,
+      httpConfig: null,
+      checkConfig: { warningDays: 30, criticalDays: 7 },
+    });
+
+  it('shows the reduction, hides the up/down settings and asks for the date', async () => {
+    api.getMonitorChannels.mockResolvedValue({ channels: [] });
+    api.previewDomain.mockResolvedValue({
+      domain: 'google.de',
+      unicode: 'google.de',
+      reduced: false,
+      manualDateRequired: true,
+    });
+    renderForm({ mode: 'edit', monitor: domain() });
+
+    expect((await screen.findByTestId('domain-preview')).textContent).toContain('google.de');
+    expect(screen.queryByLabelText('Failure threshold')).toBeNull();
+    expect(screen.queryByLabelText('Severity')).toBeNull();
+
+    await fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+    expect(await screen.findByText('Enter the expiry date')).toBeTruthy();
+    expect(store.update).not.toHaveBeenCalled();
   });
 });

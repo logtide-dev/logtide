@@ -7,10 +7,15 @@ import { usersService, OwnedOrganizationsHaveMembersError, RecentSignInRequiredE
 import { authenticationService } from '../auth/authentication-service.js';
 import { providerRegistry } from '../auth/providers/index.js';
 import { config } from '../../config/index.js';
+import { keyByIp } from '../../utils/rate-limit-key.js';
+import { limitSignIn, TooManySignInsError } from '../auth/login-throttle.js';
+import { isWrongSignIn } from '../auth/wrong-sign-in.js';
+import { sendSignInNotice } from '../auth/sign-in-notice.js';
 import { isEmailVerificationRequired } from './email-verification-flag.js';
 import { emailVerificationService } from './email-verification.js';
 import { passwordResetService } from './password-reset.js';
 import { getActiveTerms, termsAcceptanceService } from './terms.js';
+import { getPreferences, preferencesPatchSchema, updatePreferences } from './preferences.js';
 import { settingsService } from '../settings/service.js';
 import { bootstrapService } from '../bootstrap/service.js';
 import { auditLogService } from '../audit-log/index.js';
@@ -23,9 +28,9 @@ import {
 } from '../../extensions/login-guard.js';
 
 const registerSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(1, 'Password is required'),
-  name: z.string().min(1, 'Name is required'),
+  email: z.string().email().max(320),
+  password: z.string().min(1, 'Password is required').max(1024),
+  name: z.string().min(1, 'Name is required').max(255),
   // Must be exactly true only when the terms seam is active. Typed unknown so
   // an inactive seam never rejects a body it used to accept (unknown keys were
   // stripped before this field existed).
@@ -37,15 +42,15 @@ const acceptTermsSchema = z.object({
 });
 
 const loginSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(1, 'Password is required'),
+  email: z.string().email().max(320),
+  password: z.string().min(1, 'Password is required').max(1024),
 });
 
 const updateUserSchema = z.object({
   name: z.string().min(1).max(255).optional(),
-  email: z.string().email().optional(),
-  currentPassword: z.string().min(1).optional(),
-  newPassword: z.string().min(1).optional(),
+  email: z.string().email().max(320).optional(),
+  currentPassword: z.string().min(1).max(1024).optional(),
+  newPassword: z.string().min(1).max(1024).optional(),
 });
 
 const verifyEmailSchema = z.object({
@@ -53,7 +58,7 @@ const verifyEmailSchema = z.object({
 });
 
 const resendVerificationSchema = z.object({
-  email: z.string().email().optional(),
+  email: z.string().email().max(320).optional(),
 });
 
 const passwordResetRequestSchema = z.object({
@@ -62,7 +67,7 @@ const passwordResetRequestSchema = z.object({
 
 const passwordResetConfirmSchema = z.object({
   token: z.string().min(1).max(200),
-  password: z.string().min(1, 'Password is required'),
+  password: z.string().min(1, 'Password is required').max(1024),
 });
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
@@ -93,7 +98,7 @@ export async function usersRoutes(fastify: FastifyInstance) {
       ? (fastify as any).createRateLimit({
           max: registrationHourlyLimit,
           timeWindow: ONE_HOUR_MS,
-          keyGenerator: (request: { ip: string }) => `registration-hourly:${request.ip}`,
+          keyGenerator: (request: { ip: string }) => `registration-hourly:${keyByIp(request)}`,
         })
       : null;
   if (registrationHourlyLimit && !hourlyLimiter) {
@@ -120,7 +125,8 @@ export async function usersRoutes(fastify: FastifyInstance) {
     config: {
       rateLimit: {
         max: config.AUTH_RATE_LIMIT_REGISTER, // Configurable via AUTH_RATE_LIMIT_REGISTER env var
-        timeWindow: config.AUTH_RATE_LIMIT_WINDOW // Configurable via AUTH_RATE_LIMIT_WINDOW env var
+        timeWindow: config.AUTH_RATE_LIMIT_WINDOW, // Configurable via AUTH_RATE_LIMIT_WINDOW env var
+        keyGenerator: keyByIp,
       }
     },
     handler: async (request, reply) => {
@@ -259,7 +265,8 @@ export async function usersRoutes(fastify: FastifyInstance) {
     config: {
       rateLimit: {
         max: config.AUTH_RATE_LIMIT_LOGIN, // Configurable via AUTH_RATE_LIMIT_LOGIN env var
-        timeWindow: config.AUTH_RATE_LIMIT_WINDOW // Configurable via AUTH_RATE_LIMIT_WINDOW env var
+        timeWindow: config.AUTH_RATE_LIMIT_WINDOW, // Configurable via AUTH_RATE_LIMIT_WINDOW env var
+        keyGenerator: keyByIp,
       }
     },
     handler: async (request, reply) => {
@@ -285,7 +292,16 @@ export async function usersRoutes(fastify: FastifyInstance) {
           });
         }
 
-        const { user, session } = await authenticationService.authenticateWithProvider('local', parsedBody);
+        const credentials = parsedBody;
+        const { user, session } = await limitSignIn(
+          {
+            account: credentials.email,
+            ip: keyByIp(request),
+            isWrong: isWrongSignIn,
+            onManyFailures: () => sendSignInNotice(credentials.email),
+          },
+          () => authenticationService.authenticateWithProvider('local', credentials)
+        );
 
         await auditLogService.record({
           action: 'auth.login_succeeded',
@@ -312,6 +328,10 @@ export async function usersRoutes(fastify: FastifyInstance) {
             error: 'Validation error',
             details: error.issues,
           });
+        }
+
+        if (error instanceof TooManySignInsError) {
+          return reply.status(429).header('Retry-After', String(error.retryAfterSeconds)).send({ error: error.message });
         }
 
         if (error instanceof AuthError) {
@@ -441,6 +461,29 @@ export async function usersRoutes(fastify: FastifyInstance) {
         ...(termsPending ? { termsAcceptanceRequired: true } : {}),
       },
     });
+  });
+
+  // Display preferences of the signed-in account. Not audited: they change
+  // how a person reads times, never what anyone can do.
+  const sessionUser = async (authorization: string | undefined) => {
+    const token = authorization?.replace('Bearer ', '');
+    return token ? usersService.validateSession(token) : null;
+  };
+
+  fastify.get('/me/preferences', async (request, reply) => {
+    const user = await sessionUser(request.headers.authorization);
+    if (!user) return reply.status(401).send({ error: 'Invalid or expired session' });
+    return reply.send({ preferences: await getPreferences(user.id) });
+  });
+
+  fastify.patch('/me/preferences', async (request, reply) => {
+    const user = await sessionUser(request.headers.authorization);
+    if (!user) return reply.status(401).send({ error: 'Invalid or expired session' });
+    const body = preferencesPatchSchema.safeParse(request.body);
+    if (!body.success) {
+      return reply.status(400).send({ error: 'Validation error', details: body.error.issues });
+    }
+    return reply.send({ preferences: await updatePreferences(user.id, body.data) });
   });
 
   // Update current user (requires auth)
@@ -690,7 +733,7 @@ export async function usersRoutes(fastify: FastifyInstance) {
         rateLimit: {
           max: config.AUTH_RATE_LIMIT_LOGIN,
           timeWindow: config.AUTH_RATE_LIMIT_WINDOW,
-          keyGenerator: (request: { ip: string }) => request.ip,
+          keyGenerator: keyByIp,
         },
       },
       handler: async (request, reply) => {
@@ -726,7 +769,7 @@ export async function usersRoutes(fastify: FastifyInstance) {
         rateLimit: {
           max: 5,
           timeWindow: ONE_HOUR_MS,
-          keyGenerator: (request: { ip: string }) => request.ip,
+          keyGenerator: keyByIp,
         },
       },
       handler: async (request, reply) => {
@@ -763,7 +806,7 @@ export async function usersRoutes(fastify: FastifyInstance) {
     rateLimit: {
       max: config.AUTH_RATE_LIMIT_LOGIN,
       timeWindow: config.AUTH_RATE_LIMIT_WINDOW,
-      keyGenerator: (request: { ip: string }) => request.ip,
+      keyGenerator: keyByIp,
     },
   };
 

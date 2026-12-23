@@ -140,7 +140,8 @@ test.describe('New User Journey', () => {
 
     // The key is now listed by name and can be deleted from the list
     await expect(page.getByText(keyName, { exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: `Delete API key ${keyName}` })).toBeVisible();
+    await page.getByRole('button', { name: `Actions for ${keyName}` }).click();
+    await expect(page.getByRole('menuitem', { name: 'Delete' })).toBeVisible();
   });
 
   test('5. User can send a first log with the API key and see it in Logs', async ({ page }) => {

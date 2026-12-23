@@ -243,10 +243,7 @@ describe('IpsumService (real module)', () => {
     });
 
     it('downloads, writes, renames and reloads successfully', async () => {
-      global.fetch = vi.fn().mockResolvedValue({
-        ok: true,
-        text: () => Promise.resolve(SAMPLE_IPSUM_CONTENT),
-      });
+      global.fetch = vi.fn().mockResolvedValue(new Response(SAMPLE_IPSUM_CONTENT));
       // After rename: file exists -> loadDatabase succeeds
       mockExistsSync.mockReturnValue(true);
       mockReadFileSync.mockReturnValue(SAMPLE_IPSUM_CONTENT);

@@ -19,7 +19,7 @@ export interface AlertNotificationData {
   log_count: number;
   threshold: number;
   time_window: number;
-  // Legacy fields (deprecated, use notification_channels instead)
+  /** Sigma jobs: the addresses set on the rule, or on its override. Not read for alert rules (use channels). */
   email_recipients: string[];
   webhook_url?: string | null;
   // Rate-of-change metadata (present only for rate_of_change alerts)
@@ -34,10 +34,18 @@ export interface AlertNotificationData {
   kind?: AlertNotificationKind;
   /** Which routing applies: Sigma detections carry 'sigma'; absent means 'alert'. */
   event_type?: 'alert' | 'sigma';
+  /** Sigma jobs only: the detections of this notice, to find their incidents. */
+  detection_ids?: string[];
   /** Sigma jobs only: rule level, used by the detection email. */
   rule_level?: string;
+  /** Sigma jobs only: everybody else already heard of it from the incident. */
+  own_recipients_only?: boolean;
   /** Sigma jobs only: service of the first matching log. */
   service?: string;
+  /** Sigma jobs only: author of the rule, when it has one. */
+  rule_author?: string;
+  /** Sigma jobs only: notices of the rule its cooldown held back since the last one. */
+  held_notices?: number;
   /** ISO start of the firing episode (the rule's last_triggered_at). */
   firing_since?: string;
   incident_id?: string | null;
@@ -60,6 +68,8 @@ export interface AlertResolvedNotificationData {
   firing_since: string;
   resolved_at: string;
   incident_id: string | null;
+  /** The rule's newest incident when it was disabled or deleted, for its TLP label. */
+  about_incident_id?: string;
   /**
    * Channels the rule had when the resolve was queued. Set when a rule is
    * disabled or deleted while firing: the rule's channel links may be gone by
@@ -70,7 +80,39 @@ export interface AlertResolvedNotificationData {
   metric?: MetricAlertInstancePayload;
 }
 
-export type AlertNotificationJobData = AlertNotificationData | AlertResolvedNotificationData;
+/**
+ * Job data about rules whose evaluation fails (see rule-health.ts): people are told once
+ * when it lasts (`checks_failing`) and once when it works again (`checks_recovered`).
+ * `checks_stopped`: a failing rule was turned off or deleted, only closes the PagerDuty incident.
+ */
+export interface AlertChecksNotificationData {
+  kind: 'checks_failing' | 'checks_recovered' | 'checks_stopped';
+  /** The first of `rules`, for the worker's log lines. */
+  rule_id: string;
+  rule_name: string;
+  organization_id: string;
+  /** ISO time the message was first due; stays the same when it is offered again. */
+  at: string;
+  /** ISO time it was handed to the queue. */
+  offered_at: string;
+  /** Rules of the organization the on-call incident is still about once this message is out; 0 closes it. */
+  still_failing: number;
+  rules: Array<{
+    id: string;
+    name: string;
+    project_id: string | null;
+    alert_type: AlertType;
+    firing: boolean;
+    /** ISO time of the first failure in a row; null once it works again. */
+    since: string | null;
+    error: string | null;
+  }>;
+}
+
+export type AlertNotificationJobData =
+  | AlertNotificationData
+  | AlertResolvedNotificationData
+  | AlertChecksNotificationData;
 
 /** A notification produced by one evaluation run, ready to enqueue. */
 export type AlertTriggeredResult = AlertNotificationData & {
@@ -79,7 +121,7 @@ export type AlertTriggeredResult = AlertNotificationData & {
   incident_id: string | null;
 };
 
-export type AlertEvaluationResult = AlertTriggeredResult | AlertResolvedNotificationData;
+export type AlertEvaluationResult = AlertTriggeredResult | AlertResolvedNotificationData | AlertChecksNotificationData;
 
 /**
  * Metadata stored on the alert incident (F4 source event) so the incident

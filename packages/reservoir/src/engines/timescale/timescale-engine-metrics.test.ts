@@ -484,6 +484,26 @@ describe('TimescaleEngine - Metrics', () => {
       interval: '5m' as const,
     };
 
+    it('reads the type of a metric from the projects asked for only', async () => {
+      await engine.connect();
+      mockQuery.mockResolvedValueOnce({ rows: [{ bucket: new Date('2024-01-01T00:00:00Z'), agg_value: 1 }] });
+      mockQuery.mockResolvedValueOnce({ rows: [{ metric_type: 'sum' }] });
+
+      const result = await engine.aggregateMetrics({
+        ...baseParams,
+        aggregation: 'sum',
+        interval: '1h',
+        from: new Date('2024-01-01T00:00:00Z'),
+        to: new Date('2024-01-30T00:00:00Z'),
+      });
+
+      const [sql, values] = mockQuery.mock.calls[1];
+      expect(sql).toContain('SELECT metric_type');
+      expect(sql).toContain('project_id = ANY($2)');
+      expect(values).toEqual(['cpu.usage', ['proj-1']]);
+      expect(result.metricType).toBe('sum');
+    });
+
     it('should query with time_bucket and AVG aggregation', async () => {
       mockQuery.mockResolvedValueOnce({
         rows: [
@@ -693,6 +713,32 @@ describe('TimescaleEngine - Metrics', () => {
   // =========================================================================
 
   describe('aggregateMetrics with rollups', () => {
+    // The rollups keep one row per project and service in every bucket.
+    it.each([
+      ['avg', 'SUM(avg_value * point_count) / NULLIF(SUM(point_count), 0)'],
+      ['sum', 'SUM(sum_value)'],
+      ['min', 'MIN(min_value)'],
+      ['max', 'MAX(max_value)'],
+      ['count', 'SUM(point_count)'],
+    ] as const)('adds up the rollup rows of a bucket for %s', async (aggregation, expression) => {
+      for (const interval of ['1h', '1d'] as const) {
+        mockQuery.mockReset().mockResolvedValue({ rows: [] });
+        await engine.connect();
+        await engine.aggregateMetrics({
+          projectId: ['proj-1', 'proj-2'],
+          metricName: 'm',
+          metricType: 'gauge',
+          from: new Date('2024-01-01T00:00:00Z'),
+          to: new Date('2024-01-02T00:00:00Z'),
+          interval,
+          aggregation,
+        });
+        const sql = mockQuery.mock.calls.map((c) => c[0] as string).find((q) => q.includes('_stats'))!;
+        expect(sql).toContain(`${expression} AS agg_value`);
+        expect(sql).toContain('GROUP BY bucket');
+      }
+    });
+
     it('should query from metrics_hourly_stats for 1h interval with avg', async () => {
       mockQuery.mockResolvedValueOnce({
         rows: [

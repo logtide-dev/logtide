@@ -109,6 +109,23 @@ describe('sigma rules list', () => {
     expect(res.rules.map((r) => r.title)).toEqual(['exec']);
   });
 
+  it('finds a tactic however it was stored', async () => {
+    const s = await setup();
+    const stored = [
+      ['synced', ['privilege-escalation']],
+      ['tagged', ['privilege_escalation']],
+      ['old', ['defense-evasion']],
+    ] as const;
+    for (const [title, tactics] of stored) {
+      const rule = await createTestSigmaRule({ organizationId: s.orgId, title });
+      await db.updateTable('sigma_rules').set({ mitre_tactics: [...tactics] }).where('id', '=', rule.id).execute();
+    }
+
+    const escalation = await list(s, '&tactic=privilege_escalation&sortBy=title&sortOrder=asc');
+    expect(escalation.rules.map((r) => r.title)).toEqual(['synced', 'tagged']);
+    expect((await list(s, '&tactic=stealth')).rules.map((r) => r.title)).toEqual(['old']);
+  });
+
   it('filters by source custom/sigmahq/pack', async () => {
     const s = await setup();
     const packId = DETECTION_PACKS[0].id;

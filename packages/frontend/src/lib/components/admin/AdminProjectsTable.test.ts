@@ -1,3 +1,4 @@
+import { chooseRowAction } from '$lib/test-utils/row-menu';
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/svelte';
 import AdminProjectsTable from './AdminProjectsTable.svelte';
@@ -33,10 +34,10 @@ describe('AdminProjectsTable', () => {
     const onDelete = vi.fn();
     const p = project();
     const { rerender } = render(AdminProjectsTable as never, { projects: [p], onDelete } as never);
-    await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await chooseRowAction(p.name, 'Delete');
     expect(onDelete).toHaveBeenCalledWith(p);
     await rerender({ projects: [project({ deletedAt: '2026-02-01T00:00:00Z' })], onDelete } as never);
-    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Actions for/ })).toBeNull();
     expect(screen.getByText('Deleted')).toBeInTheDocument();
   });
 });

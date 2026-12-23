@@ -23,9 +23,9 @@ export class GoExceptionParser extends BaseExceptionParser {
 
   private readonly GOROUTINE_PATTERN = /^goroutine\s+\d+\s+\[.+\]:$/m;
 
-  private readonly FUNCTION_PATTERN = /^([a-zA-Z0-9_/.]+(?:\.[a-zA-Z0-9_]+)*)\(.*\)$/;
+  private readonly FUNCTION_PATTERN = /^([a-zA-Z0-9_/.]+)\(.*\)$/;
 
-  private readonly LOCATION_PATTERN = /^\s+(.+\.go):(\d+)\s+(?:\+0x[0-9a-f]+)?$/;
+  private readonly LOCATION_PATTERN = /^\s+(\S.*\.go|.\.go):(\d+)\s+(?:\+0x[0-9a-f]+)?$/;
 
   canParse(message: string): boolean {
     if (!message) return false;

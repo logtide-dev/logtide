@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { stateTone } from '$lib/utils/severity';
+  import Notice, { type NoticeTone } from '$lib/components/app/Notice.svelte';
   import { Skeleton } from '$lib/components/ui/skeleton';
   import { healthState } from './system-health';
 
@@ -13,7 +13,7 @@
   let { overall, loading, error = null }: Props = $props();
 
   const info = $derived(healthState(overall));
-  const tone = $derived(stateTone(info.state));
+  const TONE: Record<string, NoticeTone> = { ok: 'success', warning: 'warning', down: 'danger' };
 
   const SUMMARY: Record<string, string> = {
     healthy: 'All components are responding normally.',
@@ -25,19 +25,7 @@
 {#if loading && !overall}
   <Skeleton class="h-16 w-full" />
 {:else if !overall}
-  <div role="status" class="rounded-lg border border-border bg-muted p-4 text-sm text-muted-foreground">
-    Overall status is unavailable{error ? `: ${error}` : ''}.
-  </div>
+  <Notice text="Overall status is unavailable{error ? `: ${error}` : ''}." />
 {:else}
-  <div
-    role="status"
-    data-testid="health-banner"
-    class="flex items-center gap-3 rounded-lg border p-4 {tone.badge}"
-  >
-    <span class="size-3 shrink-0 rounded-full {tone.dot}" aria-hidden="true"></span>
-    <div>
-      <p class="font-semibold">System {info.label.toLowerCase()}</p>
-      <p class="text-sm opacity-90">{SUMMARY[overall] ?? ''}</p>
-    </div>
-  </div>
+  <Notice role="status" tone={TONE[info.state] ?? 'info'} title="System {info.label.toLowerCase()}" text={SUMMARY[overall]} data-testid="health-banner" />
 {/if}

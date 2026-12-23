@@ -96,13 +96,13 @@
       </div>
       <p class="text-sm text-muted-foreground">
         To keep using LogTide, please review and accept the
-        <a href={termsUrl} target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">Terms of Service</a>
+        <a href={termsUrl} target="_blank" rel="noopener noreferrer" class="text-primary-text hover:underline">Terms of Service</a>
         and the
-        <a href={privacyUrl} target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">Privacy Policy</a>.
+        <a href={privacyUrl} target="_blank" rel="noopener noreferrer" class="text-primary-text hover:underline">Privacy Policy</a>.
         Your existing data and ingestion keep working in the meantime.
       </p>
       {#if error}
-        <p class="text-sm text-destructive">{error}</p>
+        <p class="text-sm text-destructive-text">{error}</p>
       {/if}
       <div class="flex justify-end gap-2">
         <Button variant="outline" disabled={accepting} onclick={logOut}>Log out</Button>

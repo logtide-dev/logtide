@@ -41,8 +41,8 @@
     if (s === 'degraded') {
       return {
         bg: 'bg-warning/10 border-warning/30',
-        text: stateTone('acknowledged').text,
-        dot: stateTone('acknowledged').dot,
+        text: stateTone('warning').text,
+        dot: stateTone('warning').dot,
         label: 'Partial system outage',
         icon: AlertTriangle,
       };

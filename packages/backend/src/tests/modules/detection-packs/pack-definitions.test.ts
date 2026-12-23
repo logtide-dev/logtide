@@ -185,6 +185,13 @@ describe('Detection Pack Definitions', () => {
             expect(ruleIds).toContain('suspicious-user-agent');
             expect(ruleIds).toContain('privilege-escalation');
             expect(ruleIds).toContain('session-hijacking');
+            const level = (id: string) => pack!.rules.find((r) => r.id === id)?.level;
+            // These match common words, so they never count as high on their own
+            expect(['brute-force-detection', 'privilege-escalation', 'session-hijacking'].map(level)).toEqual([
+                'medium',
+                'medium',
+                'medium',
+            ]);
         });
 
         it('should have MITRE ATT&CK tags', () => {

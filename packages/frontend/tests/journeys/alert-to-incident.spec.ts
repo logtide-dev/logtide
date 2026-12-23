@@ -53,7 +53,7 @@ test.describe('Alert to incident journey', () => {
     await dialog.locator('#alert-window').fill('5');
 
     // A rule needs a destination: pick the email channel created above
-    await dialog.getByRole('button', { name: 'Select channels...' }).click();
+    await dialog.getByRole('button', { name: 'Select destinations...' }).click();
     await page.getByRole('button', { name: new RegExp(channelName) }).click();
     await page.keyboard.press('Escape');
     await dialog.locator('button[type="submit"]').click();
@@ -89,7 +89,7 @@ test.describe('Alert to incident journey', () => {
     await expect(page.getByRole('heading', { name: new RegExp(ruleName) }).first()).toBeVisible();
 
     await page.getByRole('button', { name: 'Acknowledge' }).click();
-    await expect(page.getByText('Acknowledged', { exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText('Acknowledged', { exact: true }).first()).toBeVisible({ timeout: 15000 });
 
     // Resolving applies immediately, there is no confirmation dialog
     await page.getByRole('button', { name: 'Resolve' }).click();

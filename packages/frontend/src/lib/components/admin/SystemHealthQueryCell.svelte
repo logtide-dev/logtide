@@ -1,5 +1,6 @@
 <script lang="ts">
   import CopyButton from '$lib/components/app/CopyButton.svelte';
+  import { Button } from '$lib/components/ui/button';
 
   let { query }: { query: string } = $props();
   let expanded = $state(false);
@@ -11,14 +12,9 @@
     <pre
       class="font-mono text-xs whitespace-pre-wrap break-all {expanded ? '' : 'line-clamp-1'}">{query}</pre>
     {#if long}
-      <button
-        type="button"
-        class="text-xs text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        aria-expanded={expanded}
-        onclick={() => (expanded = !expanded)}
-      >
+      <Button size="sm" variant="ghost" class="-ml-2 h-6 px-2 text-xs" aria-expanded={expanded} onclick={() => (expanded = !expanded)}>
         {expanded ? 'Show less' : 'Show full query'}
-      </button>
+      </Button>
     {/if}
   </div>
   <CopyButton value={query} ariaLabel="Copy query" />

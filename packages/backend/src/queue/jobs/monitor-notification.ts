@@ -1,4 +1,5 @@
 import nodemailer, { type TransportOptions } from 'nodemailer';
+import { instrumentTransport } from '../../lib/email-status.js';
 import type { IJob } from '../abstractions/types.js';
 import { config, isSmtpConfigured } from '../../config/index.js';
 import { db } from '../../database/connection.js';
@@ -8,13 +9,18 @@ import {
   resolveChannelsForEvent,
   resolveFallbackEmails,
   toDeliveryTargets,
+  destinationTag,
   type DeliveryTargets,
 } from '../../modules/notification-channels/resolver.js';
-import { notifyPagerDutyTargets, hostOf } from '../../modules/notification-channels/dispatch.js';
+import { notifyOnCallTargets, notifyMessagingTargets, hostOf } from '../../modules/notification-channels/dispatch.js';
 import { createQueue } from '../connection.js';
 import { generateMonitorEmail, getFrontendUrl } from '../../lib/email-templates.js';
 import { webhookDispatcher, buildEnvelope } from '../../modules/webhooks/index.js';
 import type { Severity } from '@logtide/shared';
+import type { ExpiryChange, ExpiryPhase } from '../../modules/monitoring/domain-expiry/phase.js';
+import { processDomainExpiryNotification } from './domain-expiry-notification.js';
+import { restrictedIncident, restrictedNotice, type IncidentRefs } from '../../modules/incidents/outgoing.js';
+import { generateRestrictedIncidentEmail } from '../../lib/email-templates.js';
 
 export interface MonitorNotificationJob {
   monitorId: string;
@@ -34,6 +40,18 @@ export interface MonitorNotificationJob {
   resolvedBy?: 'disabled' | 'deleted';
   /** Channels the monitor had when this was queued (a delete removes the links). */
   channelIds?: string[];
+  /** Set for a domain monitor: an expiry phase, not an up or down change. */
+  domainExpiry?: {
+    noticeId: string;
+    kind: ExpiryChange['kind'];
+    phase: ExpiryPhase;
+    previousPhase: ExpiryPhase;
+    expiresAt: string | null;
+    daysRemaining: number | null;
+    /** Set when the notice rests on an earlier read of the registry. */
+    lastReadAt?: string | null;
+    registry?: 'unavailable' | 'not_found';
+  };
 }
 
 /**
@@ -68,7 +86,7 @@ function createTransporter() {
       pass: config.SMTP_PASS,
     };
   }
-  return nodemailer.createTransport(opts as TransportOptions);
+  return instrumentTransport(nodemailer.createTransport(opts as TransportOptions));
 }
 
 async function sendMonitorWebhook(target: DeliveryTargets['webhooks'][number], job: MonitorNotificationJob, orgName: string): Promise<void> {
@@ -115,12 +133,22 @@ async function sendMonitorWebhook(target: DeliveryTargets['webhooks'][number], j
     organizationId: job.organizationId,
     eventType: 'monitor.status_changed',
     eventId: `${job.monitorId}:${job.status}:${target.url}`,
+    about: incidentsBehind(job),
     payload: envelope,
   });
 }
 
+/** The incident of the outage, for the TLP label. */
+function incidentsBehind(job: Pick<MonitorNotificationJob, 'monitorId' | 'incidentId'>): IncidentRefs {
+  return job.incidentId ? { incidentIds: [job.incidentId] } : { monitorId: job.monitorId };
+}
+
 export async function processMonitorNotification(job: IJob<MonitorNotificationJob>): Promise<void> {
   const data = job.data;
+  if (data.domainExpiry) {
+    await processDomainExpiryNotification({ ...data, domainExpiry: data.domainExpiry });
+    return;
+  }
   const isDown = data.status === 'down';
   console.log(`[MonitorNotification] Processing ${data.status} notification for monitor ${data.monitorName}`);
 
@@ -222,13 +250,17 @@ export async function processMonitorNotification(job: IJob<MonitorNotificationJo
     });
 
     const subjectPrefix = isDown ? 'DOWN' : 'RECOVERED';
+    const held = await restrictedIncident(data.organizationId, incidentsBehind(data));
+    const notice = held && restrictedNotice(held.incidentId);
+    const mail = notice
+      ? generateRestrictedIncidentEmail({ organizationName: org.name, message: notice.message, url: notice.link })
+      : { subject: `[${subjectPrefix}] ${data.monitorName} - ${severityLabels[data.severity]}`, html, text };
     const emailPromises = emailRecipients.map((email) =>
       transporter.sendMail({
+        ...destinationTag(routing.channels, [email]),
         from: config.SMTP_FROM,
         to: email,
-        subject: `[${subjectPrefix}] ${data.monitorName} - ${severityLabels[data.severity]}`,
-        html,
-        text,
+        ...mail,
       }).catch((err) => console.error(`[MonitorNotification] Failed to send email to ${email}:`, err))
     );
 
@@ -247,10 +279,27 @@ export async function processMonitorNotification(job: IJob<MonitorNotificationJo
     await Promise.all(webhookPromises);
   }
 
-  // PagerDuty: trigger on down, resolve on recovery, one dedup key per monitor.
-  if (targets.pagerDuty.length > 0) {
-    await notifyPagerDutyTargets(targets.pagerDuty, {
+  // Telegram, Pushover, ntfy
+  await notifyMessagingTargets(targets.messaging, {
+    organizationId: data.organizationId,
+    eventType: 'monitor.status_changed',
+    eventKey: `${data.monitorId}:${data.status}`,
+    about: incidentsBehind(data),
+    message: {
+      title,
+      body: message,
+      severity: data.severity,
+      link: `${getFrontendUrl()}${monitorNotificationLink(data)}`,
+      action: isDown ? 'trigger' : 'resolve',
+      dedupKey: `monitor:${data.monitorId}`,
+    },
+  });
+
+  // On-call: trigger on down, resolve on recovery, one dedup key per monitor.
+  if (targets.onCall.length > 0) {
+    await notifyOnCallTargets(targets.onCall, {
       organizationId: data.organizationId,
+      about: incidentsBehind(data),
       action: isDown ? 'trigger' : 'resolve',
       dedupKey: `monitor:${data.monitorId}`,
       eventType: 'monitor.status_changed',

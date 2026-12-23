@@ -8,15 +8,36 @@
  */
 import { createHash } from 'crypto';
 import { config } from '../../config/index.js';
-import { safeFetch, SsrfBlockedError } from '../../utils/ssrf-guard.js';
+import { safeFetch, SsrfBlockedError, RequestRefusedError, TooManyRedirectsError } from '../../utils/ssrf-guard.js';
 import { hooks, HookRejectionError } from '../../hooks/index.js';
 import { buildSignatureHeaders } from './signing.js';
 import { formatOutbound } from './formatters/index.js';
+import { deliverySecrets, redactText, scrub, dropCutTail } from './redact.js';
+import { readCapped, discardBody } from '../../utils/read-capped.js';
 import { createQueue } from '../../queue/connection.js';
 import { webhookDeliveryService } from './service.js';
-import type { DeliverOnceParams, DeliverOnceResult, EnqueueParams, WebhookDeliveryJobData } from './types.js';
+import { deliveryRefs, restrictDelivery } from '../incidents/outgoing.js';
+import { WEBHOOK_DELIVERY_QUEUE, WEBHOOK_RENDERED_QUEUE } from './queues.js';
+import type {
+  DeliverOnceParams,
+  DeliverOnceResult,
+  EnqueueParams,
+  MessagingKind,
+  WebhookDeliveryJobData,
+} from './types.js';
 
 const RESPONSE_EXCERPT_MAX = 500;
+/** How much of a webhook's answer is read at most. */
+const RESPONSE_READ_MAX = 64 * 1024;
+
+async function readAnswer(response: Response): Promise<{ text: string; truncated: boolean }> {
+  try {
+    const { data, truncated } = await readCapped(response, RESPONSE_READ_MAX);
+    return { text: data.toString('utf8'), truncated };
+  } catch {
+    return { text: '', truncated: false };
+  }
+}
 
 export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnceResult> {
   const started = Date.now();
@@ -73,6 +94,12 @@ export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnc
     }
   }
 
+  if (params.wire) {
+    const result = await sendWire(params.wire, headers, params.body, started);
+    fireAfterDispatch(result);
+    return result;
+  }
+
   // Serialize and sign AFTER the hook so mutations are included.
   // Destination-specific body shape runs here too: after the hook, so handlers
   // keep seeing the canonical envelope whatever the destination, and before
@@ -95,16 +122,24 @@ export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnc
         body: bodyString,
         signal: AbortSignal.timeout(config.WEBHOOK_REQUEST_TIMEOUT_MS),
       },
-      { allowPrivate: config.MONITOR_ALLOW_PRIVATE_TARGETS }
+      { allowPrivate: config.MONITOR_ALLOW_PRIVATE_TARGETS, keepPost: true }
     );
 
     const durationMs = Date.now() - started;
     if (response.ok) {
+      discardBody(response);
       const result: DeliverOnceResult = { success: true, statusCode: response.status, durationMs, retryable: false };
       fireAfterDispatch(result);
       return result;
     }
-    const excerpt = (await response.text().catch(() => '')).slice(0, RESPONSE_EXCERPT_MAX);
+    // Redacted first and cut after: a cut through a secret would hide it from the redaction.
+    const secrets = deliverySecrets({
+      url: params.url,
+      metadata: { headers, signingSecret: params.signingSecret, payload: params.body },
+    });
+    const answer = await readAnswer(response);
+    const redacted = redactText(answer.text, secrets);
+    const excerpt = (answer.truncated ? dropCutTail(redacted, secrets) : redacted).slice(0, RESPONSE_EXCERPT_MAX);
     const result: DeliverOnceResult = {
       success: false,
       statusCode: response.status,
@@ -117,11 +152,25 @@ export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnc
     return result;
   } catch (e) {
     const durationMs = Date.now() - started;
+    if (e instanceof RequestRefusedError) {
+      const result: DeliverOnceResult = {
+        success: false,
+        statusCode: e.status,
+        durationMs,
+        error: e.message,
+        retryable: false,
+      };
+      fireAfterDispatch(result);
+      return result;
+    }
     if (e instanceof SsrfBlockedError) {
       const result: DeliverOnceResult = {
         success: false,
         durationMs,
-        error: 'Webhook URLs pointing to private/internal addresses are not allowed',
+        error:
+          e instanceof TooManyRedirectsError
+            ? 'The address keeps redirecting and was given up on. Check the webhook address for a redirect loop'
+            : 'Webhook URLs pointing to private/internal addresses are not allowed',
         retryable: false,
       };
       fireAfterDispatch(result);
@@ -139,11 +188,97 @@ export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnc
   }
 }
 
-export const WEBHOOK_DELIVERY_QUEUE = 'webhook-delivery';
+/**
+ * The attempt of a request that carries secrets. Nothing of it is kept except
+ * the status and the explanation, scrubbed: no response body, no raw network
+ * error (it can quote the URL), and no redirect that would hand the secret on.
+ */
+async function sendWire(
+  wire: NonNullable<DeliverOnceParams['wire']>,
+  hookHeaders: Record<string, string>,
+  hookBody: unknown,
+  started: number
+): Promise<DeliverOnceResult> {
+  const elapsed = () => Date.now() - started;
+  const fail = (error: string, retryable: boolean): DeliverOnceResult => ({
+    success: false,
+    durationMs: elapsed(),
+    error,
+    retryable,
+  });
+
+  let request;
+  try {
+    request = wire.build(hookBody);
+  } catch {
+    // The error could quote the config, so it is not passed on.
+    return fail('Invalid destination configuration', false);
+  }
+
+  try {
+    const response = await safeFetch(
+      request.url,
+      {
+        method: request.method,
+        headers: { ...hookHeaders, ...request.headers },
+        body: JSON.stringify(request.body),
+        signal: AbortSignal.timeout(config.WEBHOOK_REQUEST_TIMEOUT_MS),
+      },
+      { allowPrivate: config.MONITOR_ALLOW_PRIVATE_TARGETS, maxRedirects: 0 }
+    );
+    if (response.ok) {
+      discardBody(response);
+      return { success: true, statusCode: response.status, durationMs: elapsed(), retryable: false };
+    }
+    const { text: body, truncated } = await readAnswer(response);
+    const shown = scrub(body, wire.secrets);
+    const explained = scrub(
+      wire.explainError(response.status, truncated ? dropCutTail(shown, wire.secrets) : shown),
+      wire.secrets
+    );
+    return {
+      ...fail(
+        `HTTP ${response.status}: ${explained}`.slice(0, RESPONSE_EXCERPT_MAX),
+        wire.retryable?.(response.status) ?? (response.status >= 500 || response.status === 429)
+      ),
+      statusCode: response.status,
+      retryDelayMs: wire.retryDelayMs?.(response.status, body),
+    };
+  } catch (e) {
+    const host = new URL(request.url).host;
+    if (e instanceof SsrfBlockedError) {
+      if (e instanceof TooManyRedirectsError) {
+        return fail(`${host} answered with a redirect; check the server address`, false);
+      }
+      if (e.message.startsWith('Could not resolve')) return fail(`Could not resolve ${host}`, true);
+      return fail(`${host} is a private or internal address, which is not allowed`, false);
+    }
+    if (e instanceof RequestRefusedError) return fail(e.message, false);
+    const timedOut = e instanceof Error && e.name === 'TimeoutError';
+    return fail(timedOut ? `${host} did not answer in time` : `Could not reach ${host}`, true);
+  }
+}
+
+export { WEBHOOK_DELIVERY_QUEUE };
 const webhookQueue = createQueue<WebhookDeliveryJobData>(WEBHOOK_DELIVERY_QUEUE);
+const renderedQueue = createQueue<WebhookDeliveryJobData>(WEBHOOK_RENDERED_QUEUE);
+
+/** Delivery log address of a rendered message when the caller gives none. */
+const RENDERED_DESTINATIONS: Record<MessagingKind, string> = {
+  telegram: 'https://api.telegram.org',
+  pushover: 'https://api.pushover.net',
+  ntfy: 'https://ntfy.invalid',
+  jsm: 'https://api.atlassian.com',
+};
 
 function deriveEventId(params: EnqueueParams): string {
   if (params.eventId) return params.eventId;
+  if (params.render) {
+    return createHash('sha256')
+      .update(`${params.channelId}\n${JSON.stringify(params.render.message)}`)
+      .digest('hex')
+      .slice(0, 32);
+  }
   // When the payload is a webhook envelope its id is already globally unique
   // and stable; use it directly so the jobKey deduplicates on the envelope id.
   // Fall back to a content hash for non-envelope payloads.
@@ -192,28 +327,52 @@ export const webhookDispatcher = {
     });
     if (inFlight) return { deliveryId: inFlight.id };
 
+    // With a RED incident nothing more than the label and the link is even stored.
+    const about = deliveryRefs(params.about, params.payload);
+    const out = await restrictDelivery(
+      params.organizationId,
+      { url: params.url, payload: params.payload, render: params.render },
+      about
+    );
+
     const delivery = await webhookDeliveryService.createDelivery({
       organizationId: params.organizationId,
       eventType: params.eventType,
       eventId,
-      url: params.url,
+      url: params.render
+        ? (params.render.destination ?? RENDERED_DESTINATIONS[params.render.kind])
+        : params.url,
       maxAttempts: params.maxAttempts ?? config.WEBHOOK_MAX_ATTEMPTS,
       metadata: {
-        payload: params.payload as Record<string, unknown>,
-        signingSecret: params.signingSecret ?? null,
-        headers: params.headers ?? null,
-        method: params.method ?? null,
+        ...(params.render
+          ? { render: { kind: out.render!.kind, message: out.render!.message } }
+          : {
+              payload: out.payload as Record<string, unknown>,
+              signingSecret: params.signingSecret ?? null,
+              headers: params.headers ?? null,
+              method: params.method ?? null,
+            }),
         channelId: params.channelId ?? null,
         ruleId: params.ruleId ?? null,
         ...(params.metadata ?? {}),
+        // Looked at again when it is sent: the label can be raised meanwhile.
+        // Always written: a row without it is older than the TLP label.
+        incidentRefs: about ?? {},
+        ...(out.restricted ? { restricted: true } : {}),
       },
     });
-    await webhookQueue.add('deliver', { deliveryId: delivery.id }, {
-      jobKey: `webhook-${delivery.id}`,
-      maxAttempts: 1,
-      removeOnComplete: true,
-      removeOnFail: true,
-    });
+    try {
+      await (params.render ? renderedQueue : webhookQueue).add('deliver', { deliveryId: delivery.id }, {
+        jobKey: `webhook-${delivery.id}`,
+        maxAttempts: 1,
+        removeOnComplete: true,
+        removeOnFail: true,
+      });
+    } catch (error) {
+      // Nobody will deliver it: left as pending it would make a second try look already on its way.
+      await webhookDeliveryService.deleteDelivery(delivery.id);
+      throw error;
+    }
     return { deliveryId: delivery.id };
   },
 
@@ -224,7 +383,9 @@ export const webhookDispatcher = {
    * delivery can be replayed again later.
    */
   async enqueueExisting(deliveryId: string): Promise<void> {
-    await webhookQueue.add('deliver', { deliveryId }, {
+    const delivery = await webhookDeliveryService.getDelivery(deliveryId);
+    const rendered = !!(delivery?.metadata as { render?: unknown } | null | undefined)?.render;
+    await (rendered ? renderedQueue : webhookQueue).add('deliver', { deliveryId }, {
       jobKey: `webhook-replay-${deliveryId}`,
       maxAttempts: 1,
       removeOnComplete: true,

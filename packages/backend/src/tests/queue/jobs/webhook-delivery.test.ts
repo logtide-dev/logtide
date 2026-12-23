@@ -38,7 +38,7 @@ describe('processWebhookDelivery', () => {
     svc.getDelivery.mockResolvedValue(delivery());
     deliverOnceMock.mockResolvedValue({ success: true, statusCode: 200, durationMs: 5, retryable: false });
     await processWebhookDelivery({ id: 'j', name: 'deliver', data: { deliveryId: 'del-1' } } as IJob<WebhookDeliveryJobData>);
-    expect(svc.markDelivered).toHaveBeenCalledWith('del-1');
+    expect(svc.markDelivered).toHaveBeenCalledWith('del-1', 1);
     expect(svc.recordAttempt).toHaveBeenCalledWith('del-1', expect.objectContaining({ attemptNumber: 1, statusCode: 200 }), 1000);
   });
 

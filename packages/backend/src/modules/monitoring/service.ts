@@ -23,6 +23,7 @@ import type {
   MonitorCurrentStatus,
 } from './types.js';
 import {
+  CheckNotDoneError,
   runHttpCheck,
   runTcpCheck,
   runHeartbeatCheck,
@@ -32,6 +33,10 @@ import {
   parseTcpTarget,
   parseHostPort,
 } from './checker.js';
+import { flushExpiryNotices, queueOnCallResolve, runDomainCheck } from './domain-expiry/check.js';
+import { takeTurns } from './domain-expiry/turns.js';
+import { mapWithConcurrency } from '../../utils/concurrency.js';
+import { createRegistryClient, type RegistryClient } from './domain-expiry/resolve.js';
 import { reservoir } from '../../database/reservoir.js';
 import { config, isSmtpConfigured } from '../../config/index.js';
 import { StatusPageService } from './status-page.js';
@@ -41,6 +46,7 @@ const PUBLIC_RECENT_INCIDENTS_CAP = 50;
 import { hub } from '@logtide/core';
 import { assertOrganizationActive, capabilities } from '../../capabilities/index.js';
 import { isDueWithFloor } from './interval-floor.js';
+import { DOMAIN_CHECK_DEFAULT_INTERVAL_SECONDS } from '@logtide/shared';
 import { isInternalLoggingEnabled } from '../../utils/internal-logger.js';
 import { incidentsService } from '../incidents/service.js';
 import {
@@ -51,6 +57,9 @@ import {
 } from './uptime-stats.js';
 
 const MAX_CONCURRENT_CHECKS = 20;
+/** Domain checks per run, and how many of them ask registries at the same time. */
+const MAX_DOMAIN_CHECKS_PER_RUN = 50;
+const DOMAIN_CHECK_CONCURRENCY = 5;
 
 /** JSONB columns arrive parsed from pg, but tolerate a string and anything that is not an object. */
 function parseJsonObject(value: unknown): Record<string, unknown> | null {
@@ -111,8 +120,11 @@ export class HeartbeatMonitorNotFoundError extends Error {
 }
 
 export class MonitorService {
+  private domainRunActive = false;
+
   constructor(
     private db: Kysely<Database>,
+    private registry: RegistryClient = createRegistryClient(),
   ) {}
 
   // ============================================================================
@@ -192,7 +204,8 @@ export class MonitorService {
           name: input.name,
           type: input.type,
           target: input.target ?? null,
-          interval_seconds: input.intervalSeconds ?? 60,
+          interval_seconds:
+            input.intervalSeconds ?? (input.type === 'domain' ? DOMAIN_CHECK_DEFAULT_INTERVAL_SECONDS : 60),
           timeout_seconds: input.timeoutSeconds ?? 10,
           grace_period_seconds: input.gracePeriodSeconds ?? null,
           failure_threshold: input.failureThreshold ?? 2,
@@ -232,19 +245,54 @@ export class MonitorService {
     if (input.enabled === false) {
       const current = await this.db
         .selectFrom('monitors')
-        .select(['id', 'organization_id', 'enabled'])
+        .select(['id', 'organization_id', 'enabled', 'type'])
         .where('id', '=', id)
         .where('organization_id', '=', organizationId)
         .executeTakeFirst();
       if (current?.enabled) {
+        if (current.type === 'domain') {
+          // Unlike a down service, an expiry page can be resolved: it is raised again on resume.
+          const monitor = await this.getMonitor(id, organizationId);
+          const channels = await notificationChannelsService.getMonitorChannels(id);
+          if (monitor) await queueOnCallResolve(this.db, monitor, channels.map((c) => c.id));
+        }
         await this.resolveMonitorIncident({ id, organizationId }, new Date(), 'manual');
         await this.db
           .updateTable('monitor_status')
-          .set({ incident_id: null, consecutive_failures: 0 })
+          // A resumed domain monitor announces its phase again, and a renewal since then.
+          .set({
+            incident_id: null,
+            consecutive_failures: 0,
+            expiry_state: sql<string>`expiry_state || '{"paused": true}'::jsonb`,
+            expiry_notice: null,
+          })
           .where('monitor_id', '=', id)
           .execute();
       }
     }
+
+    // A resumed domain monitor is checked at once, not at the end of its interval.
+    if (input.enabled === true) {
+      await this.db
+        .updateTable('monitor_status')
+        .set({ last_checked_at: null })
+        .where('monitor_id', 'in', (eb) =>
+          eb
+            .selectFrom('monitors')
+            .select('id')
+            .where('id', '=', id)
+            .where('organization_id', '=', organizationId)
+            .where('type', '=', 'domain')
+            .where('enabled', '=', false)
+        )
+        .execute();
+    }
+
+    // What a domain monitor announced belongs to its old domain or thresholds.
+    const before =
+      input.target !== undefined || input.checkConfig !== undefined
+        ? await this.getMonitor(id, organizationId)
+        : null;
 
     const row = await this.db
       .updateTable('monitors')
@@ -272,7 +320,36 @@ export class MonitorService {
       .executeTakeFirst();
 
     if (!row) return null;
+    if (before?.type === 'domain') await this.restartDomainCheck(before, row.target);
     return this.mapMonitor(row as unknown as MonitorWithStatusRow);
+  }
+
+  /**
+   * A changed domain starts from nothing (its incident is closed and the
+   * on-call alert resolved); any other change is evaluated on the next run.
+   */
+  private async restartDomainCheck(before: Monitor, target: string | null): Promise<void> {
+    const moved = before.target !== target;
+    if (moved) {
+      const channels = await notificationChannelsService.getMonitorChannels(before.id);
+      await queueOnCallResolve(this.db, before, channels.map((c) => c.id));
+      await this.resolveMonitorIncident(before, new Date(), 'manual');
+    }
+    await this.db
+      .updateTable('monitor_status')
+      .set({
+        last_checked_at: null,
+        ...(moved && {
+          status: 'unknown' as const,
+          last_error_code: null,
+          detail: null,
+          incident_id: null,
+          expiry_state: null,
+          expiry_notice: null,
+        }),
+      })
+      .where('monitor_id', '=', before.id)
+      .execute();
   }
 
   async deleteMonitor(id: string, organizationId: string): Promise<void> {
@@ -520,6 +597,7 @@ export class MonitorService {
         .selectFrom('status_incidents')
         .selectAll()
         .where('project_id', '=', project.id)
+        .where('organization_id', '=', projectOrgId)
         .where('status', '!=', 'resolved')
         .orderBy('created_at', 'desc')
         .execute(),
@@ -528,6 +606,7 @@ export class MonitorService {
         .selectFrom('status_incidents')
         .selectAll()
         .where('project_id', '=', project.id)
+        .where('organization_id', '=', projectOrgId)
         .where('status', '=', 'resolved')
         .where('resolved_at', '>=', since90d)
         .orderBy('resolved_at', 'desc')
@@ -538,6 +617,7 @@ export class MonitorService {
         .selectFrom('scheduled_maintenances')
         .selectAll()
         .where('project_id', '=', project.id)
+        .where('organization_id', '=', projectOrgId)
         .where('status', '=', 'in_progress')
         .orderBy('scheduled_start', 'asc')
         .execute(),
@@ -546,6 +626,7 @@ export class MonitorService {
         .selectFrom('scheduled_maintenances')
         .selectAll()
         .where('project_id', '=', project.id)
+        .where('organization_id', '=', projectOrgId)
         .where('status', '=', 'scheduled')
         .where('scheduled_end', '>', now)
         .where('scheduled_start', '<=', new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000))
@@ -686,6 +767,8 @@ export class MonitorService {
           lastErrorCode: m.last_error_code ?? null,
         }),
         uptimeHistory: uptimeByMonitor.get(m.id) ?? [],
+        // A domain has an expiry, not an uptime.
+        ...(m.type === 'domain' ? { hasUptime: false as const } : {}),
       }));
     }
 
@@ -719,7 +802,44 @@ export class MonitorService {
   // WORKER: run all due checks
   // ============================================================================
 
+  /** Every due check but the domain ones, which have their own run. */
   async runAllDueChecks(): Promise<void> {
+    const due = await this.findDueMonitors(false);
+
+    // Process in batches of MAX_CONCURRENT_CHECKS
+    for (let i = 0; i < due.length; i += MAX_CONCURRENT_CHECKS) {
+      const batch = due.slice(i, i + MAX_CONCURRENT_CHECKS);
+      await Promise.allSettled(
+        batch.map((row) => this.runCheck(this.mapMonitor(row as MonitorWithStatusRow)))
+      );
+    }
+  }
+
+  /**
+   * Domain lookups are slow and rate limited, so they run apart and never delay
+   * a probe. A run still going makes this one do nothing.
+   */
+  async runDueDomainChecks(): Promise<void> {
+    if (this.domainRunActive) return;
+    this.domainRunActive = true;
+    try {
+      // Announcements a restart or a failed write left behind.
+      await flushExpiryNotices(this.db).catch((err) =>
+        console.error('[MonitorService] Failed to send pending domain notices:', err)
+      );
+      const due = takeTurns(await this.findDueMonitors(true), MAX_DOMAIN_CHECKS_PER_RUN);
+      await mapWithConcurrency(due, DOMAIN_CHECK_CONCURRENCY, (row) =>
+        this.runCheck(this.mapMonitor(row as MonitorWithStatusRow)).catch((err) =>
+          console.error('[MonitorService] Domain check failed:', err)
+        )
+      );
+    } finally {
+      this.domainRunActive = false;
+    }
+  }
+
+  /** Enabled monitors whose next check is due, of domain monitors or of all the others. */
+  private async findDueMonitors(domains: boolean) {
     const now = new Date();
 
     // Projects / monitors under an active maintenance that pauses checks
@@ -728,6 +848,12 @@ export class MonitorService {
     // Find enabled monitors where next check is due
     const due = await this.db
       .selectFrom('monitors')
+      // Only projects of the organization count.
+      .innerJoin('projects', (join) =>
+        join
+          .onRef('projects.id', '=', 'monitors.project_id')
+          .onRef('projects.organization_id', '=', 'monitors.organization_id')
+      )
       .leftJoin('monitor_status', 'monitor_status.monitor_id', 'monitors.id')
       .selectAll('monitors')
       .select([
@@ -743,6 +869,7 @@ export class MonitorService {
         'monitor_status.updated_at as ms_updated_at',
       ])
       .where('monitors.enabled', '=', true)
+      .where('monitors.type', domains ? '=' : '!=', 'domain')
       .where((eb) =>
         eb.or([
           eb('monitor_status.last_checked_at', 'is', null),
@@ -755,7 +882,7 @@ export class MonitorService {
       )
       .execute();
 
-    if (due.length === 0) return;
+    if (due.length === 0) return [];
 
     // Organizations may carry a floor on the check interval: read it once per
     // organization and drop monitors that are not yet due by the floor.
@@ -788,7 +915,7 @@ export class MonitorService {
     );
 
     // Filter out monitors whose projects are under maintenance
-    const dueFiltered = due.filter(
+    return due.filter(
       (row) =>
         !inactiveOrgs.has(row.organization_id) &&
         !paused.projectIds.has(row.project_id) &&
@@ -800,28 +927,21 @@ export class MonitorService {
           now
         )
     );
-    if (dueFiltered.length === 0) return;
-
-    // Process in batches of MAX_CONCURRENT_CHECKS
-    for (let i = 0; i < dueFiltered.length; i += MAX_CONCURRENT_CHECKS) {
-      const batch = dueFiltered.slice(i, i + MAX_CONCURRENT_CHECKS);
-      await Promise.allSettled(
-        batch.map((row) => {
-          const monitor = this.mapMonitor(row as MonitorWithStatusRow);
-          return this.runCheck(monitor);
-        })
-      );
-    }
   }
 
   async runCheck(monitor: Monitor): Promise<void> {
+    // Expiry is not up or down: no check result, no uptime, no failure count.
+    if (monitor.type === 'domain') {
+      await runDomainCheck(this.db, this.registry, monitor);
+      return;
+    }
     let result: CheckResult;
     const httpConfig: HttpConfig = (monitor.httpConfig as HttpConfig) ?? {};
 
     try {
       const allowPrivate = config.MONITOR_ALLOW_PRIVATE_TARGETS;
       if (monitor.type === 'http') {
-        result = await runHttpCheck(monitor.target!, monitor.timeoutSeconds, httpConfig, allowPrivate);
+        result = await runHttpCheck(monitor.target!, monitor.timeoutSeconds, httpConfig, allowPrivate, monitor.organizationId);
       } else if (monitor.type === 'tcp') {
         const { host, port } = parseTcpTarget(monitor.target!);
         result = await runTcpCheck(host, port, monitor.timeoutSeconds, allowPrivate);
@@ -846,7 +966,9 @@ export class MonitorService {
         // Ping-based heartbeat: client POSTs to the heartbeat endpoint
         result = await runHeartbeatCheck(monitor.id, monitor.intervalSeconds, this.db);
       }
-    } catch {
+    } catch (err) {
+      // It is still due, so the next run makes it.
+      if (err instanceof CheckNotDoneError) return;
       result = { status: 'down', responseTimeMs: null, statusCode: null, errorCode: 'unexpected' };
     }
 
@@ -1142,6 +1264,12 @@ export class MonitorService {
   ): Promise<void> {
     try {
       const monitor = await this.getMonitor(monitorId, organizationId);
+      if (monitor?.type === 'domain') {
+        // Never down: only an on-call alert may be open, and it is resolved.
+        const paged = await notificationChannelsService.getMonitorChannels(monitorId);
+        await queueOnCallResolve(this.db, monitor, paged.map((c) => c.id));
+        return;
+      }
       const status = monitor?.status;
       if (!monitor || !status) return;
       if (status.status !== 'down' || status.consecutiveFailures < monitor.failureThreshold) return;

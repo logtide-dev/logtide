@@ -105,4 +105,10 @@ describe('incidentsAPI', () => {
     const detail = await incidentsAPI.get('i1', 'o1');
     expect(detail.sourceEvents).toEqual([]);
   });
+
+  it('get keeps what the server says was left out', async () => {
+    const said = { withheldNames: ['web-1'], detectionsWithheld: { reason: 'Its detections name a person.', count: 20 } };
+    fetchMock.mockResolvedValue(json(200, { incident: { id: 'i1' }, detections: [], ...said }));
+    expect(await incidentsAPI.get('i1', 'o1')).toMatchObject(said);
+  });
 });

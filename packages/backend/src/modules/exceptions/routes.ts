@@ -8,6 +8,8 @@
  * - Getting error group trends and logs
  */
 
+import { timeZoneSchema } from '../../utils/time-zone-param.js';
+import { planDays } from '../../utils/day-plan.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
@@ -19,6 +21,8 @@ import { ExceptionService } from './service.js';
 import { db } from '../../database/index.js';
 import { authenticate, checkOrganizationMembership } from './route-helpers.js';
 import { triageRoutes } from './triage-routes.js';
+import { errorIssueRoutes } from '../integrations/issue-routes.js';
+import { IssueBusyError } from '../integrations/issue-rows.js';
 import { assertCapabilityForOrg } from '../../capabilities/index.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 
@@ -653,6 +657,7 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
         if (error instanceof z.ZodError) {
           return reply.status(400).send({ error: 'Validation error', details: error.issues });
         }
+        if (error instanceof IssueBusyError) return reply.status(409).send({ error: error.message });
         console.error('Error merging error groups:', error);
         return reply.status(500).send({ error: 'Failed to merge error groups' });
       }
@@ -687,6 +692,7 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
             organizationId: { type: 'string', format: 'uuid' },
             interval: { type: 'string', enum: ['1h', '1d'] },
             days: { type: 'integer', minimum: 1, maximum: 30 },
+            timezone: { type: 'string', maxLength: 64 },
           },
         },
       },
@@ -701,6 +707,7 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
           organizationId: z.string().guid(),
           interval: z.enum(['1h', '1d']).optional().default('1d'),
           days: z.coerce.number().min(1).max(30).optional().default(7),
+          timezone: timeZoneSchema.optional(),
         });
 
         const params = paramsSchema.parse(request.params);
@@ -736,10 +743,15 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
         const trend = await exceptionService.getErrorGroupTrend(
           params.id,
           query.interval,
-          query.days
+          query.days,
+          query.timezone
         );
 
-        return reply.send({ trend });
+        // The zone whose days the points are, for daily ones.
+        const dayZone = query.interval === '1d'
+          ? (planDays(new Date(Date.now() - query.days * 86_400_000), new Date(), query.timezone, 'events')?.zone ?? 'UTC')
+          : undefined;
+        return reply.send({ trend, ...(dayZone ? { dayZone } : {}) });
       } catch (error: any) {
         if (error instanceof CapabilityError) throw error;
         if (error instanceof z.ZodError) {
@@ -864,4 +876,5 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
   // Triage routes (PATCH, bulk, trends, events, by-trace) live in their own
   // encapsulated plugin; it inherits the auth hook added above.
   await fastify.register(triageRoutes);
+  await fastify.register(errorIssueRoutes);
 }

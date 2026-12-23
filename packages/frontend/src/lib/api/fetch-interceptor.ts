@@ -2,6 +2,7 @@ import { goto } from '$app/navigation';
 import { authStore } from '$lib/stores/auth';
 import { getAuthToken } from '$lib/utils/auth';
 import { requestTermsRecheck } from '$lib/stores/terms-recheck';
+import { limitMessage } from '$lib/utils/limit-message';
 
 /**
  * Global 401 handler.
@@ -50,6 +51,24 @@ function isTelemetryEndpoint(url: string): boolean {
     url.includes('/v1/otlp/') ||
     url.includes('/api/v1/receivers/')
   );
+}
+
+// The clients show `error`: a limit that is only listed in `details` goes there.
+async function withLimitInError(response: Response): Promise<Response> {
+  try {
+    const body = await response.clone().json();
+    const message = limitMessage(body?.details);
+    if (!message) return response;
+    const headers = new Headers(response.headers);
+    headers.delete('content-length');
+    return new Response(JSON.stringify({ ...body, error: message }), {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  } catch {
+    return response;
+  }
 }
 
 function handleUnauthorized(): void {
@@ -109,6 +128,7 @@ export function installAuthFetchInterceptor(): void {
       // Never let interceptor logic break a fetch call.
     }
 
+    if (response.status === 400 && isApiRequest(urlOf(input))) return withLimitInError(response);
     return response;
   };
 }

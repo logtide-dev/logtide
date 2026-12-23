@@ -184,6 +184,9 @@ export function spanAlertFromTraceList(list: TraceUrlFilters, projectId: string)
     projectId,
   });
   const notes = [...seed.notes];
+  if (list.touches.length > 0) {
+    notes.push('The "touches service" filter was left out: it selects whole traces, and a rule watches spans.');
+  }
   if (dropped.length > 0) {
     notes.push(`The ${dropped.join(' and ')} comparisons were left out: they apply to whole traces, and a rule watches spans.`);
   }

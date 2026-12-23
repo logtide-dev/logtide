@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { sql } from 'kysely';
+import { QueryTimeoutError } from '@logtide/reservoir';
 import { db } from '../../../database/index.js';
 import { reservoir } from '../../../database/reservoir.js';
 import { alertsService } from '../../../modules/alerts/service.js';
@@ -241,6 +242,21 @@ describe('threshold lifecycle: transitions', () => {
 });
 
 describe('threshold lifecycle: query', () => {
+  it('a count that runs out of time decides nothing: a firing rule stays firing', async () => {
+    const { rule } = await thresholdRule();
+    await setRuleLifecycle(rule.id, { state: 'firing', last_triggered_at: minus(NOW, 10), last_notified_at: minus(NOW, 10) });
+    // The engines give a count whole or not at all.
+    vi.spyOn(reservoir, 'count').mockRejectedValue(new QueryTimeoutError(30_000));
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect(await run(NOW)).toEqual([]);
+
+    expect(await getRuleRow(rule.id)).toMatchObject({ state: 'firing', last_evaluated_at: null });
+    expect(await historyCount(rule.id)).toBe(0);
+    expect(resolveSpy).not.toHaveBeenCalled();
+    logged.mockRestore();
+  });
+
   it('counts with the rule query', async () => {
     const { organization, project } = await thresholdRule({ threshold: 99 });
     const ruleA = await createTestAlertRule({

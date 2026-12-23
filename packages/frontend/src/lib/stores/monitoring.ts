@@ -7,6 +7,7 @@ import {
   deleteMonitor,
   getMonitorResults,
   getMonitorUptime,
+  type LocalUptimeHistory,
   getMonitorUptimeSummary,
   getMonitorResponseTimes,
   getMonitorOutages,
@@ -28,10 +29,14 @@ export interface MonitoringState {
   selectedMonitor: Monitor | null;
   selectedMonitorResults: MonitorResult[];
   selectedMonitorUptime: UptimeBucket[];
+  selectedMonitorLocalUptime: LocalUptimeHistory | null;
   selectedMonitorSummary: UptimeSummary | null;
   selectedMonitorResponseTimes: ResponseTimePoint[];
   responseTimeRange: ResponseTimeRange;
   selectedMonitorOutages: MonitorOutage[];
+  /** A failed supplementary load: the empty list beside it means nothing. */
+  responseTimesFailed: boolean;
+  outagesFailed: boolean;
   detailLoading: boolean;
   detailError: string | null;
 }
@@ -43,10 +48,13 @@ const initialState: MonitoringState = {
   selectedMonitor: null,
   selectedMonitorResults: [],
   selectedMonitorUptime: [],
+  selectedMonitorLocalUptime: null,
   selectedMonitorSummary: null,
   selectedMonitorResponseTimes: [],
   responseTimeRange: '24h',
   selectedMonitorOutages: [],
+  responseTimesFailed: false,
+  outagesFailed: false,
   detailLoading: false,
   detailError: null,
 };
@@ -90,8 +98,8 @@ function createMonitoringStore() {
       const range = get({ subscribe }).responseTimeRange;
       if (!quiet) update((s) => ({ ...s, detailLoading: true, detailError: null }));
       try {
-        // The summary, chart and outages are supplementary: a failure there
-        // leaves the section empty instead of failing the whole page.
+        // The summary, chart and outages are supplementary: a failure there is
+        // shown in its section instead of failing the whole page.
         const [monitorRes, resultsRes, uptimeRes, summary, responseTimes, outages] = await Promise.all([
           getMonitor(id, organizationId),
           getMonitorResults(id, organizationId, 100),
@@ -106,9 +114,14 @@ function createMonitoringStore() {
           selectedMonitor: monitorRes.monitor,
           selectedMonitorResults: resultsRes.results,
           selectedMonitorUptime: uptimeRes.history,
+          selectedMonitorLocalUptime: uptimeRes.localHistory ?? null,
           selectedMonitorSummary: summary,
-          selectedMonitorResponseTimes: responseTimes?.points ?? [],
-          selectedMonitorOutages: outages?.outages ?? [],
+          // A quiet refresh that fails keeps what the same monitor already shows.
+          selectedMonitorResponseTimes:
+            responseTimes?.points ?? (quiet ? s.selectedMonitorResponseTimes : []),
+          selectedMonitorOutages: outages?.outages ?? (quiet ? s.selectedMonitorOutages : []),
+          responseTimesFailed: !responseTimes && (quiet ? s.responseTimesFailed : true),
+          outagesFailed: !outages && (quiet ? s.outagesFailed : true),
           detailLoading: false,
         }));
       } catch (err) {
@@ -131,10 +144,10 @@ function createMonitoringStore() {
       try {
         const res = await getMonitorResponseTimes(id, organizationId, range);
         if (seq !== responseTimeSeq) return;
-        update((s) => ({ ...s, selectedMonitorResponseTimes: res.points }));
+        update((s) => ({ ...s, selectedMonitorResponseTimes: res.points, responseTimesFailed: false }));
       } catch {
         if (seq !== responseTimeSeq) return;
-        update((s) => ({ ...s, selectedMonitorResponseTimes: [] }));
+        update((s) => ({ ...s, selectedMonitorResponseTimes: [], responseTimesFailed: true }));
       }
     },
 
@@ -168,9 +181,12 @@ function createMonitoringStore() {
         selectedMonitor: null,
         selectedMonitorResults: [],
         selectedMonitorUptime: [],
+        selectedMonitorLocalUptime: null,
         selectedMonitorSummary: null,
         selectedMonitorResponseTimes: [],
         selectedMonitorOutages: [],
+        responseTimesFailed: false,
+        outagesFailed: false,
         detailError: null,
       }));
     },
@@ -189,8 +205,11 @@ export const monitorsError = derived(monitoringStore, ($s) => $s.error);
 export const selectedMonitor = derived(monitoringStore, ($s) => $s.selectedMonitor);
 export const monitorResults = derived(monitoringStore, ($s) => $s.selectedMonitorResults);
 export const monitorUptime = derived(monitoringStore, ($s) => $s.selectedMonitorUptime);
+export const monitorLocalUptime = derived(monitoringStore, ($s) => $s.selectedMonitorLocalUptime);
 export const monitorSummary = derived(monitoringStore, ($s) => $s.selectedMonitorSummary);
 export const monitorResponseTimes = derived(monitoringStore, ($s) => $s.selectedMonitorResponseTimes);
+export const monitorResponseTimesFailed = derived(monitoringStore, ($s) => $s.responseTimesFailed);
+export const monitorOutagesFailed = derived(monitoringStore, ($s) => $s.outagesFailed);
 export const monitorResponseTimeRange = derived(monitoringStore, ($s) => $s.responseTimeRange);
 export const monitorOutages = derived(monitoringStore, ($s) => $s.selectedMonitorOutages);
 export const monitorDetailLoading = derived(monitoringStore, ($s) => $s.detailLoading);

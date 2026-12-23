@@ -1,3 +1,4 @@
+import { noteIgnoredForwardedFor } from './utils/ignored-proxy.js';
 import Fastify, { type FastifyServerOptions } from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
@@ -14,17 +15,20 @@ import { detectionPacksRoutes } from './modules/detection-packs/index.js';
 import { usersRoutes } from './modules/users/routes.js';
 import { projectsRoutes } from './modules/projects/routes.js';
 import { organizationsRoutes } from './modules/organizations/routes.js';
+import { StorageUnavailableError } from './modules/ingestion/storage-write.js';
 import { upgradeHintFor } from './modules/organizations/upgrade-handoff.js';
 import { invitationsRoutes } from './modules/invitations/routes.js';
 import { notificationsRoutes } from './modules/notifications/routes.js';
 import { apiKeysRoutes } from './modules/api-keys/routes.js';
 import { accessTokensRoutes } from './modules/access-tokens/routes.js';
+import { aiPricesRoutes } from './modules/ai-prices/routes.js';
 import { mcpRoutes } from './modules/mcp/routes.js';
 import { receiversRoutes } from './modules/receivers/routes.js';
 import { receiversIngestRoutes } from './modules/receivers/ingest-routes.js';
 import dashboardRoutes from './modules/dashboard/routes.js';
 import { sigmaRoutes } from './modules/sigma/routes.js';
 import { siemRoutes } from './modules/siem/routes.js';
+import { complianceRoutes } from './modules/compliance/routes.js';
 import { registerSiemSseRoutes } from './modules/siem/sse-events.js';
 import { incidentsRoutes } from './modules/incidents/routes.js';
 import { adminRoutes } from './modules/admin/index.js';
@@ -46,6 +50,7 @@ import { capabilitiesRoutes, adminEntitlementsRoutes } from './modules/capabilit
 import { QuotaEvaluator } from './capabilities/index.js';
 import { loadExternalHooks } from './hooks/index.js';
 import { loadExtensionModules, initExtensions, type ExtensionRuntime } from './extensions/index.js';
+import { allowOwnParsers } from './extensions/json-parser.js';
 import { storageSnapshotJob } from './modules/metering/storage-snapshot.js';
 import { monitoringRoutes, heartbeatRoutes, publicStatusRoutes, statusPageRoutes } from './modules/monitoring/index.js';
 import { hardwareRoutes } from './modules/hardware/index.js';
@@ -56,9 +61,11 @@ import { webVitalsRoutes } from './modules/web-vitals/routes.js';
 import { sourcemapsRoutes } from './modules/sourcemaps/index.js';
 import { auditLogRoutes, auditLogService } from './modules/audit-log/index.js';
 import { bootstrapService } from './modules/bootstrap/index.js';
+import { recordShippedPrices } from './modules/ai-prices/history.js';
 import { providerService } from './modules/auth/provider-service.js';
 import { assertTermsCompatibleWithAuthMode } from './modules/users/terms.js';
 import { runDataAvailabilityBackfill } from './modules/projects/data-availability-backfill.js';
+import { integrationsRoutes } from './modules/integrations/routes.js';
 import { notificationChannelsRoutes } from './modules/notification-channels/index.js';
 import { notificationRoutingRoutes } from './modules/notification-channels/routing-preview.routes.js';
 import { digestsRoutes } from './modules/digests/routes.js';
@@ -66,6 +73,7 @@ import { digestsPublicRoutes } from './modules/digests/public-routes.js';
 import { webhookDeliveriesRoutes } from './modules/webhooks/routes.js';
 import internalLoggingPlugin from './plugins/internal-logging-plugin.js';
 import compressionPlugin from './plugins/compression.js';
+import { redactSearchText, requestLogger } from './utils/redact-url.js';
 import { initializeInternalLogging, shutdownInternalLogging } from './utils/internal-logger.js';
 import websocketPlugin from './plugins/websocket.js';
 import websocketRoutes from './modules/query/websocket.js';
@@ -73,16 +81,22 @@ import streamTicketRoutes from './modules/streaming/stream-ticket-routes.js';
 import { enrichmentService } from './modules/siem/enrichment-service.js';
 import { validateStorageConfig } from './database/storage-config.js';
 import { shutdownReservoir } from './database/reservoir.js';
+import { startIngestionBeat } from './modules/siem/detectors/volume/alive.js';
 import { startMetricSources, stopMetricSources } from './modules/metrics/sources/registry.js';
 import { backfillMetricSources } from './modules/metrics/sources/backfill.js';
 
 /** Holes the backends fill in themselves: a restart, not a downgrade of days. */
 const SHORT_HOLE_MS = 2 * 60 * 60 * 1000;
 import { readFileSync } from 'fs';
-import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { fastifyTrustProxy } from './config/trust-proxy.js';
+import { shutdownInOrder } from './utils/shutdown.js';
+import { rateLimitKeyGenerator } from './utils/rate-limit-key.js';
+import { createRouteRateLimitStore } from './utils/rate-limit-store.js';
+import { startOtlpGrpc, type RouteStore } from './modules/otlp/grpc/start.js';
+import { DEFAULT_BODY_BYTES } from './utils/input-limits.js';
+import { boundBodies, jsonText, ServerBusyError } from './modules/otlp/bound.js';
 
 const __serverDirname = path.dirname(fileURLToPath(import.meta.url));
 const packageJson = JSON.parse(readFileSync(path.resolve(__serverDirname, '../package.json'), 'utf-8'));
@@ -92,15 +106,12 @@ const HOST = config.HOST;
 
 const quotaEvaluator = new QuotaEvaluator(meteringService);
 
-/**
- * Rate-limit key: per credential when one is sent, else per client IP. The
- * credential is hashed so raw API keys and bearer tokens never land in the
- * rate-limit store (Redis keys are visible to anyone with Redis access).
- */
-export function rateLimitKeyGenerator(request: { headers: Record<string, any>; ip: string }): string {
-  const credential = request.headers['x-api-key'] || request.headers['authorization']?.replace('Bearer ', '');
-  if (!credential) return request.ip;
-  return `key:${createHash('sha256').update(String(credential)).digest('hex').slice(0, 32)}`;
+export { rateLimitKeyGenerator };
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    rateLimitStoreOf: RouteStore;
+  }
 }
 
 export type BuildOptions = FastifyServerOptions & {
@@ -116,11 +127,27 @@ export async function build(opts: BuildOptions = {}) {
   await assertTermsCompatibleWithAuthMode();
 
   const fastify = Fastify({
-    logger: true,
-    bodyLimit: 10 * 1024 * 1024,
+    logger: requestLogger,
+    bodyLimit: DEFAULT_BODY_BYTES,
     trustProxy: fastifyTrustProxy(config.TRUST_PROXY),
     ...fastifyOpts,
   });
+  if (config.TRUST_PROXY === false) {
+    fastify.addHook('onRequest', async (request) => noteIgnoredForwardedFor(request.ip, request.headers['x-forwarded-for']));
+  }
+  // Before every route: no body is read or parsed without room for it.
+  boundBodies(fastify);
+  // Fastify's own JSON parser, behind the same measure.
+  const parseJson = fastify.getDefaultJsonParser('error', 'error');
+  fastify.removeContentTypeParser('application/json');
+  fastify.addContentTypeParser('application/json', { parseAs: 'buffer' }, (request, body, done) => {
+    jsonText(request, body as Buffer).then(
+      (text) => parseJson(request, text, done),
+      (error) => done(error, undefined)
+    );
+  });
+  // First, so that no plugin after it logs what was searched for.
+  redactSearchText(fastify);
 
   // Global error handler: ensure client errors return proper 4xx, not 500
   fastify.setErrorHandler((error, request, reply) => {
@@ -158,8 +185,24 @@ export async function build(opts: BuildOptions = {}) {
       return;
     }
 
+    // Expected on a full server, and not worth a line for each request.
+    if (error instanceof ServerBusyError) {
+      reply
+        .code(error.statusCode)
+        .header('Retry-After', String(error.retryAfterSeconds))
+        .send({ statusCode: error.statusCode, error: error.message, code: error.code });
+      return;
+    }
+
     // Server errors (5xx) or unknown - never expose internal details to clients
     request.log.error(error);
+    if (error instanceof StorageUnavailableError) {
+      reply
+        .code(error.statusCode)
+        .header('Retry-After', String(error.retryAfterSeconds))
+        .send({ statusCode: error.statusCode, error: error.message, code: error.code });
+      return;
+    }
     reply.code(statusCode || 500).send({
       statusCode: statusCode || 500,
       error: 'Internal Server Error',
@@ -184,22 +227,21 @@ export async function build(opts: BuildOptions = {}) {
   });
 
   const redisConn = getConnection();
-  if (isRedisConfigured() && redisConn) {
-    await fastify.register(rateLimit, {
-      max: config.RATE_LIMIT_MAX,
-      timeWindow: config.RATE_LIMIT_WINDOW,
-      keyGenerator: rateLimitKeyGenerator,
-      redis: redisConn,
-    });
-    console.log('[RateLimit] Using Redis store (distributed rate limiting)');
-  } else {
-    await fastify.register(rateLimit, {
-      max: config.RATE_LIMIT_MAX,
-      timeWindow: config.RATE_LIMIT_WINDOW,
-      keyGenerator: rateLimitKeyGenerator,
-    });
-    console.log('[RateLimit] Using in-memory store (single instance only)');
-  }
+  const useRedis = isRedisConfigured() && redisConn;
+  // Keeps the counter of each route within reach of OTLP over gRPC.
+  const rateLimitStore = createRouteRateLimitStore(useRedis ? redisConn : undefined);
+  await fastify.register(rateLimit, {
+    max: config.RATE_LIMIT_MAX,
+    timeWindow: config.RATE_LIMIT_WINDOW,
+    keyGenerator: rateLimitKeyGenerator,
+    store: rateLimitStore.Store,
+  });
+  fastify.decorate('rateLimitStoreOf', rateLimitStore.route);
+  console.log(
+    useRedis
+      ? '[RateLimit] Using Redis store (distributed rate limiting)'
+      : '[RateLimit] Using in-memory store (single instance only)'
+  );
 
   await fastify.register(internalLoggingPlugin);
   await fastify.register(compressionPlugin);
@@ -218,10 +260,12 @@ export async function build(opts: BuildOptions = {}) {
   await fastify.register(authenticatedAuthRoutes, { prefix: '/api/v1/auth' });
   await fastify.register(adminAuthRoutes, { prefix: '/api/v1/admin/auth' });
   await fastify.register(organizationsRoutes, { prefix: '/api/v1/organizations' });
+  await fastify.register(aiPricesRoutes, { prefix: '/api/v1/ai-prices' });
   await fastify.register(invitationsRoutes, { prefix: '/api/v1/invitations' });
   await fastify.register(projectsRoutes, { prefix: '/api/v1/projects' });
   await fastify.register(notificationsRoutes, { prefix: '/api/v1/notifications' });
   await fastify.register(notificationChannelsRoutes, { prefix: '/api/v1/notification-channels' });
+  await fastify.register(integrationsRoutes, { prefix: '/api/v1/integrations' });
   await fastify.register(notificationRoutingRoutes, { prefix: '/api/v1/notification-routing' });
   await fastify.register(digestsRoutes, { prefix: '/api/v1/digests' });
   // Public one-click unsubscribe: the URL token is the credential, no auth (#154)
@@ -232,6 +276,7 @@ export async function build(opts: BuildOptions = {}) {
   await fastify.register(detectionPacksRoutes, { prefix: '/api/v1/detection-packs' });
   await fastify.register(sigmaRoutes);
   await fastify.register(siemRoutes);
+  await fastify.register(complianceRoutes);
   await fastify.register(registerSiemSseRoutes);
   await fastify.register(incidentsRoutes);
   await fastify.register(exceptionsRoutes);
@@ -304,6 +349,7 @@ export async function build(opts: BuildOptions = {}) {
   for (const { name, plugin } of extensions?.routes ?? []) {
     await fastify.register(
       async (scope) => {
+        allowOwnParsers(scope);
         await scope.register(plugin);
       },
       { prefix: `/api/v1/ext/${name}` }
@@ -319,6 +365,8 @@ async function start() {
   await loadExternalHooks();
   const extensions = await initExtensions(await loadExtensionModules(), 'server');
   await bootstrapService.runInitialBootstrap();
+  // The prices of this release join the history; a failure only leaves them to the next start.
+  await recordShippedPrices().catch((error) => console.warn('[Server] AI prices not recorded:', (error as Error).message));
   if (config.AUTH_FORCE_LOCAL_LOGIN && (await providerService.forceEnableLocalProvider())) {
     console.warn('[Auth] AUTH_FORCE_LOCAL_LOGIN is set: email and password sign-in was disabled and is now enabled again. Unset the variable once access is restored.');
   }
@@ -341,19 +389,45 @@ async function start() {
 
   const app = await build({ extensions });
 
+  let stopOtlpGrpc = async () => {};
+
+  let stopping = false;
   const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
     console.log('[Server] Shutting down gracefully...');
+    stopIngestionBeat();
     quotaEvaluator.stop();
     storageSnapshotJob.stop();
-    await meteringRecorder.stop();
-    await auditLogService.shutdown();
-    await notificationManager.shutdown();
-    await shutdownInternalLogging();
-    await Promise.all([app.close(), shutdownReservoir()]);
-    // After the last request: what they stored is written too.
-    await stopMetricSources();
+    await shutdownInOrder([
+      // Sends what it holds to this server, so while it still listens.
+      [{ name: 'internal logging', run: () => shutdownInternalLogging(), timeoutMs: 3000 }],
+      // No more requests. The ones in progress still record usage and write to
+      // the storage, so nothing is closed under them.
+      [
+        { name: 'OTLP gRPC', run: () => stopOtlpGrpc(), timeoutMs: 7000 },
+        {
+          name: 'HTTP',
+          run: () => app.close(),
+          timeoutMs: 5000,
+          // Live streams and silent connections never end by themselves.
+          onTimeout: () => app.server.closeAllConnections(),
+        },
+      ],
+      // What they left in memory.
+      [
+        { name: 'metering', run: () => meteringRecorder.stop(), timeoutMs: 5000 },
+        { name: 'audit log', run: () => auditLogService.shutdown(), timeoutMs: 5000 },
+      ],
+      [{ name: 'notifications', run: () => notificationManager.shutdown(), timeoutMs: 3000 }],
+      [{ name: 'storage', run: () => shutdownReservoir(), timeoutMs: 8000 }],
+      // After the last request: what they stored is written too.
+      [{ name: 'metric sources', run: () => stopMetricSources(), timeoutMs: 3000 }],
+    ]);
     process.exit(0);
   };
+
+  const stopIngestionBeat = startIngestionBeat();
 
   process.on('SIGINT', () => shutdown());
   process.on('SIGTERM', () => shutdown());
@@ -379,6 +453,8 @@ async function start() {
       console.log(banner);
     } catch { /* ascii art file missing, skip */ }
     console.log(`  LogTide v${packageJson.version} running on ${HOST}:${PORT}\n`);
+
+    stopOtlpGrpc = await startOtlpGrpc(app.rateLimitStoreOf);
 
     // Fire-and-forget: one-shot backfill of project data-availability flags.
     // Guarded by system_settings so subsequent boots return immediately.

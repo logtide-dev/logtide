@@ -8,6 +8,7 @@
  */
 
 import nodemailer, { type TransportOptions } from 'nodemailer';
+import { instrumentTransport } from '../../lib/email-status.js';
 import {
   PROJECT_HEALTH_CHECKS,
   type ProjectHealthCheckKey,
@@ -20,9 +21,10 @@ import {
   resolveChannelsForEvent,
   resolveFallbackEmails,
   toDeliveryTargets,
+  destinationTag,
   type DeliveryTargets,
 } from '../notification-channels/resolver.js';
-import { notifyPagerDutyTargets, hostOf } from '../notification-channels/dispatch.js';
+import { notifyOnCallTargets, notifyMessagingTargets, hostOf } from '../notification-channels/dispatch.js';
 import { webhookDispatcher, buildEnvelope } from '../webhooks/index.js';
 import { generateProjectHealthEmail, getFrontendUrl } from '../../lib/email-templates.js';
 import { getProjectHealthSettings } from './settings.js';
@@ -122,7 +124,7 @@ function createTransporter() {
   if (config.SMTP_USER && config.SMTP_PASS) {
     opts.auth = { user: config.SMTP_USER, pass: config.SMTP_PASS };
   }
-  return nodemailer.createTransport(opts as TransportOptions);
+  return instrumentTransport(nodemailer.createTransport(opts as TransportOptions));
 }
 
 export function projectHealthLink(projectId: string): string {
@@ -257,6 +259,7 @@ export async function notifyProjectHealth(
       emailRecipients.map((email) =>
         transporter
           .sendMail({
+            ...destinationTag(routing.channels, [email]),
             from: config.SMTP_FROM,
             to: email,
             subject: `[${prefix}] ${project.name}: ${data.title}`,
@@ -276,8 +279,23 @@ export async function notifyProjectHealth(
     )
   );
 
-  if (targets.pagerDuty.length > 0) {
-    await notifyPagerDutyTargets(targets.pagerDuty, {
+  await notifyMessagingTargets(targets.messaging, {
+    organizationId: project.organizationId,
+    eventType: kind === 'opened' ? 'project.health.opened' : 'project.health.resolved',
+    eventKey: `project-health:${issue.id}:${kind}`,
+    message: {
+      title,
+      body: data.message,
+      severity: issue.severity === 'critical' ? 'critical' : 'medium',
+      link: data.link,
+      action: kind === 'opened' ? 'trigger' : 'resolve',
+      dedupKey: `project-health:${issue.id}`,
+      occurredAt: (kind === 'opened' ? issue.openedAt : issue.resolvedAt)?.toISOString(),
+    },
+  });
+
+  if (targets.onCall.length > 0) {
+    await notifyOnCallTargets(targets.onCall, {
       organizationId: project.organizationId,
       action: kind === 'opened' ? 'trigger' : 'resolve',
       dedupKey: `project-health:${issue.id}`,

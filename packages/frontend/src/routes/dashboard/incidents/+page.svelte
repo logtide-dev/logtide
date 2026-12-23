@@ -4,15 +4,17 @@
 	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import type { OrganizationMemberWithUser, IncidentListItem } from '@logtide/shared';
+	import type { OrganizationMemberWithUser, IncidentListItem, Severity } from '@logtide/shared';
 	import { currentOrganization } from '$lib/stores/organization';
 	import { authStore } from '$lib/stores/auth';
 	import { scopeStore, readScopeFromUrl } from '$lib/stores/scope';
-	import { siemStore, incidents, incidentsLoading, incidentsError, incidentsErrorCode, incidentsTotal, sseStatus } from '$lib/stores/siem';
+	import { siemStore, incidents, incidentsLoading, incidentsError, incidentsErrorCode, incidentsTotal, sseStatus, lastSseEvent } from '$lib/stores/siem';
 	import { layoutStore } from '$lib/stores/layout';
 	import { toastStore } from '$lib/stores/toast';
 	import { projectsAPI } from '$lib/api/projects';
 	import { organizationsAPI } from '$lib/api/organizations';
+	import MoreActions from '$lib/components/app/MoreActions.svelte';
+	import Download from '@lucide/svelte/icons/download';
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
 	import ScopeBar from '$lib/components/app/ScopeBar.svelte';
@@ -33,7 +35,7 @@
 		matchesInbox,
 		runBulk,
 	} from '$lib/components/siem/incidents/inbox-controller';
-	import type { BulkAction } from '$lib/api/incidents';
+	import { incidentsAPI, type BulkAction } from '$lib/api/incidents';
 
 	const PAGE_SIZE = 25;
 
@@ -163,7 +165,33 @@
 		disabled: () => !orgId || !filters,
 	});
 
-	async function bulk(action: BulkAction, assigneeId?: string | null) {
+	$effect(() => {
+		if ($lastSseEvent?.type === 'skipped') untrack(() => void reload(true));
+	});
+
+	let exporting = $state(false);
+	async function exportCsv() {
+		if (!filters || exporting) return;
+		exporting = true;
+		try {
+			const { csv, total } = await incidentsAPI.exportCsv(filters);
+			const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+			const link = document.createElement('a');
+			link.href = url;
+			link.download = `incidents-${new Date().toISOString().slice(0, 10)}.csv`;
+			link.click();
+			URL.revokeObjectURL(url);
+			if (total > 10_000) {
+				toastStore.warning(`Exported the first 10,000 of ${total.toLocaleString('en-US')} incidents`);
+			}
+		} catch (error) {
+			toastStore.error(error instanceof Error ? error.message : 'Could not export incidents');
+		} finally {
+			exporting = false;
+		}
+	}
+
+	async function bulk(action: BulkAction, assigneeId?: string | null, severity?: Severity) {
 		if (!orgId || selected.length === 0 || bulkBusy) return;
 		bulkBusy = true;
 		const ids = [...selected];
@@ -174,6 +202,7 @@
 				ids,
 				action,
 				assigneeId,
+				severity,
 				titleOf: (id) => titles.get(id) ?? 'Unknown incident',
 			});
 			if (outcome.tone === 'success') toastStore.success(outcome.message);
@@ -210,7 +239,7 @@
 	<PageHeader
 		title="Incidents"
 		description="Security detections, alert rules and uptime outages in one inbox."
-		appliesTo="organization"
+		appliesTo={inbox.projectIds.length === 0 ? 'organization' : inbox.projectIds.length === 1 ? 'project' : 'projects'}
 	>
 		{#snippet meta()}
 			{#if live}
@@ -232,11 +261,13 @@
 				<ScopeBar mode="multi" {projects} showTime={false} />
 			{/if}
 			<RefreshControl refresh={autoRefresh} busy={$incidentsLoading} note="This page updates live" />
+			<MoreActions actions={[{ label: 'Export CSV', icon: Download, disabled: !filters || exporting, onSelect: exportCsv }]} />
 		{/snippet}
 	</PageHeader>
 
 	<div class="space-y-4">
 		<IncidentFilterBar
+			organizationId={orgId}
 			status={inbox.status}
 			severity={inbox.severity}
 			source={inbox.source}
@@ -244,6 +275,11 @@
 			service={inbox.service}
 			technique={inbox.technique}
 			ruleId={inbox.ruleId}
+			priority={inbox.priority}
+			tlp={inbox.tlp}
+			q={inbox.q}
+			from={inbox.from}
+			to={inbox.to}
 			onChange={update}
 			onReset={reset}
 		/>
@@ -256,6 +292,9 @@
 			onResolve={() => bulk('resolve')}
 			onAssign={(uid) => bulk('assign', uid)}
 			onClear={() => (selected = [])}
+			onReopen={() => bulk('reopen')}
+			onFalsePositive={() => bulk('false_positive')}
+			onSeverity={(severity) => bulk('severity', undefined, severity)}
 		/>
 
 		{#if $incidentsError && !$incidentsLoading}
@@ -275,6 +314,9 @@
 				page={inbox.page}
 				pageSize={PAGE_SIZE}
 				onPageChange={(p) => update({ page: p })}
+				sort={inbox.sort}
+				order={inbox.order}
+				onSortChange={(sort, order) => update({ sort, order })}
 			>
 				{#snippet empty()}
 					{#if filtered}

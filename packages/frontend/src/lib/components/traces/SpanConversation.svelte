@@ -4,6 +4,7 @@
   import Markdown from '$lib/components/app/Markdown.svelte';
   import { Button } from '$lib/components/ui/button';
   import type { Conversation, ConversationMessage } from '@logtide/shared';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     conversation: Conversation;
@@ -51,14 +52,9 @@
     <div class="whitespace-pre-wrap [overflow-wrap:anywhere] {mono ? 'font-mono text-[11px]' : 'text-[13px] leading-relaxed'}">{cut ? `${text.slice(0, limit)}...` : text}</div>
   {/if}
   {#if tooLong}
-    <button
-      type="button"
-      class="mt-1 rounded-sm text-xs text-primary-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      aria-expanded={!cut}
-      onclick={() => (expanded[key] = cut)}
-    >
+    <Button size="sm" variant="ghost" class="h-7 px-2 text-xs max-md:h-11" aria-expanded={!cut} onclick={() => (expanded[key] = cut)}>
       {cut ? `Show all ${text.length.toLocaleString('en-US')} characters` : 'Show less'}
-    </button>
+    </Button>
   {/if}
 {/snippet}
 
@@ -104,10 +100,10 @@
 
 <div class="space-y-3 px-3.5 py-3">
   {#if conversation.unreadable.length > 0}
-    <p role="status" class="rounded-md border border-warning/40 px-2.5 py-2 text-muted-foreground">
+    <Notice tone="warning" compact class="text-xs">
       Some messages could not be read, probably because the SDK cut them at its attribute length limit. The raw value is
       in Details: <span class="break-all font-mono">{conversation.unreadable.join(', ')}</span>
-    </p>
+    </Notice>
   {/if}
   <ol class="space-y-2" aria-label="Messages">
     {#each system as message, i (i)}

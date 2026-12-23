@@ -15,6 +15,7 @@ import {
   type UserOrganizationLimits,
 } from './user-limits.js';
 import type { Organization, OrganizationMember, OrganizationMemberWithUser, OrganizationWithRole, OrgRole } from '@logtide/shared';
+import { membershipRemoved } from '../streaming/access-watch.js';
 
 export interface CreateOrganizationInput {
   userId: string;
@@ -758,6 +759,7 @@ export class OrganizationsService {
     if (guardOwner) del = del.where('role', '!=', 'owner');
     const res = await del.executeTakeFirst();
     if (guardOwner && Number(res.numDeletedRows) === 0) return false;
+    membershipRemoved(targetUserId);
 
     // Notify the removed user
     const org = await db
@@ -773,6 +775,8 @@ export class OrganizationsService {
         title: `Removed from ${org.name}`,
         message: `You have been removed from ${org.name}`,
         organizationId,
+        // Stays visible after the membership is gone.
+        metadata: { kind: 'membership_removed' },
       });
     }
     return true;
@@ -817,6 +821,7 @@ export class OrganizationsService {
       }
       throw new Error('You are not a member of this organization');
     }
+    membershipRemoved(userId);
   }
 
   /**
@@ -994,7 +999,8 @@ export async function markOrganizationDeleted(
 
   // Nothing may run or notify for it until the purge: the workers that
   // evaluate these read them without going through a member.
-  await trx.updateTable('alert_rules').set({ enabled: false }).where('organization_id', '=', organizationId).execute();
+  // Whatever brings an organization back finds rules that start from then (alerts/minute-windows.ts).
+  await trx.updateTable('alert_rules').set({ enabled: false, last_evaluated_at: null }).where('organization_id', '=', organizationId).execute();
   await trx.updateTable('monitors').set({ enabled: false }).where('organization_id', '=', organizationId).execute();
   await trx.updateTable('digest_configs').set({ enabled: false }).where('organization_id', '=', organizationId).execute();
   await trx

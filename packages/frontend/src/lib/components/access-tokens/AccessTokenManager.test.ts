@@ -1,5 +1,6 @@
+import { chooseRowAction } from '$lib/test-utils/row-menu';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within, fireEvent } from '@testing-library/svelte';
+import { cleanup, render, screen, waitFor, within, fireEvent } from '@testing-library/svelte';
 import type { AccessTokenDto } from '@logtide/shared';
 import { chooseSelectOption } from '$lib/test-utils/select-field';
 
@@ -193,6 +194,15 @@ describe('AccessTokenManager', () => {
     }
   });
 
+  it('says what Security means for a token of the organization, and only there', async () => {
+    const dialog = await openDialog();
+    expect(within(dialog).getByText(/counts as an admin.*risk scores of people.*changes role or leaves/)).toBeInTheDocument();
+    cleanup();
+    render(AccessTokenManager, { mode: 'personal' });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Create access token' }));
+    expect(within(await screen.findByRole('dialog')).queryByText(/counts as an admin/)).not.toBeInTheDocument();
+  });
+
   it('explains why Read and write is unavailable for read-only kinds', async () => {
     const dialog = await openDialog();
     const radio = within(group(dialog, 'Logs')).getByRole('radio', { name: 'Read and write' });
@@ -345,7 +355,7 @@ describe('AccessTokenManager', () => {
     api.revokeForOrg.mockResolvedValue(undefined);
     render(AccessTokenManager, { mode: 'organization', organizationId: 'org-1' });
     await screen.findByText('Claude Desktop');
-    await fireEvent.click(screen.getByRole('button', { name: 'Revoke access token Claude Desktop' }));
+    await chooseRowAction('Claude Desktop', 'Revoke');
     expect(api.revokeForOrg).not.toHaveBeenCalled();
     const confirm = await screen.findByRole('alertdialog');
     await fireEvent.click(within(confirm).getByRole('button', { name: 'Revoke token' }));

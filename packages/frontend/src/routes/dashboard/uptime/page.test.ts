@@ -17,6 +17,7 @@ vi.mock('$lib/api/projects', () => ({
   ProjectsAPI: class {
     getProjects = h.getProjects;
   },
+  projectsAPI: { getProjects: h.getProjects },
 }));
 vi.mock('$lib/api/usage', () => ({ getCapabilityUsage: vi.fn().mockResolvedValue({ capabilities: [] }) }));
 vi.mock('$lib/stores/capabilities', () => ({ capabilitiesStore: { load: vi.fn(), limitOf: vi.fn().mockReturnValue(null) } }));
@@ -74,5 +75,38 @@ describe('uptime page', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('uptime page opened from a volume detector', () => {
+  it('starts the new monitor as a log heartbeat of that service', async () => {
+    (page as { url: URL }).url = new URL(
+      'http://localhost/dashboard/uptime?create=1&type=log_heartbeat&service=cron&project=p1',
+    );
+    render(Page);
+    const field = (await screen.findByLabelText('Service name')) as HTMLInputElement;
+    expect(field.value).toBe('cron');
+  });
+});
+
+describe('uptime page when the monitors cannot be loaded', () => {
+  it('shows the error and not an empty list', async () => {
+    h.listMonitors.mockRejectedValue(new Error('Internal Server Error'));
+    render(Page);
+    expect(await screen.findByText('Could not load monitors')).toBeInTheDocument();
+    expect(screen.queryByText('No monitors yet')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
+});
+
+describe('uptime page when the projects cannot be loaded', () => {
+  it('shows the error with a retry and no empty state', async () => {
+    h.getProjects.mockRejectedValue(new Error('Internal Server Error'));
+    render(Page);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load projects');
+    expect(screen.queryByText('Create a project first')).toBeNull();
+    h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'One' }] });
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
 });

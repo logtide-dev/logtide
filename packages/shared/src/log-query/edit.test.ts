@@ -201,3 +201,13 @@ it('exports the editors from the package index', async () => {
   expect(shared.removeFieldClause('service:api', 'service')).toBe('');
   expect(shared.quoteFieldValue('*')).toBe('"*"');
 });
+
+it('leaves alone a field joined by OR to a regex of the same field', () => {
+  const q = 'service:a OR service:~("b")';
+  expect(removeFieldClause(q, 'service')).toBe(q);
+  expect(removeFieldClause(q, 'service', 'a')).toBe(q);
+  expect(addFieldClause(q, 'service', 'c', false)).toBe(`${q} service:c`);
+  expect(addFieldClause(q, 'service', 'a', true)).toBe(`${q} -service:a`);
+  const longer = 'env:~("x") OR env:a OR env:~("y") env:b';
+  expect(removeFieldClause(longer, 'env')).toBe('env:~("x") OR env:a OR env:~("y")');
+});

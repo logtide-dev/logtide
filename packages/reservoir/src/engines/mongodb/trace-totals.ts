@@ -20,7 +20,7 @@
 // batch looks at the summaries before it writes, and after it at those that
 // were there already.
 
-import { MongoBulkWriteError, type AnyBulkWriteOperation, type Collection, type Db, type Document, type ObjectId } from 'mongodb';
+import { MongoBulkWriteError, type AnyBulkWriteOperation, type BulkWriteOptions, type Collection, type Db, type Document, type ObjectId } from 'mongodb';
 import { asQueryTimeout } from '../../core/errors.js';
 import { splitByStaleMinutes, type VolumeRange } from '../../core/log-volume.js';
 import { SPAN_TOTALS_MIN_RANGE_MS } from '../../core/duration-quantum.js';
@@ -139,7 +139,11 @@ export class MongoTraceTotals extends MongoSpanTotals {
    * they touch marked. `op` is the update of one; with `trail` it also writes
    * leftStartsExpr.
    */
-  async upsert(traces: TraceRecord[], op: (trace: TraceRecord, trail: boolean) => AnyBulkWriteOperation<Document>): Promise<void> {
+  async upsert(
+    traces: TraceRecord[],
+    op: (trace: TraceRecord, trail: boolean) => AnyBulkWriteOperation<Document>,
+    durable: Pick<BulkWriteOptions, 'writeConcern'> = {},
+  ): Promise<void> {
     // Without it the hours are all taken from the second look.
     const before = await this.places(traces).catch(() => new Map<string, Place>());
     // From here on no hour is built before this batch is over, see FRESH_MS.
@@ -156,7 +160,7 @@ export class MongoTraceTotals extends MongoSpanTotals {
     const write = await this.beforeInsert(touched);
     let inserted: Record<number, unknown> = {};
     try {
-      inserted = (await this.spans().bulkWrite(ops, { ordered: false })).upsertedIds;
+      inserted = (await this.spans().bulkWrite(ops, { ...durable, ordered: false })).upsertedIds;
     } catch (err) {
       const answered = err instanceof MongoBulkWriteError;
       if (answered) await this.markMoved(traces, before, touched);

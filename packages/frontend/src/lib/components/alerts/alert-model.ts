@@ -1,4 +1,5 @@
 import { isValidFieldKey, parseLogQuery, quoteFieldValue } from '@logtide/shared';
+import { STORED_QUERY_MAX, storedQueryProblem } from '$lib/components/search/query-edit';
 import type { MetadataFilter } from '@logtide/shared';
 import { summarizeMetricRule } from './metric/metric-alert-model';
 import { summarizeSpanRule } from './span/span-alert-model';
@@ -15,7 +16,7 @@ export const RULE_STATE_LABEL: Record<RuleState, string> = {
   firing: 'Firing',
   ok: 'OK',
   snoozed: 'Snoozed',
-  disabled: 'Disabled',
+  disabled: 'Off',
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -73,6 +74,42 @@ const BASELINE_TEXT: Record<string, string> = {
   rolling_7d_avg: '7-day rolling avg',
   percentile_p95: '7-day p95',
 };
+
+const LEVEL_WORDS: Record<string, string> = {
+  debug: 'debug logs',
+  info: 'info logs',
+  warn: 'warnings',
+  error: 'errors',
+  critical: 'critical logs',
+};
+
+function shortWindow(minutes: number): string {
+  if (minutes % 1440 === 0) return `${(minutes / 1440).toLocaleString('en-US')} d`;
+  if (minutes % 60 === 0) return `${(minutes / 60).toLocaleString('en-US')} h`;
+  return `${minutes.toLocaleString('en-US')} min`;
+}
+
+/** What a rule watches, in one quiet line: "checkout-service, 15 or more errors in 5 min". */
+export function describeRule(
+  rule: Parameters<typeof summarizeRule>[0] & Pick<AlertRule, 'service' | 'level'> & Partial<Pick<AlertRule, 'query' | 'metadataFilters'>>,
+  scope: string
+): string {
+  const where = rule.service && rule.service !== scope ? `${scope} / ${rule.service}` : scope;
+  if (rule.alertType === 'metric' || rule.alertType === 'span') return `${where}, ${summarizeRule(rule)}`;
+  const levels = (rule.level ?? []).filter((l) => LEVEL_WORDS[l]);
+  // All levels, or none, is any log.
+  const which =
+    levels.length === 0 || levels.length === VALID_LEVELS.length
+      ? 'logs'
+      : levels.map((l) => LEVEL_WORDS[l]).join(' or ');
+  // Without them the line would promise more than the rule watches.
+  const query = rule.query?.trim();
+  const filters = rule.metadataFilters?.length ?? 0;
+  const what = `${which}${query ? ` matching ${query}` : ''}${filters ? ` with ${filters} ${filters === 1 ? 'field filter' : 'field filters'}` : ''}`;
+  if (rule.alertType === 'rate_of_change') return `${where}, ${what} ${summarizeRule(rule)}`;
+  const count = rule.threshold.toLocaleString('en-US');
+  return `${where}, ${count} or more ${what} in ${shortWindow(rule.timeWindow)}`;
+}
 
 export function summarizeRule(
   rule: Pick<
@@ -165,12 +202,20 @@ export function composeAlertQuery(c: ComposeCriteria): { q: string; skipped: str
   const text = (c.query ?? '').trim();
   if (text) parts.push(text);
 
+  // A field may be asked for once: what the query already filters on wins.
+  const parsed = text ? parseLogQuery(text) : null;
+  const filtered = (builtin: string) =>
+    !!parsed?.ok &&
+    parsed.query.fields.some(
+      (f) => 'builtin' in f.field && f.field.builtin === builtin && (f.op === 'equals' || f.op === 'in')
+    );
+
   const levels = (c.levels ?? []).filter((l) => l);
-  if (levels.length > 0) {
+  if (levels.length > 0 && !filtered('level')) {
     parts.push(levels.length === 1 ? `level:${levels[0]}` : `level:(${levels.join(' OR ')})`);
   }
 
-  if (c.service) {
+  if (c.service && !filtered('service')) {
     const clause = `service:${quoteFieldValue(c.service)}`;
     if (parses(clause)) parts.push(clause);
     else skipped.push(`service ${c.service}`);
@@ -188,6 +233,8 @@ export function composeAlertQuery(c: ComposeCriteria): { q: string; skipped: str
 export type QueryValidation = { ok: true } | { ok: false; message: string; position: number };
 
 export function validateAlertQuery(q: string): QueryValidation {
+  const tooLong = storedQueryProblem(q, 'alert rules', 'save the rule');
+  if (tooLong) return { ok: false, message: tooLong, position: STORED_QUERY_MAX };
   const result = parseLogQuery(q);
   if (result.ok) return { ok: true };
   const { error } = result as { error: { message: string; position: number } };

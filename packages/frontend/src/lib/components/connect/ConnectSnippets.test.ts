@@ -4,16 +4,27 @@ import { render, screen, fireEvent } from '@testing-library/svelte';
 const { copyToClipboard } = vi.hoisted(() => ({ copyToClipboard: vi.fn() }));
 vi.mock('$lib/utils/clipboard', () => ({ copyToClipboard }));
 
+const { getAuthConfig } = vi.hoisted(() => ({ getAuthConfig: vi.fn() }));
+vi.mock('$lib/api/auth', () => ({ authAPI: { getAuthConfig } }));
+
 import ConnectSnippets from './ConnectSnippets.svelte';
 
 const base = { apiUrl: 'https://logs.example.com', origin: 'https://logs.example.com' };
 
 beforeEach(() => {
+  getAuthConfig.mockReset();
+  getAuthConfig.mockResolvedValue({ authMode: 'standard', signupEnabled: true });
   copyToClipboard.mockReset();
   copyToClipboard.mockResolvedValue(true);
 });
 
 describe('ConnectSnippets', () => {
+  it('adds the gRPC instructions while the backend receives gRPC', async () => {
+    getAuthConfig.mockResolvedValue({ otlpGrpc: { port: 4317, tls: false } });
+    render(ConnectSnippets, { ...base, apiKey: null, platform: 'otlp' });
+    expect(await screen.findByText('Environment variables (gRPC)')).toBeInTheDocument();
+  });
+
   it('renders eleven platform options', () => {
     render(ConnectSnippets, { ...base, apiKey: null });
     expect(screen.getAllByRole('radio')).toHaveLength(11);

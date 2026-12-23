@@ -33,6 +33,8 @@ export type AfterHookPhase =
  * BeforeIngestContext; everything else is a readonly snapshot.
  */
 export interface IngestLogRecord {
+  /** The id the log is stored with. Keep it on a copy: it tells which received log the record is about. */
+  id?: string;
   time: Date;
   projectId: string;
   service: string;

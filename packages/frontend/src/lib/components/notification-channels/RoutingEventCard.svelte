@@ -90,7 +90,8 @@
 		/>
 		<p class="text-xs text-muted-foreground">If none: email organization owners and admins.</p>
 		{#key version}
-			<WillNotify {eventType} />
+			<!-- Room for the answer, which takes two lines on a phone. -->
+			<WillNotify {eventType} class="min-h-10 sm:min-h-5" />
 		{/key}
 	</CardContent>
 </Card>

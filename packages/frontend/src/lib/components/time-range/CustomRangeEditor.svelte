@@ -112,6 +112,6 @@
     </div>
   </div>
   {#if error}
-    <p role="alert" class="text-sm text-destructive">{error}</p>
+    <p role="alert" class="text-sm text-destructive-text">{error}</p>
   {/if}
 </div>

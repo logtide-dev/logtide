@@ -133,8 +133,8 @@ export default async function correlationRoutes(fastify: FastifyInstance) {
           properties: {
             projectId: { type: 'string' },
             referenceTime: { type: 'string', format: 'date-time' },
-            timeWindowMinutes: { type: 'number', default: 15 },
-            limit: { type: 'number', default: 100 },
+            timeWindowMinutes: { type: 'number', default: 15, maximum: 10080 },
+            limit: { type: 'number', default: 100, maximum: 1000 },
           },
         },
       },
@@ -229,37 +229,28 @@ export default async function correlationRoutes(fastify: FastifyInstance) {
       const { projectId } = request.query;
 
       try {
-        // Get the log to verify access (reservoir: works with any engine)
-        // Try provided projectId first, then search across user's accessible projects
-        let log = projectId
-          ? await reservoir.getById({ id: logId, projectId })
-          : null;
+        // Only projects the caller can access are read (reservoir: works with any
+        // engine): the one given first, then the others.
+        const readIn = async (id: string) => ((await reservoir.getById({ id: logId, projectId: id })) ? id : null);
 
-        if (!log) {
-          const userProjectIds = await getUserProjectIds(request as any);
-          for (const pid of userProjectIds) {
-            log = await reservoir.getById({ id: logId, projectId: pid });
-            if (log) break;
+        let logProjectId =
+          projectId && (await verifyProjectAccess(request as any, projectId)) ? await readIn(projectId) : null;
+
+        if (!logProjectId) {
+          for (const id of await getUserProjectIds(request as any)) {
+            logProjectId = await readIn(id);
+            if (logProjectId) break;
           }
         }
 
-        if (!log) {
+        if (!logProjectId) {
           return reply.status(404).send({
             success: false,
             error: 'Log not found',
           });
         }
 
-        // Verify project access
-        const hasAccess = await verifyProjectAccess(request as any, log.projectId || projectId || '');
-        if (!hasAccess) {
-          return reply.status(403).send({
-            success: false,
-            error: 'Access denied to this log',
-          });
-        }
-
-        const identifiers = await correlationService.getLogIdentifiers(logId, log.projectId || projectId || '');
+        const identifiers = await correlationService.getLogIdentifiers(logId, logProjectId);
 
         return reply.send({
           success: true,

@@ -1,6 +1,7 @@
 import { writable } from 'svelte/store';
 import { browser } from '$app/environment';
 import { capabilitiesStore } from './capabilities';
+import { forgetRecentSearches } from '$lib/components/search/recent-searches';
 
 export interface User {
   id: string;
@@ -98,6 +99,8 @@ function createAuthStore() {
       if (browser) {
         localStorage.removeItem(STORAGE_KEY);
       }
+      // A shared browser keeps nothing of what was searched.
+      forgetRecentSearches();
 
       capabilitiesStore.reset();
       set({ user: null, token: null, loading: false });

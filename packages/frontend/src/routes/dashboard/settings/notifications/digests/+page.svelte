@@ -25,6 +25,7 @@
   } from '$lib/components/ui/select';
   import { Separator } from '$lib/components/ui/separator';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ReadOnlyNotice from '$lib/components/settings/ReadOnlyNotice.svelte';
   import {
     canManageMembers,
@@ -35,12 +36,16 @@
   import type { DigestSectionKey, OrganizationWithRole } from '@logtide/shared';
   import Save from '@lucide/svelte/icons/save';
   import Mail from '@lucide/svelte/icons/mail';
+  import MoreActions from '$lib/components/app/MoreActions.svelte';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import Plus from '@lucide/svelte/icons/plus';
+  import { viewerTimeZone } from '$lib/utils/day-buckets';
+  import TimeZoneSelect from '$lib/components/app/TimeZoneSelect.svelte';
 
   let currentOrg = $state<OrganizationWithRole | null>(null);
   let loading = $state(true);
+  let loadError = $state<string | null>(null);
   let saving = $state(false);
   let addingRecipient = $state(false);
 
@@ -52,6 +57,8 @@
   let frequency = $state<DigestFrequency>('daily');
   let deliveryHour = $state(8);
   let deliveryDayOfWeek = $state(1);
+  // A new digest starts in its creator's zone; a stored one keeps its own.
+  let timeZone = $state(viewerTimeZone());
   let newRecipientEmail = $state('');
   // Always a complete record: the API returns the merged sections, and before
   // the first load (or after a failed one) the shared defaults stand in.
@@ -141,7 +148,7 @@
   }
 
   function hourLabel(hour: number): string {
-    return `${hour.toString().padStart(2, '0')}:00 UTC`;
+    return `${hour.toString().padStart(2, '0')}:00`;
   }
 
   const unsubOrgStore = organizationStore.subscribe((state) => {
@@ -165,6 +172,7 @@
   async function loadSettings() {
     if (!currentOrg) return;
     loading = true;
+    loadError = null;
     try {
       const data = await digestsAPI.getConfig(currentOrg.id);
       config = data.config;
@@ -175,9 +183,11 @@
         deliveryHour = config.delivery_hour;
         deliveryDayOfWeek = config.delivery_day_of_week ?? 1;
       }
+      timeZone = config?.time_zone ?? viewerTimeZone();
       sections = mergeDigestSections(config?.sections);
     } catch (e) {
-      toastStore.error(e instanceof Error ? e.message : 'Failed to load digest settings');
+      // No form on a failed load: saving its defaults would overwrite the real digest.
+      loadError = e instanceof Error ? e.message : 'Could not load digest settings';
     } finally {
       loading = false;
     }
@@ -191,6 +201,7 @@
         frequency,
         deliveryHour,
         deliveryDayOfWeek: frequency === 'weekly' ? deliveryDayOfWeek : null,
+        timeZone,
         enabled,
         sections: changedSections(),
       });
@@ -258,6 +269,12 @@
 
   {#if loading}
     <p class="text-sm text-muted-foreground">Loading digest settings...</p>
+  {:else if loadError}
+    <EmptyState variant="error" title="Could not load digest settings" description={loadError}>
+      {#snippet actions()}
+        <Button variant="outline" size="sm" onclick={loadSettings}>Retry</Button>
+      {/snippet}
+    </EmptyState>
   {:else}
     <!-- Schedule and Sections are one form: a single Save settings button at
          the end of the Sections card commits both. -->
@@ -272,7 +289,7 @@
         <CardHeader>
           <CardTitle>Schedule</CardTitle>
           <CardDescription>
-            When the digest report is generated and sent. Times are in UTC.
+            When the digest report is generated and sent, in the time zone you pick. Zones with a half or quarter hour get it at the next full hour.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -284,12 +301,17 @@
                   Subscribed recipients receive the report on the schedule below.
                 </p>
               </div>
-              <Switch checked={enabled} onCheckedChange={(v) => (enabled = v)} disabled={!canManage || saving} />
+              <Switch
+                aria-label="Enable digest emails"
+                checked={enabled}
+                onCheckedChange={(v) => (enabled = v)}
+                disabled={!canManage || saving}
+              />
             </div>
 
             <Separator />
 
-            <div class="grid gap-4 sm:grid-cols-3">
+            <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <div class="space-y-2">
                 <Label>Frequency</Label>
                 <Select
@@ -316,7 +338,7 @@
                   onValueChange={(v) => (deliveryHour = Number(v))}
                   disabled={!canManage || saving}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger aria-label="Delivery time">
                     <SelectValue>{hourLabel(deliveryHour)}</SelectValue>
                   </SelectTrigger>
                   <SelectContent>
@@ -325,6 +347,16 @@
                     {/each}
                   </SelectContent>
                 </Select>
+              </div>
+
+              <div class="space-y-2">
+                <Label>Time zone</Label>
+                <TimeZoneSelect
+                  aria-label="Digest time zone"
+                  value={timeZone}
+                  onValueChange={(v) => (timeZone = v)}
+                  disabled={!canManage || saving}
+                />
               </div>
 
               {#if frequency === 'weekly'}
@@ -443,28 +475,16 @@
                     {/if}
                   </div>
                   {#if canManage}
-                    <div class="flex items-center gap-1">
-                      {#if !recipient.subscribed}
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          class="gap-1"
-                          onclick={() => resubscribeRecipient(recipient)}
-                        >
-                          <RotateCcw class="w-4 h-4" />
-                          Resubscribe
-                        </Button>
-                      {/if}
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        class="text-destructive-text"
-                        aria-label={`Remove ${recipient.email}`}
-                        onclick={() => removeRecipient(recipient)}
-                      >
-                        <Trash2 class="w-4 h-4" aria-hidden="true" />
-                      </Button>
-                    </div>
+                    <MoreActions
+                      row
+                      label={`Actions for ${recipient.email}`}
+                      actions={[
+                        ...(recipient.subscribed
+                          ? []
+                          : [{ label: 'Resubscribe', icon: RotateCcw, onSelect: () => resubscribeRecipient(recipient) }]),
+                        { label: 'Remove', icon: Trash2, destructive: true, onSelect: () => removeRecipient(recipient) },
+                      ]}
+                    />
                   {/if}
                 </div>
               {/each}

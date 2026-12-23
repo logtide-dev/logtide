@@ -10,10 +10,11 @@
   import type { Project } from "@logtide/shared";
   import Button from "$lib/components/ui/button/button.svelte";
   import { SelectField } from "$lib/components/ui/select";
-  import Input from "$lib/components/ui/input/input.svelte";
   import { buttonVariants } from "$lib/components/ui/button";
   import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "$lib/components/ui/card";
   import Spinner from "$lib/components/Spinner.svelte";
+  import ListFilters from '$lib/components/app/ListFilters.svelte';
+  import ListSearch from '$lib/components/app/ListSearch.svelte';
   import PageHeader from "$lib/components/app/PageHeader.svelte";
   import EmptyState from "$lib/components/app/EmptyState.svelte";
   import CreateProjectDialog from "$lib/components/CreateProjectDialog.svelte";
@@ -25,12 +26,12 @@
   import Plus from "@lucide/svelte/icons/plus";
   import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
   import Gauge from "@lucide/svelte/icons/gauge";
-  import { Alert, AlertDescription } from "$lib/components/ui/alert";
   import { layoutStore } from "$lib/stores/layout";
   import RefreshControl from "$lib/components/app/RefreshControl.svelte";
   import { createAutoRefresh } from "$lib/utils/auto-refresh.svelte";
   import { getCapabilityUsage } from "$lib/api/usage";
   import { isAtLimit, projectLimitMessage, usageOfLimit } from "$lib/utils/limits";
+  import Notice from "$lib/components/app/Notice.svelte";
 
   // Deleted projects are purged this many days after deletion.
   const HARD_DELETE_GRACE_DAYS = 30;
@@ -272,22 +273,11 @@
 
   <div class="space-y-6">
     {#if atProjectLimit}
-      <Alert data-testid="project-limit-reached" class="border-warning/40 bg-warning/10">
-        <Gauge class="size-4 text-warning-text" />
-        <AlertDescription>
-          <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-            <span>{projectLimitNotice}</span>
-            {#if canManageOrg}
-              <a
-                href="/dashboard/settings/usage"
-                class="text-sm font-medium underline underline-offset-4 hover:text-foreground"
-              >
-                View plan and usage
-              </a>
-            {/if}
-          </div>
-        </AlertDescription>
-      </Alert>
+      <Notice tone="warning" icon={Gauge} text={projectLimitNotice} data-testid="project-limit-reached">
+        {#snippet actions()}
+          {#if canManageOrg}<Button size="sm" variant="outline" class="h-8 max-md:h-11" href="/dashboard/settings/usage">View plan and usage</Button>{/if}
+        {/snippet}
+      </Notice>
     {/if}
 
     {#if $currentOrganization}
@@ -295,18 +285,11 @@
     {/if}
 
     {#if !loading && allProjects.length > 0}
-      <div class="flex w-full flex-col gap-2 sm:flex-row sm:items-center">
-        <div class="relative w-full sm:max-w-md">
-<Input
-          {@attach shortcutKey(PAGE_KEYS.search, 'Search projects')} type="search"
-          placeholder="Search projects by name or description"
-          aria-label="Search projects"
-          bind:value={searchQuery}
-        />
-</div>
+      <ListFilters>
+        <ListSearch label="Search projects" placeholder="Search projects by name or description" bind:value={searchQuery} />
         <SelectField
           aria-label="Filter by health"
-          class="w-44"
+          class="w-44 max-md:h-11 max-md:w-full"
           value={healthFilter}
           onValueChange={(v) => (healthFilter = v as HealthFilter)}
           options={[
@@ -316,7 +299,7 @@
             { value: "no_data", label: "No data" },
           ]}
         />
-      </div>
+      </ListFilters>
     {/if}
 
     {#if loading}

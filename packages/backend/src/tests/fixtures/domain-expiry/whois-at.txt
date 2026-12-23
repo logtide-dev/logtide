@@ -1,0 +1,14 @@
+
+domain:            google.at
+registrar:         MarkMonitor Inc. ( https://nic.at/registrar/434 )
+registrant:        GL11783559-NICAT
+tech-c:            GI7803025-NICAT
+tech-c:            GL11783561-NICAT
+nserver:           ns1.google.com
+nserver:           ns2.google.com
+nserver:           ns3.google.com
+nserver:           ns4.google.com
+changed:           20241113 19:36:02
+registered:        20001204 00:00:00
+source:            AT-DOM
+

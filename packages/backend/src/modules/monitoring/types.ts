@@ -9,12 +9,14 @@ export type ErrorCode =
   | 'connection_refused'
   | 'ssl_error'
   | 'http_error'
+  | 'text_not_in_first_10mb'
   | 'no_heartbeat'
   | 'blocked'
   | 'cert_expiring'
   | 'cert_expired'
   | 'dns_mismatch'
   | 'dns_no_records'
+  | 'domain_expired'
   | 'unexpected';
 
 // Alias for the database JSONB shape - single source of truth in database/types.ts
@@ -41,6 +43,15 @@ export interface DnsCheckConfig {
   expectedValue?: string;
 }
 
+export interface DomainCheckConfig {
+  /** Days before the expiry at which a notice goes out. */
+  warningDays: number;
+  /** Days before the expiry at which an incident opens. */
+  criticalDays: number;
+  /** YYYY-MM-DD, used where the registry publishes no expiry. */
+  manualExpiresAt?: string;
+}
+
 export interface Monitor {
   id: string;
   organizationId: string;
@@ -61,7 +72,7 @@ export interface Monitor {
   displayOrder: number;
   /** false keeps the monitor off the public status page (it is still checked). */
   showOnStatusPage: boolean;
-  checkConfig: SslCheckConfig | DnsCheckConfig | null;
+  checkConfig: SslCheckConfig | DnsCheckConfig | DomainCheckConfig | null;
   status?: MonitorCurrentStatus;
   createdAt: Date;
   updatedAt: Date;
@@ -119,7 +130,7 @@ export interface CreateMonitorInput {
   groupName?: string | null;
   displayOrder?: number;
   showOnStatusPage?: boolean;
-  checkConfig?: SslCheckConfig | DnsCheckConfig | null;
+  checkConfig?: SslCheckConfig | DnsCheckConfig | DomainCheckConfig | null;
 }
 
 export interface UpdateMonitorInput {
@@ -137,7 +148,7 @@ export interface UpdateMonitorInput {
   groupName?: string | null;
   displayOrder?: number;
   showOnStatusPage?: boolean;
-  checkConfig?: SslCheckConfig | DnsCheckConfig | null;
+  checkConfig?: SslCheckConfig | DnsCheckConfig | DomainCheckConfig | null;
 }
 
 export interface PublicMonitorStatus {
@@ -147,6 +158,8 @@ export interface PublicMonitorStatus {
   groupName: string | null;
   status: MonitorStatusValue;
   uptimeHistory: { bucket: string; uptimePct: number; totalChecks: number }[];
+  /** false for monitors without an uptime (domain expiry). */
+  hasUptime?: false;
 }
 
 export interface PublicStatusIncident {

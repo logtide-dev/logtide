@@ -61,7 +61,7 @@
   {/if}
   <a
     href="/status/{encodeURIComponent(orgSlug)}/{encodeURIComponent(projectSlug)}"
-    class="mt-6 inline-block text-sm text-primary underline-offset-2 hover:underline"
+    class="mt-6 inline-block text-sm text-primary-text underline-offset-2 hover:underline"
   >
     Back to the status page
   </a>

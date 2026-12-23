@@ -3,10 +3,25 @@ import { connect as tlsConnect } from 'tls';
 import dns from 'dns';
 import type { Kysely } from 'kysely';
 import isSafeRegex from 'safe-regex2';
+import { findInText } from '../../utils/regex/match-run.js';
 import type { Database } from '../../database/types.js';
 import type { IReservoir } from '@logtide/reservoir';
 import type { CheckResult, HttpConfig, ErrorCode, DnsCheckConfig } from './types.js';
 import { safeFetch, resolveAndValidateHost, isBlockedAddress, SsrfBlockedError } from '../../utils/ssrf-guard.js';
+import { readCapped, discardBody, findInBody } from '../../utils/read-capped.js';
+
+/** How far into an answer a "contains" assertion looks. */
+const SEARCH_BODY_MAX = 10 * 1024 * 1024;
+/** Read for a pattern, which is tried on its first 10,000 characters. */
+const PATTERN_BODY_MAX = 64 * 1024;
+
+/** The check could not be made, for a reason that is not of the target. */
+export class CheckNotDoneError extends Error {
+  constructor() {
+    super('The check could not be made');
+    this.name = 'CheckNotDoneError';
+  }
+}
 
 /**
  * HTTP/HTTPS health check.
@@ -20,7 +35,8 @@ export async function runHttpCheck(
   target: string,
   timeoutSeconds: number,
   config: HttpConfig = {},
-  allowPrivate = false
+  allowPrivate = false,
+  organizationId = ''
 ): Promise<CheckResult> {
   // Unset expectedStatus means "any 2xx"; an explicit value stays exact.
   const { method = 'GET', expectedStatus, headers = {}, bodyAssertion } = config;
@@ -37,7 +53,7 @@ export async function runHttpCheck(
         headers: { 'User-Agent': 'LogTide-Monitor/1.0', ...headers },
         signal: controller.signal,
       },
-      { allowPrivate }
+      { allowPrivate, keepPost: true }
     );
 
     const responseTimeMs = Date.now() - start;
@@ -48,27 +64,32 @@ export async function runHttpCheck(
         ? statusCode >= 200 && statusCode < 300
         : statusCode === expectedStatus;
     if (!statusOk) {
+      discardBody(response);
       return { status: 'down', responseTimeMs, statusCode, errorCode: 'http_error' };
     }
 
-    if (bodyAssertion) {
-      const body = await response.text();
+    if (!bodyAssertion) {
+      discardBody(response);
+    } else {
       let passes: boolean;
       if (bodyAssertion.type === 'contains') {
-        passes = body.includes(bodyAssertion.value);
+        const { found, truncated } = await findInBody(response, bodyAssertion.value, SEARCH_BODY_MAX);
+        if (truncated) {
+          return { status: 'down', responseTimeMs, statusCode, errorCode: 'text_not_in_first_10mb' };
+        }
+        passes = found;
       } else {
-        // Limit body size and pattern length to mitigate ReDoS, and reject
-        // patterns flagged as unsafe by safe-regex2 (catastrophic backtracking).
+        // The first part of the body only, on a thread with a time limit.
+        const body = (await readCapped(response, PATTERN_BODY_MAX)).data.toString('utf8');
         const safeBody = body.slice(0, 10000);
         const safePattern = bodyAssertion.pattern.slice(0, 256);
         if (!isSafeRegex(safePattern)) {
           return { status: 'down', responseTimeMs, statusCode, errorCode: 'http_error' };
         }
-        try {
-          passes = new RegExp(safePattern).test(safeBody); // lgtm[js/regex-injection] - validated by isSafeRegex above
-        } catch {
-          return { status: 'down', responseTimeMs, statusCode, errorCode: 'http_error' };
-        }
+        const found = await findInText(organizationId, { source: safePattern, flags: '' }, safeBody, 1);
+        // No thread says nothing about the target.
+        if (found.outcome === 'busy') throw new CheckNotDoneError();
+        passes = found.outcome === 'ok' && found.texts.length > 0;
       }
 
       if (!passes) {
@@ -76,9 +97,9 @@ export async function runHttpCheck(
       }
     }
 
-
     return { status: 'up', responseTimeMs, statusCode, errorCode: null };
   } catch (err: unknown) {
+    if (err instanceof CheckNotDoneError) throw err;
     const responseTimeMs = Date.now() - start;
     const msg = err instanceof Error ? err.message : '';
     let errorCode: ErrorCode;

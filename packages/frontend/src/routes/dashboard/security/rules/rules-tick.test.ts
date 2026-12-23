@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { render, screen, waitFor } from '@testing-library/svelte';
 
 // Automatic ticks are fired by hand.
 const poll = vi.hoisted(() => ({ tick: () => {} }));
@@ -13,13 +13,20 @@ vi.mock('$lib/utils/visible-polling', () => ({
 const h = vi.hoisted(() => ({
   listRules: vi.fn(),
   getRuleDetail: vi.fn(),
-  getMatches: vi.fn(),
+  groups: vi.fn(),
+  list: vi.fn(),
   listExceptions: vi.fn(),
   listPacks: vi.fn(),
   getSigmaRuleChannels: vi.fn(),
 }));
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$app/state', () => import('$lib/components/shell/__stubs__/reactive-page.svelte'));
+vi.mock('$lib/api/detections', async (original) => ({
+  ...(await original<typeof import('$lib/api/detections')>()),
+  detectionsAPI: { groups: h.groups, list: h.list },
+}));
+vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: async () => ({ projects: [] }) } }));
 vi.mock('$lib/api/sigma', () => ({ sigmaAPI: h, SigmaApiError: class extends Error {} }));
 vi.mock('$lib/api/detection-packs', () => ({ detectionPacksAPI: { listPacks: h.listPacks } }));
 vi.mock('$lib/api/notification-channels', () => ({
@@ -54,13 +61,9 @@ const rule = {
   status: null,
 };
 
-const match = (id: string) => ({
-  id,
-  time: '2026-10-01T10:00:00.000Z',
-  service: 'web',
-  logMessage: `match ${id}`,
-  severity: 'high',
-  projectId: 'p1',
+const row = (service: string) => ({
+  ruleId: 'r1', sourceKind: 'sigma', sigmaRuleId: 'r1', ruleTitle: 'Brute force', projectId: 'p1', service, severity: 'high', category: 'security',
+  entity: null, incidentId: null, count: 1, from: '2026-10-01T10:00:00.000Z', to: '2026-10-01T10:00:00.000Z', latestDetectionId: service,
 });
 
 beforeEach(() => {
@@ -73,7 +76,7 @@ beforeEach(() => {
   h.listExceptions.mockResolvedValue({ exceptions: [] });
   h.getSigmaRuleChannels.mockResolvedValue([]);
   h.getRuleDetail.mockImplementation(async () => ({ rule: { ...rule } }));
-  h.getMatches.mockImplementation(async (_id, _org, o) => ({ matches: [match(`at-${o.offset}`)], total: 50 }));
+  h.groups.mockImplementation(async (q) => ({ groups: [row(`at-${q.offset}`)], total: 50 }));
   (page as { url: URL }).url = new URL('http://localhost/dashboard/security/rules');
   (page as { params: Record<string, string> }).params = { id: 'r1' };
   organizationStore.clear();
@@ -98,25 +101,23 @@ describe('detection rules ticks', () => {
 });
 
 describe('detection rule detail ticks', () => {
-  it('reloads the matches page on screen and keeps it when the tick fails', async () => {
+  it('reloads the latest detections and keeps them when the tick fails', async () => {
     render(DetailPage);
-    await screen.findAllByText('match at-0');
-    await fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-    await screen.findAllByText('match at-20');
+    await screen.findAllByText('at-0');
 
-    h.getMatches.mockClear();
+    h.groups.mockClear();
     poll.tick();
-    await waitFor(() => expect(h.getMatches).toHaveBeenCalledTimes(1));
-    expect(h.getMatches.mock.calls[0][2].offset).toBe(20);
+    await waitFor(() => expect(h.groups).toHaveBeenCalledTimes(1));
     await settle();
+    // A tick does not read the exceptions again.
     expect(h.listExceptions).toHaveBeenCalledTimes(1);
 
     h.getRuleDetail.mockRejectedValueOnce(new Error('tick failed'));
-    h.getMatches.mockRejectedValueOnce(new Error('tick failed'));
+    h.groups.mockRejectedValueOnce(new Error('tick failed'));
     poll.tick();
     await settle();
     expect(screen.queryByText('tick failed')).toBeNull();
     expect(screen.getByRole('heading', { name: 'Brute force' })).toBeInTheDocument();
-    expect(screen.getAllByText('match at-20').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('at-0').length).toBeGreaterThan(0);
   });
 });

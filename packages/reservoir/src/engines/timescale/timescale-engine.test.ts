@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { GLOBAL_SCOPE } from '../../core/types.js';
 import type { StorageConfig, LogRecord, SpanRecord, TraceRecord } from '../../core/types.js';
@@ -967,7 +968,7 @@ describe('TimescaleEngine', () => {
       // Time window widened and span_count accumulated atomically in SQL.
       expect(sql).toContain('LEAST(public.traces.start_time, EXCLUDED.start_time)');
       expect(sql).toContain('GREATEST(public.traces.end_time, EXCLUDED.end_time)');
-      expect(sql).toContain('public.traces.span_count + EXCLUDED.span_count');
+      expect(sql).toContain('public.traces.span_count::bigint + EXCLUDED.span_count');
 
       // Params carry the raw new values; the merge is done by the DB.
       const params = mockQuery.mock.calls[0][1] as unknown[];
@@ -1836,6 +1837,24 @@ describe('TimescaleEngine.runTimed', () => {
     await runTimed('SELECT 1', []);
     expect(calls[1].params).toEqual(['1500']);
     for (const c of calls) expect(c.sql).not.toContain('1500');
+  });
+
+  it('a connection lost during the read fails the read, not the process', async () => {
+    const lost = new Error('Connection terminated unexpectedly');
+    const release = vi.fn();
+    const client = Object.assign(new EventEmitter(), {
+      release,
+      query: vi.fn(async (sql: string) => {
+        if (!sql.includes('SELECT 1')) return { rows: [] };
+        client.emit('error', lost); // thrown here when nobody listens, and from a socket that ends the process
+        throw new Error('the read failed');
+      }),
+    });
+    const eng = new TimescaleEngine(config, { pool: { connect: async () => client } as never });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await expect((eng as any).runTimed('SELECT 1', [])).rejects.toThrow('the read failed');
+    expect(release).toHaveBeenCalledWith(lost);
+    expect(client.listenerCount('error')).toBe(0);
   });
 
   it('0 lifts the statement_timeout of the pool too', async () => {

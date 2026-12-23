@@ -14,6 +14,8 @@
   import { displayPreferences } from '$lib/stores/display-preferences';
   import { levelTone } from '$lib/utils/severity';
   import { formatAxisTime } from '$lib/utils/datetime';
+  import { formatDay } from '$lib/utils/day-buckets';
+  import DayZoneNote from '$lib/components/app/DayZoneNote.svelte';
   import { buildLatencyOption, buildRequestsOption } from './source-traces';
 
   interface Props {
@@ -35,7 +37,8 @@
       bucketSeconds,
       estimated,
       colors: { ok: levelTone('info').chart, error: levelTone('error').chart, latency: levelTone('warn').chart },
-      formatAxis: (ms: number) => formatAxisTime(ms, span),
+      // Whole-day buckets start at UTC midnight and are named as UTC days.
+      formatAxis: (ms: number) => (bucketSeconds >= 86_400 ? formatDay(ms, 'UTC') : formatAxisTime(ms, span)),
     };
     return variant === 'requests' ? buildRequestsOption(input) : buildLatencyOption(input);
   }
@@ -74,3 +77,4 @@
   role="img"
   aria-label={variant === 'requests' ? 'Requests and errors over time' : 'p95 latency over time'}
 ></div>
+<DayZoneNote zone={bucketSeconds >= 86_400 ? 'UTC' : null} />

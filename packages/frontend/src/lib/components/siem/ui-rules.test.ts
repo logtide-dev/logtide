@@ -11,8 +11,14 @@ const OWNED_PREFIXES = [
   'src/lib/components/siem/dashboard/',
   'src/lib/components/siem/shared/',
   'src/lib/components/siem/rules/',
+  'src/lib/components/siem/log-sources/',
+  'src/routes/dashboard/security/log-sources/',
+  'src/routes/dashboard/security/exceptions/',
   'src/routes/dashboard/security/+page.svelte',
-  'src/routes/dashboard/security/overview-links.ts',
+  'src/lib/components/siem/coverage/',
+  'src/lib/components/siem/compliance/',
+  'src/routes/dashboard/security/coverage/',
+  'src/routes/dashboard/security/compliance/',
   'src/routes/dashboard/security/rules/',
 ];
 const OWNED_FILES = [

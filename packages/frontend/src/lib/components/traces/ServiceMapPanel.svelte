@@ -15,6 +15,7 @@
   import { serviceErrorsUrl, serviceLogsUrl } from '$lib/utils/trace-links';
   import { formatDuration } from './format';
   import { formatCount, markEstimated } from './estimated';
+  import ServiceSystems from './ServiceSystems.svelte';
   import EstimatedHint from './EstimatedHint.svelte';
 
   interface Props {
@@ -213,6 +214,8 @@
               </div>
             </div>
           {/if}
+
+          <ServiceSystems {projectId} service={selectedNode.name} {range} />
 
           <div class="flex flex-col gap-2">
             <Button class="w-full" onclick={() => onViewTraces(selectedNode.name)}>View operations</Button>

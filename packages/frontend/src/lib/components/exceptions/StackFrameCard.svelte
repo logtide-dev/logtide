@@ -54,7 +54,7 @@
 <Card
 	class="border-l-4 {frame.isAppCode
 		? 'border-l-info bg-info/5'
-		: 'border-l-border opacity-75'}"
+		: 'border-l-border'}"
 >
 	<CardContent class="p-3">
 		<!-- Header row -->
@@ -116,12 +116,9 @@
 				</span>
 			{/if}
 			{#if isSourceMapped}
-				<button
-					class="text-xs text-muted-foreground hover:text-foreground underline cursor-pointer ml-1"
-					onclick={() => (showMinified = !showMinified)}
-				>
-					{showMinified ? 'show original' : 'show minified'}
-				</button>
+				<Button size="sm" variant="ghost" class="h-6 px-2 text-xs" onclick={() => (showMinified = !showMinified)}>
+					{showMinified ? 'Show original' : 'Show minified'}
+				</Button>
 			{/if}
 		</div>
 

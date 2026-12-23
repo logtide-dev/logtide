@@ -5,7 +5,7 @@ export type OverallState = 'ok' | 'degraded' | 'down' | 'unknown';
 export interface OverallHealth {
   state: OverallState;
   /** Key for stateTone() in utils/severity.ts. */
-  tone: 'ok' | 'acknowledged' | 'down' | 'pending';
+  tone: 'ok' | 'warning' | 'down' | 'pending';
   label: string;
   /** Components that are not healthy, e.g. "Redis is down". */
   problems: string[];
@@ -34,7 +34,7 @@ export function overallHealth(health: HealthStats | null | undefined): OverallHe
     case 'healthy':
       return { state: 'ok', tone: 'ok', label: 'All systems healthy', problems };
     case 'degraded':
-      return { state: 'degraded', tone: 'acknowledged', label: 'Degraded', problems };
+      return { state: 'degraded', tone: 'warning', label: 'Degraded', problems };
     case 'down':
       return { state: 'down', tone: 'down', label: 'Down', problems };
     default:
@@ -49,7 +49,7 @@ export interface IssueItem {
   window: string;
   count: number;
   /** Tone key for stateTone(): colours the count when it is above zero. */
-  tone: 'down' | 'acknowledged' | 'pending';
+  tone: 'down' | 'warning' | 'pending';
 }
 
 /** Active issues kept apart: summing incidents with failed notifications means nothing. */
@@ -68,7 +68,7 @@ export function activeIssueItems(issues: ActiveIssues): IssueItem[] {
       label: 'Failed notifications',
       window: 'last 24 hours',
       count: issues.failedNotifications24h,
-      tone: 'acknowledged',
+      tone: 'warning',
     },
     { key: 'errors', label: 'Open error groups', window: 'right now', count: issues.openErrorGroups, tone: 'pending' },
   ];
@@ -86,9 +86,11 @@ export interface IngestionCounterItem {
 export function ingestionCounterItems(c: IngestionHealthStats['counters24h']): IngestionCounterItem[] {
   return [
     { key: 'piiRejected', label: 'Records rejected by PII masking', count: c.piiRejected, alarm: true },
+    { key: 'storageFailed', label: 'Records not stored', count: c.storageFailed, alarm: true },
     { key: 'detectionEnqueueFailed', label: 'Detection enqueue failures', count: c.detectionEnqueueFailed, alarm: true },
     { key: 'exceptionEnqueueFailed', label: 'Exception enqueue failures', count: c.exceptionEnqueueFailed, alarm: true },
     { key: 'identifierFailed', label: 'Identifier failures', count: c.identifierFailed, alarm: false },
+    { key: 'pipelineFailed', label: 'Pipeline step failures', count: c.pipelineFailed, alarm: false },
     { key: 'timestampSkew', label: 'Log timestamp skew', count: c.timestampSkew, alarm: false },
     { key: 'spanTimestampSkew', label: 'Span timestamp skew', count: c.spanTimestampSkew, alarm: false },
     { key: 'metricTimestampSkew', label: 'Metric timestamp skew', count: c.metricTimestampSkew, alarm: false },

@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
     getAuthMode: vi.fn(),
     getDefaultUser: vi.fn(),
     consumeTicket: vi.fn(),
+    isOwnerOrAdmin: vi.fn(),
+    userRiskIncidents: vi.fn(),
 }));
 
 vi.mock('../../../database/index.js', () => ({ db: {} }));
@@ -26,8 +28,13 @@ vi.mock('../../../modules/incidents/service.js', () => ({
 
 vi.mock('../../../modules/organizations/service.js', () => ({
     OrganizationsService: vi.fn(function () {
-        return { getUserOrganizations: mocks.getUserOrganizations };
+        return { getUserOrganizations: mocks.getUserOrganizations, isOwnerOrAdmin: mocks.isOwnerOrAdmin };
     }),
+}));
+
+vi.mock('../../../modules/siem/risk/outgoing.js', () => ({
+    userRiskIncidents: mocks.userRiskIncidents,
+    allUserRiskIncidents: vi.fn(),
 }));
 
 vi.mock('../../../modules/users/service.js', () => ({
@@ -103,9 +110,16 @@ function makeReply() {
         setHeader: vi.fn((k: string, v: string) => {
             reply.headers[k] = v;
         }),
-        write: vi.fn((chunk: string) => {
+        // The client of these tests takes everything at once.
+        write: vi.fn((chunk: string, taken?: () => void) => {
             reply.writes.push(chunk);
+            taken?.();
         }),
+        destroyed: false,
+        on: vi.fn(),
+        once: vi.fn(),
+        end: vi.fn(),
+        destroy: vi.fn(),
     };
     return reply;
 }
@@ -485,6 +499,30 @@ describe('SIEM SSE route (unit)', () => {
             const updated = events(reply).filter((e) => e.type === 'incident_updated');
             expect(updated).toHaveLength(1);
             expect(updated[0].data.id).toBe(INCIDENT_ID);
+        });
+
+        it('does not tell a member which detections an incident about a person holds', async () => {
+            const later = '2026-10-01T12:00:30.000Z';
+            const row = { ...item(INCIDENT_ID, later, later), source: 'sigma', timeWindowStart: later, ipReputation: { a: 1 } };
+            const seen = async (admin: boolean) => {
+                mocks.isOwnerOrAdmin.mockResolvedValue(admin);
+                mocks.userRiskIncidents.mockResolvedValue(new Set([INCIDENT_ID]));
+                mocks.getDetectionEvents.mockResolvedValueOnce([{ id: 'd1', time: later, incidentId: INCIDENT_ID }]);
+                mocks.listUpdatedSince.mockResolvedValueOnce([row]);
+                const reply = makeReply();
+                const request = makeRequest({ organizationId: ORG_ID, token: 't' });
+                await handler(request, reply);
+                await vi.advanceTimersByTimeAsync(2000);
+                // Or this stream would take the rows meant for the next reader.
+                request.listeners.close();
+                const sent = events(reply);
+                return [sent.find((e) => e.type === 'detection_created').data, incidentEvents(reply)[0].data];
+            };
+            const [detection, incident] = await seen(false);
+            expect(detection).toMatchObject({ id: 'd1', incidentId: null });
+            expect(incident).toMatchObject({ id: INCIDENT_ID, timeWindowStart: null, ipReputation: null });
+            const [full] = await seen(true);
+            expect(full.incidentId).toBe(INCIDENT_ID);
         });
 
         it('logs polling errors without closing the stream', async () => {

@@ -1,3 +1,4 @@
+import { chooseRowAction } from '$lib/test-utils/row-menu';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 
@@ -93,7 +94,7 @@ describe('MaintenancePanel', () => {
   it('deleting a maintenance asks for confirmation first', async () => {
     renderPanel();
     await screen.findByText('Database upgrade');
-    await fireEvent.click(screen.getByRole('button', { name: 'Delete Database upgrade' }));
+    await chooseRowAction('Database upgrade', 'Delete');
     const dialog = await screen.findByRole('alertdialog');
     expect(api.deleteMaintenance).not.toHaveBeenCalled();
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete maintenance' }));

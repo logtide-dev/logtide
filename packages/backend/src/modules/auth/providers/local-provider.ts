@@ -15,6 +15,13 @@ import type {
 } from './types.js';
 import { AuthErrorCode } from './types.js';
 
+/** Compared against when there is no password to check, so both take as long. */
+let noPassword: Promise<string> | null = null;
+async function spendAComparison(password: string): Promise<void> {
+  noPassword ??= bcrypt.hash('no account has this password', 10);
+  await bcrypt.compare(password, await noPassword);
+}
+
 export class LocalProvider implements AuthProvider {
   readonly type = 'local' as const;
   readonly config: AuthProviderConfig;
@@ -45,6 +52,7 @@ export class LocalProvider implements AuthProvider {
       .executeTakeFirst();
 
     if (!user) {
+      await spendAComparison(password);
       return {
         success: false,
         error: 'Invalid email or password',
@@ -54,6 +62,7 @@ export class LocalProvider implements AuthProvider {
 
     // Check if user has a password (OIDC/LDAP users may not)
     if (!user.password_hash) {
+      await spendAComparison(password);
       return {
         success: false,
         error: 'Please log in using your organization SSO',

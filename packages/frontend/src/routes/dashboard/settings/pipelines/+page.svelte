@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ListKeys from '$lib/components/app/ListKeys.svelte';
   import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { goto } from '$app/navigation';
   import { authStore } from '$lib/stores/auth';
@@ -14,10 +15,13 @@
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import ReadOnlyNotice from '$lib/components/settings/ReadOnlyNotice.svelte';
-  import PipelineEngineNotice from '$lib/components/pipelines/PipelineEngineNotice.svelte';
-  import Spinner from '$lib/components/Spinner.svelte';
+  import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
+  import LoadError from '$lib/components/pipelines/LoadError.svelte';
+  import PipelineNotes from '$lib/components/pipelines/PipelineNotes.svelte';
+  import PipelineFailures from '$lib/components/pipelines/PipelineFailures.svelte';
   import Plus from '@lucide/svelte/icons/plus';
   import Pencil from '@lucide/svelte/icons/pencil';
+  import MoreActions from '$lib/components/app/MoreActions.svelte';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import GitBranch from '@lucide/svelte/icons/git-branch';
 
@@ -28,6 +32,18 @@
   let deleteTarget = $state<Pipeline | null>(null);
   let deleteDialogOpen = $state(false);
   let projectNames = $state<Record<string, string>>({});
+  let projectsFailed = $state(false);
+
+  async function loadProjects(orgId: string) {
+    projectsFailed = false;
+    try {
+      const res = await projectsAPI.getProjects(orgId);
+      projectNames = Object.fromEntries(res.projects.map((p) => [p.id, p.name]));
+    } catch {
+      projectNames = {};
+      projectsFailed = true;
+    }
+  }
 
   authStore.subscribe((s) => {
     token = s.token;
@@ -45,14 +61,7 @@
     }
     if (organizationId) {
       pipelineStore.load(organizationId);
-      projectsAPI
-        .getProjects(organizationId)
-        .then((res) => {
-          projectNames = Object.fromEntries(res.projects.map((p) => [p.id, p.name]));
-        })
-        .catch(() => {
-          projectNames = {};
-        });
+      loadProjects(organizationId);
     }
   });
 
@@ -81,16 +90,18 @@
       toastStore.error(e instanceof Error ? e.message : 'Could not update pipeline');
     }
   }
+
+  let list = $state<HTMLElement | null>(null);
 </script>
 
 <svelte:head>
   <title>Pipelines - LogTide</title>
 </svelte:head>
 
+<!-- No "applies to": the list holds organization pipelines and project ones, and each row says which. -->
 <PageHeader
   title="Pipelines"
-  appliesTo="organization"
-  description="Define steps to parse and enrich log messages. Extracted fields are added shortly after a log is stored."
+  description="Parse and enrich log messages with steps you define."
 />
 
 <div class="space-y-6">
@@ -98,23 +109,25 @@
     <ReadOnlyNotice what="log pipelines" />
   {/if}
 
-  <PipelineEngineNotice {organizationId} />
+  <PipelineNotes />
 
-  <p class="text-sm text-muted-foreground" data-testid="pipeline-timing">
-    A log is stored first and the pipeline adds its fields a few seconds later. Sigma rules, exception parsing and
-    alerts run on the log as it arrived, so they do not see fields extracted by a pipeline yet.
-  </p>
+  {#if $pipelineStore.unreadableLogs24h > 0}
+    {@const count = $pipelineStore.unreadableLogs24h}
+    <p class="text-sm text-warning-text">
+      Pipelines could not be read for {count} {count === 1 ? 'log' : 'logs'} in the last 24 hours
+    </p>
+  {/if}
 
-  <p class="text-sm text-muted-foreground" data-testid="pipeline-precedence">
-    A project pipeline runs instead of the organization-wide pipeline for that project. They are not chained.
-  </p>
+  {#if projectsFailed && organizationId}
+    <LoadError message="Could not load projects." onRetry={() => loadProjects(organizationId!)} />
+  {/if}
 
   <Card>
     <CardHeader>
-      <div class="flex items-center justify-between">
+      <div class="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <CardTitle class="flex items-center gap-2">
-            <GitBranch class="w-4 h-4" />
+            <GitBranch class="w-4 h-4 shrink-0" />
             Log parsing pipelines
           </CardTitle>
           <CardDescription>
@@ -131,12 +144,11 @@
     </CardHeader>
     <CardContent>
       {#if $pipelineStore.loading}
-        <div class="flex items-center justify-center py-12">
-          <Spinner size="md" />
-          <span class="ml-2 text-sm text-muted-foreground">Loading pipelines...</span>
-        </div>
+        <PageSkeleton label="Loading pipelines..." rows={3} rowClass="h-44 sm:h-28" />
       {:else if $pipelineStore.error}
-        <div class="text-destructive-text text-sm py-4">{$pipelineStore.error}</div>
+        <div class="py-4">
+          <LoadError message={$pipelineStore.error} onRetry={() => pipelineStore.load(organizationId!)} />
+        </div>
       {:else if $pipelineStore.pipelines.length === 0}
         <div class="flex flex-col items-center justify-center py-16 text-center gap-4">
           <GitBranch class="w-10 h-10 text-muted-foreground/50" />
@@ -156,31 +168,33 @@
           {/if}
         </div>
       {:else}
-        <div class="space-y-3">
+        <ListKeys {list} />
+        <div bind:this={list} class="space-y-3">
           {#each $pipelineStore.pipelines as pipeline (pipeline.id)}
-            <div class="flex items-center justify-between p-4 border rounded-lg gap-4">
+            <div data-list-row class="flex flex-col gap-3 p-4 border rounded-lg sm:flex-row sm:items-center sm:justify-between sm:gap-4">
               <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-2 flex-wrap">
-                  <span class="font-medium truncate">{pipeline.name}</span>
+                  <a class="min-w-0 break-words font-medium hover:underline sm:truncate" href="/dashboard/settings/pipelines/{pipeline.id}">{pipeline.name}</a>
                   {#if pipeline.projectId}
                     <Badge variant="secondary" class="text-xs" data-testid="pipeline-scope">
                       {projectNames[pipeline.projectId] ?? 'Project'}
                     </Badge>
                   {:else}
-                    <Badge variant="outline" class="text-xs" data-testid="pipeline-scope">All projects</Badge>
+                    <Badge variant="outline" class="text-xs" data-testid="pipeline-scope">Organization-wide</Badge>
                   {/if}
                   <Badge variant={pipeline.enabled ? 'default' : 'secondary'} class="text-xs">
                     {pipeline.enabled ? 'Enabled' : 'Disabled'}
                   </Badge>
                 </div>
                 {#if pipeline.description}
-                  <p class="text-sm text-muted-foreground mt-1 truncate">{pipeline.description}</p>
+                  <p class="text-sm text-muted-foreground mt-1 break-words max-sm:line-clamp-3 sm:truncate">{pipeline.description}</p>
                 {/if}
                 <p class="text-xs text-muted-foreground mt-1">
                   {pipeline.steps.length} step{pipeline.steps.length !== 1 ? 's' : ''}
                 </p>
+                <PipelineFailures failures={pipeline.failures24h} />
               </div>
-              <div class="flex items-center gap-3 flex-shrink-0">
+              <div class="flex items-center justify-end gap-3 flex-shrink-0">
                 <Switch
                   checked={pipeline.enabled}
                   disabled={!canEdit}
@@ -198,26 +212,14 @@
                   </Button>
                 {/if}
                 {#if canEdit}
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    class="h-8 w-8"
-                    onclick={() => goto(`/dashboard/settings/pipelines/${pipeline.id}`)}
-                    title="Edit pipeline"
-                    aria-label={`Edit ${pipeline.name}`}
-                  >
-                    <Pencil class="w-4 h-4" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    class="h-8 w-8 text-destructive hover:text-destructive"
-                    onclick={() => openDeleteDialog(pipeline)}
-                    title="Delete pipeline"
-                    aria-label={`Delete ${pipeline.name}`}
-                  >
-                    <Trash2 class="w-4 h-4" />
-                  </Button>
+                  <MoreActions
+                    row
+                    label={`Actions for ${pipeline.name}`}
+                    actions={[
+                      { label: 'Edit', icon: Pencil, href: `/dashboard/settings/pipelines/${pipeline.id}` },
+                      { label: 'Delete', icon: Trash2, destructive: true, onSelect: () => openDeleteDialog(pipeline) },
+                    ]}
+                  />
                 {/if}
               </div>
             </div>

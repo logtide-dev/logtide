@@ -67,7 +67,22 @@ export interface ExceptionRecord {
   createdAt: Date | string;
 }
 
+/** The issue of an error group in an external tracker. */
+export interface ErrorGroupIssue {
+  /** `creating` while the tracker is being called, `needs_check` when nobody knows if it was created. */
+  state: 'creating' | 'linked' | 'needs_check';
+  provider: 'github' | 'linear' | 'jira';
+  /** Where it was created, when LogTide created it. */
+  destinationName: string | null;
+  key: string | null;
+  url: string | null;
+  issueState: 'open' | 'closed' | null;
+  /** With `needs_check`: names the attempt, a retry has to give it back. */
+  attempt?: string;
+}
+
 export interface ErrorGroup {
+  issue?: ErrorGroupIssue | null;
   id: string;
   organizationId: string;
   projectId: string | null;

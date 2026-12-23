@@ -61,6 +61,8 @@
   import CircleDashed from '@lucide/svelte/icons/circle-dashed';
   import BellOff from '@lucide/svelte/icons/bell-off';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import Notice from '$lib/components/app/Notice.svelte';
+  import GoLink from '$lib/components/app/GoLink.svelte';
 
   interface Props {
     projectId: string;
@@ -189,7 +191,7 @@
     if (!preview) return 'loading';
     const names = preview.destinations.map((d) => `${d.name} (${d.type})`);
     if (preview.fallback) names.push('organization owners and admins by email');
-    return names.length > 0 ? names.join(', ') : 'nobody (no channel is configured)';
+    return names.length > 0 ? names.join(', ') : 'nobody (no destination is configured)';
   });
 
   const notificationsHref = $derived(`/dashboard/projects/${encodeURIComponent(projectId)}/settings#notifications`);
@@ -197,28 +199,15 @@
 
 <div class="space-y-6" data-testid="project-health-section">
   {#if openIssues.length === 0}
-    <div
-      class="flex items-start gap-3 rounded-lg border px-4 py-3
-        {noData ? 'border-border bg-muted/40' : 'border-emerald-500/30 bg-emerald-500/5'}"
-      data-testid="health-all-clear"
-    >
-      {#if noData}
-        <CircleDashed class="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <div class="text-sm">
-          <p class="font-medium">No data yet</p>
-          <p class="text-muted-foreground">
-            Health checks start once the project receives its first event.
-            <a href="/dashboard/projects/{encodeURIComponent(projectId)}/settings#connect" class="text-primary hover:underline">Connect a source</a>
-          </p>
-        </div>
-      {:else}
-        <CircleCheck class="mt-0.5 size-5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-        <div class="text-sm">
-          <p class="font-medium">All checks passing</p>
-          <p class="text-muted-foreground">No open health issues for this project.</p>
-        </div>
-      {/if}
-    </div>
+    {#if noData}
+      <Notice title="No data yet" text="Health checks start once the project receives its first event." icon={CircleDashed} data-testid="health-all-clear">
+        {#snippet actions()}
+          <Button size="sm" variant="outline" class="h-8 max-md:h-11" href="/dashboard/projects/{encodeURIComponent(projectId)}/settings#connect">Connect a source</Button>
+        {/snippet}
+      </Notice>
+    {:else}
+      <Notice tone="success" title="All checks passing" text="No open health issues for this project." data-testid="health-all-clear" />
+    {/if}
   {/if}
 
   {#if sorted.length > 0}
@@ -327,8 +316,8 @@
     </ul>
   </section>
 
-  <p class="text-sm text-muted-foreground" data-testid="health-notify-footer">
-    Health notifications go to: <span class="text-foreground">{recipients}</span>.
-    <a href={notificationsHref} class="text-primary hover:underline">Change</a>
+  <p class="flex flex-wrap items-center gap-x-3 text-sm text-muted-foreground" data-testid="health-notify-footer">
+    <span>Health notifications go to: <span class="text-foreground">{recipients}</span>.</span>
+    <GoLink href={notificationsHref}>Change</GoLink>
   </p>
 </div>

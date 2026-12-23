@@ -93,7 +93,7 @@ describe('Incident Notification Job', () => {
 
       const job = {
         data: {
-          incidentId: 'incident-1',
+          incidentId: '00000000-0000-0000-0000-000000000001',
           organizationId: nonExistentOrgId,
           title: 'Test Incident',
           description: 'Test description',
@@ -124,7 +124,7 @@ describe('Incident Notification Job', () => {
 
       const job = {
         data: {
-          incidentId: 'incident-1',
+          incidentId: '00000000-0000-0000-0000-000000000001',
           organizationId: org.id,
           title: 'Critical Security Incident',
           description: 'Critical security breach detected',
@@ -156,7 +156,7 @@ describe('Incident Notification Job', () => {
 
       const job = {
         data: {
-          incidentId: 'incident-1',
+          incidentId: '00000000-0000-0000-0000-000000000001',
           organizationId: org.id,
           title: 'Low Priority Incident',
           description: 'Minor issue detected',
@@ -188,7 +188,7 @@ describe('Incident Notification Job', () => {
 
       const job = {
         data: {
-          incidentId: 'incident-1',
+          incidentId: '00000000-0000-0000-0000-000000000001',
           organizationId: org.id,
           title: 'Medium Priority Incident',
           description: 'Suspicious activity detected',
@@ -209,7 +209,7 @@ describe('Incident Notification Job', () => {
 
       const job = {
         data: {
-          incidentId: 'incident-123',
+          incidentId: '00000000-0000-0000-0000-000000000123',
           organizationId: org.id,
           title: 'Test Incident',
           description: 'Test description',
@@ -228,9 +228,9 @@ describe('Incident Notification Job', () => {
           type: 'alert',
           organizationId: org.id,
           metadata: expect.objectContaining({
-            incidentId: 'incident-123',
+            incidentId: '00000000-0000-0000-0000-000000000123',
             severity: 'high',
-            link: '/dashboard/incidents/incident-123',
+            link: '/dashboard/incidents/00000000-0000-0000-0000-000000000123',
           }),
         })
       );
@@ -248,7 +248,7 @@ describe('Incident Notification Job', () => {
 
       const job = {
         data: {
-          incidentId: 'incident-1',
+          incidentId: '00000000-0000-0000-0000-000000000001',
           organizationId: org.id,
           title: 'Test Incident',
           description: null,
@@ -273,7 +273,7 @@ describe('Incident Notification Job', () => {
 
         const job = {
           data: {
-            incidentId: `incident-${severity}`,
+            incidentId: '00000000-0000-0000-0000-000000000001',
             organizationId: org.id,
             title: `${severity} Incident`,
             description: `${severity} description`,
@@ -498,6 +498,36 @@ describe('Incident notification routing and links', () => {
 
     const recipients = sendMailMock.mock.calls.map((c) => c[0].to).sort();
     expect(recipients).toEqual(['fallback-admin@test.com', 'fallback-owner@test.com']);
+  });
+
+  it('an update and a summary say what they are and are never folded together', async () => {
+    vi.mocked(isSmtpConfigured).mockReturnValue(true);
+    const owner = await createTestUser();
+    const org = await createTestOrganization({ ownerId: owner.id });
+    const incidentId = '6f1c2a34-0000-4000-8000-000000000001';
+    mockGetIncidentChannels.mockResolvedValue([
+      { id: 'c1', organizationId: org.id, name: 'hook', type: 'webhook', enabled: true, config: { url: 'https://hooks.example.com/x' } },
+    ]);
+    const base = { organizationId: org.id, title: 'Suspicious activity from 81.2.69.160', severity: 'critical', affectedServices: ['api'] } as const;
+    await processIncidentNotification({
+      data: { ...base, affectedServices: ['api'], incidentId, kind: 'updated', noticeId: 'n1', description: 'New in this incident: A.' },
+    } as never);
+    const [{ eventType, eventId, payload }] = incidentEnqueueMock.mock.calls[0];
+    expect(eventType).toBe('incident.updated');
+    expect(eventId).toBe(`${incidentId}:n1:https://hooks.example.com/x`);
+    expect(parseWebhookEvent(payload).data).toMatchObject({ message: 'New in this incident: A.', incident_id: incidentId });
+
+    await processIncidentNotification({
+      data: {
+        ...base, kind: 'summary', noticeId: 'n2', incidentId: null, affectedServices: null, title: '30 security incidents in the last hour',
+        description: 'Not notified yet: 19 incidents.', incidents: [{ id: incidentId, title: 'Suspicious <b>', severity: 'critical' }],
+      },
+    } as never);
+    const mail = sendMailMock.mock.calls.at(-1)![0];
+    expect(mail.subject).toBe('[Critical] 30 security incidents in the last hour');
+    expect(mail.text).toContain('[Critical] Suspicious <b>');
+    expect(mail.html).not.toContain('Suspicious <b>');
+    expect(mail.text).toMatch(/dashboard\/incidents\n/);
   });
 
   it('sends a PagerDuty trigger with the incident dedup key and still runs with no members', async () => {

@@ -5,6 +5,7 @@ import { escapeHtml } from '$lib/utils/html';
 import { levelTone } from '$lib/utils/severity';
 import { bucketLabel } from './series-option';
 import { bucketStarts } from './buckets';
+import { dayLabel } from '$lib/utils/day-buckets';
 import { formatMeasure } from './analyze-model';
 
 const ALPHA_STEPS = 5;
@@ -41,6 +42,11 @@ export interface HeatmapSelection {
   maxMs: number | null;
 }
 
+/** The columns: the days the server cut when it sent them, else equal buckets over the range. */
+export function heatmapStarts(data: SpanHeatmapResponse, from: Date, to: Date): number[] {
+  return data.starts?.map((start) => Date.parse(start)) ?? bucketStarts(from, to, data.bucketSeconds);
+}
+
 /**
  * x and y are inclusive category index ranges of the brushed rectangle. Buckets are half open and
  * durations are integers, so bucket `i` covers `(bounds[i - 1], bounds[i]]`.
@@ -58,7 +64,8 @@ export function selectionToFilters(
   const y1 = Math.max(y[0], y[1]);
   return {
     from: new Date(starts[x0]),
-    to: new Date(starts[x1] + bucketSeconds * 1000 - 1),
+    // A day of a zone can last 23 or 25 hours: it ends where the next one starts.
+    to: new Date((starts[x1 + 1] ?? starts[x1] + bucketSeconds * 1000) - 1),
     minMs: y0 === 0 ? null : bounds[y0 - 1] + 1,
     maxMs: y1 >= bounds.length ? null : bounds[y1],
   };
@@ -86,8 +93,11 @@ export function heatmapOption(input: {
   const { data, from, to, showErrors } = input;
   const theme = getEChartsTheme();
   const axis = getAxisStyle();
-  const starts = bucketStarts(from, to, data.bucketSeconds);
-  const labels = starts.map((s) => bucketLabel(new Date(s).toISOString(), data.bucketSeconds));
+  const starts = heatmapStarts(data, from, to);
+  const zone = data.starts ? data.dayZone : undefined;
+  const labels = starts.map((s) =>
+    zone ? dayLabel(s, zone, s < from.getTime()) : bucketLabel(new Date(s).toISOString(), data.bucketSeconds)
+  );
   const rows = durationLabels(data.bounds);
   const width = data.bucketSeconds * 1000;
   const xOf = new Map(starts.map((s, i) => [s, i]));
@@ -97,7 +107,7 @@ export function heatmapOption(input: {
   const points: Array<[number, number, number]> = [];
   for (const cell of data.cells) {
     const t = Date.parse(cell.time);
-    const x = Number.isFinite(t) ? xOf.get(Math.floor(t / width) * width) : undefined;
+    const x = Number.isFinite(t) ? xOf.get(zone ? t : Math.floor(t / width) * width) : undefined;
     if (x === undefined || !Number.isInteger(cell.bucket) || cell.bucket < 0 || cell.bucket >= rows.length) continue;
     const value = showErrors ? cell.errorCount : cell.count;
     if (!(value > 0)) continue;

@@ -12,14 +12,14 @@
   import Input from '$lib/components/ui/input/input.svelte';
   import Label from '$lib/components/ui/label/label.svelte';
   import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '$lib/components/ui/card';
-  import { Alert, AlertDescription } from '$lib/components/ui/alert';
   import Spinner from '$lib/components/Spinner.svelte';
   import Footer from '$lib/components/Footer.svelte';
   import ProviderSelector from '$lib/components/auth/ProviderSelector.svelte';
   import LdapLoginForm from '$lib/components/auth/LdapLoginForm.svelte';
   import { extensionLoginDiscovery, safeExternalUrl } from '$lib/extensions/registry';
   import { logoPath } from '$lib/utils/theme';
-  import { isSafeInternalPath, rememberPostAuthRedirect, safeRedirect } from '$lib/utils/redirect';
+  import { isSafeInternalPath, rememberPostAuthRedirect, rememberSignInStart, safeRedirect } from '$lib/utils/redirect';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   // Get redirect URL and error from query params
   let redirectUrl = $derived(page.url.searchParams.get('redirect'));
@@ -245,10 +245,11 @@
     error = '';
 
     try {
-      const { url } = await authAPI.getOidcAuthorizationUrl(provider.slug);
+      const { url, state } = await authAPI.getOidcAuthorizationUrl(provider.slug);
       // Redirect to OIDC provider; /auth/callback picks the destination
       // (e.g. an invitation) back up.
       rememberPostAuthRedirect(redirectUrl);
+      rememberSignInStart(state);
       window.location.href = url;
     } catch (e) {
       const errorMsg = e instanceof Error ? e.message : 'Failed to start SSO login';
@@ -309,9 +310,7 @@
 
       <CardContent class="space-y-4">
         {#if error}
-          <Alert variant="destructive">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
+          <Notice tone="danger" compact text={error} />
         {/if}
 
         {#if mode === 'select'}
@@ -341,7 +340,7 @@
                   class={emailError ? 'border-destructive' : ''}
                 />
                 {#if emailError}
-                  <p class="text-sm text-destructive">{emailError}</p>
+                  <p class="text-sm text-destructive-text">{emailError}</p>
                 {/if}
                 {#if discover !== null && (showPassword || ssoUrl !== null)}
                   <button type="button" class="text-sm text-primary-text hover:underline" onclick={handleUseDifferentEmail}>Use a different email</button>
@@ -373,7 +372,7 @@
                   class={passwordError ? 'border-destructive' : ''}
                 />
                 {#if passwordError}
-                  <p class="text-sm text-destructive">{passwordError}</p>
+                  <p class="text-sm text-destructive-text">{passwordError}</p>
                 {/if}
               </div>
 
@@ -416,7 +415,7 @@
       <CardFooter class="flex flex-col gap-4">
         <p class="text-sm text-muted-foreground text-center">
           Don't have an account?
-          <a href="/register{redirectUrl ? `?redirect=${encodeURIComponent(redirectUrl)}` : ''}" class="text-primary hover:underline">Sign up</a>
+          <a href="/register{redirectUrl ? `?redirect=${encodeURIComponent(redirectUrl)}` : ''}" class="text-primary-text hover:underline">Sign up</a>
         </p>
       </CardFooter>
     </Card>

@@ -3,6 +3,7 @@
   import { fly } from 'svelte/transition';
   import { quintOut } from 'svelte/easing';
   import Check from '@lucide/svelte/icons/check';
+  import Button from '$lib/components/ui/button/button.svelte';
   import type { OnboardingStep } from '$lib/stores/onboarding';
   import { smallLogoPath } from '$lib/utils/theme';
 
@@ -10,11 +11,13 @@
     step: OnboardingStep;
     /** Whether the verify email step is part of this run. */
     showVerify?: boolean;
+    /** Leave the setup for later. Not offered on the last step. */
+    onSkip?: () => void;
     class?: string;
     children?: Snippet;
   }
 
-  let { step, showVerify = false, class: className = '', children }: Props = $props();
+  let { step, showVerify = false, onSkip, class: className = '', children }: Props = $props();
 
   const LABELS: Record<OnboardingStep, string> = {
     'verify-email': 'Verify email',
@@ -38,6 +41,9 @@
       <div class="mb-3 flex items-center gap-3">
         <img src={$smallLogoPath} alt="LogTide" class="h-8 w-auto" />
         <span class="text-sm text-muted-foreground">Getting started</span>
+        {#if onSkip && step !== 'done'}
+          <Button variant="ghost" size="sm" class="ml-auto" onclick={onSkip}>Skip setup</Button>
+        {/if}
       </div>
 
       <div

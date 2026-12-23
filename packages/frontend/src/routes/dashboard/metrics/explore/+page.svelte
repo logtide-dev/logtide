@@ -41,21 +41,28 @@
   let projects = $state<{ id: string; name: string }[]>([]);
   let projectsLoaded = $state(false);
   let projectsOrg: string | null = null;
-  $effect(() => {
-    const orgId = $currentOrganization?.id;
-    if (!orgId || orgId === projectsOrg) return;
-    projectsOrg = orgId;
+  let projectsError = $state<string | null>(null);
+  function loadProjects(orgId: string) {
+    projectsError = null;
     projectsAPI
       .getProjects(orgId)
       .then((res) => {
         if (orgId === $currentOrganization?.id) projects = res.projects.map((p) => ({ id: p.id, name: p.name }));
       })
-      .catch(() => {
+      .catch((err) => {
+        if (orgId !== $currentOrganization?.id) return;
         projects = [];
+        projectsError = err instanceof Error ? err.message : 'Could not load projects';
       })
       .finally(() => {
         projectsLoaded = true;
       });
+  }
+  $effect(() => {
+    const orgId = $currentOrganization?.id;
+    if (!orgId || orgId === projectsOrg) return;
+    projectsOrg = orgId;
+    untrack(() => loadProjects(orgId));
   });
 
   // ---- query state (URL is the persistence) ----
@@ -236,7 +243,13 @@
     {/snippet}
   </PageHeader>
 
-  {#if projectsLoaded && projects.length === 0}
+  {#if projectsError}
+    <EmptyState variant="error" title="Could not load projects" description={projectsError}>
+      {#snippet actions()}
+        <Button variant="outline" size="sm" onclick={() => $currentOrganization && loadProjects($currentOrganization.id)}>Retry</Button>
+      {/snippet}
+    </EmptyState>
+  {:else if projectsLoaded && projects.length === 0}
     <EmptyMetrics />
   {:else if $currentOrganization}
     <div class="mb-4">
@@ -258,7 +271,7 @@
         description="Choose a metric above, or browse the catalog to see what your sources send."
       >
         {#snippet actions()}
-          <a class="text-sm text-primary hover:underline" href="/dashboard/metrics/catalog?{scopeSearch}">Open the catalog</a>
+          <Button size="sm" variant="outline" href="/dashboard/metrics/catalog?{scopeSearch}">Open the catalog</Button>
         {/snippet}
       </EmptyState>
     {:else}

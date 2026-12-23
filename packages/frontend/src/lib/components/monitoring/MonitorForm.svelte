@@ -6,12 +6,15 @@
   import { currentOrganization } from '$lib/stores/organization';
   import {
     getMonitorChannels,
+    previewDomain,
+    type DomainPreview,
     setMonitorChannels,
     type Monitor,
     type MonitorType,
     type UpdateMonitorInput,
   } from '$lib/api/monitoring';
   import { logsAPI } from '$lib/api/logs';
+  import { projectsAPI } from '$lib/api/projects';
   import { capabilitiesStore } from '$lib/stores/capabilities';
   import { instanceUpgradeEnabled } from '$lib/utils/upgrade-availability';
   import { describeApiError } from '$lib/utils/capability-error';
@@ -35,6 +38,7 @@
     valuesFromMonitor,
     type MonitorFormValues,
   } from './monitor-form-state';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     open: boolean;
@@ -42,8 +46,10 @@
     monitor?: Monitor | null;
     orgId: string;
     projectId: string;
-    projects: { id: string; name: string }[];
+    projects: { id: string; name: string; statusPageVisibility?: string }[];
     onSaved: (m: Monitor) => void;
+    /** A new monitor starts as a log heartbeat of this service. */
+    heartbeat?: { service: string } | null;
   }
 
   let {
@@ -54,6 +60,7 @@
     projectId,
     projects,
     onSaved,
+    heartbeat = null,
   }: Props = $props();
 
   const uid = $props.id();
@@ -78,6 +85,8 @@
   let selectedProjectId = $state('');
   let submitting = $state(false);
   let availableServices = $state<string[]>([]);
+  let domainPreview = $state<DomainPreview | null>(null);
+  let domainError = $state('');
   // Minimum check interval of the plan in seconds (null = none), read when the dialog opens.
   let intervalFloor = $state<number | null>(null);
   const presets = $derived(intervalOptions(intervalFloor));
@@ -99,7 +108,9 @@
       values =
         source && currentMode !== 'create'
           ? valuesFromMonitor(source, currentMode === 'edit' ? 'edit' : 'duplicate')
-          : defaultValues('http', intervalFloor);
+          : heartbeat
+            ? { ...defaultValues('log_heartbeat', intervalFloor), target: heartbeat.service, name: heartbeat.service }
+            : defaultValues('http', intervalFloor);
       channelIds = [];
       channelsState = source && currentMode !== 'create' ? 'loading' : 'idle';
       if (source && currentMode !== 'create') {
@@ -136,6 +147,48 @@
     };
   });
 
+  // Whether the project has a status page at all. A caller that does not know has it read here.
+  let readVisibility = $state.raw<Record<string, string | undefined>>({});
+  const givenVisibility = $derived(projects.find((p) => p.id === selectedProjectId)?.statusPageVisibility);
+  const noStatusPage = $derived((givenVisibility ?? readVisibility[selectedProjectId]) === 'disabled');
+  $effect(() => {
+    if (!open || !selectedProjectId || givenVisibility) return;
+    const org = orgId;
+    let cancelled = false;
+    projectsAPI
+      .getProjects(org)
+      .then((res) => {
+        if (!cancelled) readVisibility = Object.fromEntries(res.projects.map((p) => [p.id, p.statusPageVisibility]));
+      })
+      // Unknown says nothing: the fields work the same either way.
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  // What the typed name will be monitored as, and whether it needs a date by hand.
+  $effect(() => {
+    const typed = open && values.type === 'domain' ? values.target.trim() : '';
+    domainPreview = null;
+    domainError = '';
+    if (!typed) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      previewDomain(typed)
+        .then((res) => {
+          if (!cancelled) domainPreview = res;
+        })
+        .catch((err) => {
+          if (!cancelled) domainError = err instanceof Error ? err.message : '';
+        });
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  });
+
   function changeType(next: MonitorType) {
     const d = defaultValues(next, intervalFloor);
     const merged: MonitorFormValues = { ...values, type: next, target: '' };
@@ -158,7 +211,13 @@
     e.preventDefault();
     if (submitting) return;
     if (editing && channelsState === 'loading') return;
-    const found = validateMonitorForm(values, editing, intervalFloor, monitor?.intervalSeconds);
+    const found = validateMonitorForm(
+      values,
+      editing,
+      intervalFloor,
+      monitor?.intervalSeconds,
+      domainPreview?.manualDateRequired ?? false,
+    );
     errors = found;
     if (Object.keys(found).length > 0) return;
 
@@ -239,7 +298,14 @@
         </div>
       {/if}
 
-      <MonitorTypeFields bind:values {errors} {availableServices} idPrefix={uid} />
+      <MonitorTypeFields
+        bind:values
+        {errors}
+        {availableServices}
+        {domainPreview}
+        {domainError}
+        idPrefix={uid}
+      />
 
       <div class="space-y-1.5">
         <Label for={id('interval')}>Check interval (seconds)</Label>
@@ -292,6 +358,7 @@
         </div>
       {/if}
 
+      {#if values.type !== 'domain'}
       <div class="space-y-1.5">
         <Label for={id('threshold')}>Failure threshold</Label>
         <Input
@@ -307,10 +374,12 @@
           <p class="text-xs text-muted-foreground">Consecutive failures before the monitor goes down.</p>
         {/if}
       </div>
+      {/if}
 
       <fieldset class="space-y-3 border-t pt-4 sm:col-span-2">
         <legend class="pr-2 text-sm font-medium">Alerting</legend>
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {#if values.type !== 'domain'}
           <div class="space-y-1.5">
             <Label for={id('severity')}>Severity</Label>
             <SelectField
@@ -320,11 +389,18 @@
               options={severityOptions}
             />
           </div>
+          {/if}
           <div class="flex flex-col justify-end gap-2">
-            <label class="flex items-center gap-2 text-sm">
-              <input type="checkbox" bind:checked={values.autoResolve} class="rounded" />
-              Resolve the incident automatically on recovery
-            </label>
+            {#if values.type !== 'domain'}
+              <label class="flex items-center gap-2 text-sm">
+                <input type="checkbox" bind:checked={values.autoResolve} class="rounded" />
+                Resolve the incident automatically on recovery
+              </label>
+            {:else}
+              <p class="text-xs text-muted-foreground">
+                An incident opens at the second notice and closes when the domain is renewed.
+              </p>
+            {/if}
             <label class="flex items-center gap-2 text-sm">
               <input type="checkbox" bind:checked={values.enabled} class="rounded" />
               Enabled
@@ -332,7 +408,7 @@
           </div>
         </div>
         <div class="space-y-1.5">
-          <Label>Notification channels</Label>
+          <Label>Notification destinations</Label>
           <ChannelSelector
             selectedIds={channelIds}
             onSelectionChange={(ids) => (channelIds = ids)}
@@ -348,7 +424,16 @@
       </fieldset>
 
       <fieldset class="space-y-3 border-t pt-4 sm:col-span-2">
-        <legend class="pr-2 text-sm font-medium">Status page</legend>
+        <legend class="pr-2 text-sm font-medium">Public status page</legend>
+        {#if noStatusPage}
+          <Notice compact text="This project has no public status page yet, so visitors see neither of these." data-testid="no-status-page">
+            {#snippet actions()}
+              <Button size="sm" variant="outline" class="h-8 max-md:h-11" href="/dashboard/uptime?tab=status-page&project={selectedProjectId}" target="_blank" rel="noopener">
+                Set it up (opens in a new tab)
+              </Button>
+            {/snippet}
+          </Notice>
+        {/if}
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div class="space-y-1.5">
             <Label for={id('display-name')}>Public display name</Label>
@@ -356,12 +441,16 @@
               id={id('display-name')}
               bind:value={values.displayName}
               maxlength={255}
-              placeholder="Same as the name"
+              placeholder={values.name.trim() || 'e.g. Checkout API'}
               aria-invalid={errors.displayName ? 'true' : undefined}
+              aria-describedby={id('display-name-help')}
             />
             {#if errors.displayName}
               <p class="text-xs text-destructive-text">{errors.displayName}</p>
             {/if}
+            <p id={id('display-name-help')} class="text-xs text-muted-foreground">
+              Visitors see this instead of the internal name. Incidents opened by this monitor use it too. Empty keeps the name.
+            </p>
           </div>
           <div class="space-y-1.5">
             <Label for={id('group')}>Group</Label>
@@ -369,12 +458,16 @@
               id={id('group')}
               bind:value={values.groupName}
               maxlength={100}
-              placeholder="Ungrouped"
+              placeholder="e.g. Website, API"
               aria-invalid={errors.groupName ? 'true' : undefined}
+              aria-describedby={id('group-help')}
             />
             {#if errors.groupName}
               <p class="text-xs text-destructive-text">{errors.groupName}</p>
             {/if}
+            <p id={id('group-help')} class="text-xs text-muted-foreground">
+              Monitors with the same group are listed together under this heading. Empty lists it with no heading.
+            </p>
           </div>
         </div>
       </fieldset>

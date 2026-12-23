@@ -115,7 +115,7 @@
         Flat metadata key, e.g. geo_label, geo_hit or upstream_geo_city
       </p>
       {#if !config.metadataField}
-        <p class="text-sm text-destructive">A metadata field is required</p>
+        <p class="text-sm text-destructive-text">A metadata field is required</p>
       {/if}
     </div>
 
@@ -126,7 +126,7 @@
           <button
             type="button"
             class="rounded-md border px-2 py-1 text-xs {(config.levels ?? []).includes(level)
-              ? 'border-primary bg-primary/10 text-primary'
+              ? 'border-primary bg-primary/10 text-primary-text'
               : 'border-border text-muted-foreground'}"
             onclick={() => toggleLevel(level)}
           >

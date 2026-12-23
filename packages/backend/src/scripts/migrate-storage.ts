@@ -6,7 +6,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.join(__dirname, '../../../../.env') });
 
 import type { EngineType, TraceRecord, LogRecord } from '@logtide/reservoir';
-import { Reservoir } from '@logtide/reservoir';
+import { Reservoir, isWriteFailed } from '@logtide/reservoir';
 import pg from 'pg';
 import { applyConnectionUrls } from '../config/connection-urls.js';
 
@@ -295,15 +295,12 @@ async function migrateSpans(
     if (result.spans.length === 0) break;
 
     try {
-      const ingestResult = await dest.ingestSpans(result.spans);
+      let ingestResult = await dest.ingestSpans(result.spans);
+      // Only when the whole write failed: after a part of it, the rest would be stored twice.
+      if (isWriteFailed(ingestResult)) ingestResult = await dest.ingestSpans(result.spans);
       if (ingestResult.failed > 0) {
         errors += ingestResult.failed;
-        const retryResult = await dest.ingestSpans(result.spans);
-        if (retryResult.failed > 0) {
-          console.error(`\n    Span batch at offset ${offset} failed after retry: ${retryResult.errors?.[0]?.error}`);
-        } else {
-          errors -= ingestResult.failed;
-        }
+        console.error(`\n    Span batch at offset ${offset}: ${ingestResult.failed} spans not stored: ${ingestResult.errors?.[0]?.error ?? 'refused'}`);
       }
     } catch (err) {
       errors += result.spans.length;

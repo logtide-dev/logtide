@@ -15,7 +15,7 @@ export class StorageEngineFactory {
       (type === 'mongodb' && (options as MongoDBEngineOptions)?.client);
 
     if (!skipValidation) {
-      this.validateConfig(config);
+      this.validateConfig(type, config);
     }
 
     switch (type) {
@@ -35,11 +35,12 @@ export class StorageEngineFactory {
     }
   }
 
-  private static validateConfig(config: StorageConfig): void {
+  private static validateConfig(type: EngineType, config: StorageConfig): void {
     if (!config.host) throw new Error('Storage config: host is required');
     if (!config.port) throw new Error('Storage config: port is required');
     if (!config.database) throw new Error('Storage config: database is required');
-    if (!config.username) throw new Error('Storage config: username is required');
+    // MongoDB may run without authentication: who configures it decides.
+    if (!config.username && type !== 'mongodb') throw new Error('Storage config: username is required');
     if (config.password == null) throw new Error('Storage config: password is required');
   }
 }

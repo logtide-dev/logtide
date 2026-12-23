@@ -19,8 +19,13 @@ export interface NotificationChannelsState {
   error: string | null;
   defaults: Record<NotificationEventType, NotificationChannel[]>;
   defaultsLoading: boolean;
+  /** `error` is of the destination list only; these are of their own loads. */
+  defaultsError: string | null;
+  overridesError: string | null;
   overrides: RoutingOverride[];
   overridesLoading: boolean;
+  /** Whether the server encrypts destination secrets; null until the list was loaded. */
+  encryptionAvailable: boolean | null;
 }
 
 const initialState: NotificationChannelsState = {
@@ -37,8 +42,11 @@ const initialState: NotificationChannelsState = {
     hardware: [],
   },
   defaultsLoading: false,
+  defaultsError: null,
+  overridesError: null,
   overrides: [],
   overridesLoading: false,
+  encryptionAvailable: null,
 };
 
 // ============================================================================
@@ -58,7 +66,10 @@ function createNotificationChannelsStore() {
       update((s) => ({ ...s, loading: true, error: null }));
 
       try {
-        const channels = await notificationChannelsAPI.list(organizationId, { enabledOnly });
+        const channels = await notificationChannelsAPI.list(organizationId, {
+          enabledOnly,
+          onEncryption: (encryptionAvailable) => update((s) => ({ ...s, encryptionAvailable })),
+        });
         update((s) => ({ ...s, channels, loading: false }));
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Failed to load destinations';
@@ -120,14 +131,14 @@ function createNotificationChannelsStore() {
      * Load the rules that override the default routing
      */
     async loadOverrides(organizationId: string) {
-      update((s) => ({ ...s, overridesLoading: true }));
+      update((s) => ({ ...s, overridesLoading: true, overridesError: null }));
 
       try {
         const overrides = await notificationChannelsAPI.getOverrides(organizationId);
         update((s) => ({ ...s, overrides, overridesLoading: false }));
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Failed to load overrides';
-        update((s) => ({ ...s, overrides: [], overridesLoading: false, error: errorMessage }));
+        update((s) => ({ ...s, overrides: [], overridesLoading: false, overridesError: errorMessage }));
       }
     },
 
@@ -135,14 +146,14 @@ function createNotificationChannelsStore() {
      * Load organization defaults
      */
     async loadDefaults(organizationId: string) {
-      update((s) => ({ ...s, defaultsLoading: true }));
+      update((s) => ({ ...s, defaultsLoading: true, defaultsError: null }));
 
       try {
         const defaults = await notificationChannelsAPI.getDefaults(organizationId);
-        update((s) => ({ ...s, defaults, defaultsLoading: false, error: null }));
+        update((s) => ({ ...s, defaults, defaultsLoading: false }));
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Failed to load defaults';
-        update((s) => ({ ...s, defaultsLoading: false, error: errorMessage }));
+        update((s) => ({ ...s, defaultsLoading: false, defaultsError: errorMessage }));
       }
     },
 

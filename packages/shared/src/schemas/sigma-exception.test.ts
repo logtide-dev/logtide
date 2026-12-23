@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createExceptionSchema } from './sigma-exception.js';
+import { createExceptionSchema, updateExceptionSchema } from './sigma-exception.js';
 
 const eq = (value = 'api') => ({ field: 'service', operator: 'equals' as const, values: [value] });
 
@@ -58,5 +58,18 @@ describe('createExceptionSchema', () => {
   it('accepts missing reason and expiresAt', () => {
     const r = createExceptionSchema.safeParse({ conditions: [eq()] });
     expect(r.success).toBe(true);
+  });
+
+  it('cidr takes addresses and ranges only', () => {
+    const cidr = (...values: string[]) =>
+      createExceptionSchema.safeParse({ conditions: [{ field: 'entity.ip', operator: 'cidr', values }] }).success;
+    expect(cidr('10.0.0.0/8', '81.2.69.160', '2001:db8::/32')).toBe(true);
+    for (const bad of ['10.0.0.0/33', '2001:db8::/129', '10.0.0', 'office', '10.0.0.0/']) expect(cidr(bad)).toBe(false);
+  });
+
+  it('an update changes any subset, null clears', () => {
+    expect(updateExceptionSchema.parse({ expiresAt: null, reason: null })).toEqual({ expiresAt: null, reason: null });
+    expect(updateExceptionSchema.safeParse({ expiresAt: '2020-01-01T00:00:00Z' }).success).toBe(false);
+    expect(updateExceptionSchema.safeParse({ conditions: [] }).success).toBe(false);
   });
 });

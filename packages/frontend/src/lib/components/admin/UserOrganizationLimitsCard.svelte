@@ -141,7 +141,7 @@
     {/each}
 
     {#if formError}
-      <p class="text-sm text-destructive" role="alert">{formError}</p>
+      <p class="text-sm text-destructive-text" role="alert">{formError}</p>
     {/if}
 
     <div class="flex flex-wrap items-center gap-3">

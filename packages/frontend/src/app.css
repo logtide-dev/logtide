@@ -34,7 +34,7 @@
     --accent: 220 14% 93%;
     --accent-foreground: 224 71% 4%;
 
-    --destructive: 0 84% 60%;
+    --destructive: 0 72% 48%;
     --destructive-foreground: 0 0% 100%;
 
     /* Visible borders */
@@ -52,7 +52,7 @@
     /* Semantic status tokens: solid, foreground on solid, readable text */
     --success: 142 71% 29%;
     --success-foreground: 0 0% 100%;
-    --success-text: 142 72% 26%;
+    --success-text: 142 72% 23%;
     --warning: 38 92% 44%;
     --warning-foreground: 224 71% 4%; /* dark text: white on amber cannot reach 4.5:1 */
     --warning-text: 32 95% 28%;
@@ -81,6 +81,8 @@
     --trace-8-foreground: 0 0% 100%;
   }
 
+  /* Paper is white: the dark theme prints with the light tokens. */
+  @media not print {
   .dark {
     /* Clean Zinc Dark Theme with lifted surfaces */
     --background: 240 10% 4%;
@@ -104,7 +106,7 @@
     --accent: 240 6% 17%;
     --accent-foreground: 0 0% 98%;
 
-    --destructive: 0 84% 60%;
+    --destructive: 0 72% 48%;
     --destructive-foreground: 0 0% 98%;
 
     --border: 240 6% 16%;
@@ -146,6 +148,7 @@
     --trace-8: 195 85% 52%;
     --trace-8-foreground: 240 10% 4%;
   }
+  }
 }
 
 @layer base {
@@ -156,6 +159,14 @@
   /* Reserve the scrollbar space so short and long pages keep the same layout width. */
   html {
     scrollbar-gutter: stable;
+  }
+
+  /* An open menu, select or dialog locks the scroll and pads the body by the width of the scrollbar.
+     The gutter above already keeps that place: with both, the page moves. */
+  @supports (scrollbar-gutter: stable) {
+    body {
+      padding-right: 0 !important;
+    }
   }
 
   body {

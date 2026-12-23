@@ -19,7 +19,45 @@ export interface Notification {
 export interface GetNotificationsResponse {
   notifications: Notification[];
   total: number;
+  /** Unread among those the organization and type filters match. */
+  matchingUnread: number;
+  /** Unread in all, as the bell shows. */
   unreadCount: number;
+  /** When the newest notification matching the request arrived. */
+  newest: string | null;
+}
+
+export interface NotificationFilters {
+  organizationId?: string;
+  type?: Notification['type'];
+}
+
+export interface NotificationsSeen extends NotificationFilters {
+  /** The `newest` of the list on screen: nothing that arrived later is touched. */
+  before?: string;
+}
+
+export interface NotificationDeletion extends NotificationsSeen {
+  unreadOnly?: boolean;
+}
+
+function seenQuery(filters: NotificationDeletion): string {
+  const params = new URLSearchParams();
+  if (filters.organizationId) params.set('organizationId', filters.organizationId);
+  if (filters.type) params.set('type', filters.type);
+  if (filters.unreadOnly) params.set('unreadOnly', 'true');
+  if (filters.before) params.set('before', filters.before);
+  const query = params.toString();
+  return query ? `?${query}` : '';
+}
+
+/** A request that never answers must not hold back the next one. */
+const TIMEOUT_MS = 15_000;
+
+export interface NotificationSummary {
+  /** Capped at 100 by the server. */
+  unreadCount: number;
+  latestUnreadId: string | null;
 }
 
 export class NotificationsAPI {
@@ -33,6 +71,7 @@ export class NotificationsAPI {
 
     const response = await fetch(`${getApiBaseUrl()}${path}`, {
       ...options,
+      signal: AbortSignal.timeout(TIMEOUT_MS),
       headers: {
         ...(options.body ? { 'Content-Type': 'application/json' } : {}),
         Authorization: `Bearer ${token}`,
@@ -42,7 +81,7 @@ export class NotificationsAPI {
 
     if (!response.ok) {
       const error = await response.json().catch(() => ({ error: 'Request failed' }));
-      throw new Error(error.error || `HTTP ${response.status}`);
+      throw Object.assign(new Error(error.error || `HTTP ${response.status}`), { status: response.status });
     }
 
     if (response.status === 204) {
@@ -52,12 +91,18 @@ export class NotificationsAPI {
     return response.json();
   }
 
-  async getNotifications(options?: {
+  getSummary(): Promise<NotificationSummary> {
+    return this.request('/notifications/summary');
+  }
+
+  async getNotifications(options?: NotificationFilters & {
     unreadOnly?: boolean;
     limit?: number;
     offset?: number;
   }): Promise<GetNotificationsResponse> {
     const params = new URLSearchParams();
+    if (options?.organizationId) params.set('organizationId', options.organizationId);
+    if (options?.type) params.set('type', options.type);
     if (options?.unreadOnly) params.set('unreadOnly', 'true');
     if (options?.limit) params.set('limit', options.limit.toString());
     if (options?.offset) params.set('offset', options.offset.toString());
@@ -66,28 +111,29 @@ export class NotificationsAPI {
     return this.request(`/notifications${queryString ? `?${queryString}` : ''}`);
   }
 
-  async markAsRead(notificationId: string): Promise<void> {
-    await this.request(`/notifications/${notificationId}/read`, {
+  async mark(ids: string[], read: boolean): Promise<void> {
+    await this.request('/notifications/read', {
+      method: 'PUT',
+      body: JSON.stringify({ ids, read }),
+    });
+  }
+
+  async markAllAsRead(filters: NotificationsSeen = {}): Promise<void> {
+    await this.request(`/notifications/read-all${seenQuery(filters)}`, {
       method: 'PUT',
       body: JSON.stringify({}),
     });
   }
 
-  async markAllAsRead(): Promise<void> {
-    await this.request('/notifications/read-all', {
-      method: 'PUT',
-      body: JSON.stringify({}),
+  async deleteNotifications(ids: string[]): Promise<void> {
+    await this.request('/notifications/delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
     });
   }
 
-  async deleteNotification(notificationId: string): Promise<void> {
-    await this.request(`/notifications/${notificationId}`, {
-      method: 'DELETE',
-    });
-  }
-
-  async deleteAllNotifications(): Promise<void> {
-    await this.request('/notifications/all', {
+  async deleteAllNotifications(filters: NotificationDeletion = {}): Promise<void> {
+    await this.request(`/notifications/all${seenQuery(filters)}`, {
       method: 'DELETE',
     });
   }

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
 import { tick } from 'svelte';
 
 const h = vi.hoisted(() => ({
@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   success: vi.fn(),
   warning: vi.fn(),
   error: vi.fn(),
+  source: vi.fn(),
 }));
 
 vi.mock('$app/navigation', () => ({ goto: h.goto }));
@@ -19,6 +20,10 @@ vi.mock('$lib/components/app/ScopeBar.svelte', async () => ({
 }));
 vi.mock('$lib/api/incidents', () => ({
   incidentsAPI: { list: h.list, bulk: h.bulk },
+}));
+vi.mock('$lib/api/detections', async (original) => ({
+  ...(await original<typeof import('$lib/api/detections')>()),
+  detectionsAPI: { source: h.source },
 }));
 vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: h.getProjects } }));
 vi.mock('$lib/api/organizations', () => ({
@@ -137,15 +142,31 @@ describe('inbox page', () => {
     expect(f.offset).toBe(0);
   });
 
-  it('a ruleId param filters and shows a removable chip', async () => {
+  it('a ruleId param filters and shows a removable chip with the name of the rule', async () => {
+    h.source.mockResolvedValue({ kind: 'sigma', title: 'Failed logins' });
     setUrl('?source=sigma&ruleId=rule-9');
     await renderPage();
     expect(lastFilters().ruleId).toBe('rule-9');
-    expect(screen.getByText('rule-9')).toBeTruthy();
-    await fireEvent.click(screen.getByRole('button', { name: 'Remove rule filter' }));
+    expect(await screen.findByText('Rule: Failed logins')).toBeTruthy();
+    expect(screen.queryByText('rule-9')).toBeNull();
+    expect(h.source).toHaveBeenCalledWith('org-1', 'rule-9');
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove filter Rule: Failed logins' }));
     const url = h.goto.mock.calls.at(-1)![0] as URL;
     expect(url.searchParams.has('ruleId')).toBe(false);
     expect(url.searchParams.get('source')).toBe('sigma');
+  });
+
+  it('says which scope the header applies to', async () => {
+    await renderPage();
+    expect(screen.getByText('Applies to: Organization')).toBeTruthy();
+    cleanup();
+    setUrl('?project=p1');
+    await renderPage();
+    expect(screen.getByText('Applies to: Project')).toBeTruthy();
+    cleanup();
+    setUrl('?project=p1,p2');
+    await renderPage();
+    expect(screen.getByText('Applies to: Selected projects')).toBeTruthy();
   });
 
   it('400 invalid_assignee drops the stale assignee from the URL', async () => {

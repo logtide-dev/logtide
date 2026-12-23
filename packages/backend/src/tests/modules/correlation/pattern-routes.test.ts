@@ -725,7 +725,7 @@ describe('Pattern Routes', () => {
         it('should test pattern against text', async () => {
             const response = await app.inject({
                 method: 'POST',
-                url: '/v1/patterns/test',
+                url: `/v1/patterns/test?organizationId=${testOrganization.id}`,
                 headers: {
                     Authorization: `Bearer ${authToken}`,
                 },
@@ -743,10 +743,45 @@ describe('Pattern Routes', () => {
             expect(body.data.matches).toContain('67890');
         });
 
+        it('is for members of the organization', async () => {
+            const test = (organizationId?: string) =>
+                app.inject({
+                    method: 'POST',
+                    url: `/v1/patterns/test${organizationId ? `?organizationId=${organizationId}` : ''}`,
+                    headers: { Authorization: `Bearer ${authToken}` },
+                    payload: { pattern: 'ORD', text: 'ORD' },
+                });
+            const other = await createTestContext();
+            expect((await test(testOrganization.id)).statusCode).toBe(200);
+            expect((await test(other.organization.id)).statusCode).toBe(403);
+            expect((await test()).statusCode).toBe(400);
+        });
+
+        it('answers within a time limit, without holding the process', async () => {
+            let longest = 0;
+            let last = performance.now();
+            const timer = setInterval(() => {
+                longest = Math.max(longest, performance.now() - last);
+                last = performance.now();
+            }, 5);
+            const started = performance.now();
+            const response = await app.inject({
+                method: 'POST',
+                url: `/v1/patterns/test?organizationId=${testOrganization.id}`,
+                headers: { Authorization: `Bearer ${authToken}` },
+                payload: { pattern: '(a|aa)+$', text: 'a'.repeat(60) + 'b' },
+            });
+            clearInterval(timer);
+            expect(response.statusCode).toBe(400);
+            expect(response.json().error).toContain('takes too long');
+            expect(performance.now() - started).toBeLessThan(5_000);
+            expect(longest).toBeLessThan(500);
+        });
+
         it('should return 400 for invalid pattern', async () => {
             const response = await app.inject({
                 method: 'POST',
-                url: '/v1/patterns/test',
+                url: `/v1/patterns/test?organizationId=${testOrganization.id}`,
                 headers: {
                     Authorization: `Bearer ${authToken}`,
                 },
@@ -762,7 +797,7 @@ describe('Pattern Routes', () => {
         it('should return empty matches for non-matching pattern', async () => {
             const response = await app.inject({
                 method: 'POST',
-                url: '/v1/patterns/test',
+                url: `/v1/patterns/test?organizationId=${testOrganization.id}`,
                 headers: {
                     Authorization: `Bearer ${authToken}`,
                 },
@@ -784,7 +819,7 @@ describe('Pattern Routes', () => {
 
             const response = await app.inject({
                 method: 'POST',
-                url: '/v1/patterns/test',
+                url: `/v1/patterns/test?organizationId=${testOrganization.id}`,
                 headers: {
                     Authorization: `Bearer ${authToken}`,
                 },
@@ -802,7 +837,7 @@ describe('Pattern Routes', () => {
         it('should reject lookahead patterns for security', async () => {
             const response = await app.inject({
                 method: 'POST',
-                url: '/v1/patterns/test',
+                url: `/v1/patterns/test?organizationId=${testOrganization.id}`,
                 headers: {
                     Authorization: `Bearer ${authToken}`,
                 },
@@ -820,7 +855,7 @@ describe('Pattern Routes', () => {
         it('should handle zero-width matches safely', async () => {
             const response = await app.inject({
                 method: 'POST',
-                url: '/v1/patterns/test',
+                url: `/v1/patterns/test?organizationId=${testOrganization.id}`,
                 headers: {
                     Authorization: `Bearer ${authToken}`,
                 },
@@ -837,7 +872,7 @@ describe('Pattern Routes', () => {
         it('should use capture group if available', async () => {
             const response = await app.inject({
                 method: 'POST',
-                url: '/v1/patterns/test',
+                url: `/v1/patterns/test?organizationId=${testOrganization.id}`,
                 headers: {
                     Authorization: `Bearer ${authToken}`,
                 },

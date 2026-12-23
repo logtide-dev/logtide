@@ -1,42 +1,31 @@
-import {
-  MITRE_TACTICS,
-  MITRE_TECHNIQUES,
-  MITRE_TACTIC_IDS,
-  type MitreTacticId,
-  type MitreTechniqueId,
-} from '../constants/mitre-constants.js';
+import { MITRE_TACTICS, type MitreTacticId } from '../constants/mitre-constants.js';
+import { attackTechnique, attackTechniqueName, canonicalTechniqueId, normalizeTactic } from '../attack/index.js';
+
+/** The entry of a tactic written any way: name with `-` or `_`, or TA0000. */
+function tacticOf(tactic: string) {
+  const key = normalizeTactic(tactic ?? '');
+  return key ? MITRE_TACTICS[key.replace(/-/g, '_') as MitreTacticId] : undefined;
+}
 
 export function getTacticName(tacticId: string): string {
-  const tactic = MITRE_TACTICS[tacticId?.toLowerCase() as MitreTacticId];
-  if (tactic) return tactic.name;
-
-  const upper = tacticId.toUpperCase();
-  if (MITRE_TACTIC_IDS[upper]) return MITRE_TACTIC_IDS[upper];
-
-  return formatTacticId(tacticId);
+  return tacticOf(tacticId)?.name ?? formatTacticId(tacticId);
 }
 
 export function getTacticDescription(tacticId: string): string {
-  const tactic = MITRE_TACTICS[tacticId?.toLowerCase() as MitreTacticId];
-  return tactic?.description || '';
+  return tacticOf(tacticId)?.description ?? '';
 }
 
 export function getTechniqueName(techniqueId: string): string {
-  const technique = MITRE_TECHNIQUES[techniqueId.toUpperCase() as MitreTechniqueId];
-  return technique?.name || techniqueId;
+  return attackTechniqueName(techniqueId) ?? techniqueId;
 }
 
 export function getTechniqueInfo(
   techniqueId: string
 ): { name: string; tactic: string; tacticName: string } | null {
-  const technique = MITRE_TECHNIQUES[techniqueId.toUpperCase() as MitreTechniqueId];
+  const technique = attackTechnique(techniqueId);
   if (!technique) return null;
-
-  return {
-    name: technique.name,
-    tactic: technique.tactic,
-    tacticName: getTacticName(technique.tactic),
-  };
+  const tactic = technique.tactics[0].replace(/-/g, '_');
+  return { name: technique.name, tactic, tacticName: getTacticName(tactic) };
 }
 
 function formatTacticId(tacticId: string): string {
@@ -47,34 +36,17 @@ function formatTacticId(tacticId: string): string {
 }
 
 export function getMitreUrl(techniqueId: string): string {
-  const baseId = techniqueId.split('.')[0];
-  const subId = techniqueId.includes('.') ? techniqueId.split('.')[1] : null;
-
-  if (subId) {
-    return `https://attack.mitre.org/techniques/${baseId}/${subId}/`;
-  }
-  return `https://attack.mitre.org/techniques/${baseId}/`;
+  const id = canonicalTechniqueId(techniqueId) ?? techniqueId;
+  return `https://attack.mitre.org/techniques/${id.replace('.', '/')}/`;
 }
 
 export function getMitreTacticUrl(tacticId: string): string {
-  const tactic = MITRE_TACTICS[tacticId?.toLowerCase() as MitreTacticId];
-  return tactic
-    ? `https://attack.mitre.org/tactics/${tactic.id}/`
-    : `https://attack.mitre.org/tactics/TA0000/`;
+  return `https://attack.mitre.org/tactics/${tacticOf(tacticId)?.id ?? 'TA0000'}/`;
 }
 
 export function formatMitreTactic(tactic: string): string {
-  const upper = tactic.toUpperCase();
-  if (MITRE_TACTIC_IDS[upper]) {
-    return `${upper}: ${MITRE_TACTIC_IDS[upper]}`;
-  }
-
-  const tacticObj = MITRE_TACTICS[tactic?.toLowerCase() as MitreTacticId];
-  if (tacticObj) {
-    return `${tacticObj.id}: ${tacticObj.name}`;
-  }
-
-  return tactic;
+  const found = tacticOf(tactic);
+  return found ? `${found.id}: ${found.name}` : tactic;
 }
 
 export function formatMitreTechnique(technique: string): string {

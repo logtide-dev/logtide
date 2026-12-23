@@ -1,18 +1,20 @@
 <script lang="ts">
   import type { ErrorGroup } from '@logtide/shared';
+  import type { Snippet } from 'svelte';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn, DataTableSort } from '$lib/components/app/data-table';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Avatar from '$lib/components/app/Avatar.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
-  import { Badge } from '$lib/components/ui/badge';
   import { SelectField } from '$lib/components/ui/select';
   import { Checkbox } from '$lib/components/ui/checkbox';
   import { isMobile } from '$lib/stores/media-query';
-  import Folder from '@lucide/svelte/icons/folder';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import ErrorStatusBadges from './ErrorStatusBadges.svelte';
   import ErrorSparkline from './ErrorSparkline.svelte';
+  import IssueBadge from '$lib/components/errors/IssueBadge.svelte';
   import { buildErrorDetailHref } from './error-group-links';
   import { DEFAULT_ERRORS_LIST_STATE, type ErrorsListState } from './errors-url-state';
 
@@ -20,39 +22,43 @@
 
   interface Props {
     groups: ErrorGroup[];
+    /** How many there are over all pages. */
+    total?: number;
+    /** The pages, at the foot of the card. */
+    footer?: Snippet;
     trends: Record<string, number[]>;
     loading: boolean;
     error: string | null;
     selected?: string[];
     sort: DataTableSort;
     state: ErrorsListState;
-    rangeLabel: string;
+    rangePhrase: string;
     /** Current scope query string, appended to detail links. */
     scopeSearch?: string;
     onRetry: () => void;
     onWidenRange: (preset: WidenPreset) => void;
     onShowAllStatuses: () => void;
     onClearFilters: () => void;
-    onOpen: (group: ErrorGroup) => void;
     /** Called with the new sort key; only descending order is supported. */
     onSort: (key: string) => void;
   }
 
   let {
     groups,
+    total = groups.length,
+    footer,
     trends,
     loading,
     error,
     selected = $bindable([]),
     sort,
     state,
-    rangeLabel,
+    rangePhrase,
     scopeSearch = '',
     onRetry,
     onWidenRange,
     onShowAllStatuses,
     onClearFilters,
-    onOpen,
     onSort,
   }: Props = $props();
 
@@ -94,60 +100,54 @@
     selected = on ? [...selected.filter((s) => !ids.has(s)), ...ids] : selected.filter((s) => !ids.has(s));
   }
 
-  const emptyTitle = $derived(isNoData ? 'No errors yet' : `No errors match in ${rangeLabel}`);
+  const emptyTitle = $derived(isNoData ? 'No errors yet' : `No errors match ${rangePhrase}`);
 
-  function handleClick(e: MouseEvent, group: ErrorGroup) {
-    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    e.preventDefault();
-    onOpen(group);
-  }
+  const hrefOf = (g: ErrorGroup) => buildErrorDetailHref(g.id, scopeSearch);
+
+  /** Where it happens, as one line of quiet text. */
+  const placeOf = (g: ErrorGroup) => [g.projectName, (g.affectedServices ?? []).join(', ')].filter(Boolean).join(' / ');
 
   // Template snippets are typed against a duplicate Snippet declaration; cast once here.
   const asCell = (snippet: unknown) => snippet as DataTableColumn<ErrorGroup>['cell'];
 
   const columns: DataTableColumn<ErrorGroup>[] = [
-    { key: 'error', header: 'Error', class: 'min-w-[16rem] max-w-[28rem]', cell: asCell(errorCell) },
-    { key: 'trend', header: 'Trend', class: 'w-28', cell: asCell(trendCell) },
-    { key: 'events', header: 'Events', sortable: true, class: 'text-right', cell: asCell(eventsCell) },
-    { key: 'last_seen', header: 'Last seen', sortable: true, class: 'whitespace-nowrap', cell: asCell(lastSeenCell) },
-    { key: 'first_seen', header: 'First seen', sortable: true, class: 'whitespace-nowrap', cell: asCell(firstSeenCell) },
-    { key: 'assignee', header: 'Assignee', class: 'whitespace-nowrap', cell: asCell(assigneeCell) },
+    { key: 'error', header: 'Error', main: true, cell: asCell(errorCell) },
+    { key: 'state', header: 'State', priority: 1, fold: 'plain', cell: asCell(stateCell) },
+    { key: 'trend', header: 'Trend', priority: 6, fold: false, class: 'w-28', cell: asCell(trendCell) },
+    { key: 'events', header: 'Events', sortable: true, priority: 3, class: 'text-right', cell: asCell(eventsCell) },
+    { key: 'last_seen', header: 'Last seen', sortable: true, priority: 2, cell: asCell(lastSeenCell) },
+    { key: 'first_seen', header: 'First seen', sortable: true, priority: 5, cell: asCell(firstSeenCell) },
+    { key: 'assignee', header: 'Assignee', priority: 4, fold: (g) => (g.assignedTo ? g.assignedToName || g.assignedToEmail : null), cell: asCell(assigneeCell) },
   ];
 </script>
 
 {#snippet errorCell(g: ErrorGroup)}
-  <div class="space-y-1">
-    <div class="flex flex-wrap items-center gap-2">
+  {@const place = placeOf(g)}
+  <div class="min-w-0">
+    <div class="flex items-center gap-2">
       <a
-        href={buildErrorDetailHref(g.id, scopeSearch)}
-        class="truncate rounded-sm font-mono text-sm font-semibold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        onclick={(e) => handleClick(e, g)}
+        href={hrefOf(g)}
+        class="truncate rounded-sm font-mono text-sm font-semibold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         {g.exceptionType}
       </a>
-      <ErrorStatusBadges group={g} />
+      {#if g.issue}<span class="flex shrink-0 items-center"><IssueBadge issue={g.issue} /></span>{/if}
     </div>
     {#if g.exceptionMessage}
-      <p class="truncate text-sm text-muted-foreground">{g.exceptionMessage}</p>
+      <p class="truncate text-sm">{g.exceptionMessage}</p>
     {/if}
-    <div class="flex flex-wrap items-center gap-1">
-      {#if g.projectName}
-        <Badge variant="outline" class="gap-1 font-normal text-muted-foreground">
-          <Folder class="h-3 w-3" aria-hidden="true" />
-          {g.projectName}
-        </Badge>
-      {/if}
-      {#each g.affectedServices ?? [] as service (service)}
-        <Badge variant="secondary" class="font-mono font-normal">{service}</Badge>
-      {/each}
-    </div>
+    {#if place}<p class="truncate text-xs text-muted-foreground" data-testid="error-place">{place}</p>{/if}
   </div>
+{/snippet}
+
+{#snippet stateCell(g: ErrorGroup)}
+  <ErrorStatusBadges group={g} />
 {/snippet}
 
 {#snippet trendCell(g: ErrorGroup)}
   <ErrorSparkline
     counts={trends[g.id] ?? []}
-    label="Events over time in {rangeLabel} for {g.exceptionType}"
+    label="Events over time {rangePhrase} for {g.exceptionType}"
   />
 {/snippet}
 
@@ -185,7 +185,7 @@
     variant={isNoData ? 'no-data' : 'no-results'}
     title={emptyTitle}
     description={isNoData
-      ? `Nothing was seen in ${rangeLabel}. Errors appear here when exceptions are detected in your logs.`
+      ? `Nothing was seen ${rangePhrase}. Errors appear here when exceptions are detected in your logs.`
       : 'Try a wider time range or different filters.'}
   >
     {#snippet actions()}
@@ -210,7 +210,9 @@
       {/if}
     {/snippet}
   </EmptyState>
-{:else if $isMobile}
+{:else}
+<ListPanel label="Errors" count={total} noun={['error', 'errors']} note="Seen {rangePhrase}" {loading} {footer}>
+{#if $isMobile}
   <div class="space-y-3">
     <div class="flex items-end gap-3">
       <label class="grid flex-1 gap-1 text-xs font-medium text-muted-foreground">
@@ -250,10 +252,10 @@
               onCheckedChange={(v) => toggleRow(g.id, v === true)}
             />
             <a
-              href={buildErrorDetailHref(g.id, scopeSearch)}
-              class="block min-w-0 flex-1 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              onclick={(e) => handleClick(e, g)}
+              href={hrefOf(g)}
+              class="flex min-w-0 flex-1 items-start gap-2 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
+              <span class="block min-w-0 flex-1">
               <span class="flex items-start justify-between gap-2">
                 <span class="min-w-0 break-all font-mono text-sm font-semibold">{g.exceptionType}</span>
                 <span class="shrink-0 text-xs tabular-nums text-muted-foreground">
@@ -266,22 +268,19 @@
               {/if}
               <span class="mt-2 flex flex-wrap items-center gap-1">
                 <ErrorStatusBadges group={g} />
-                {#each g.affectedServices ?? [] as service (service)}
-                  <Badge variant="secondary" class="max-w-full truncate font-mono font-normal">{service}</Badge>
-                {/each}
+                {#if g.issue}<IssueBadge issue={g.issue} link={false} />{/if}
               </span>
               <span class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
                 <span>Last seen <Timestamp value={g.lastSeen} relative /></span>
-                {#if g.projectName}
+                {#if placeOf(g)}
                   <span aria-hidden="true">&middot;</span>
-                  <span class="inline-flex min-w-0 items-center gap-1">
-                    <Folder class="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span class="truncate">{g.projectName}</span>
-                  </span>
+                  <span class="min-w-0 break-words">{placeOf(g)}</span>
                 {/if}
                 <span aria-hidden="true">&middot;</span>
                 <span class="truncate">{g.assignedTo ? g.assignedToName || g.assignedToEmail : 'Unassigned'}</span>
               </span>
+              </span>
+              <ChevronRight class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             </a>
           </li>
         {/each}
@@ -293,6 +292,7 @@
     {columns}
     rows={groups}
     rowKey={(g) => g.id}
+    rowHref={hrefOf}
     {loading}
     selectable
     bind:selected
@@ -300,4 +300,6 @@
       if (v && v.key !== sort.key) onSort(v.key);
     }}
   />
+{/if}
+</ListPanel>
 {/if}

@@ -2,12 +2,16 @@ import { getApiUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
 import type {
     DetectionEvent,
+    PreviewRange,
     CreateExceptionInput,
     SigmaException,
+    SigmaHQSource,
     SigmaRuleDetail,
     SigmaRuleListItem,
     SigmaRuleListQuery,
     SigmaRulePreviewResult,
+  SigmaRuleState,
+  SigmaSupportProblem,
 } from '@logtide/shared';
 
 /** Error carrying the HTTP status so callers can tell a 429 from a 400. */
@@ -28,8 +32,9 @@ export interface ImportSigmaRuleParams {
     organizationId: string;
     projectId?: string;
     emailRecipients?: string[];
-    webhookUrl?: string;
     channelIds?: string[];
+    /** Production when left out. */
+    state?: SigmaRuleState;
 }
 
 export interface SigmaRule {
@@ -48,7 +53,7 @@ export interface SigmaRule {
     tags?: string[];
     mitreTactics?: string[];
     mitreTechniques?: string[];
-    source?: 'custom' | 'sigmahq' | 'pack';
+    source?: 'custom' | 'sigmahq' | 'pack' | 'repository';
     packId?: string | null;
     hits7d?: number;
     lastFiredAt?: string | null;
@@ -99,7 +104,6 @@ export interface SyncSigmaParams {
     limit?: number;
     autoCreateAlerts?: boolean;
     emailRecipients?: string[];
-    webhookUrl?: string;
     channelIds?: string[];
 }
 
@@ -215,7 +219,10 @@ export class SigmaAPI {
         data: {
             organizationId: string;
             enabled?: boolean;
+            state?: SigmaRuleState;
             channelIds?: string[];
+            /** Minimum time between two notices of the rule; null for the default. */
+            noticeCooldownSeconds?: number | null;
         }
     ): Promise<{ rule: SigmaRule }> {
         return this.request(`/api/v1/sigma/rules/${id}`, {
@@ -253,11 +260,12 @@ export class SigmaAPI {
     async bulk(
         organizationId: string,
         ids: string[],
-        action: 'enable' | 'disable' | 'delete'
-    ): Promise<{ affected: number }> {
+        action: 'delete' | 'set_state',
+        state?: SigmaRuleState
+    ): Promise<{ affected: number; unsupported?: string[]; fromRepository?: string[] }> {
         return this.request('/api/v1/sigma/rules/bulk', {
             method: 'POST',
-            body: JSON.stringify({ organizationId, ids, action }),
+            body: JSON.stringify({ organizationId, ids, action, ...(state ? { state } : {}) }),
         });
     }
 
@@ -268,6 +276,9 @@ export class SigmaAPI {
         valid: boolean;
         errors: string[];
         warnings: string[];
+        /** False: the rule can be saved, but the engine cannot run it. Absent when not valid. */
+        supported?: boolean;
+        problems?: SigmaSupportProblem[];
         summary?: { title: string; level?: string; status?: string; tags: string[] };
     }> {
         return this.request('/api/v1/sigma/validate', {
@@ -290,18 +301,20 @@ export class SigmaAPI {
     async getMatches(
         id: string,
         organizationId: string,
-        opts: { limit?: number; offset?: number; days?: number } = {}
+        /** `test`: the matches made while in test, never mixed with the others. */
+        opts: { limit?: number; offset?: number; days?: number; test?: boolean } = {}
     ): Promise<{ matches: DetectionEvent[]; total: number }> {
         const params = new URLSearchParams({ organizationId });
         if (opts.limit !== undefined) params.set('limit', String(opts.limit));
         if (opts.offset !== undefined) params.set('offset', String(opts.offset));
         if (opts.days !== undefined) params.set('days', String(opts.days));
+        if (opts.test) params.set('test', 'true');
         return this.request(`/api/v1/sigma/rules/${id}/matches?${params.toString()}`);
     }
 
     async previewRule(
         id: string,
-        body: { organizationId: string; range: '24h' | '7d'; yaml?: string }
+        body: { organizationId: string; range: PreviewRange; yaml?: string }
     ): Promise<SigmaRulePreviewResult> {
         return this.request(`/api/v1/sigma/rules/${id}/preview`, {
             method: 'POST',
@@ -347,6 +360,11 @@ export class SigmaAPI {
             method: 'POST',
             body: JSON.stringify(data),
         });
+    }
+
+    async getSigmaHQ(organizationId: string): Promise<{ sigmahq: SigmaHQSource }> {
+        const queryParams = new URLSearchParams({ organizationId });
+        return this.request(`/api/v1/sigma/sigmahq?${queryParams.toString()}`);
     }
 
     async getCategories(): Promise<{ categories: SigmaCategory[] }> {

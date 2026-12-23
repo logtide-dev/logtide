@@ -9,6 +9,8 @@ import { resolveProjectScope, MetricScopeError } from '../query/service.js';
 import {
   buildCustomizeInput,
   createDashboard,
+  findSourceDashboard,
+  selectionName,
   getHostDetail,
   getServiceDetail,
   listSourceIndex,
@@ -171,7 +173,18 @@ export async function sourcesRoutes(fastify: FastifyInstance) {
     const input = buildCustomizeInput(kind, params.data.name, organizationId, metricNames, requested);
 
     // CapabilityError propagates to the global error handler on purpose.
-    const dashboard = await createWithinLimit(organizationId, () => createDashboard(input, request.user.id));
+    const dashboard = await createWithinLimit<{ id: string; name?: string; existing?: true }>(
+      organizationId,
+      async () =>
+        createDashboard({ ...input, name: await selectionName(input.name, organizationId, requested) }, request.user.id),
+      async () => {
+        const id = await findSourceDashboard(input, request.user.id);
+        return id ? { id, existing: true } : null;
+      },
+    );
+    if (dashboard.existing) {
+      return reply.status(200).send({ dashboardId: dashboard.id, existing: true });
+    }
 
     await auditLogService.record({
       action: 'dashboard.created',

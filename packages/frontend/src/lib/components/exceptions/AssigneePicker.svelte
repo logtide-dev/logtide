@@ -25,18 +25,20 @@
     disabled = false,
     triggerLabel,
     triggerClass = '',
-    ariaLabel = 'Assign error',
+    ariaLabel = 'Assign',
     onChange,
   }: Props = $props();
 
   const current = $derived(members.find((m) => m.id === value) ?? null);
   const marksCurrent = $derived(triggerLabel === undefined);
+  /** Says who it is, as the button shows. */
+  const label = $derived(marksCurrent ? `Assignee: ${current?.name ?? 'Unassigned'}` : ariaLabel);
 </script>
 
 <DropdownMenu.Root>
   <DropdownMenu.Trigger {disabled}>
     {#snippet child({ props })}
-      <Button {...props} variant="outline" size="sm" class="gap-2 max-w-[220px] {triggerClass}" aria-label={ariaLabel}>
+      <Button {...props} variant="outline" size="sm" class="gap-2 max-w-[220px] {triggerClass}" aria-label={label}>
         {#if triggerLabel !== undefined}
           {triggerLabel}
         {:else if current}

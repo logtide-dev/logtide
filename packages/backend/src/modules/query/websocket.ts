@@ -3,13 +3,15 @@ import { db } from '../../database/index.js';
 import { reservoir } from '../../database/reservoir.js';
 import type { LogLevel, MetadataFilter } from '@logtide/shared';
 import {
-  createLiveTailFilter,
+  createLiveTailBatchFilter,
   metadataFiltersToClauses,
   notificationManager,
-  type LiveTailLog,
   type LogNotificationEvent,
   type LogSubscriber,
 } from '../streaming/index.js';
+import { createBoundedStream, logsMessages } from '../streaming/bounded-stream.js';
+import { isActiveUser, watchAccess } from '../streaming/access-watch.js';
+import { takeStreamSlot, TOO_MANY_STREAMS } from '../streaming/stream-slots.js';
 import { randomUUID } from 'crypto';
 import { verifyProjectAccess } from '../auth/verify-project-access.js';
 import { buildLogFilter, LogQueryError, type SearchMode } from './build-log-filter.js';
@@ -60,6 +62,7 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
     // log/trace/metric routes all gate on verifyProjectAccess; without the same
     // check here, any authenticated user could live-tail any project's logs by
     // passing a foreign projectId (cross-tenant leak).
+    let reader: string | undefined;
     try {
       let userId: string | undefined = (req as any).user?.id;
 
@@ -84,6 +87,7 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
         userId = session.userId;
       }
 
+      reader = userId;
       const hasAccess = await verifyProjectAccess(projectId, userId);
       if (!hasAccess) {
         socket.close(1008, 'Access denied for the requested project');
@@ -94,6 +98,21 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
       socket.close(1011, 'Internal Server Error');
       return;
     }
+
+    const userId: string = reader!;
+
+    const release = await takeStreamSlot(userId);
+    if (!release) {
+      socket.close(1008, TOO_MANY_STREAMS);
+      return;
+    }
+    // A client that left during the checks above emits no close event any more.
+    if (socket.readyState !== 1) {
+      release();
+      return;
+    }
+    // Also for the ways out below, before the stream is set up.
+    socket.once('close', release);
 
     // Generate unique subscriber ID
     const subscriberId = randomUUID();
@@ -106,14 +125,30 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
     // Track socket state for safe sending
     let isSocketOpen = true;
 
-    // Helper function to safely send data to WebSocket
-    const safeSend = (data: string): boolean => {
+    // What waits for a client that reads slowly, or not at all, is bounded.
+    const stream = createBoundedStream(
+      {
+        write: (data, taken) => {
+          if (socket.readyState === 1) socket.send(data, taken);
+        },
+        drop: () => socket.close(1013, 'Live tail fell behind'),
+      },
+      (skipped) =>
+        JSON.stringify({
+          type: 'warning',
+          error: `This connection is too slow for the live tail: ${skipped} logs were not sent. Search to see them all.`,
+          skipped,
+        }),
+    );
+
+    // Helper function to safely send data to WebSocket. `lines` is the number
+    // of logs in it, counted when the client is too far behind to take them.
+    const safeSend = (data: string, lines = 0): boolean => {
       if (!isSocketOpen || socket.readyState !== 1) { // 1 = OPEN
         return false;
       }
       try {
-        socket.send(data);
-        return true;
+        return stream.send(data, lines);
       } catch (error) {
         console.error(`[WebSocket:${subscriberId}] Send error:`, error);
         return false;
@@ -152,7 +187,7 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
       legacyMetadata = read.value.metadata_filters;
     }
 
-    let matchesFilters: (log: LiveTailLog) => boolean;
+    let filterBatch: ReturnType<typeof createLiveTailBatchFilter>;
     try {
       const built = buildLogFilter({
         q,
@@ -162,14 +197,24 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
         hostname: hostnameFilter,
         metadata_filters: legacyMetadata,
       });
-      matchesFilters = createLiveTailFilter({
-        services: serviceFilter,
-        levels: levelFilter,
-        hostnames: hostnameFilter,
-        query: legacyMetadata
-          ? { ...built.query, fields: [...built.query.fields, ...metadataFiltersToClauses(legacyMetadata)] }
-          : built.query,
-      });
+      filterBatch = createLiveTailBatchFilter(
+        {
+          services: serviceFilter,
+          levels: levelFilter,
+          hostnames: hostnameFilter,
+          query: legacyMetadata
+            ? { ...built.query, fields: [...built.query.fields, ...metadataFiltersToClauses(legacyMetadata)] }
+            : built.query,
+        },
+        async () => {
+          const project = await db
+            .selectFrom('projects')
+            .select('organization_id')
+            .where('id', '=', projectId)
+            .executeTakeFirstOrThrow();
+          return project.organization_id;
+        },
+      );
     } catch (err) {
       if (err instanceof LogQueryError) {
         rejectQuery(err.message, err.position);
@@ -179,6 +224,13 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
       socket.close(1011, 'Internal Server Error');
       return;
     }
+
+    // Rows that are left out are always said, once per reason: the page keeps the text on screen.
+    const warned = new Set<string>();
+    const warn = (error: string) => {
+      if (warned.has(error)) return;
+      if (safeSend(JSON.stringify({ type: 'warning', error }))) warned.add(error);
+    };
 
     // Define subscriber for PostgreSQL LISTEN/NOTIFY
     const subscriber: LogSubscriber = {
@@ -207,7 +259,10 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
           }
 
           // Server-side filters: legacy service / level / hostname lists AND q
-          const filteredLogs = logs.filter((log) => matchesFilters(log));
+          const { matched: filteredLogs, incomplete } = await filterBatch(logs);
+          if (incomplete) {
+            warn('Some rows may be missing: the regex took too long on new logs. Simplify it, or search to see them all.');
+          }
 
           if (filteredLogs.length === 0) {
             return;
@@ -217,9 +272,16 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
           const apiLogs = filteredLogs.map(mapApiLog);
 
           // Send to WebSocket client (safe send checks socket state)
-          safeSend(JSON.stringify({ type: 'logs', logs: apiLogs }));
+          // A large batch goes in several messages, oldest first: the page puts each on top.
+          let messages = logsMessages(apiLogs);
+          if (messages.length > 1) {
+            apiLogs.sort((x, y) => new Date(x.time).getTime() - new Date(y.time).getTime());
+            messages = logsMessages(apiLogs);
+          }
+          if (isSocketOpen && socket.readyState === 1) stream.sendBatch(messages);
         } catch (error) {
           console.error(`[WebSocket:${subscriberId}] Error handling notification:`, error);
+          warn('Some rows may be missing: new logs could not be read for a moment. Search to see them all.');
         }
       },
     };
@@ -227,10 +289,23 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
     // Register subscriber with notification manager
     const unsubscribe = notificationManager.subscribe(subscriber);
 
+    // The reader can lose the project while the socket stays open.
+    const unwatch = watchAccess({
+      userId,
+      stillAllowed: async () => (await isActiveUser(userId)) && (await verifyProjectAccess(projectId, userId)),
+      revoke: () => {
+        cleanup();
+        socket.close(1008, 'Access to this project was removed');
+      },
+    });
+
     // Cleanup function to ensure proper resource release
     const cleanup = () => {
       if (!isSocketOpen) return; // Already cleaned up
       isSocketOpen = false;
+      release();
+      stream.close();
+      unwatch();
       unsubscribe();
     };
 

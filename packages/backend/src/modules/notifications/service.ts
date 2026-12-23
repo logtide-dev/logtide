@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
 
 export interface Notification {
@@ -23,7 +24,77 @@ export interface CreateNotificationInput {
   metadata?: any;
 }
 
+export const NOTIFICATION_TYPES = [
+  'alert',
+  'system',
+  'organization_invite',
+  'project_update',
+  'monitoring',
+  'project_health',
+  'hardware',
+] as const;
+
+export interface NotificationFilters {
+  organizationId?: string;
+  type?: Notification['type'];
+}
+
+/** Act only on what existed when the list was read. */
+export interface NotificationsSeen extends NotificationFilters {
+  before?: Date;
+}
+
+export interface NotificationDeletion extends NotificationsSeen {
+  unreadOnly?: boolean;
+}
+
+/** Stored with microseconds, sent back with milliseconds. */
+const justAfter = (before: Date) => new Date(before.getTime() + 1);
+
+/**
+ * What a user may still see: nothing from an organization they are no longer in,
+ * except being told so, and invitations, which precede membership.
+ */
+function visibleTo(userId: string) {
+  return sql<boolean>`(
+    notifications.organization_id IS NULL
+    OR notifications.organization_id IN (
+      SELECT m.organization_id FROM organization_members m WHERE m.user_id = ${userId}
+    )
+    OR notifications.type = 'organization_invite'
+    OR notifications.metadata->>'kind' = 'membership_removed'
+    -- Removal notices written before they were marked.
+    OR (notifications.type = 'system' AND notifications.title LIKE 'Removed from %')
+  )`;
+}
+
+/** The bell stops counting here: it only shows "99+" beyond. */
+const UNREAD_COUNT_CAP = 100;
+
 export class NotificationsService {
+  /**
+   * What the bell of an open tab asks for, cheaply: how many are unread and
+   * which is the newest, so the list is reloaded only when something changed.
+   */
+  async getSummary(userId: string): Promise<{ unreadCount: number; latestUnreadId: string | null }> {
+    const unread = db
+      .selectFrom('notifications')
+      .where('user_id', '=', userId)
+      .where('read', '=', false)
+      .where(visibleTo(userId))
+      .orderBy('created_at', 'desc');
+
+    const [count, latest] = await Promise.all([
+      db
+        .selectFrom(unread.select('id').limit(UNREAD_COUNT_CAP).as('unread'))
+        .select(({ fn }) => fn.countAll<number>().as('count'))
+        .executeTakeFirst(),
+      unread.select('id').limit(1).executeTakeFirst(),
+    ]);
+
+    return { unreadCount: Number(count?.count ?? 0), latestUnreadId: latest?.id ?? null };
+  }
+
   /**
    * Create a new notification
    */
@@ -61,16 +132,28 @@ export class NotificationsService {
    */
   async getUserNotifications(
     userId: string,
-    options?: {
+    options?: NotificationFilters & {
       unreadOnly?: boolean;
       limit?: number;
       offset?: number;
     }
-  ): Promise<{ notifications: Notification[]; total: number; unreadCount: number }> {
+  ): Promise<{
+    notifications: Notification[];
+    total: number;
+    /** Unread among those the organization and type filters match. */
+    matchingUnread: number;
+    /** Unread in all, as the bell shows. */
+    unreadCount: number;
+    newest: string | null;
+  }> {
     let query = db
       .selectFrom('notifications')
       .leftJoin('organizations', 'notifications.organization_id', 'organizations.id')
-      .leftJoin('projects', 'notifications.project_id', 'projects.id')
+      .leftJoin('projects', (join) =>
+        join
+          .onRef('projects.id', '=', 'notifications.project_id')
+          .onRef('projects.organization_id', '=', 'notifications.organization_id')
+      )
       .select([
         'notifications.id',
         'notifications.user_id',
@@ -87,23 +170,40 @@ export class NotificationsService {
         'projects.name as project_name',
       ])
       .where('notifications.user_id', '=', userId)
+      .where(visibleTo(userId))
       .orderBy('notifications.created_at', 'desc');
 
+    // Total of what the filters match; the unread count stays the bell's.
+    let countQuery = db
+      .selectFrom('notifications')
+      .select(({ fn }) => [
+        fn.count<number>('id').as('count'),
+        fn.count<number>('id').filterWhere('read', '=', false).as('unread'),
+        fn.max('created_at').as('newest'),
+      ])
+      .where('user_id', '=', userId)
+      .where(visibleTo(userId));
+
+    if (options?.organizationId) {
+      query = query.where('notifications.organization_id', '=', options.organizationId);
+      countQuery = countQuery.where('organization_id', '=', options.organizationId);
+    }
+    if (options?.type) {
+      query = query.where('notifications.type', '=', options.type);
+      countQuery = countQuery.where('type', '=', options.type);
+    }
     if (options?.unreadOnly) {
       query = query.where('notifications.read', '=', false);
+      countQuery = countQuery.where('read', '=', false);
     }
 
-    // Get total count
-    const countQuery = db
-      .selectFrom('notifications')
-      .select(({ fn }) => fn.count<number>('id').as('count'))
-      .where('user_id', '=', userId);
-
+    // tenant-scope-ok: the user's own notifications, over every organization they are a member of
     const unreadCountQuery = db
       .selectFrom('notifications')
       .select(({ fn }) => fn.count<number>('id').as('count'))
       .where('user_id', '=', userId)
-      .where('read', '=', false);
+      .where('read', '=', false)
+      .where(visibleTo(userId));
 
     const [countResult, unreadCountResult, notifications] = await Promise.all([
       countQuery.executeTakeFirst(),
@@ -117,7 +217,10 @@ export class NotificationsService {
     return {
       notifications: notifications.map((n) => this.mapNotificationWithDetails(n)),
       total: Number(countResult?.count ?? 0),
+      matchingUnread: Number(countResult?.unread ?? 0),
       unreadCount: Number(unreadCountResult?.count ?? 0),
+      // To be sent back with "delete all".
+      newest: countResult?.newest ? new Date(countResult.newest).toISOString() : null,
     };
   }
 
@@ -134,15 +237,23 @@ export class NotificationsService {
   }
 
   /**
-   * Mark all notifications as read for a user
+   * Mark several of the user's notifications as read or unread
    */
-  async markAllAsRead(userId: string): Promise<void> {
-    await db
-      .updateTable('notifications')
-      .set({ read: true })
-      .where('user_id', '=', userId)
-      .where('read', '=', false)
-      .execute();
+  async markMany(userId: string, ids: string[], read: boolean): Promise<void> {
+    // tenant-scope-ok: only the user's own notifications, whatever ids are sent
+    await db.updateTable('notifications').set({ read }).where('user_id', '=', userId).where('id', 'in', ids).execute();
+  }
+
+  /**
+   * Mark a user's notifications as read: all of them, or those the filters match
+   */
+  async markAllAsRead(userId: string, filters: NotificationsSeen = {}): Promise<void> {
+    // tenant-scope-ok: only the user's own notifications, in all organizations unless one is given
+    let query = db.updateTable('notifications').set({ read: true }).where('user_id', '=', userId).where('read', '=', false);
+    if (filters.organizationId) query = query.where('organization_id', '=', filters.organizationId);
+    if (filters.type) query = query.where('type', '=', filters.type);
+    if (filters.before) query = query.where('created_at', '<', justAfter(filters.before));
+    await query.execute();
   }
 
   /**
@@ -157,13 +268,24 @@ export class NotificationsService {
   }
 
   /**
-   * Delete all notifications for a user
+   * Delete several of the user's notifications
    */
-  async deleteAllNotifications(userId: string): Promise<number> {
-    const result = await db
-      .deleteFrom('notifications')
-      .where('user_id', '=', userId)
-      .executeTakeFirst();
+  async deleteMany(userId: string, ids: string[]): Promise<void> {
+    // tenant-scope-ok: only the user's own notifications, whatever ids are sent
+    await db.deleteFrom('notifications').where('user_id', '=', userId).where('id', 'in', ids).execute();
+  }
+
+  /**
+   * Delete a user's notifications: all of them, or those the filters match
+   */
+  async deleteAllNotifications(userId: string, filters: NotificationDeletion = {}): Promise<number> {
+    // tenant-scope-ok: only the user's own notifications, in all organizations unless one is given
+    let query = db.deleteFrom('notifications').where('user_id', '=', userId);
+    if (filters.organizationId) query = query.where('organization_id', '=', filters.organizationId);
+    if (filters.type) query = query.where('type', '=', filters.type);
+    if (filters.unreadOnly) query = query.where('read', '=', false);
+    if (filters.before) query = query.where('created_at', '<', justAfter(filters.before));
+    const result = await query.executeTakeFirst();
 
     return Number(result.numDeletedRows || 0);
   }

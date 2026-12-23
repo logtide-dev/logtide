@@ -16,9 +16,28 @@ export const FACETS_MAX_FIELDS = 20;
  */
 export const FACETS_SAMPLE_SIZE = 20_000;
 export const FACETS_SCAN_LIMIT = 2_000_000;
+/** Logs of the patterns sample (default and maximum). */
+export const LOG_SAMPLE_SIZE = 20_000;
+/** Logs one sample reads from, about: more than this and only random time windows are read (log-sample.ts). */
+export const LOG_SAMPLE_SCAN_LIMIT = 500_000;
+export const LOG_SAMPLE_WINDOWS = 200;
+/** Characters of each sampled message. */
+export const LOG_SAMPLE_MESSAGE_CHARS = 1_000;
 
 export const DISCOVER_DEFAULT_SAMPLE_SIZE = 1000;
 export const DISCOVER_MAX_SAMPLE_SIZE = 5000;
+/** Levels of nesting a key can have: `a.b` is the default, `depth` asks for more. */
+export const DISCOVER_DEFAULT_DEPTH = 2;
+export const DISCOVER_MAX_DEPTH = 6;
+/** Most minutes one discoverMetadataKeys call can be narrowed to. */
+export const DISCOVER_MAX_MINUTES = 60;
+export const SERVICE_ACTIVITY_DEFAULT_MINUTES = 10;
+export const SERVICE_ACTIVITY_DEFAULT_LIMIT = 1000;
+/**
+ * Logs MongoDB reads at most, in time, for the minutes its counts do not
+ * answer for. Past it the answer says it is not complete.
+ */
+export const SERVICE_ACTIVITY_RAW_MS = 3 * 60 * 60 * 1000;
 /** Most keys one discoverMetadataKeys call returns (busiest first, then key byte order). */
 export const DISCOVER_MAX_KEYS = 500;
 
@@ -77,11 +96,33 @@ export const SPAN_CONVERSATION_TOKEN_KEYS = Object.freeze({
   input: Object.freeze(['gen_ai.usage.input_tokens', 'gen_ai.usage.prompt_tokens']),
   output: Object.freeze(['gen_ai.usage.output_tokens', 'gen_ai.usage.completion_tokens']),
 });
+/** `gen_ai.operation.name` values of the spans whose tokens are billed: the model calls and the embeddings. */
+export const SPAN_TOKEN_USAGE_OPERATIONS: readonly string[] = Object.freeze([...SPAN_CONVERSATION_CALL_OPERATIONS, 'embeddings']);
+/** Cached input tokens: part of the input tokens (OpenTelemetry GenAI), unless they exceed them. The older spelling of the write is read when the current one is not usable. */
+export const SPAN_CACHE_TOKEN_KEYS = Object.freeze({
+  read: Object.freeze(['gen_ai.usage.cache_read.input_tokens']),
+  write: Object.freeze(['gen_ai.usage.cache_write.input_tokens', 'gen_ai.usage.cache_creation.input_tokens']),
+});
+/** Token kinds with a price of their own that is not applied: a call reporting any of them is marked. */
+export const SPAN_UNPRICED_TOKEN_KEYS: readonly string[] = Object.freeze([
+  'gen_ai.usage.reasoning.output_tokens',
+  'gen_ai.usage.audio.input_tokens',
+  'gen_ai.usage.audio.output_tokens',
+]);
+/** The model and the provider of a span: the first of the keys holding a non-empty string. */
+export const SPAN_MODEL_KEYS: readonly string[] = Object.freeze(['gen_ai.response.model', 'gen_ai.request.model']);
+export const SPAN_PROVIDER_KEYS: readonly string[] = Object.freeze(['gen_ai.provider.name', 'gen_ai.system']);
+/** Most context thresholds getSpanTokenUsage takes. */
+export const SPAN_TOKEN_USAGE_MAX_THRESHOLDS = 256;
 /** A token value above this counts 0 (so does a digit string longer than 16 characters), so no engine overflows. */
 export const SPAN_CONVERSATION_MAX_TOKEN_VALUE = 1e15;
 /** Conversations returned by getSpanConversations when `limit` is omitted, the most it may ask for, and the largest `offset`. */
 export const SPAN_CONVERSATIONS_DEFAULT_LIMIT = 50;
 export const SPAN_CONVERSATIONS_MAX_LIMIT = 100;
+/** The most conversations one list read returns: what a search of their first messages looks through. */
+export const SPAN_CONVERSATIONS_MAX_CANDIDATES = 500;
+/** Model calls getSpanConversationOpenings returns of one conversation: enough to find its first message. */
+export const SPAN_CONVERSATION_OPENING_CALLS = 3;
 export const SPAN_CONVERSATIONS_MAX_OFFSET = 10_000;
 /** Longest conversation id and search text. */
 export const SPAN_CONVERSATION_ID_MAX_LENGTH = 500;

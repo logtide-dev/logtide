@@ -46,6 +46,10 @@ export interface SessionEventsParams {
   projectId: string;
   sessionId: string;
   limit?: number;
+  /** Events to skip, in time order: the next page of a long session. */
+  offset?: number;
+  /** False leaves out the totals that take reads of their own (default true). */
+  totals?: boolean;
 }
 
 export interface SessionEvent {
@@ -61,7 +65,17 @@ export interface SessionEvent {
   errorGroupId?: string;
 }
 
+/** The whole session, whatever page of its events was read. */
+export interface SessionTotals {
+  eventCount: number;
+  errorCount: number;
+  firstEvent: string;
+  lastEvent: string;
+}
+
 export interface SessionEventsResult {
+  /** Null when the session has no event or its totals could not be read; absent when not asked for. */
+  summary?: SessionTotals | null;
   events: SessionEvent[];
   window: { from: string; to: string } | null;
   truncated: boolean;
@@ -74,6 +88,17 @@ function firstString(metadata: Record<string, unknown> | undefined, keys: string
     if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   }
   return undefined;
+}
+
+/** The totals of events in time order; null without any. */
+function totalsOf(events: SessionEvent[]): SessionTotals | null {
+  if (events.length === 0) return null;
+  return {
+    eventCount: events.length,
+    errorCount: events.filter((e) => e.level === 'error' || e.level === 'critical').length,
+    firstEvent: events[0].time,
+    lastEvent: events[events.length - 1].time,
+  };
 }
 
 class SessionsService {
@@ -183,18 +208,38 @@ class SessionsService {
     return nextCursor ? { sessions, nextCursor } : { sessions };
   }
 
+  /** The totals of a session, over all its events. */
+  private async sessionTotals(projectId: string, sessionId: string): Promise<SessionTotals | null> {
+    const scope = { projectId, sessionId, from: new Date(0), to: new Date() };
+    const end = (sortOrder: 'asc' | 'desc') =>
+      reservoir.query({ ...scope, limit: 1, offset: 0, sortBy: 'time', sortOrder });
+    const [all, errors, first, last] = await Promise.all([
+      reservoir.count(scope),
+      reservoir.count({ ...scope, level: ['error', 'critical'] }),
+      end('asc'),
+      end('desc'),
+    ]);
+    if (first.logs.length === 0 || last.logs.length === 0) return null;
+    return {
+      eventCount: all.count,
+      errorCount: errors.count,
+      firstEvent: new Date(first.logs[0].time).toISOString(),
+      lastEvent: new Date(last.logs[0].time).toISOString(),
+    };
+  }
+
   /**
-   * Get the events of a session, ordered chronologically, with the error
-   * group each error event belongs to.
+   * Get one page of the events of a session, ordered chronologically, with the
+   * error group each error event belongs to, and the totals of the session.
    */
   async getSessionEvents(params: SessionEventsParams): Promise<SessionEventsResult> {
-    const { projectId, sessionId, limit = 1000 } = params;
+    const { projectId, sessionId, limit = 1000, offset = 0, totals = true } = params;
 
     const result = await reservoir.query({
       projectId,
       sessionId,
       limit,
-      offset: 0,
+      offset,
       from: new Date(0),
       to: new Date(),
       sortBy: 'time',
@@ -213,8 +258,15 @@ class SessionsService {
       sessionId: row.sessionId,
     }));
 
+    // A session that fits in the page is counted from it. A longer one takes
+    // reads of its own, and failing them never fails the page.
+    let summary: SessionTotals | null | undefined;
+    if (offset === 0 && result.hasMore !== true) summary = totalsOf(events);
+    else if (totals) summary = await this.sessionTotals(projectId, sessionId).catch(() => null);
+    const range = summary ?? totalsOf(events);
+    const window = range ? { from: range.firstEvent, to: range.lastEvent } : null;
     if (events.length === 0) {
-      return { events, window: null, truncated: false };
+      return { summary, events, window, truncated: false };
     }
 
     const errorGroups = await this.resolveErrorGroups(projectId, events);
@@ -224,8 +276,9 @@ class SessionsService {
     }
 
     return {
+      summary,
       events,
-      window: { from: events[0].time, to: events[events.length - 1].time },
+      window,
       truncated: result.hasMore === true,
     };
   }

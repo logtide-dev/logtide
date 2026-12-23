@@ -8,6 +8,7 @@
     EnrichedServiceDependencyNode,
   } from '$lib/api/traces';
   import Button from '$lib/components/ui/button/button.svelte';
+  import { serviceIcon } from '$lib/components/traces/system-icons';
   import { levelTone, stateTone } from '$lib/utils/severity';
   import { formatCount, markEstimated } from '$lib/components/traces/estimated';
   import { formatDuration } from '$lib/components/traces/format';
@@ -71,7 +72,7 @@
     return markEstimated(text, estimated, value);
   }
 
-  const shortName = (name: string) => (name.length > NAME_CHARS ? `${name.slice(0, NAME_CHARS - 1)}\u2026` : name);
+  const shortName = (name: string, chars = NAME_CHARS) => (name.length > chars ? `${name.slice(0, chars - 1)}\u2026` : name);
 
   function nodeLabel(n: EnrichedServiceDependencyNode): string {
     const parts = [
@@ -188,6 +189,7 @@
       {#each dependencies.nodes as node (node.name)}
         {@const at = layout.nodes.get(node.name)}
         {@const tone = toneOf(node.errorRate)}
+        {@const icon = serviceIcon(node.name)}
         {#if at}
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
           <g
@@ -216,7 +218,10 @@
               stroke-width={selected === node.name ? 2 : 1}
             />
             <circle cx="16" cy="21" r="4" fill={tone.chart} />
-            <text x="28" y="25.5" class="fill-foreground text-[13px] font-medium">{shortName(node.name)}</text>
+            <text x="28" y="25.5" class="fill-foreground text-[13px] font-medium">{shortName(node.name, icon ? NAME_CHARS - 3 : NAME_CHARS)}</text>
+            {#if icon}
+              <svg x={MAP_NODE_WIDTH - 26} y="13" width="16" height="16" viewBox="0 0 24 24" class="fill-muted-foreground" data-testid="node-mark" aria-hidden="true"><path d={icon.path} /></svg>
+            {/if}
             <text x="12" y="46" class="fill-muted-foreground text-[11px] tabular-nums">{shortCount(node.totalCalls, node.estimated)} calls</text>
             <text
               x="115"

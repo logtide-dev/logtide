@@ -495,7 +495,7 @@ describe('org config role gates: identifier patterns', () => {
     expect(defaults.statusCode).toBe(200);
     const test = await app.inject({
       method: 'POST',
-      url: '/v1/patterns/test',
+      url: `/v1/patterns/test?organizationId=${org.id}`,
       headers: bearer(tokens.member),
       payload: { pattern: 'ORD-\\d+', text: 'see ORD-123' },
     });

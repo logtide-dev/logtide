@@ -3,7 +3,7 @@
  * organization_id and/or project_id.
  */
 export const TENANT_TABLES = new Set<string>([
-  'logs', 'api_keys', 'alert_rules', 'alert_history', 'alert_metric_instances', 'notifications',
+  'logs', 'api_keys', 'alert_rules', 'alert_history', 'alert_metric_instances', 'alert_pending_notices', 'notifications',
   'sigma_rules', 'traces', 'spans', 'logs_hourly_stats', 'logs_daily_stats', 'logs_minute_stats',
   'spans_hourly_stats', 'spans_daily_stats', 'detection_events_hourly_stats',
   'detection_events_daily_stats', 'detection_events_rule_stats', 'detection_events',
@@ -17,7 +17,15 @@ export const TENANT_TABLES = new Set<string>([
   'receivers',
   'saved_searches', 'sigma_rule_exceptions', 'status_page_config', 'status_page_subscribers',
   'project_health_issues', 'project_notification_settings', 'project_health_state',
-  'hardware_hosts', 'metric_catalog', 'metric_sources', 'access_tokens',
+  'hardware_hosts', 'metric_catalog', 'metric_sources', 'access_tokens', 'ai_price_overrides',
+  'issue_integrations', 'project_issue_destinations', 'error_group_issues',
+  'incident_grouping_keys', 'sigma_logsource_mappings', 'sigma_field_aliases',
+  'sigma_rule_overrides', 'sigma_sync_runs', 'sigma_sync_entries', 'sigma_rule_readiness',
+  'detectors', 'detector_logins', 'detector_known_places', 'detector_addresses', 'service_volume_windows', 'service_volume_states', 'external_rules',
+  'entity_groups', 'entity_risk_resets', 'organization_detection_settings', 'external_incidents',
+  'sigma_readiness_state', 'sigma_service_facts',
+  'test_detections', 'sigma_rule_samples', 'sigma_rule_versions', 'sigma_repositories',
+  'sigma_sync_changes', 'sigma_rule_compliance_tags',
 ]);
 
 /**
@@ -36,6 +44,8 @@ export const GLOBAL_TABLES = new Set<string>([
   'organization_invitations', 'user_identities', 'oidc_states',
   'system_settings', 'auth_providers', 'user_onboarding',
   'email_verification_tokens', 'organization_creation_log', 'metric_sources_state', 'metric_source_holes',
+  'domain_expiry_lookups', 'ai_prices',
+  'sigmahq_releases',
 ]);
 
 export type TableCategory = 'tenant' | 'child' | 'global' | 'unknown';

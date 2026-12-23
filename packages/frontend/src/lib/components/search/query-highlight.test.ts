@@ -108,3 +108,30 @@ describe('comparison clauses', () => {
     expect(tokensOf('-spans:>3').map((t) => t.kind)).toEqual(['error']);
   });
 });
+
+describe('groups and regex', () => {
+  it('colours the key and the pattern of a field regex apart', () => {
+    const input = '-(path:~("^/a") b)';
+    expect(tokenSegments(input, tokensOf(input)).filter((s) => s.kind !== 'plain').map((s) => [s.kind, s.text])).toEqual([
+      ['negation', '-'],
+      ['paren', '('],
+      ['field', 'path:'],
+      ['regex', '~("^/a")'],
+      ['word', 'b'],
+      ['paren', ')'],
+    ]);
+  });
+
+  it('underlines the character a regex error points at', () => {
+    const input = 'a path:~("x(?=y)")';
+    const res = parseLogQuery(input);
+    if (res.ok !== false) throw new Error('expected an error');
+    const at = res.error.position;
+    expect(at).toBeGreaterThan(9);
+    expect(errorRange(input, res.tokens, at)).toEqual({ start: at, end: at + 1 });
+  });
+
+  it('marks the words inside groups but not the excluded ones', () => {
+    expect(marked('alpha beta gamma', q('((alpha) OR (beta)) -((gamma x))'))).toEqual(['alpha', 'beta']);
+  });
+});

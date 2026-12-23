@@ -2,20 +2,35 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { SigmaService } from './service.js';
 import { sigmaSyncService } from './sync-service.js';
+import { projectsService } from '../projects/service.js';
+import { categoryPathSchema, syncSelectionSchema } from './selection.js';
 import { MITREMapper } from './mitre-mapper.js';
 import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
 import { notificationChannelsService } from '../notification-channels/index.js';
 import { auditLogService } from '../audit-log/service.js';
-import { context } from '@logtide/shared/context';
-import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
+import { MAX_NOTICE_COOLDOWN_SECONDS, SIGMA_RULE_STATES, type SigmaRuleState } from '@logtide/shared';
+import { withLimitLock } from '../../capabilities/index.js';
 import { CapabilityError } from '../../capabilities/errors.js';
-import { setSigmaRuleEnabledChecked } from './rule-commands.js';
+import { setSigmaRuleStateChecked } from './rule-commands.js';
+import { assertRoomForRules, auditActionFor, stateForEnabled } from './rule-state.js';
+import { trySamples } from './rule-samples.js';
+import { ruleTestingRoutes } from './rule-testing-routes.js';
+import { isRunning } from './types.js';
+import { RulesTooLargeError } from './organization-size.js';
 import { sigmaRuleRoutes } from './rule-routes.js';
+import { ruleSourceRoutes } from './sources/routes.js';
+import { SourceRequestError } from './sources/request-error.js';
+import { logsourceRoutes } from './logsource/routes.js';
+import { overrideRoutes } from './override-routes.js';
+import { OverrideError, setNoticeCooldown, setOverrideChannels } from './override-service.js';
+import { hostOnly, ignoredWebhookWarnings } from './webhook-address.js';
 import { ruleManagementService } from './rule-management-service.js';
 import { ruleListQuerySchema } from './rule-query.js';
 import { SigmaParser } from './parser.js';
+import { SigmaRuleUnsupportedError } from './support-state.js';
 import { YamlTooLargeError, assertYamlWithinLimit } from './yaml.js';
+import { channelIdsSchema, emailRecipientsSchema } from '../../utils/input-limits.js';
 
 const sigmaService = new SigmaService();
 const organizationsService = new OrganizationsService();
@@ -36,6 +51,11 @@ const RULE_ADMIN_ERROR = 'Only organization owners and admins can change Sigma r
 /**
  * Sigma Rules API Routes
  */
+/** The project a request names belongs to its organization, or it names none. */
+async function isOwnProject({ organizationId, projectId }: { organizationId: string; projectId?: string }): Promise<boolean> {
+  return projectId === undefined || projectsService.projectBelongsToOrg(projectId, organizationId);
+}
+
 export async function sigmaRoutes(fastify: FastifyInstance) {
   // All routes require authentication
   fastify.addHook('onRequest', authenticate);
@@ -64,12 +84,14 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
               type: 'array',
               items: { type: 'string', format: 'email' },
             },
-            webhookUrl: { type: 'string', format: 'uri' },
+            // Ignored, whatever it holds: old clients still send it.
+            webhookUrl: {},
             channelIds: {
               type: 'array',
               items: { type: 'string', format: 'uuid' },
             },
             createAlertRule: { type: 'boolean', default: true },
+            state: { type: 'string', enum: [...SIGMA_RULE_STATES] },
           },
         },
       },
@@ -80,14 +102,16 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
           yaml: z.string().min(1),
           organizationId: z.string().guid(),
           projectId: z.string().guid().optional(),
-          emailRecipients: z.array(z.string().email()).optional(),
-          webhookUrl: z.string().url().optional(),
-          channelIds: z.array(z.string().guid()).optional(),
+          emailRecipients: emailRecipientsSchema.optional(),
+          webhookUrl: z.unknown().optional(),
+          channelIds: channelIdsSchema.optional(),
           createAlertRule: z.boolean().optional().default(true),
+          // Production when left out, as before states existed.
+          state: z.enum(SIGMA_RULE_STATES).optional(),
         });
 
         const body = schema.parse(request.body);
-        const { channelIds, ...importData } = body;
+        const { channelIds, webhookUrl, ...importData } = body;
 
         // Verify user is member of organization
         const isMember = await checkOrganizationMembership(
@@ -104,6 +128,7 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
         if (!(await organizationsService.isOwnerOrAdmin(body.organizationId, request.user.id))) {
           return reply.code(403).send({ error: RULE_ADMIN_ERROR });
         }
+        if (!(await isOwnProject(body))) return reply.code(404).send({ error: 'Project not found' });
 
         try {
           assertYamlWithinLimit(body.yaml);
@@ -114,17 +139,11 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
           throw error;
         }
 
-        // Cap on enabled sigma rules (#214 follow-up, WS2). Serialize the
+        // Cap on running sigma rules (#214 follow-up, WS2). Serialize the
         // count + import per org so concurrent imports can't race past the cap.
         const result = await withLimitLock(body.organizationId, 'sigma.max_active_rules', async () => {
-          await context.runAsSystem('sigma:import-limit-check', async () => {
-            await context.with({ organizationId: body.organizationId }, async () => {
-              const activeCount = await sigmaService.countActiveRules(body.organizationId);
-              await assertWithinLimit('sigma.max_active_rules', activeCount);
-            });
-          });
-
-          return sigmaService.importSigmaRule(importData);
+          await assertRoomForRules(body.organizationId, isRunning(body.state ?? 'production') ? 1 : 0);
+          return sigmaService.importSigmaRule({ ...importData, userId: request.user.id });
         });
 
         // Associate channels with the sigma rule if import was successful
@@ -136,16 +155,18 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
           return reply.code(400).send(result);
         }
 
+        result.warnings.push(...ignoredWebhookWarnings(webhookUrl));
+
         await auditLogService.record({
           action: 'rule.imported',
           target: { type: 'sigma_rule', id: result.sigmaRule?.id ?? null },
           organizationId: body.organizationId,
-          metadata: { title: result.sigmaRule?.title },
+          metadata: { title: result.sigmaRule?.title, state: result.sigmaRule?.state },
         });
 
         return reply.send(result);
       } catch (error) {
-        if (error instanceof CapabilityError) {
+        if (error instanceof CapabilityError || error instanceof RulesTooLargeError) {
           throw error;
         }
         if (error instanceof z.ZodError) {
@@ -199,6 +220,9 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
       // Rules carry hits7d, lastFiredAt, source, packId and exceptionCount.
       const result = await ruleManagementService.list(query);
 
+      if (!(await organizationsService.isOwnerOrAdmin(query.organizationId, request.user.id))) {
+        result.rules = result.rules.map((rule) => ({ ...rule, webhookUrl: hostOnly(rule.webhookUrl) }));
+      }
       return reply.send(result);
     }
   );
@@ -273,13 +297,17 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
         return reply.code(404).send({ error: 'Sigma rule not found' });
       }
 
+      if (!(await organizationsService.isOwnerOrAdmin(query.organizationId, request.user.id))) {
+        rule.webhookUrl = hostOnly(rule.webhookUrl);
+      }
       return reply.send({ rule });
     }
   );
 
   /**
    * PATCH /api/v1/sigma/rules/:id
-   * Update a Sigma rule (enable/disable, channels)
+   * Update a Sigma rule (state, channels, definition). `enabled` is the older
+   * way to write the state: true is production, false is off.
    */
   fastify.patch(
     '/api/v1/sigma/rules/:id',
@@ -298,8 +326,11 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
           properties: {
             organizationId: { type: 'string', format: 'uuid' },
             enabled: { type: 'boolean' },
+            state: { type: 'string', enum: [...SIGMA_RULE_STATES] },
             channelIds: { type: 'array', items: { type: 'string', format: 'uuid' } },
             yaml: { type: 'string' },
+            // Checked below: null means the default.
+            noticeCooldownSeconds: {},
           },
         },
       },
@@ -312,12 +343,19 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
       const bodySchema = z.object({
         organizationId: z.string().guid(),
         enabled: z.boolean().optional(),
-        channelIds: z.array(z.string().guid()).optional(),
+        state: z.enum(SIGMA_RULE_STATES).optional(),
+        channelIds: channelIdsSchema.optional(),
         yaml: z.string().min(1).optional(),
+        // Minimum time between two notices, null for the default.
+        noticeCooldownSeconds: z.number().int().min(0).max(MAX_NOTICE_COOLDOWN_SECONDS).nullable().optional(),
       });
 
       const params = paramsSchema.parse(request.params);
       const body = bodySchema.parse(request.body);
+      if (body.state !== undefined && body.enabled !== undefined) {
+        return reply.code(400).send({ error: 'Send either state or enabled, not both' });
+      }
+      const state = body.state ?? (body.enabled === undefined ? undefined : stateForEnabled(body.enabled));
 
       // Verify user is member of organization
       const isMember = await checkOrganizationMembership(
@@ -336,6 +374,8 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
       }
 
       let rule = null;
+      let from: SigmaRuleState | null = null;
+      let samples;
 
       // Edit the rule definition from YAML (custom rules only)
       if (body.yaml !== undefined) {
@@ -361,19 +401,40 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
           return reply.code(400).send({ error: 'Invalid rule', errors: parsed.errors });
         }
 
-        await sigmaService.updateRuleDefinition(params.id, body.organizationId, parsed.rule, body.yaml);
+        try {
+          await sigmaService.updateRuleDefinition(params.id, body.organizationId, parsed.rule, body.yaml, {
+            userId: request.user.id,
+          });
+        } catch (error) {
+          if (error instanceof SigmaRuleUnsupportedError) {
+            return reply.code(409).send({ error: error.message, problems: error.problems });
+          }
+          throw error;
+        }
+        // An unexpected outcome is told, it does not undo the change.
+        samples = await trySamples(params.id, body.organizationId);
       }
 
-      // Update enabled status if provided
-      if (body.enabled !== undefined) {
-        // The disabled -> enabled cap check lives in the shared command.
-        rule = await setSigmaRuleEnabledChecked(params.id, body.organizationId, body.enabled);
+      // Change the state if asked
+      if (state !== undefined) {
+        // The plan limit is checked in the shared command.
+        try {
+          const moved = await setSigmaRuleStateChecked(params.id, body.organizationId, state, request.user.id);
+          rule = moved?.rule ?? null;
+          from = moved?.from ?? null;
+        } catch (error) {
+          if (error instanceof SigmaRuleUnsupportedError) {
+            return reply.code(409).send({ error: error.message, problems: error.problems });
+          }
+          throw error;
+        }
         if (!rule) {
           return reply.code(404).send({ error: 'Sigma rule not found' });
         }
       }
 
       // Update channels if provided
+      const tuned: string[] = [];
       if (body.channelIds !== undefined) {
         // Verify the rule exists if we haven't already fetched it
         if (!rule) {
@@ -382,29 +443,61 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
             return reply.code(404).send({ error: 'Sigma rule not found' });
           }
         }
-        await notificationChannelsService.setSigmaRuleChannels(params.id, body.channelIds, body.organizationId);
+        // On a synced rule they belong to the override: writing the source's
+        // would change nothing of what is notified.
+        try {
+          if (await setOverrideChannels(params.id, body.organizationId, body.channelIds, request.user.id)) {
+            tuned.push('channelIds');
+          }
+        } catch (error) {
+          if (error instanceof OverrideError) return reply.code(error.statusCode).send({ error: error.message });
+          throw error;
+        }
+        if (tuned.length === 0) {
+          await notificationChannelsService.setSigmaRuleChannels(params.id, body.channelIds, body.organizationId);
+        }
       }
 
-      if (body.enabled === undefined && body.channelIds === undefined && body.yaml === undefined) {
+      if (body.noticeCooldownSeconds !== undefined) {
+        try {
+          const onOverride = await setNoticeCooldown(
+            params.id,
+            body.organizationId,
+            body.noticeCooldownSeconds,
+            request.user.id
+          );
+          if (onOverride) tuned.push('noticeCooldownSeconds');
+        } catch (error) {
+          if (error instanceof OverrideError) return reply.code(error.statusCode).send({ error: error.message });
+          throw error;
+        }
+      }
+
+      if (
+        state === undefined && body.channelIds === undefined && body.yaml === undefined &&
+        body.noticeCooldownSeconds === undefined
+      ) {
         return reply.code(400).send({ error: 'No update fields provided' });
       }
 
       // Fetch updated rule to return
       const updatedRule = await sigmaService.getSigmaRuleById(params.id, body.organizationId);
 
-      const sigmaAction = body.enabled === true ? 'rule.enabled' as const : body.enabled === false ? 'rule.disabled' as const : 'rule.updated' as const;
+      const sigmaAction = state === undefined ? 'rule.updated' as const : auditActionFor(from, state);
       await auditLogService.record({
         action: sigmaAction,
         target: { type: 'sigma_rule', id: params.id },
         organizationId: body.organizationId,
         metadata: {
-          enabled: body.enabled,
+          ...(state !== undefined ? { enabled: state === 'production', state, from } : {}),
           channelIds: body.channelIds,
+          ...(body.noticeCooldownSeconds !== undefined ? { noticeCooldownSeconds: body.noticeCooldownSeconds } : {}),
+          ...(tuned.length > 0 ? { override: tuned } : {}),
           ...(body.yaml !== undefined ? { yaml: true } : {}),
         },
       });
 
-      return reply.send({ rule: updatedRule });
+      return reply.send({ rule: updatedRule, ...(samples ? { samples } : {}) });
     }
   );
 
@@ -543,11 +636,13 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
             },
             limit: { type: 'number', minimum: 1, maximum: 1000 },
             autoCreateAlerts: { type: 'boolean', default: false },
+            initialState: { type: 'string', enum: [...SIGMA_RULE_STATES] },
             emailRecipients: {
               type: 'array',
               items: { type: 'string', format: 'email' },
             },
-            webhookUrl: { type: 'string', format: 'uri' },
+            // Ignored, whatever it holds: old clients still send it.
+            webhookUrl: {},
           },
         },
       },
@@ -557,17 +652,14 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
         const schema = z.object({
           organizationId: z.string().guid(),
           projectId: z.string().guid().optional(),
-          category: z.string().optional(), // Legacy
-          selection: z
-            .object({
-              categories: z.array(z.string()).optional().default([]),
-              rules: z.array(z.string()).optional().default([]),
-            })
-            .optional(),
+          category: categoryPathSchema.optional(), // Legacy
+          selection: syncSelectionSchema.optional(),
           limit: z.number().min(1).max(1000).optional(),
           autoCreateAlerts: z.boolean().optional().default(false),
-          emailRecipients: z.array(z.string().email()).optional(),
-          webhookUrl: z.string().url().optional(),
+          // State of the rules it adds, test when left out.
+          initialState: z.enum(SIGMA_RULE_STATES).optional(),
+          emailRecipients: emailRecipientsSchema.optional(),
+          webhookUrl: z.unknown().optional(),
         });
 
         const body = schema.parse(request.body);
@@ -587,14 +679,17 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
         if (!(await organizationsService.isOwnerOrAdmin(body.organizationId, request.user.id))) {
           return reply.code(403).send({ error: RULE_ADMIN_ERROR });
         }
+        if (!(await isOwnProject(body))) return reply.code(404).send({ error: 'Project not found' });
 
         console.log(`[Sigma Sync API] Starting sync for organization ${body.organizationId}`);
 
-        const result = await sigmaSyncService.syncFromSigmaHQ(body);
+        const { webhookUrl, ...options } = body;
+        const result = await sigmaSyncService.syncFromSigmaHQ({ ...options, userId: request.user.id });
+        result.warnings.push(...ignoredWebhookWarnings(webhookUrl));
 
         return reply.send(result);
       } catch (error) {
-        if (error instanceof CapabilityError) {
+        if (error instanceof CapabilityError || error instanceof SourceRequestError) {
           throw error;
         }
         if (error instanceof z.ZodError) {
@@ -973,4 +1068,8 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
 
   // Rule management endpoints (exceptions, bulk, detail, preview)
   await fastify.register(sigmaRuleRoutes);
+  await fastify.register(ruleSourceRoutes);
+  await fastify.register(ruleTestingRoutes);
+  await fastify.register(logsourceRoutes);
+  await fastify.register(overrideRoutes);
 }
