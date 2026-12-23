@@ -24,9 +24,9 @@
     </ul>
   {/if}
   {#if asksForCount(problems)}
-    <p>To be told when something happens more than a number of times, create an alert with a threshold.</p>
+    <p>An alert with a threshold tells you when something happens more than a number of times.</p>
   {/if}
   {#snippet actions()}
-    {#if asksForCount(problems)}<Button size="sm" variant="outline" class="h-8 max-md:h-11" href="/dashboard/alerts">Open alerts</Button>{/if}
+    {#if asksForCount(problems)}<Button size="sm" variant="outline" class="h-8 max-md:h-11" href="/dashboard/alerts">Create an alert</Button>{/if}
   {/snippet}
 </Notice>

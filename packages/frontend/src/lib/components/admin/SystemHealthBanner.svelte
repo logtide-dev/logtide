@@ -2,7 +2,6 @@
   import Notice, { type NoticeTone } from '$lib/components/app/Notice.svelte';
   import { Skeleton } from '$lib/components/ui/skeleton';
   import { healthState } from './system-health';
-  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     /** Overall status from the health stats, or null when unavailable. */
