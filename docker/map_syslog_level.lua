@@ -7,11 +7,28 @@
 -- Syslog severity (pri % 8): 0 emergency, 1 alert, 2 critical, 3 error,
 -- 4 warning, 5 notice, 6 info, 7 debug. LogTide maps them to its 5 levels.
 --
--- TIME ZONE: an RFC 3164 time ("Jan 15 12:00:00") has none. Set
--- SYSLOG_TZ_OFFSET to the offset of the sender in hours (1 CET, 2 CEST, -5 EST).
--- Times that carry their zone (RFC 5424, RFC 3339) are never shifted.
+-- TIME ZONE: an RFC 3164 time ("Jan 15 12:00:00") has none. It is read in the
+-- zone of TZ (Europe/Rome), summer time included, or in UTC without TZ.
+-- SYSLOG_TZ_OFFSET, a fixed number of hours (1, -5, 5.5, 0 too), wins over TZ.
+-- Times that carry their zone (RFC 5424, RFC 3339, "UTC:" of Cisco) are never shifted.
 
-local tz_offset_seconds = (tonumber(os.getenv("SYSLOG_TZ_OFFSET")) or 0) * 3600
+local offset_setting = os.getenv("SYSLOG_TZ_OFFSET") or ""
+local fixed_offset = tonumber(offset_setting)
+local tz = os.getenv("TZ") or ""
+
+if not fixed_offset then
+    if offset_setting ~= "" then
+        io.stderr:write("syslog: SYSLOG_TZ_OFFSET is not a number of hours, it is ignored\n")
+    end
+    -- The C library reads an unknown name as UTC and says nothing. A name with
+    -- digits may be a rule such as CET-1CEST.
+    local zone_file = io.open("/usr/share/zoneinfo/" .. tz:gsub("^:", ""), "r")
+    if zone_file then
+        zone_file:close()
+    elseif not tz:match("%d") then
+        io.stderr:write("syslog: unknown time zone in TZ, times without a zone are read as UTC\n")
+    end
+end
 
 local levels = { [0] = "emergency", "alert", "critical", "error", "warning", "notice", "info", "debug" }
 
@@ -26,13 +43,40 @@ local function epoch(year, month, day, hour, min, sec)
     return days * 86400 + hour * 3600 + min * 60 + sec
 end
 
+-- Seconds the zone of TZ is ahead of UTC at that moment
+local function zone_offset(at)
+    at = math.floor(at)
+    local d = os.date("*t", at)
+    return epoch(d.year, d.month, d.day, d.hour, d.min, d.sec) - at
+end
+
+-- UTC seconds of a wall clock time, given as if it were UTC
+local function to_utc(wall, now)
+    if fixed_offset then return wall - fixed_offset * 3600 end
+    local before, after = zone_offset(wall - 86400), zone_offset(wall + 86400)
+    if before == after then return wall - before end
+
+    -- The clocks change within a day of it
+    local old, new = wall - before, wall - after
+    local is_old, is_new = zone_offset(old) == before, zone_offset(new) == after
+    if is_old and is_new then
+        -- The hour that happens twice: the second one, unless it is still to come
+        if new > now + 300 then return old end
+        return new
+    end
+    if is_new then return new end
+    -- Also the hour that is skipped, from a clock that was not moved
+    return old
+end
+
 local function fraction(digits)
     return tonumber("0" .. digits) or 0
 end
 
 -- The time of the message in UTC seconds, nil if there is none to read
-local function read_time(text)
+local function read_time(text, abbreviation)
     if type(text) ~= "string" then return nil end
+    local now = os.time()
 
     local y, mo, d, h, mi, s, frac, zone =
         text:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)(%.?%d*)(.*)$")
@@ -41,7 +85,7 @@ local function read_time(text)
             + fraction(frac)
         if zone == "Z" or zone == "z" then return at end
         local sign, zh, zm = zone:match("^([+-])(%d%d):?(%d%d)$")
-        if not sign then return at - tz_offset_seconds end
+        if not sign then return to_utc(at, now) end
         local offset = zh * 3600 + zm * 60
         if sign == "-" then offset = -offset end
         return at - offset
@@ -57,15 +101,19 @@ local function read_time(text)
     if not h then return nil end
 
     local function at(in_year)
-        return epoch(in_year, months[name], tonumber(day), tonumber(h), tonumber(mi), tonumber(s))
-            + fraction(frac) - tz_offset_seconds
+        local wall = epoch(in_year, months[name], tonumber(day), tonumber(h), tonumber(mi), tonumber(s))
+            + fraction(frac)
+        if abbreviation == "UTC" or abbreviation == "GMT" then return wall end
+        return to_utc(wall, now)
     end
     if year then return at(tonumber(year)) end
 
-    -- No year: this one, or the last one for December read in January
-    local this_year = os.date("!*t").year
-    local result = at(this_year)
-    if result > os.time() + 2 * 86400 then result = at(this_year - 1) end
+    -- No year: the latest one that is not in the future. For January that can be
+    -- the next year of UTC, for December the last one.
+    local latest = os.date("!*t", now).year
+    if months[name] == 1 then latest = latest + 1 end
+    local result = at(latest)
+    if result > now + 2 * 86400 then result = at(latest - 1) end
     return result
 end
 
@@ -73,6 +121,46 @@ end
 local function value(v)
     if v == nil or v == "" or v == "-" then return nil end
     return v
+end
+
+-- The messages of a line sent with octet counting (RFC 6587: "52 <14>1 ..."),
+-- nil if it is not one. The last one can be longer than the line: a message
+-- with a line break, cut there.
+local function octet_frames(line)
+    local frames, from = {}, 1
+    repeat
+        local count, start = line:match("^([1-9]%d*) ()<%d%d?%d?>", from)
+        if not count then return nil end
+        from = start + tonumber(count)
+        frames[#frames + 1] = line:sub(start, from - 1)
+    until from > #line
+    return frames
+end
+
+-- Runs before the parsers. Port 514 takes one message per line, but a sender set
+-- to octet counting may still end its messages with a line break.
+local repeated
+function split_octet_frames(tag, timestamp, record)
+    local line = record["line"]
+    if type(line) ~= "string" then return 0, timestamp, record end
+
+    -- Fluent Bit 4.2 reads a message again, one character shorter each time,
+    -- when an empty line follows it (fluent-bit issue 12476). Up to 4 shorter: it
+    -- leaves out the copies that begin in the middle of a UTF-8 character.
+    if tag == "syslog.tcp" then
+        local cut = repeated and #repeated - #line or 0
+        if cut >= 1 and cut <= 4 and line == repeated:sub(cut + 1) then
+            repeated = line
+            return -1, timestamp, record
+        end
+        repeated = line:match("^[%d ]*<%d") and line
+    end
+
+    local frames = octet_frames(line)
+    if not frames then return 0, timestamp, record end
+    local records = {}
+    for i, frame in ipairs(frames) do records[i] = { line = frame } end
+    return 2, timestamp, records
 end
 
 function map_syslog_level(tag, timestamp, record)
@@ -115,13 +203,13 @@ function map_syslog_level(tag, timestamp, record)
     metadata["msgid"] = value(record["msgid"])
     metadata["structured_data"] = structured_data
 
-    local at = read_time(record["time"])
+    local at = read_time(record["time"], record["zone"])
     if at then
         -- half a microsecond up: the output cuts, it does not round
         timestamp = at + 0.0000005
     end
 
-    for _, key in ipairs({ "line", "pri", "version", "time", "host", "origin", "ident",
+    for _, key in ipairs({ "line", "pri", "version", "time", "zone", "host", "origin", "ident",
                            "pid", "msgid", "extradata" }) do
         record[key] = nil
     end
