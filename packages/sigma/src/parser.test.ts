@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { SigmaParser } from '../../../modules/sigma/parser.js';
+import { SigmaParser } from './parser.js';
 
 describe('Sigma Parser', () => {
     describe('parseYaml', () => {

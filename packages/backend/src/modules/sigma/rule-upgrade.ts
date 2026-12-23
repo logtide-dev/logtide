@@ -32,7 +32,7 @@ import {
   UNDEFINED_SELECTION,
 } from '@logtide/sigma';
 import isSafeRegex from 'safe-regex2';
-import { isReservedPackSigmaId } from './parser.js';
+import { isReservedPackSigmaId } from './pack-ids.js';
 import type { ParsedSigmaRule } from './types.js';
 
 /** How long a rule whose result may have changed stays quiet. */

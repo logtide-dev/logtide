@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { SigmaParser } from '../../../../modules/sigma/parser.js';
+import { SigmaParser } from '@logtide/sigma';
 import { decodeText, readRuleFiles, splitDocuments, textHash } from '../../../../modules/sigma/sources/rule-files.js';
 
 const rule = (title: string, extra = '') =>

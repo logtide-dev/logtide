@@ -11,6 +11,7 @@ export {
 export { DocumentTooLargeError, loadYaml, writtenOutBytes, type YamlLimits } from './document-size.js';
 export { MIN_GIVE_UP_WORK, RULE_LOG_LIMIT_MS, SigmaFieldMatcher, newBudget } from './field-matcher.js';
 export { parseFieldKey } from './modifiers.js';
+export { MAX_RULE_BYTES, SigmaParser } from './parser.js';
 export { POISON_TTL_MS, boundedRegexTest, isRegexPoisoned, resetRegexGuard, withRegexScope } from './regex-guard.js';
 export { MAX_REGEX_PATTERN_LENGTH, pcreOnlyConstruct, splitInlineFlags } from './regex-source.js';
 export { SUPPORT_VERSION, checkRuleSupport, isTooLarge, valueWarnings, type SupportResult } from './support-check.js';

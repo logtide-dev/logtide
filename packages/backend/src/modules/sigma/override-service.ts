@@ -16,12 +16,11 @@ import type { Database } from '../../database/types.js';
 import { notificationChannelsService } from '../notification-channels/service.js';
 import { requestReadiness } from './logsource/readiness-queue.js';
 import { assertRoomForRuleBytes } from './organization-size.js';
-import { SigmaParser } from './parser.js';
+import { checkRuleSupport, SigmaParser } from '@logtide/sigma';
 import { keepAttribution } from './attribution.js';
 import { classifySource, reconstructYaml } from './yaml.js';
 import { recordVersion } from './rule-versions.js';
 import { storedRuleSupport, supportColumns, unsupportedNotes } from './support-state.js';
-import { checkRuleSupport } from '@logtide/sigma';
 import { ignoresCount, isStale, planRuleUpgrade } from './rule-upgrade.js';
 import type { ParsedSigmaRule } from './types.js';
 

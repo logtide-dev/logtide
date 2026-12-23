@@ -16,13 +16,13 @@ vi.mock('../../../database/connection.js', () => {
 vi.mock('../../../modules/sigma/logsource/mapping-service.js', () => ({ loadLogsourceResolver: async () => null }));
 
 import { SigmaDetectionEngine } from '../../../modules/sigma/detection-engine.js';
-import { SigmaParser } from '../../../modules/sigma/parser.js';
 import {
   boundedRegexTest,
   checkRuleSupport,
   isRegexPoisoned,
   POISON_TTL_MS,
   resetRegexGuard,
+  SigmaParser,
   valueWarnings,
 } from '@logtide/sigma';
 import { matchesLogsource } from '../../../modules/sigma/logsource/resolver.js';

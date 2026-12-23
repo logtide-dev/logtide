@@ -4,7 +4,7 @@ import { readFileSync } from 'fs';
 vi.mock('../../../database/connection.js', () => ({ db: {} }));
 
 import { SigmaDetectionEngine, type LogEntry } from '../../../modules/sigma/detection-engine.js';
-import { SigmaParser } from '../../../modules/sigma/parser.js';
+import { SigmaParser } from '@logtide/sigma';
 import { createResolver, mappedLog, type AliasRow, type MappingRow } from '../../../modules/sigma/logsource/resolver.js';
 import { suggestForService } from '../../../modules/sigma/logsource/suggestions.js';
 import type { ParsedSigmaRule } from '../../../modules/sigma/types.js';

@@ -20,7 +20,7 @@ import { DETECTION_PACKS } from '../detection-packs/pack-definitions.js';
 import { config, isSmtpConfigured } from '../../config/index.js';
 import { createQueue } from '../../queue/connection.js';
 import { SIGMA_NOTICE_QUEUE, type SigmaNoticeEmailData } from '../../queue/jobs/sigma-notice-email.js';
-import { isReservedPackSigmaId } from './parser.js';
+import { isReservedPackSigmaId } from './pack-ids.js';
 
 export const RECHECK_BATCH_SIZE = 100;
 /** Rule titles listed in the notification before "and N more". */
