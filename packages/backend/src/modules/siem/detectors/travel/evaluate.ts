@@ -27,7 +27,7 @@ const TURN_MS = 10;
 export const TRAVEL_LIMITS =
   'This detector compares sign-ins of one user that are close in time. ' +
   'It does not see someone who signs in when the real user has been away long enough to have travelled there, ' +
-  'for example only at night. Nor does it see sign-ins from places within 500 km, from private addresses, ' +
+  'for example only at night. Nor does it see sign-ins from private addresses, ' +
   'or from addresses marked as VPN or proxy.';
 const HOUR_MS = 3_600_000;
 const HALF_EARTH_KM = 20_040;

@@ -5,7 +5,8 @@
   import EyeOff from '@lucide/svelte/icons/eye-off';
   import { KIND_TEXT } from './detector-text';
 
-  let { type, organizationId }: { type: DetectorType; organizationId: string } = $props();
+  let { type, organizationId, minDistanceKm = 500 }: { type: DetectorType; organizationId: string; minDistanceKm?: number } =
+    $props();
 
   const text = $derived(KIND_TEXT[type]);
   let limits = $state('');
@@ -32,6 +33,9 @@
     {#if limits}<p class="mt-1">{limits}</p>{/if}
     <ul class="mt-1 list-disc space-y-1 pl-5">
       {#each text.cannotSee as item (item)}<li>{item}</li>{/each}
+      {#if type === 'impossible_travel'}
+        <li>Sign-ins from places {minDistanceKm.toLocaleString('en-US')} km apart or less are not compared.</li>
+      {/if}
     </ul>
   </section>
 </div>

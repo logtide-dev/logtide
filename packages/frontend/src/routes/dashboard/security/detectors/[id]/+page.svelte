@@ -287,7 +287,11 @@
       {#if decisions}<DecisionsRecord {decisions} {canManage} />{/if}
 
       <FoldSection id="detector-limits" title="What it can and cannot notice" note="And the logs it needs">
-        <KindLimits type={detector.type} organizationId={$currentOrganization.id} />
+        <KindLimits
+          type={detector.type}
+          organizationId={$currentOrganization.id}
+          minDistanceKm={(detector.config as { minDistanceKm?: number }).minDistanceKm}
+        />
       </FoldSection>
     </div>
 
