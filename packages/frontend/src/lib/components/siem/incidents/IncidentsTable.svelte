@@ -119,6 +119,10 @@
 			<IncidentSourceBadge source={i.source} />
 		</span>
 		<span class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+			{#if i.riskAccount}
+				<span class="min-w-0 break-all print:hidden">Account {i.riskAccount.name}</span>
+				<span class="print:hidden" aria-hidden="true">·</span>
+			{/if}
 			<span>{projectLabel(i)}</span>
 			<span aria-hidden="true">·</span>
 			<span>{a ? a.name : 'Unassigned'}</span>
@@ -153,6 +157,16 @@
 		href={hrefOf(i)}
 		class="block truncate rounded-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
 	>{i.title}</a>
+	{#if i.riskAccount}
+		<p class="truncate text-xs print:hidden">
+			Account
+			{#if i.riskAccount.path}
+				<a class="text-primary-text hover:underline" href={i.riskAccount.path}>{i.riskAccount.name}</a>
+			{:else}
+				{i.riskAccount.name}
+			{/if}
+		</p>
+	{/if}
 	<p class="truncate text-xs text-muted-foreground">
 		<span>{sourceOf(i)}</span><span aria-hidden="true">{' · '}</span><span>{projectLabel(i)}</span>
 	</p>

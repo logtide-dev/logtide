@@ -162,6 +162,24 @@ describe('incident detail page', () => {
     expect(screen.getByRole('link', { name: 'Incidents' }).getAttribute('href')).toBe('/dashboard/incidents');
   });
 
+  it('names the account of a risk score to those the API told, with a link to it', async () => {
+    const history = [{ id: 'h1', action: 'created', metadata: { reason: 'risk_score', entityType: 'user', riskCrossed: true }, createdAt: '2026-10-22T10:00:00.000Z' }];
+    h.get.mockResolvedValue({ ...detail(), history });
+    organizationStore.setCurrentOrganization({ ...org, role: 'member' });
+    await renderPage();
+    expect(await screen.findByText(/Ask an owner or admin/)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'See what made the score' })).toBeNull();
+    cleanup();
+
+    const path = '/dashboard/security/entities/detail?type=user&value=mario';
+    h.get.mockResolvedValue({ ...detail({ riskAccount: { name: 'mario', path } }), history });
+    organizationStore.setCurrentOrganization({ ...org });
+    await renderPage();
+    const note = (await screen.findByText('mario')).closest('p')!;
+    expect(note.className).toContain('print:hidden');
+    expect(within(note).getByRole('link', { name: 'See what made the score' }).getAttribute('href')).toBe(path);
+  });
+
   it('Acknowledge calls update with investigating and updates the badge without the page skeleton', async () => {
     h.update.mockResolvedValue(inc({ status: 'investigating', updatedAt: '2026-10-22T11:00:00.000Z' }));
     await renderPage();

@@ -793,25 +793,25 @@ describe('first notice of an incident that goes on from a labelled one', () => {
     const found: string[] = [];
     for (let i = 0; i < 20; i++) found.push(...(await detect('low', { user: 'mario.rossi' }, 'probe')).opened);
     const [risk] = await Promise.all(found.map(row));
-    expect(risk).toMatchObject({ title: 'High risk user: mario.rossi', tlp: null });
+    expect(risk).toMatchObject({ title: 'A user account reached the risk threshold', tlp: null });
 
     const expectNobody = async () => {
       await deliver();
       const hosts = net.requests.map((r) => new URL(r.url).host);
       for (const host of ALL_HOSTS) expect(hosts).toContain(host);
       expect(net.mails.length).toBeGreaterThan(0);
-      expect(sent()).toContain('High risk user');
+      expect(sent()).toContain('A user account reached the risk threshold');
       expect(sent()).not.toMatch(/mario/i);
       net.requests.length = 0;
       net.mails.length = 0;
     };
     await firstNotice(risk.id);
     await expectNobody();
-    const base = { organizationId: orgId, title: risk.title, description: 'Now critical', severity: 'critical', affectedServices: null };
+    const base = { organizationId: orgId, title: risk.title, description: 'New in this incident: Login of mario.rossi refused.', severity: 'critical', affectedServices: null };
     await processIncidentNotification(job({ ...base, kind: 'updated', noticeId: 'n1', incidentId: risk.id }));
     await expectNobody();
     await processIncidentNotification(
-      job({ ...base, title: '1 more incident', kind: 'summary', noticeId: 'n2', incidentId: null, incidents: [{ id: risk.id, title: risk.title }] })
+      job({ ...base, title: '1 more incident', description: 'Too many to send one message each.', kind: 'summary', noticeId: 'n2', incidentId: null, incidents: [{ id: risk.id, title: risk.title }] })
     );
     await expectNobody();
   });
@@ -822,7 +822,7 @@ describe('first notice of an incident that goes on from a labelled one', () => {
     await saveRiskSettings(orgId, { users: true }, ctx.user.id);
     const found: string[] = [];
     for (let i = 0; i < 20; i++) found.push(...(await detect('low', { user: 'mario.rossi' }, 'probe')).opened);
-    expect((await row(found[0])).title).toBe('High risk user: mario.rossi');
+    expect((await row(found[0])).title).toBe('A user account reached the risk threshold');
     // Nobody was told about it yet, so the one that stays says it.
     expect(await mergeIncidents(orgId, [found[0], older], { userId: ctx.user.id })).toMatchObject({ targetId: older });
     net.requests.length = 0;
@@ -834,7 +834,7 @@ describe('first notice of an incident that goes on from a labelled one', () => {
     await processIncidentNotification(job(notice));
     await deliver();
     expect(net.requests.length).toBeGreaterThan(0);
-    expect(sent()).toContain('High risk user');
+    expect(sent()).toContain('A user account reached the risk threshold');
     expect(sent()).not.toMatch(/mario/i);
   });
 

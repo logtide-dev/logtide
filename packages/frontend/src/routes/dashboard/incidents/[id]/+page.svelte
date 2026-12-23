@@ -483,7 +483,21 @@
 					onChanged={() => loadIncident({ silent: true })}
 				>
 					{#snippet notes()}
-						{#if scorePath}
+						{#if byScore?.entityType === 'user'}
+							<!-- Printed pages leave LogTide: the name does not. -->
+							<p class="flex flex-wrap items-center gap-x-3 text-sm print:hidden">
+								{#if incident!.riskAccount}
+									<span class="min-w-0 break-words">Opened by the risk score of the account <strong class="font-medium">{incident!.riskAccount.name}</strong>. Only owners and admins see the name here.</span>
+									{#if incident!.riskAccount.path}
+										<GoLink href={incident!.riskAccount.path}>See what made the score</GoLink>
+									{/if}
+								{:else if canEditRules}
+									<span>Opened by the risk score of a user account. Its name was deleted with the scores of users.</span>
+								{:else}
+									<span>Opened by the risk score of a user account. Ask an owner or admin of the organization which one.</span>
+								{/if}
+							</p>
+						{:else if scorePath}
 							<p class="flex flex-wrap items-center gap-x-3 text-sm">
 								<span>Opened by the risk score.</span>
 								<GoLink href={scorePath}>See what made the score</GoLink>

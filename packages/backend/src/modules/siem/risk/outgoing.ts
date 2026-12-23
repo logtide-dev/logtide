@@ -1,13 +1,14 @@
 /**
  * The score of a person is for owners and admins. The incident it opens names
- * them inside LogTide, like any other; what leaves LogTide does not.
+ * nobody (see account.ts), and what is said about it neither: one from before
+ * that rule, or renamed by hand, can still have the name in its title.
  */
 import { sql } from 'kysely';
 import { db } from '../../../database/connection.js';
 import type { Trx } from '../grouping/store.js';
 
-export const USER_RISK_TITLE = 'High risk user';
-export const USER_RISK_MESSAGE = 'The risk score of a user reached its threshold. Open the incident in LogTide to see who.';
+export const USER_RISK_TITLE = 'A user account reached the risk threshold';
+export const USER_RISK_MESSAGE = 'The risk score of a user account reached its threshold. Owners and admins can see in LogTide which account.';
 
 /** Which of these incidents the score opened for a user. */
 export async function userRiskIncidents(
