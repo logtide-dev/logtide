@@ -80,7 +80,10 @@ describe('many values against a long list', () => {
     const keywords = run({ k: values(19_000, (i) => `zz${i}`), condition: 'k' }, { f: list(10_000) });
     expect(keywords.errors).toHaveLength(1);
     expect(keywords.ms).toBeLessThan(2000);
-    const regexes = run(sel({ 'f|re': values(20, (i) => `zz${i}$`) }), { f: list(10_000) });
+    // simple expressions are settled without the worker: a real "no match"
+    expect(run(sel({ 'f|re': values(20, (i) => `zz${i}$`) }), { f: list(10_000) })).toMatchObject({ matched: false, errors: [] });
+    // these could be slow, so the worker runs them, and their time is counted
+    const regexes = run(sel({ 'f|re': values(20, (i) => `l.*.*.*\\d{${9 + i}}$`) }), { f: list(10_000) });
     expect(regexes.errors).toHaveLength(1);
     expect(regexes.ms).toBeLessThan(5000);
     const long = run(sel({ 'f|contains': values(19_000, (i) => `zz${i}`) }), { f: 'a'.repeat(1_000_000) });
