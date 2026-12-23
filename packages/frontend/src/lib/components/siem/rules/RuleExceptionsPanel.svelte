@@ -1,7 +1,6 @@
-<!-- The exceptions of a rule, a row each, inside the tuning card. -->
+<!-- The exceptions of a rule, a short sentence each. Nothing when there are none: the card around it says so. -->
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import type { SigmaException, SigmaExceptionListItem } from '@logtide/shared';
   import { sigmaAPI } from '$lib/api/sigma';
   import { toastStore } from '$lib/stores/toast';
@@ -9,7 +8,6 @@
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import { describeCondition, exceptionSentence } from '$lib/components/siem/shared/exception-text';
-  import AddExceptionDialog from '$lib/components/siem/shared/AddExceptionDialog.svelte';
   import { Button } from '$lib/components/ui/button';
   import { Skeleton } from '$lib/components/ui/skeleton';
   import Trash2 from '@lucide/svelte/icons/trash-2';
@@ -19,13 +17,17 @@
     organizationId: string;
     ruleId: string;
     ruleTitle: string;
-    /** Owners and admins add, change and remove exceptions; members only read them. */
+    /** Owners and admins and remove exceptions; members only read them. */
     canManage?: boolean;
     /** A new value reads the list again: an exception was added elsewhere. */
     version?: number;
+    /** How many there should be: their place is kept while they load. */
+    expected?: number;
+    /** How many there are, null until that is known. */
+    count?: number | null;
   }
 
-  let { organizationId, ruleId, ruleTitle, canManage = true, version = 0 }: Props = $props();
+  let { organizationId, ruleId, ruleTitle, canManage = true, version = 0, expected = 0, count = $bindable(null) }: Props = $props();
 
   const FEW = 10;
 
@@ -33,7 +35,6 @@
   let loading = $state(false);
   let error = $state('');
   let all = $state(false);
-  let addOpen = $state(false);
   let editOpen = $state(false);
   let editing = $state<SigmaExceptionListItem | null>(null);
   let deleteOpen = $state(false);
@@ -51,6 +52,7 @@
       const res = await sigmaAPI.listExceptions(ruleId, organizationId);
       if (seq !== sequence) return;
       exceptions = res.exceptions;
+      count = exceptions.length;
     } catch (e) {
       if (seq !== sequence) return;
       error = e instanceof Error ? e.message : 'Failed to load exceptions';
@@ -63,6 +65,7 @@
     ruleId;
     organizationId;
     exceptions = [];
+    count = null;
     all = false;
     load();
   });
@@ -97,36 +100,19 @@
   }
 </script>
 
-<div class="space-y-3">
-  <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-    <div class="min-w-0">
-      <h3 class="font-medium">Exceptions</h3>
-      <p class="text-muted-foreground">What fits one is skipped: no detection, no incident, no notice.</p>
-    </div>
-    {#if canManage}
-      <Button
-        {@attach shortcutKey(PAGE_KEYS.create, 'New exception')}
-        variant="outline"
-        size="sm"
-        class="max-md:h-11 max-md:w-full"
-        onclick={() => (addOpen = true)}
-      >
-        Add exception
-      </Button>
-    {/if}
-  </div>
-
+<div class="space-y-3 empty:hidden">
   {#if error}
     <EmptyState variant="error" title="Could not load exceptions" description={error}>
       {#snippet actions()}
         <Button variant="outline" size="sm" onclick={load}>Retry</Button>
       {/snippet}
     </EmptyState>
-  {:else if loading && exceptions.length === 0}
-    <div aria-busy="true"><span role="status" class="sr-only">Loading exceptions</span><Skeleton height="2.75rem" width="100%" /></div>
-  {:else if exceptions.length === 0}
-    <p class="flex min-h-11 items-center rounded-md border px-3 text-muted-foreground">No exceptions: everything it finds counts.</p>
-  {:else}
+  {:else if loading && exceptions.length === 0 && expected > 0}
+    <div aria-busy="true" class="space-y-1">
+      <span role="status" class="sr-only">Loading exceptions</span>
+      {#each { length: Math.min(expected, FEW) } as _, i (i)}<Skeleton height="3rem" width="100%" />{/each}
+    </div>
+  {:else if exceptions.length > 0}
     <ul class="divide-y divide-border rounded-md border" aria-label="Exceptions of this rule">
       {#each shown as e (e.id)}
         <li class="flex items-start justify-between gap-3 px-3 py-1.5 max-md:flex-col max-md:gap-1">
@@ -167,13 +153,6 @@
   {/if}
 </div>
 
-<AddExceptionDialog
-  bind:open={addOpen}
-  {organizationId}
-  {ruleId}
-  {ruleTitle}
-  onCreated={() => load()}
-/>
 <EditExceptionDialog bind:open={editOpen} {organizationId} exception={editing} onSaved={load} />
 
 <ConfirmDialog

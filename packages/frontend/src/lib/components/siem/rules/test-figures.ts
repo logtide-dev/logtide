@@ -29,3 +29,12 @@ export function testFigures(summary: SigmaRuleTestSummary, now = Date.now()) {
   const incidents = `${summary.incidentsAtLeast ? 'At least ' : ''}${plural(summary.incidents, 'incident')} would have been opened`;
   return { inTest, matches, incidents };
 }
+
+/** The same in one line, for the page of a rule in test. */
+export function testLine(summary: SigmaRuleTestSummary, now = Date.now()): string {
+  const { inTest, matches, incidents } = testFigures(summary, now);
+  const small = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
+  if (summary.detections === 0) return `In test ${small(inTest)}: ${matches.startsWith('No') ? small(matches) : 'no match yet'}.`;
+  const services = summary.services.map((s) => `${s.service} (${n(s.detections)})`).join(', ');
+  return `In test ${small(inTest)}: ${matches}${services ? ` in ${services}` : ''}. ${incidents}.`;
+}

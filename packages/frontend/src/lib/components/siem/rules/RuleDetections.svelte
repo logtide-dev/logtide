@@ -1,7 +1,8 @@
-<!-- What a rule found lately, in the rows of the Detections page, read in the same side panel. -->
+<!-- The latest a rule or a detector found, in the rows of the Detections page, read in the same side panel. -->
 <script lang="ts">
   import { tick, untrack, type Snippet } from 'svelte';
   import { goto } from '$app/navigation';
+  import { page } from '$app/state';
   import type { DetectionEvent, DetectionGroup, IncidentListItem } from '@logtide/shared';
   import { detectionsAPI } from '$lib/api/detections';
   import { projectsAPI } from '$lib/api/projects';
@@ -20,20 +21,23 @@
 
   interface Props {
     organizationId: string;
+    /** The rule, or the detector. */
     ruleId: string;
     canManage: boolean;
     /** What the rule finds now is made in test: shown first. */
     inTest: boolean;
+    /** What it found in test can be asked for: there is some, or there will be. */
+    offerTest?: boolean;
+    days?: number;
     /** Given to owners and admins: keeps a log as a sample of the rule. */
     onSample?: (detection: DetectionEvent, shouldMatch: boolean) => void;
     /** Read by the refresh button of the page. */
     busy?: boolean;
   }
 
-  let { organizationId, ruleId, canManage, inTest, onSample, busy = $bindable(false) }: Props = $props();
+  let { organizationId, ruleId, canManage, inTest, offerTest = inTest, days = 7, onSample, busy = $bindable(false) }: Props = $props();
 
-  const SIZE = 10;
-  const DAYS = 7;
+  const SIZE = 5;
 
   let rows = $state.raw<DetectionGroup[]>([]);
   let total = $state(0);
@@ -55,7 +59,7 @@
     const current = ++sequence;
     if (!quiet) loading = true;
     busy = true;
-    const from = new Date(Date.now() - DAYS * 86_400_000).toISOString();
+    const from = new Date(Date.now() - days * 86_400_000).toISOString();
     try {
       const result = await detectionsAPI.groups({
         organizationId,
@@ -98,6 +102,13 @@
       rows = [];
       void load();
     });
+  });
+
+  // A link in the panel that leads to another part of this page closes it.
+  const address = $derived(`${page.url.search}${page.url.hash}`);
+  $effect(() => {
+    void address;
+    untrack(() => (openRow = null));
   });
 
   $effect(() => {
@@ -174,6 +185,8 @@
     {#if who(g)}
       <span class="text-xs text-muted-foreground">{ENTITY_LABEL[who(g)!.type]}</span>
       <span class="font-mono text-xs">{entityText(who(g)!.value)}</span>
+    {:else if g.sourceKind === 'detector'}
+      <span class="font-mono text-xs">{g.service}</span>
     {:else}
       Nobody named in the log
     {/if}
@@ -220,16 +233,18 @@
 {/snippet}
 
 <ListPanel
-  label="Detections of this rule"
+  label="Detections"
   heading={title as unknown as Snippet}
-  note={test ? 'last 7 days, made in test: no incident, no notice, counted nowhere' : `last 7 days, identical ones share a row${total > SIZE ? `, the latest ${SIZE} here` : ''}`}
+  note={test ? `last ${days} days, made in test, counted nowhere else` : `last ${days} days${total > SIZE ? `, the latest ${SIZE} here` : ''}`}
   loading={loading && rows.length === 0}
 >
   {#snippet controls()}
-    <label class="flex items-center gap-2 text-sm max-md:min-h-11">
-      <Checkbox checked={test} onCheckedChange={(v) => (chosen = v === true)} />
-      Made in test
-    </label>
+    {#if offerTest || chosen !== null}
+      <label class="flex items-center gap-2 text-sm max-md:min-h-11">
+        <Checkbox checked={test} onCheckedChange={(v) => (chosen = v === true)} />
+        Made in test
+      </label>
+    {/if}
     <Button variant="outline" size="sm" class="max-md:h-11" href={detectionsHref({ ruleId, test })}>All in Detections</Button>
   {/snippet}
   {#if error}
@@ -247,7 +262,7 @@
       rowActive={(g: DetectionGroup) => openRow !== null && groupKey(g) === groupKey(openRow)}
       onRowClick={show}
     >
-      {#snippet empty()}{test ? 'Nothing found in test in the last 7 days' : 'No detections in the last 7 days'}{/snippet}
+      {#snippet empty()}{test ? `Nothing found in test in the last ${days} days` : `No detections in the last ${days} days`}{/snippet}
     </DataTable>
   {/if}
 </ListPanel>
