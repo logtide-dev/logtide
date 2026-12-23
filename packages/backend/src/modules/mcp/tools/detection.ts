@@ -5,6 +5,7 @@ import type { RequestContext } from '@logtide/shared/context';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { CapabilityError } from '../../../capabilities/errors.js';
 import { incidentsService } from '../../incidents/service.js';
+import { entityForMembers } from '../../incidents/people.js';
 import { listDetections } from '../../siem/detections-query.js';
 import { auditTargetOf, findSources, type FoundSource } from '../../siem/detection-source-lookup.js';
 import { decideAddress, listAddresses, removeAddress } from '../../siem/detectors/travel/analyst.js';
@@ -27,6 +28,7 @@ import {
   requireWrite,
   type McpAccessContext,
 } from '../access-context.js';
+import { createConfirmCode, useConfirmCode } from '../confirm-code.js';
 import { UNTRUSTED_TEXT, inOrganization, organizationIdArg, runTool } from '../output.js';
 import {
   MAX_QUESTIONS,
@@ -35,13 +37,14 @@ import {
   viewDetector,
   viewEntityDetail,
   viewEntitySummary,
+  viewEstimate,
   viewException,
   viewVolumeStatus,
 } from '../views/detection.js';
-import { isRowReachable, viewDetection } from '../views/security.js';
+import { cut, isRowReachable, viewDetection } from '../views/security.js';
 import { checkWriteRate, recordMcpWrite, requireAdmin, requireUser, resolveActor } from '../write.js';
 import { projectIdArg } from './logs.js';
-import { limitArg, loadReachableSigmaRule, offsetArg } from './security.js';
+import { detectionsFor, limitArg, loadReachableSigmaRule, offsetArg } from './security.js';
 
 const ENTITY_TYPES = ['ip', 'host', 'user'] as const;
 const FINDING_DAYS = 30;
@@ -161,11 +164,11 @@ export function registerDetectionTools(server: McpServer, ctx: McpAccessContext,
           return {
             detector: viewDetector(detector, reachable),
             cannotSee: detectorLimits(detector),
-            findings: found.detections.slice(0, args.findings).map(viewDetection),
+            findings: (await detectionsFor(ctx, organizationId, found.detections.slice(0, args.findings))).map(viewDetection),
             findingsTotal: found.total,
             findingsAreFromTest: detector.state === 'test',
             ...(isTravel && {
-              questions: waiting.slice(0, MAX_QUESTIONS).map(viewAddressQuestion),
+              questions: (await detectionsFor(ctx, organizationId, waiting.slice(0, MAX_QUESTIONS))).map(viewAddressQuestion),
               questionsTotal: waiting.length,
               // Pairs of places of one person: answered in the app only.
               placesToConfirmInTheApp: Number(detector.summary?.proposedPlaces ?? 0),
@@ -215,7 +218,7 @@ export function registerDetectionTools(server: McpServer, ctx: McpAccessContext,
         return {
           total: result.total,
           hasMore: args.offset + result.entities.length < result.total,
-          entities: result.entities.map(viewEntitySummary),
+          entities: (await detectionsFor(ctx, organizationId, result.entities)).map(viewEntitySummary),
           ...(result.truncated && { olderDetectionsLeftOutBefore: result.readFrom }),
           // Said to every member alike, whether there are any or not.
           ...(!seesPeople && args.type !== 'ip' && args.type !== 'host' && { note: PEOPLE_NOTE }),
@@ -257,18 +260,20 @@ export function registerDetectionTools(server: McpServer, ctx: McpAccessContext,
           organizationId = project.organizationId;
           projectId = project.id;
         }
+        const seesPeople = (await resolveActor(ctx, organizationId)).role !== 'member';
         // Before anything is read, so that the refusal says nothing about the account.
-        if (args.type === 'user' && (await resolveActor(ctx, organizationId)).role === 'member') {
+        if (args.type === 'user' && !seesPeople) {
           throw new McpToolError(PEOPLE_NOTE);
         }
         return inOrganization(base, organizationId, async () => {
-          const entity = await entityDetail({
+          const found = await entityDetail({
             organizationId,
             projectId,
             entity: { type: args.type, value: args.value },
             limit: SCORE_DETECTIONS,
           });
-          if (!entity) throw new McpToolError('The risk score is off for this type of entity');
+          if (!found) throw new McpToolError('The risk score is off for this type of entity');
+          const entity = seesPeople ? found : await entityForMembers(organizationId, found);
           const items = await Promise.all(
             entity.incidents.slice(0, MAX_INCIDENTS).map((i) => incidentsService.getItem(i.id, organizationId)),
           );
@@ -297,6 +302,7 @@ export function registerDetectionTools(server: McpServer, ctx: McpAccessContext,
     {
       description:
         'What rules and detectors ignore: conditions, until when, who added it and why, and how many matches it held back. ' +
+        'Long texts and lists of values are shortened. ' +
         'Use it when a rule is silent, or before create_exception.' +
         UNTRUSTED_TEXT,
       inputSchema: {
@@ -325,7 +331,7 @@ export function registerDetectionTools(server: McpServer, ctx: McpAccessContext,
         return {
           total: result.total,
           hasMore: args.offset + result.exceptions.length < result.total,
-          exceptions: result.exceptions.map((e) => viewException(e)),
+          exceptions: result.exceptions.map((e) => viewException(e, { listed: true })),
         };
       }),
   );
@@ -349,6 +355,11 @@ const createExceptionInput = z
     expiresAt: createExceptionSchema.shape.expiresAt.describe(
       `End date, ISO 8601. Left out: ${EXCEPTION_DAYS} days from now. null: never ends, only if a person asked for that.`,
     ),
+    confirm: z
+      .string()
+      .max(64)
+      .optional()
+      .describe('The confirm code of the first call, good once and for 15 minutes, sent only after a person has read what the exception would hold back and agreed. Without it nothing is saved.'),
   })
   .strict();
 
@@ -375,7 +386,8 @@ function registerDetectionWriteTools(server: McpServer, ctx: McpAccessContext, b
     {
       description:
         'Make a rule or detector ignore what meets the conditions: no detection, no incident, no notice. Use it when a person has said a finding is harmless, ' +
-        'as narrow as possible. Returns how many detections of the last 30 days it would have held back. One that would ignore everything is refused. ' +
+        'as narrow as possible. Two calls. The first, without confirm, saves nothing: it returns how many detections of the last 30 days it would have held back. ' +
+        'Show that to a person. After they agree, call again with the same arguments and the confirm code. One that would ignore everything is refused. ' +
         'Owners and admins, with a personal access token. It is removed in LogTide.' +
         UNTRUSTED_TEXT,
       inputSchema: createExceptionInput,
@@ -404,7 +416,20 @@ function registerDetectionWriteTools(server: McpServer, ctx: McpAccessContext, b
         checkWriteRate(ctx);
 
         return inOrganization(base, organizationId, async () => {
-          const estimate = await estimateException(organizationId, args.ruleId, args.conditions);
+          const shown = ['exception', organizationId, args.ruleId, args.conditions, args.reason, args.expiresAt ?? (args.expiresAt === null ? 'never' : 'default')];
+          if (args.confirm === undefined || !(await useConfirmCode(args.confirm, userId, shown))) {
+            const estimate = await estimateException(organizationId, args.ruleId, args.conditions);
+            return {
+              created: false,
+              ...(args.confirm !== undefined && {
+                reason: 'This code was used, is older than 15 minutes, or was given for another exception. Show this and ask again.',
+              }),
+              rule: cut(source.title, 200),
+              wouldHaveHeldBack: viewEstimate(estimate),
+              confirm: await createConfirmCode(userId, shown),
+              next: 'Show a person the conditions and what they would have held back. If they agree, call create_exception with the same arguments and confirm.',
+            };
+          }
           let exception;
           try {
             exception = await createExceptionChecked({
@@ -428,17 +453,8 @@ function registerDetectionWriteTools(server: McpServer, ctx: McpAccessContext, b
           });
           await trySamples(args.ruleId, organizationId);
           return {
+            created: true,
             exception: viewException({ ...exception, ruleTitle: source.title, projectId: source.projectId }),
-            wouldHaveHeldBack: {
-              detections: estimate.excluded,
-              outOf: estimate.scanned,
-              notKnown: estimate.unknown,
-              days: estimate.days,
-            },
-            ...(estimate.scanned > 1 &&
-              estimate.excluded === estimate.scanned && {
-                warning: 'It would have held back every detection of this rule in that time. Tell the person.',
-              }),
           };
         });
       }),

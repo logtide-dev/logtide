@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ComplianceControl, CoverageRuleInfo, TechniqueCoverage } from '@logtide/shared';
 import type { DetectorView } from '../../../modules/siem/detectors/types.js';
 import { coverageSteps, viewControl } from '../../../modules/mcp/views/coverage.js';
-import { detectorInWords, scoreByRule, viewException } from '../../../modules/mcp/views/detection.js';
+import { detectorInWords, scoreByRule, viewEstimate, viewException } from '../../../modules/mcp/views/detection.js';
 
 const contribution = (ruleId: string, points: number, at: string) => ({
   detectionId: `${ruleId}-${at}`, ruleId, sourceKind: 'sigma' as const, ruleTitle: `Rule ${ruleId}`, service: 'api',
@@ -41,6 +41,26 @@ describe('views of the detection tools', () => {
     });
     expect(view).toMatchObject({ active: false, heldBack: 3, conditions: [{ moreValues: 30 }] });
     expect(view.conditions[0].values).toHaveLength(20);
+  });
+
+  it('keeps a page of the longest exceptions small', () => {
+    const long = 'x'.repeat(500);
+    const view = viewException(
+      {
+        id: 'e', ruleId: 'r', sourceKind: 'sigma', reason: long, expiresAt: null, hitCount: 0, lastHitAt: null, createdBy: null,
+        createdAt: '2019-01-01T00:00:00.000Z',
+        conditions: Array.from({ length: 5 }, () => ({ field: 'f', operator: 'in' as const, values: Array.from({ length: 50 }, () => long) })),
+      },
+      { listed: true },
+    );
+    expect(JSON.stringify(view).length).toBeLessThan(6_000);
+    expect(view.conditions[0]).toMatchObject({ moreValues: 45 });
+  });
+
+  it('says when an estimate looked at a part only', () => {
+    const cut = viewEstimate({ scanned: 5000, excluded: 7, unknown: 0, truncated: true, days: 30 });
+    expect(cut).toMatchObject({ detections: 7, outOf: 5000, partial: true, note: expect.stringContaining('only the newest 5,000') });
+    expect(viewEstimate({ scanned: 2, excluded: 1, unknown: 0, truncated: false, days: 30 })).not.toHaveProperty('note');
   });
 
   it('keeps the next steps small and leaves covered techniques out', () => {

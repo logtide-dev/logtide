@@ -280,15 +280,42 @@ describe('MCP detection tools', () => {
 
   describe('exceptions', () => {
     const conditions = [{ field: 'entity.ip', operator: 'equals', values: [IP] }];
+    /** Both calls: shown, then agreed to. */
+    async function add(h: Awaited<ReturnType<typeof userToken>>, args: Record<string, unknown>) {
+      const shown = await call(h, 'create_exception', args);
+      expect(shown.isError, shown.text).toBe(false);
+      return call(h, 'create_exception', { ...args, confirm: shown.data.confirm });
+    }
+
+    it('says what it would hold back before anything is saved, and saves only what was shown', async () => {
+      const s = await setup();
+      const rule = await s.rule('low', 'Port scan');
+      await batch(s, [{ rule, ip: IP }, { rule, ip: '81.2.69.161' }]);
+      const h = await userToken(s.user.id);
+      const args = { ruleId: rule.id, conditions, reason: 'Our scanner' };
+      const shown = await call(h, 'create_exception', args);
+      expect(shown.data).toMatchObject({
+        created: false,
+        confirm: expect.any(String),
+        wouldHaveHeldBack: { detections: 1, outOf: 2, days: 30, partial: false },
+      });
+      expect(await exceptions(s)).toHaveLength(0);
+      const wider = { ...args, conditions: [{ field: 'service', operator: 'equals', values: ['api'] }], confirm: shown.data.confirm };
+      expect((await call(h, 'create_exception', wider)).data).toMatchObject({
+        created: false, reason: expect.any(String), wouldHaveHeldBack: { detections: 2, warning: expect.any(String) },
+      });
+      expect(await exceptions(s)).toHaveLength(0);
+      expect((await call(h, 'create_exception', { ...args, confirm: shown.data.confirm })).data.created).toBe(true);
+      expect((await call(h, 'create_exception', { ...args, confirm: shown.data.confirm })).data.created).toBe(false);
+      expect(await exceptions(s)).toHaveLength(1);
+    });
 
     it('an owner adds one, sees what it would have held back, and members read who and why', async () => {
       const s = await setup();
       const rule = await s.rule('low', 'Port scan');
       await batch(s, [{ rule, ip: IP }, { rule, ip: '81.2.69.161' }]);
-      const res = await call(await userToken(s.user.id), 'create_exception', { ruleId: rule.id, conditions, reason: 'Our scanner' });
+      const res = await add(await userToken(s.user.id), { ruleId: rule.id, conditions, reason: 'Our scanner' });
       expect(res.isError, res.text).toBe(false);
-      expect(res.data.wouldHaveHeldBack).toMatchObject({ detections: 1, outOf: 2, days: 30 });
-      expect(res.data.warning).toBeUndefined();
       const days = (new Date(res.data.exception.expiresAt).getTime() - Date.now()) / 86_400_000;
       expect(Math.round(days)).toBe(30);
       expect(await auditOf(s.orgId, 'rule.updated')).toMatchObject([
@@ -310,9 +337,9 @@ describe('MCP detection tools', () => {
       const d = await detector(s);
       const h = await userToken(s.user.id);
       const expiresAt = new Date(Date.now() + 3 * 86_400_000).toISOString();
-      const dated = await call(h, 'create_exception', { ruleId: d.id, conditions, reason: 'Trip', expiresAt });
+      const dated = await add(h, { ruleId: d.id, conditions, reason: 'Trip', expiresAt });
       expect(dated.data.exception).toMatchObject({ sourceKind: 'detector', expiresAt });
-      const forever = await call(h, 'create_exception', { ruleId: d.id, conditions, reason: 'Office', expiresAt: null });
+      const forever = await add(h, { ruleId: d.id, conditions, reason: 'Office', expiresAt: null });
       expect(forever.data.exception.expiresAt).toBeNull();
       expect((await auditOf(s.orgId, 'rule.updated')).map((a) => a.resource_type)).toEqual(['detector', 'detector']);
     });
@@ -360,7 +387,7 @@ describe('MCP detection tools', () => {
       const h = await userToken(s.user.id);
       const rule = await s.rule();
       const d = await detector(s, { project_id: other.id });
-      for (const ruleId of [rule.id, rule.id, d.id]) await call(h, 'create_exception', { ruleId, conditions, reason: 'x' });
+      for (const ruleId of [rule.id, rule.id, d.id]) await add(h, { ruleId, conditions, reason: 'x' });
       const page = await call(h, 'list_exceptions', { limit: 2 });
       expect(page.data).toMatchObject({ total: 3, hasMore: true });
       expect(page.data.exceptions).toHaveLength(2);

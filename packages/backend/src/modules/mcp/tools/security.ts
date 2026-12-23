@@ -8,6 +8,7 @@ import { SiemService } from '../../siem/service.js';
 import { listDetections } from '../../siem/detections-query.js';
 import { SiemDashboardService } from '../../siem/dashboard-service.js';
 import { IncidentError } from '../../incidents/types.js';
+import { historyForMembers, incidentsForMembers, PERSON_DETECTIONS_NOTE, withoutPersonIncidents } from '../../incidents/people.js';
 import { setSigmaRuleStateChecked } from '../../sigma/rule-commands.js';
 import { auditActionFor, stateForEnabled } from '../../sigma/rule-state.js';
 import { SigmaRuleUnsupportedError } from '../../sigma/support-state.js';
@@ -16,6 +17,7 @@ import { CapabilityError } from '../../../capabilities/errors.js';
 import { ruleManagementService } from '../../sigma/rule-management-service.js';
 import { readinessByRule } from '../../sigma/logsource/readiness.js';
 import { riskAccounts } from '../../siem/risk/account.js';
+import { userRiskIncidents } from '../../siem/risk/outgoing.js';
 import { detectionPacksService, DetectionPackChannelsError } from '../../detection-packs/service.js';
 import {
   McpToolError,
@@ -28,7 +30,7 @@ import {
   requireWrite,
   type McpAccessContext,
 } from '../access-context.js';
-import { checkWriteRate, recordMcpWrite, requireAdmin, requireUser, resolveActor } from '../write.js';
+import { checkWriteRate, credentialSeesPeople, recordMcpWrite, requireAdmin, requireUser, resolveActor } from '../write.js';
 import { MAX_RANGE_MS, inOrganization, inProject, organizationIdArg, runTool } from '../output.js';
 import {
   isRowReachable,
@@ -114,8 +116,18 @@ async function accountsFor(
   incidents: IncidentListItem[],
 ): Promise<Map<string, IncidentRiskAccount>> {
   const ids = incidents.filter((i) => i.source === 'sigma').map((i) => i.id);
-  if (ids.length === 0 || (await resolveActor(ctx, organizationId)).role === 'member') return new Map();
+  if (ids.length === 0 || !(await credentialSeesPeople(ctx, organizationId))) return new Map();
   return riskAccounts(organizationId, ids);
+}
+
+/** Detections as this credential may read them: members are not told which ones a person's incident holds. */
+export async function detectionsFor<T extends { incidentId: string | null }>(
+  ctx: McpAccessContext,
+  organizationId: string,
+  detections: T[],
+): Promise<T[]> {
+  if (!detections.some((d) => d.incidentId) || (await credentialSeesPeople(ctx, organizationId))) return detections;
+  return withoutPersonIncidents(organizationId, detections);
 }
 
 function detectionRange(from: string | undefined, to: string | undefined): { from: Date; to: Date } {
@@ -205,11 +217,13 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
         requireScope(ctx, 'security');
         const incident = await loadReachableIncident(ctx, args.incidentId, args.organizationId);
         const organizationId = incident.organizationId;
-        const [comments, history, detections] = await inOrganization(base, organizationId, () =>
+        const seesPeople = await credentialSeesPeople(ctx, organizationId);
+        const withheld = !seesPeople && (await userRiskIncidents(organizationId, [incident.id])).has(incident.id);
+        const [comments, allHistory, detections] = await inOrganization(base, organizationId, () =>
           Promise.all([
             args.comments > 0 ? incidentsService.listComments(incident.id, organizationId) : Promise.resolve([]),
             args.history > 0 ? incidentsService.listHistory(incident.id, organizationId) : Promise.resolve([]),
-            listDetections(
+            withheld ? { detections: [], total: incident.detectionCount } : listDetections(
               {
                 organizationId,
                 incidentId: incident.id,
@@ -221,13 +235,16 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
             ),
           ]),
         );
+        const history = seesPeople ? allHistory : await historyForMembers(organizationId, incident.id, allHistory ?? []);
         const crossProject = (await crossProjectIncidents(ctx, base, organizationId, [incident.id])).has(incident.id);
         return {
-          incident: viewIncidentDetail(incident, crossProject, (await accountsFor(ctx, organizationId, [incident])).get(incident.id)),
+          incident: await viewIncidentFor(ctx, base, incident),
           comments: (comments ?? []).slice(-args.comments).map(viewIncidentComment),
           history: (history ?? []).slice(0, args.history).map((h) => viewIncidentHistory(h, crossProject)),
           detections: detections.detections.filter((d) => isRowReachable(ctx, d)).map(viewDetection),
-          detectionsTotal: detections.total,
+          // Of all projects when withheld: not for a credential that does not reach them.
+          detectionsTotal: withheld && crossProject ? null : detections.total,
+          ...(withheld && { detectionsWithheld: PERSON_DETECTIONS_NOTE }),
         };
       }),
   );
@@ -265,7 +282,8 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
             offset: args.offset,
           }),
         );
-        return { detections: detections.filter((d) => isRowReachable(ctx, d)).map(viewDetection) };
+        const reachable = detections.filter((d) => isRowReachable(ctx, d));
+        return { detections: (await detectionsFor(ctx, project.organizationId, reachable)).map(viewDetection) };
       }),
   );
 
@@ -373,7 +391,7 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
             }
           });
         }
-        return { rule: viewSigmaRuleDetail(rule), matches: matches.map(viewDetection) };
+        return { rule: viewSigmaRuleDetail(rule), matches: (await detectionsFor(ctx, rule.organizationId, matches)).map(viewDetection) };
       }),
   );
 
@@ -455,7 +473,10 @@ const enableDetectionPackInput = z
 async function viewIncidentFor(ctx: McpAccessContext, base: RequestContext, incident: IncidentListItem) {
   const crossProject = (await crossProjectIncidents(ctx, base, incident.organizationId, [incident.id])).has(incident.id);
   const accounts = await accountsFor(ctx, incident.organizationId, [incident]);
-  return viewIncidentDetail(incident, crossProject, accounts.get(incident.id));
+  const [shown] = (await credentialSeesPeople(ctx, incident.organizationId))
+    ? [incident]
+    : await incidentsForMembers(incident.organizationId, [incident]);
+  return viewIncidentDetail(shown, crossProject, accounts.get(incident.id));
 }
 
 /** Service failures the agent can act on become normal tool failures. */

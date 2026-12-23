@@ -28,6 +28,11 @@ export async function resolveActor(ctx: McpAccessContext, organizationId: string
   throw new McpToolError('API keys cannot write');
 }
 
+/** Whether scores of people and the names behind them may be told: owners, admins and tokens of the organization. */
+export async function credentialSeesPeople(ctx: McpAccessContext, organizationId: string): Promise<boolean> {
+  return ctx.owner.type !== 'api_key' && (await resolveActor(ctx, organizationId)).role !== 'member';
+}
+
 export function requireAdmin(actor: McpActor, what: string): void {
   if (actor.role === 'member') throw new McpToolError(`${what} needs an organization owner or admin`);
 }

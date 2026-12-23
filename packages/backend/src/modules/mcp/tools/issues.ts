@@ -2,7 +2,6 @@
  * The issue of an error in GitHub, Linear or Jira. Creating one may publish
  * text, so the tool shows the draft first and sends only what was shown.
  */
-import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { ErrorGroup, ErrorGroupIssue } from '@logtide/shared';
 import type { RequestContext } from '@logtide/shared/context';
@@ -11,6 +10,7 @@ import { errorIssuesService, type IssueDraft } from '../../integrations/error-is
 import { MAX_BODY } from '../../integrations/issue-text.js';
 import { IntegrationError } from '../../integrations/service.js';
 import { McpToolError, requireWrite, type McpAccessContext } from '../access-context.js';
+import { createConfirmCode, useConfirmCode } from '../confirm-code.js';
 import { UNTRUSTED_TEXT, runTool } from '../output.js';
 import { viewIssue } from '../views/errors.js';
 import { checkWriteRate, requireUser, resolveActor } from '../write.js';
@@ -37,7 +37,7 @@ const createErrorIssueInput = z
       .string()
       .max(64)
       .optional()
-      .describe('The confirm code of the draft, sent only after a person has read the draft and agreed. Without it nothing is created.'),
+      .describe('The confirm code of the draft, good once and for 15 minutes, sent only after a person has read the draft and agreed. Without it nothing is created.'),
   })
   .strict();
 
@@ -48,11 +48,9 @@ const linkErrorIssueInput = z
   })
   .strict();
 
-/** Changes with the destination, its visibility and every character of the text. */
-export function draftCode(groupId: string, d: Destination, title: string, body: string): string {
-  const shown = [groupId, d.integrationId, d.destinationId, d.issueTypeId, d.labels, d.isPublic, title, body];
-  return createHash('sha256').update(JSON.stringify(shown)).digest('hex').slice(0, 16);
-}
+/** What the person agreed to: the error, the destination, its visibility and every character of the text. */
+const shownIn = (groupId: string, d: Destination, title: string, body: string) =>
+  ['error_issue', groupId, d.integrationId, d.destinationId, d.issueTypeId, d.labels, d.isPublic, title, body];
 
 function whoReadsIt(isPublic: boolean | null): string {
   if (isPublic) return 'PUBLIC: anyone on the internet can read this issue.';
@@ -127,13 +125,13 @@ export function registerIssueTools(server: McpServer, ctx: McpAccessContext, bas
         }
         const title = args.title ?? draft.title;
         const body = args.body ?? draft.body;
-        const code = draftCode(group.id, destination, title, body);
+        const shown = shownIn(group.id, destination, title, body);
 
-        if (args.confirm !== code) {
+        if (args.confirm === undefined || !(await useConfirmCode(args.confirm, userId, shown))) {
           return {
             created: false,
             ...(args.confirm !== undefined && {
-              reason: 'The text or its destination is not what was shown with this code. Show this draft and ask again.',
+              reason: 'This code was used, is older than 15 minutes, or was given for another text or destination. Show this draft and ask again.',
             }),
             draft: {
               tracker: destination.provider,
@@ -145,7 +143,7 @@ export function registerIssueTools(server: McpServer, ctx: McpAccessContext, bas
               title,
               body,
             },
-            confirm: code,
+            confirm: await createConfirmCode(userId, shown),
             next: 'Show the draft and who reads it to a person. If they agree, call create_error_issue with this title, body and confirm.',
           };
         }

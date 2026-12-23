@@ -1,4 +1,4 @@
-import type { SigmaException, SigmaExceptionListItem } from '@logtide/shared';
+import type { ExceptionEstimate, SigmaException, SigmaExceptionListItem } from '@logtide/shared';
 import { TRAVEL_LIMITS } from '../../siem/detectors/travel/evaluate.js';
 import type { AddressView, TravelConfig } from '../../siem/detectors/travel/config.js';
 import type { VolumeConfig } from '../../siem/detectors/volume/config.js';
@@ -9,6 +9,8 @@ import { cut } from './security.js';
 
 const MAX_VALUES = 20;
 const MAX_VALUE_CHARS = 200;
+/** In a list each exception is shorter: fifty long ones would be a megabyte. */
+const LISTED = { values: 5, valueChars: 100, textChars: 200 };
 const MAX_NAMED_SERVICES = 10;
 export const MAX_SERVICES_SHOWN = 50;
 export const MAX_SCORE_RULES = 15;
@@ -191,23 +193,44 @@ export function viewEntityDetail(e: EntityDetail) {
 // Exceptions
 // ---------------------------------------------------------------------------
 
+/** What an exception would have held back, as the app counts it. */
+export function viewEstimate(e: ExceptionEstimate) {
+  return {
+    detections: e.excluded,
+    outOf: e.scanned,
+    // A field of the conditions is not stored with them.
+    notKnown: e.unknown,
+    days: e.days,
+    partial: e.truncated,
+    ...(e.truncated && {
+      note: `This rule found more than that in ${e.days} days: only the newest ${n(e.scanned)} detections were compared, so the real number can be higher.`,
+    }),
+    ...(e.scanned > 1 &&
+      e.excluded === e.scanned && {
+        warning: 'It would have held back every detection that was compared: the rule would be silent. Tell the person.',
+      }),
+  };
+}
+
 export function viewException(
   e: SigmaException & Partial<Pick<SigmaExceptionListItem, 'ruleTitle' | 'projectId' | 'createdByName'>>,
-  now: number = Date.now(),
+  opts: { listed?: boolean; now?: number } = {},
 ) {
+  const now = opts.now ?? Date.now();
+  const max = opts.listed ? LISTED : { values: MAX_VALUES, valueChars: MAX_VALUE_CHARS, textChars: 500 };
   return {
     id: e.id,
     ruleId: e.ruleId,
     sourceKind: e.sourceKind,
-    ...(e.ruleTitle !== undefined && { ruleTitle: e.ruleTitle, projectId: e.projectId ?? null }),
+    ...(e.ruleTitle !== undefined && { ruleTitle: cut(e.ruleTitle, max.textChars), projectId: e.projectId ?? null }),
     // All of them must be met.
     conditions: e.conditions.map((c) => ({
       field: c.field,
       operator: c.operator,
-      values: c.values.slice(0, MAX_VALUES).map((v) => cut(v, MAX_VALUE_CHARS)),
-      ...(c.values.length > MAX_VALUES && { moreValues: c.values.length - MAX_VALUES }),
+      values: c.values.slice(0, max.values).map((v) => cut(v, max.valueChars)),
+      ...(c.values.length > max.values && { moreValues: c.values.length - max.values }),
     })),
-    reason: e.reason,
+    reason: cut(e.reason, max.textChars),
     expiresAt: e.expiresAt,
     active: e.expiresAt === null || new Date(e.expiresAt).getTime() > now,
     ...(e.createdByName !== undefined && { createdBy: e.createdByName }),

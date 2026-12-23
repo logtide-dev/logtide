@@ -17,14 +17,30 @@ export async function userRiskIncidents(
   executor: typeof db | Trx = db
 ): Promise<Set<string>> {
   if (incidentIds.length === 0) return new Set();
-  const rows = await executor
+  const rows = await openedForUsers(organizationId, executor).where('i.id', 'in', incidentIds).execute();
+  return new Set(rows.map((r) => r.id));
+}
+
+/** All of them: for lists that must not tell a member which detections they hold. */
+export async function allUserRiskIncidents(organizationId: string): Promise<string[]> {
+  const rows = await openedForUsers(organizationId, db).where('i.source', '=', 'sigma').execute();
+  return [...new Set(rows.map((r) => r.id))];
+}
+
+const openedForUsers = (organizationId: string, executor: typeof db | Trx) =>
+  executor
     .selectFrom('incident_history as h')
     .innerJoin('incidents as i', 'i.id', 'h.incident_id')
     .select('i.id')
     .where('i.organization_id', '=', organizationId)
-    .where('i.id', 'in', incidentIds)
     .where('h.action', '=', 'created')
-    .where(sql<boolean>`h.metadata ->> 'reason' = 'risk_score' AND h.metadata ->> 'entityType' = 'user'`)
-    .execute();
-  return new Set(rows.map((r) => r.id));
+    .where(sql<boolean>`h.metadata ->> 'reason' = 'risk_score' AND h.metadata ->> 'entityType' = 'user'`);
+
+/**
+ * The ways a text can spell an account: rules of external tools often write
+ * the name without the domain (`CORP\mario`, `mario@corp.example`).
+ */
+export function spellingsOf(name: string): string[] {
+  const short = name.slice(name.lastIndexOf('\\') + 1).split('@')[0];
+  return short.length > 1 && short !== name ? [name, short] : [name];
 }

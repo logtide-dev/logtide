@@ -8,6 +8,8 @@ vi.mock('dns/promises', () => ({ lookup: vi.fn(async () => [{ address: '93.184.2
 import { build } from '../../../server.js';
 import { config } from '../../../config/index.js';
 import { db } from '../../../database/index.js';
+import { errorIssuesService } from '../../../modules/integrations/error-issues.js';
+import { streamTicketService } from '../../../modules/streaming/stream-ticket-service.js';
 import { integrationsService } from '../../../modules/integrations/service.js';
 import { __setSafeFetchImpl } from '../../../utils/ssrf-guard.js';
 import { createTestContext, createTestProject } from '../../helpers/factories.js';
@@ -170,6 +172,32 @@ describe('MCP issue tools', () => {
       }
     }
     expect(sent).toHaveLength(0);
+  });
+
+  it('takes a code once: after the issue was unlinked the text is shown again', async () => {
+    const d = await draft();
+    await confirmed(d);
+    await errorIssuesService.unlink(ctx.organization.id, groupId);
+    expect((await confirmed(d)).data).toMatchObject({ created: false, reason: expect.any(String), confirm: expect.any(String) });
+    expect(creations()).toHaveLength(1);
+  });
+
+  it('takes it from the person it was shown to only, and for a quarter of an hour', async () => {
+    const d = await draft();
+    const args = { groupId, title: d.draft.title, body: d.draft.body, confirm: d.confirm };
+    const other = await userToken((await personIn(ctx.organization.id, 'member')).id, { scope: 'errors' });
+    expect((await call(other, 'create_error_issue', args)).data.created).toBe(false);
+    await db.updateTable('stream_tickets').set({ expires_at: new Date(Date.now() - 1000) }).where('user_id', '=', memberId).execute();
+    expect((await confirmed(d)).data.created).toBe(false);
+    expect(creations()).toHaveLength(0);
+  });
+
+  it('two requests with one code make one issue, and a code opens no stream', async () => {
+    const d = await draft();
+    const stored = await db.selectFrom('stream_tickets').select('ticket').where('user_id', '=', memberId).execute();
+    for (const code of [d.confirm, ...stored.map((r) => r.ticket)]) expect(await streamTicketService.consumeTicket(code)).toBeNull();
+    await Promise.all([confirmed(d), confirmed(d)]);
+    expect(creations()).toHaveLength(1);
   });
 
   it('says so when the project has no destination', async () => {
