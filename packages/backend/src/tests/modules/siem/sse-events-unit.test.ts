@@ -510,8 +510,11 @@ describe('SIEM SSE route (unit)', () => {
                 mocks.getDetectionEvents.mockResolvedValueOnce([{ id: 'd1', time: later, incidentId: INCIDENT_ID }]);
                 mocks.listUpdatedSince.mockResolvedValueOnce([row]);
                 const reply = makeReply();
-                await handler(makeRequest({ organizationId: ORG_ID, token: 't' }), reply);
+                const request = makeRequest({ organizationId: ORG_ID, token: 't' });
+                await handler(request, reply);
                 await vi.advanceTimersByTimeAsync(2000);
+                // Or this stream would take the rows meant for the next reader.
+                request.listeners.close();
                 const sent = events(reply);
                 return [sent.find((e) => e.type === 'detection_created').data, incidentEvents(reply)[0].data];
             };
