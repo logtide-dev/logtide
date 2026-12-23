@@ -12,6 +12,9 @@
       "import": "./dist/index.js"
     }
   },
+  "bin": {
+    "logtide-sigma": "./dist/bin.js"
+  },
   "scripts": {
     "dev": "tsc --watch",
     "build": "tsc",

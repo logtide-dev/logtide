@@ -32,3 +32,12 @@ export {
   type UndecidedRule,
   type Verdict,
 } from './rule-set.js';
+export {
+  checkRules,
+  type CaseResult,
+  type CheckedRule,
+  type CheckOptions,
+  type CheckProblem,
+  type CheckReport,
+  type SourceFile,
+} from './check.js';
