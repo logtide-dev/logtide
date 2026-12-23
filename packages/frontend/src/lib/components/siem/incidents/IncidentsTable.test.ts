@@ -25,6 +25,13 @@ describe('IncidentsTable', () => {
     expect(link.getAttribute('href')).toBe('/dashboard/incidents/abc');
   });
 
+  it('shows the account of a risk score when the API gave it', () => {
+    const path = '/dashboard/security/entities/detail?type=user&value=mario';
+    render(Harness, { props: { incidents: [inc('a', { riskAccount: { name: 'mario', path } }), inc('b')] } });
+    expect(screen.getByRole('link', { name: 'mario' }).getAttribute('href')).toBe(path);
+    expect(screen.getAllByText(/^Account/)).toHaveLength(1);
+  });
+
   it('shows Unknown user for an assignee outside members', () => {
     render(Harness, { props: { incidents: [inc('a', { assigneeId: 'gone' })], members } });
     expect(screen.getByText('Unknown user')).toBeTruthy();

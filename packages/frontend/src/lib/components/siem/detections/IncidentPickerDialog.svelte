@@ -122,6 +122,7 @@
 							<input type="radio" class="mt-1" name="{uid}-incident" value={incident.id} bind:group={chosen} />
 							<span class="min-w-0 flex-1">
 								<span class="block break-words font-medium">{incident.title}</span>
+								{#if incident.riskAccount}<span class="block break-all text-xs">Account {incident.riskAccount.name}</span>{/if}
 								<span class="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
 									<SeverityBadge kind="severity" value={incident.severity} />
 									<span>{count(incident.detectionCount, 'detection')}</span>
