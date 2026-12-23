@@ -67,6 +67,13 @@ describe('all notifications page', () => {
 		expect(api.getNotifications).toHaveBeenCalledWith(expect.objectContaining({ type: 'alert', offset: 25, limit: 25 }));
 	});
 
+	it('gives the title a line of its own on a phone', async () => {
+		render(Page);
+		const title = await screen.findByText('CPU high');
+		expect(title.className).toContain('max-md:basis-full');
+		expect(title.closest('[data-title-line]')?.className).toContain('max-md:flex-wrap');
+	});
+
 	it('writes the page into the URL', async () => {
 		render(Page);
 		await fireEvent.click(await screen.findByRole('button', { name: 'Next' }));

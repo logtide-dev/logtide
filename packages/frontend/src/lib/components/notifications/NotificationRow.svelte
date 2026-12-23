@@ -89,12 +89,13 @@
     <span class="mt-1.5 size-2 shrink-0 rounded-full {n.read ? '' : 'bg-primary'}" aria-hidden="true"></span>
     <Icon class="mt-0.5 size-4 shrink-0 {notificationTone(n)}" aria-hidden="true" />
     <span class="min-w-0 flex-1">
-      <span class="flex items-baseline gap-2 text-sm">
-        <span class="min-w-0 {compact ? 'truncate' : 'break-words'} {n.read ? '' : 'font-semibold'}">
+      <!-- On a phone the page leaves the text little room: the time goes under the title. -->
+      <span class="flex items-baseline gap-2 text-sm {compact ? '' : 'max-md:flex-wrap max-md:gap-y-0'}" data-title-line>
+        <span class="min-w-0 {compact ? 'truncate' : 'break-words max-md:basis-full'} {n.read ? '' : 'font-semibold'}">
           {#if !n.read}<span class="sr-only">Unread: </span>{/if}{n.title}
         </span>
         {#if times > 1}<span class="shrink-0 text-xs text-muted-foreground">{times} times</span>{/if}
-        <span class="ml-auto shrink-0 whitespace-nowrap text-xs text-muted-foreground {timeClass}">
+        <span class="ml-auto shrink-0 whitespace-nowrap text-xs text-muted-foreground {compact ? '' : 'max-md:ml-0'} {timeClass}">
           {#if compact}
             <Timestamp value={n.createdAt} relative />
           {:else}
