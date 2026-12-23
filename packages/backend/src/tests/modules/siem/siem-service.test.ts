@@ -61,6 +61,40 @@ describe('SIEM Service - Detection Events', () => {
         expect(event.mitreTactics).toEqual(['execution']);
     });
 
+    it('lists no ATT&CK as empty arrays, on detections and on those of an incident', async () => {
+        const { organization, project } = await createTestContext();
+        const rule = await db
+            .insertInto('sigma_rules')
+            .values({ organization_id: organization.id, project_id: project.id, title: 'Plain rule', logsource: '{}', detection: '{}' })
+            .returning('id')
+            .executeTakeFirstOrThrow();
+        const incident = await siemService.createIncident({
+            organizationId: organization.id,
+            projectId: project.id,
+            title: 'No ATT&CK',
+            severity: 'high',
+        });
+        const created = await siemService.createDetectionEvent({
+            organizationId: organization.id,
+            projectId: project.id,
+            sigmaRuleId: rule.id,
+            severity: 'high',
+            ruleTitle: 'Plain rule',
+            service: 'api',
+            logLevel: 'error',
+            logMessage: 'boom',
+        });
+        await db.updateTable('detection_events').set({ incident_id: incident.id }).where('id', '=', created.id).execute();
+
+        const [listed] = await siemService.getDetectionEvents({ organizationId: organization.id });
+        const [ofIncident] = await siemService.getIncidentDetections(incident.id, organization.id);
+
+        for (const d of [created, listed, ofIncident]) {
+            expect(d.mitreTactics).toEqual([]);
+            expect(d.mitreTechniques).toEqual([]);
+        }
+    });
+
     it('should get detection events with filters', async () => {
         const { organization, project } = await createTestContext();
 

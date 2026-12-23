@@ -3,7 +3,7 @@ import { attackTechnique, dayIndex, panelTimeRangeToMs } from '@logtide/shared';
 import { planDays } from '../../utils/day-plan.js';
 import { markPartialDay } from '../../utils/date-range.js';
 import { startOfUtcDay } from '../../utils/time-buckets.js';
-import { readAttack } from './attack/read.js';
+import { readDetectionAttack } from './attack/read.js';
 import type { Database } from '../../database/types';
 import { SOURCE_COLUMNS, sourceIdOf, sourceOf } from './detection-source.js';
 import type {
@@ -103,7 +103,7 @@ export class SiemDashboardService {
       ruleTitle: row.ruleTitle,
       count: row.count,
       severity: row.severity,
-      ...readAttack(row.mitreTechniques, row.mitreTactics),
+      ...readDetectionAttack(row.mitreTechniques, row.mitreTactics),
     }));
   }
 
