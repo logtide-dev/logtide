@@ -2,6 +2,9 @@
   import RefreshControl from '$lib/components/app/RefreshControl.svelte';
   import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import { untrack } from 'svelte';
+  import { page } from '$app/state';
+  import { goto } from '$app/navigation';
+  import type { DataTableSort } from '$lib/components/app/data-table';
   import { authStore } from '$lib/stores/auth';
   import { layoutStore } from '$lib/stores/layout';
   import { currentOrganization } from '$lib/stores/organization';
@@ -70,6 +73,21 @@
   let perProject = $derived(Math.floor(MAX_VITAL_SAMPLES / projectCount));
 
   let truncatedHint = $derived(`most recent ${perProject.toLocaleString('en-US')}${projectCount > 1 ? ' per project' : ''}`);
+
+  // The order of the routes table lives in the address bar, so a reload or Back keeps it.
+  const SORT_KEYS = ['route', 'samples', 'LCP', 'INP', 'CLS', 'FCP', 'TTFB'];
+  const routeSort = $derived.by<DataTableSort>(() => {
+    const key = page.url.searchParams.get('sort') ?? '';
+    return SORT_KEYS.includes(key)
+      ? { key, dir: page.url.searchParams.get('order') === 'asc' ? 'asc' : 'desc' }
+      : { key: 'samples', dir: 'desc' };
+  });
+  function sortRoutes(next: DataTableSort) {
+    const url = new URL(page.url);
+    url.searchParams.set('sort', next.key);
+    url.searchParams.set('order', next.dir);
+    goto(url, { replaceState: true, keepFocus: true, noScroll: true });
+  }
 
   // A tick (quiet) shows no loading state and keeps the numbers when the answer fails.
   async function load(quiet = false) {
@@ -192,9 +210,7 @@
         {#if summary.routes.length === 0}
           <p class="text-sm text-muted-foreground">No route data in this time range.</p>
         {:else}
-          <div class="rounded-md border">
-            <RouteTable rows={summary.routes} />
-          </div>
+          <RouteTable rows={summary.routes} total={summary.totalRoutes} sort={routeSort} onSort={sortRoutes} />
         {/if}
       </section>
     {/if}

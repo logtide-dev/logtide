@@ -3,6 +3,7 @@ import request from 'supertest';
 import crypto from 'crypto';
 import { sql } from 'kysely';
 import { QueryTimeoutError } from '@logtide/reservoir';
+import { zonedDayKey } from '@logtide/shared';
 import { build } from '../../../server.js';
 import { createTestContext, createTestSpan } from '../../helpers/index.js';
 import { db } from '../../../database/index.js';
@@ -275,6 +276,32 @@ describe('Span routes', () => {
       expect(Object.keys(c).sort()).toEqual(['bucket', 'count', 'errorCount', 'time']);
       expect(new Date(c.time).toISOString()).toBe(c.time);
       expect(res.body.cells.reduce((n: number, x: any) => n + x.count, 0)).toBe(3);
+    });
+
+    it('cuts daily columns in the days of the zone asked for', async () => {
+      // Half an hour before a UTC midnight: already the next day in Rome.
+      const at = new Date(Math.floor(now / DAY) * DAY - 3 * DAY - 30 * 60_000);
+      await span({ durationMs: 10, startTime: at });
+      await span({ durationMs: 10, startTime: at });
+      const range = win({ timezone: 'Europe/Rome' }, 20 * DAY, 0);
+      const res = await get('/heatmap', range).expect(200);
+      expect(res.body).toMatchObject({ dayZone: 'Europe/Rome', bucketSeconds: 86400 });
+      expect(res.body.cells).toHaveLength(1);
+      expect(res.body.cells[0].count).toBe(2);
+      expect(res.body.starts).toContain(res.body.cells[0].time);
+      expect(zonedDayKey(Date.parse(res.body.cells[0].time), 'Europe/Rome')).toBe(zonedDayKey(at.getTime(), 'Europe/Rome'));
+
+      const utc = await get('/heatmap', win({}, 20 * DAY, 0)).expect(200);
+      expect(utc.body.dayZone).toBe('UTC');
+      expect(utc.body.starts).toBeUndefined();
+      const series = await get('/aggregate', win({ series: true, timezone: 'Europe/Rome' }, 20 * DAY, 0)).expect(200);
+      expect(series.body.dayZone).toBe('UTC');
+    });
+
+    it('refuses a zone it does not know', async () => {
+      for (const path of ['/heatmap', '/aggregate']) {
+        await get(path, win({ timezone: 'Mars/Olympus' })).expect(400);
+      }
     });
 
     it('uses day buckets for a 31 day range', async () => {

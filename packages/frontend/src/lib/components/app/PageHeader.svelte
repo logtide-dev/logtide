@@ -10,20 +10,23 @@
   interface Props {
     title: string;
     description?: string;
-    appliesTo?: 'you' | 'organization' | 'project' | 'instance';
+    appliesTo?: 'you' | 'organization' | 'project' | 'projects' | 'instance';
     breadcrumbs?: Crumb[];
     actions?: Snippet;
     meta?: Snippet;
     /** Tighter gap below the header, for list pages that want content high on the screen. */
     compact?: boolean;
+    /** For one or two small actions: they stay at the right of the title, which wraps instead. */
+    beside?: 'always' | 'md';
   }
 
-  let { title, description, appliesTo, breadcrumbs, actions, meta, compact = false }: Props = $props();
+  let { title, description, appliesTo, breadcrumbs, actions, meta, compact = false, beside }: Props = $props();
 
   const APPLIES_LABELS = {
     you: 'Applies to: You',
     organization: 'Applies to: Organization',
     project: 'Applies to: Project',
+    projects: 'Applies to: Selected projects',
     instance: 'Applies to: Instance',
   } as const;
 </script>
@@ -54,8 +57,8 @@
     </nav>
   {/if}
 
-  <div class="flex flex-wrap items-start justify-between gap-4">
-    <div class="min-w-0 space-y-1">
+  <div class="flex items-start justify-between gap-4 {beside === 'always' ? '' : 'flex-wrap'}">
+    <div class="min-w-0 space-y-1 {beside === 'always' ? 'flex-1' : beside === 'md' ? 'md:flex-1 md:basis-64' : ''}">
       <div class="flex flex-wrap items-center gap-3">
         <h1 class="text-2xl font-semibold tracking-tight">{title}</h1>
         {#if appliesTo}
@@ -72,7 +75,7 @@
       {/if}
     </div>
     {#if actions}
-      <div class="flex flex-wrap items-center justify-end gap-2 max-md:w-full">
+      <div class="flex flex-wrap items-center justify-end gap-2 {beside === 'always' ? 'shrink-0' : 'max-md:w-full'}">
         {@render actions()}
       </div>
     {/if}

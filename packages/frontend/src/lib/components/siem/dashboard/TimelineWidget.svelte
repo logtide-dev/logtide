@@ -8,19 +8,27 @@
 	import { getAxisStyle, getTooltipStyle } from '$lib/utils/echarts-theme';
 	import { severityTone } from '$lib/utils/severity';
 	import { formatTimestamp, formatDateTime, formatDateShort } from '$lib/utils/datetime';
+	import DayZoneNote from '$lib/components/app/DayZoneNote.svelte';
+	import { dayLabel } from '$lib/utils/day-buckets';
 
 	interface Props {
 		data: TimelineBucket[] | undefined;
-		timeRange?: '24h' | '7d' | '30d';
+		/** Length of the window shown: up to two days the axis says hours. */
+		spanMs?: number;
 	}
 
-	let { data, timeRange = '24h' }: Props = $props();
+	let { data, spanMs = 86_400_000 }: Props = $props();
 
 	let chartContainer: HTMLDivElement;
 	let chart: echarts.ECharts | null = null;
 
+	// Set by the server on the daily points of windows over two weeks.
+	const dayZone = $derived(data?.[0]?.dayZone ?? null);
+
 	function formatTimeLabel(timestamp: string | Date): string {
-		if (timeRange === '24h') {
+		// Named in the zone it was cut in, whatever the clock preference shows.
+		if (dayZone) return dayLabel(timestamp, dayZone);
+		if (spanMs <= 2 * 86_400_000) {
 			return formatTimestamp(timestamp, { precision: 'minute', withDate: false });
 		}
 		return formatDateShort(timestamp);
@@ -45,7 +53,9 @@
 				formatter: (params: unknown) => {
 					const p = params as echarts.DefaultLabelFormatterCallbackParams[];
 					if (p && p.length > 0) {
-						const when = formatDateTime(data?.[p[0].dataIndex]?.timestamp || '');
+						const point = data?.[p[0].dataIndex];
+						const start = point?.timestamp || '';
+						const when = point?.dayZone ? dayLabel(start, point.dayZone, point.partial) : formatDateTime(start);
 						return `${when}<br/><strong>${Number(p[0].value).toLocaleString('en-US')}</strong> detections`;
 					}
 					return '';
@@ -146,6 +156,7 @@
 			<Activity class="w-4 h-4 text-primary" />
 			Detection timeline
 		</CardTitle>
+		<DayZoneNote zone={dayZone} partial={data?.[0]?.partial} />
 	</CardHeader>
 	<CardContent class="pb-3">
 		<div bind:this={chartContainer} role="img" aria-label={summary} class="h-[140px] w-full"></div>

@@ -2,6 +2,7 @@
 	import type { Snippet } from 'svelte';
 	import type { DetectionEvent } from '@logtide/shared';
 	import type { AlertHistory, AlertRule } from '$lib/api/alerts';
+	import ListPanel from '$lib/components/app/ListPanel.svelte';
 	import DataTable from '$lib/components/app/DataTable.svelte';
 	import Timestamp from '$lib/components/app/Timestamp.svelte';
 	import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
@@ -17,7 +18,7 @@
 	import { markEstimated } from '$lib/components/traces/estimated';
 	import EstimatedHint from '$lib/components/traces/EstimatedHint.svelte';
 	import { buildTraceUrl } from '$lib/components/siem/incidents/incident-model';
-	import { stateTone } from '$lib/utils/severity';
+	import StateBadge from '$lib/components/app/StateBadge.svelte';
 	import Button from '$lib/components/ui/button/button.svelte';
 
 	interface Props {
@@ -136,12 +137,12 @@
 	const asCell = (s: unknown) => s as Snippet<[Row]>;
 
 	const columns: DataTableColumn<Row>[] = [
-		{ key: 'time', header: 'Time', cell: asCell(timeCell) },
-		{ key: 'source', header: 'Source', cell: asCell(sourceCell) },
-		{ key: 'name', header: 'Name', class: 'min-w-[12rem]', cell: asCell(nameCell) },
-		{ key: 'project', header: 'Project', cell: asCell(projectCell) },
-		{ key: 'result', header: 'Result', cell: asCell(resultCell) },
-		{ key: 'links', header: 'Links', cell: asCell(linksCell) },
+		{ key: 'name', header: 'Name', main: true, cell: asCell(nameCell) },
+		{ key: 'time', header: 'Time', priority: 1, fold: 'plain', cell: asCell(timeCell) },
+		{ key: 'result', header: 'Result', priority: 2, fold: 'plain', cell: asCell(resultCell) },
+		{ key: 'source', header: 'Source', priority: 5, fold: sourceLabel, cell: asCell(sourceCell) },
+		{ key: 'project', header: 'Project', priority: 4, fold: projectOf, cell: asCell(projectCell) },
+		{ key: 'links', header: 'Links', priority: 3, fold: 'plain', cell: asCell(linksCell) },
 	];
 </script>
 
@@ -154,7 +155,7 @@
 {/snippet}
 
 {#snippet nameCell(r: Row)}
-	<span class="font-medium">{nameOf(r)}</span>
+	<span class="block truncate font-medium">{nameOf(r)}</span>
 	{#if r.kind === 'alert' && r.data.metricMetadata}
 		<span class="block text-xs text-muted-foreground tabular-nums" data-testid="metric-value">{metricValueOf(r.data)}</span>
 		{@const span = r.data.metricMetadata?.span}
@@ -177,68 +178,51 @@
 	{#if r.kind === 'detection'}
 		<SeverityBadge kind="severity" value={r.data.severity} />
 	{:else if r.data.notified}
-		{@const tone = stateTone('ok')}
-		<span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium {tone.badge}" data-testid="result-notified">
-			<span class="size-1.5 rounded-full {tone.dot}" aria-hidden="true"></span>
-			Notified
-		</span>
+		<StateBadge state="ok" label="Notified" testid="result-notified" />
 	{:else if r.data.error}
-		{@const tone = stateTone('failed')}
 		<span class="inline-flex flex-col items-start gap-1">
-			<span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium {tone.badge}" data-testid="result-failed">
-				<span class="size-1.5 rounded-full {tone.dot}" aria-hidden="true"></span>
-				Failed
-			</span>
-			<button
-				type="button"
-				class="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
-				aria-expanded={expandedErrors.has(r.key)}
-				onclick={() => toggleError(r.key)}
-			>
+			<StateBadge state="failed" label="Failed" testid="result-failed" />
+			<Button size="sm" variant="ghost" class="-ml-2 h-6 px-2 text-xs max-md:h-11" aria-expanded={expandedErrors.has(r.key)} onclick={() => toggleError(r.key)}>
 				{expandedErrors.has(r.key) ? 'Hide error' : 'Show error'}
-			</button>
+			</Button>
 			{#if expandedErrors.has(r.key)}
-				<span class="max-w-xs break-all font-mono text-xs text-destructive-text">{r.data.error}</span>
+				<span class="max-w-xs whitespace-normal break-all font-mono text-xs text-destructive-text">{r.data.error}</span>
 			{/if}
 		</span>
 	{:else}
-		{@const tone = stateTone('pending')}
-		<span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium {tone.badge}" data-testid="result-pending">
-			<span class="size-1.5 rounded-full {tone.dot}" aria-hidden="true"></span>
-			Pending
-		</span>
+		<StateBadge state="pending" label="Pending" testid="result-pending" />
 	{/if}
 {/snippet}
 
 {#snippet linksCell(r: Row)}
-	<span class="inline-flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+	<span class="inline-flex items-center gap-x-3">
 		{#if r.kind === 'alert' && r.data.alertType === 'span'}
 			<!-- Alerts stored before 1.9.2 still name the view in the query. -->
 			{@const query = r.data.metricMetadata?.span?.analyze_query?.replace(/^tab=analyze&?/, '')}
 			{#if query}
-				<a class="text-primary hover:underline" href="/dashboard/traces/analyze?{query}">Open in Analyze</a>
+				<a class="text-primary-text hover:underline" href="/dashboard/traces/analyze?{query}">Open in Analyze</a>
 			{/if}
 			{#if ruleById.has(r.data.ruleId)}
-				<a class="text-primary hover:underline" href="/dashboard/alerts?edit={encodeURIComponent(r.data.ruleId)}">View rule</a>
+				<a class="text-primary-text hover:underline" href="/dashboard/alerts?edit={encodeURIComponent(r.data.ruleId)}">View rule</a>
 			{/if}
 		{:else if r.kind === 'alert' && r.data.alertType === 'metric'}
 			{@const href = exploreHref(r.data)}
 			{#if href}
-				<a class="text-primary hover:underline" href={href}>Open in Explore</a>
+				<a class="text-primary-text hover:underline" href={href}>Open in Explore</a>
 			{/if}
 			{#if ruleById.has(r.data.ruleId)}
-				<a class="text-primary hover:underline" href="/dashboard/alerts?edit={encodeURIComponent(r.data.ruleId)}">View rule</a>
+				<a class="text-primary-text hover:underline" href="/dashboard/alerts?edit={encodeURIComponent(r.data.ruleId)}">View rule</a>
 			{/if}
 		{:else if r.kind === 'alert'}
-			<a class="text-primary hover:underline" href={matchedLogsHref(r.data)}>Show matched logs</a>
+			<a class="text-primary-text hover:underline" href={matchedLogsHref(r.data)}>Show matched logs</a>
 			{#if ruleById.has(r.data.ruleId)}
-				<a class="text-primary hover:underline" href="/dashboard/alerts?edit={encodeURIComponent(r.data.ruleId)}">View rule</a>
+				<a class="text-primary-text hover:underline" href="/dashboard/alerts?edit={encodeURIComponent(r.data.ruleId)}">View rule</a>
 			{/if}
 		{:else}
-			<a class="text-primary hover:underline" href={logHref(r.data)}>Open log</a>
-			<a class="text-primary hover:underline" href="/dashboard/security/rules/{encodeURIComponent(r.data.sigmaRuleId)}">View rule</a>
+			<a class="text-primary-text hover:underline" href={logHref(r.data)}>Open log</a>
+			<a class="text-primary-text hover:underline" href="/dashboard/security/rules/{encodeURIComponent(r.data.sigmaRuleId)}">View rule</a>
 			{#if r.data.traceId}
-				<a class="font-mono text-xs text-primary hover:underline" href={buildTraceUrl(r.data.traceId, r.data.projectId)}>
+				<a class="font-mono text-xs text-primary-text hover:underline" href={buildTraceUrl(r.data.traceId, r.data.projectId)}>
 					{r.data.traceId.slice(0, 8)}
 				</a>
 			{/if}
@@ -246,11 +230,19 @@
 	</span>
 {/snippet}
 
-<div class="space-y-3">
+<ListPanel
+	label="Alert history"
+	count={rows.length}
+	noun={['alert', 'alerts']}
+	note={hasMore ? 'More to load' : undefined}
+	{loading}
+>
 	<DataTable {columns} {rows} rowKey={(r: Row) => r.key} {loading} {empty} />
-	{#if hasMore}
-		<div class="flex justify-center">
-			<Button type="button" variant="outline" disabled={loading} onclick={onLoadMore}>Load more</Button>
-		</div>
-	{/if}
-</div>
+	{#snippet footer()}
+		{#if hasMore}
+			<div class="flex justify-center">
+				<Button type="button" variant="outline" size="sm" disabled={loading} onclick={onLoadMore}>Load more</Button>
+			</div>
+		{/if}
+	{/snippet}
+</ListPanel>

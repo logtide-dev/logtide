@@ -47,13 +47,14 @@ function navigationItems(): PaletteItem[] {
   const isAdmin = !!get(authStore).user?.is_admin;
   if (isAdmin) items.push(ADMIN_NAV_ITEM);
 
-  return items.map((item) => ({
+  return items.map((item): PaletteItem => ({
     id: `nav:${item.id}`,
     label: item.paletteLabel ?? item.label,
     icon: navIcon(item.id),
     href: item.href,
     // Only advertise a shortcut that is registered right now.
     shortcut: item.shortcut && combos.has(item.shortcut) ? item.shortcut : undefined,
+    keywords: item.keywords,
   }));
 }
 

@@ -1,23 +1,26 @@
 import { describe, it, expect } from 'vitest';
-import { compileGrok, matchGrok } from '../../../../modules/log-pipeline/parsers/grok-engine.js';
+import { expandGrok, readGrokFields } from '../../../../modules/log-pipeline/parsers/grok-engine.js';
 
-describe('compileGrok', () => {
-  it('compiles a pattern with built-in WORD', () => {
-    const { source, fields } = compileGrok('%{WORD:method} %{URIPATH:path}');
+/** What the pool and the executor do with a pattern, on trusted patterns only. */
+function matchGrok(pattern: string, input: string): Record<string, unknown> | null {
+  const { source, fields } = expandGrok(pattern);
+  const match = new RegExp(source).exec(input);
+  return match ? readGrokFields(fields, match.groups ?? {}) : null;
+}
+
+describe('expandGrok', () => {
+  it('expands a pattern with built-in WORD', () => {
+    const { source, fields } = expandGrok('%{WORD:method} %{URIPATH:path}');
     expect(new RegExp(source).test('GET /api')).toBe(true);
     expect(fields.map((f) => f.name)).toEqual(['method', 'path']);
   });
 
-  it('throws for an invalid regular expression', () => {
-    expect(() => compileGrok('(%{WORD:w}')).toThrow('Invalid grok pattern');
-  });
-
   it('throws for unknown pattern name', () => {
-    expect(() => compileGrok('%{UNKNOWN_PATTERN:field}')).toThrow('Unknown grok pattern');
+    expect(() => expandGrok('%{UNKNOWN_PATTERN:field}')).toThrow('Unknown grok pattern');
   });
 });
 
-describe('matchGrok', () => {
+describe('readGrokFields', () => {
   it('extracts named fields from a line', () => {
     const result = matchGrok('%{IPV4:client_ip} %{WORD:method}', '10.0.0.1 GET');
     expect(result).toEqual({ client_ip: '10.0.0.1', method: 'GET' });
@@ -50,29 +53,5 @@ describe('matchGrok', () => {
     expect(result?.client_ip).toBe('192.168.0.1');
     expect(result?.method).toBe('GET');
     expect(result?.status).toBe(200);
-  });
-});
-
-describe('matchGrok with a backtracking pattern', () => {
-  it('gives up within the time budget instead of blocking', () => {
-    const pattern = '^(a+)+%{STATUS_CODE:code}$';
-    const input = 'a'.repeat(60) + '!';
-
-    const started = Date.now();
-    expect(matchGrok(pattern, input)).toBeNull();
-    expect(Date.now() - started).toBeLessThan(5000);
-
-    // The pattern is blacklisted afterwards: the next call returns at once.
-    const again = Date.now();
-    expect(matchGrok(pattern, input)).toBeNull();
-    expect(Date.now() - again).toBeLessThan(50);
-  });
-
-  it('keeps matching other patterns after a timeout', () => {
-    expect(matchGrok('%{WORD:method} %{URIPATH:path}', 'GET /api')).toEqual({ method: 'GET', path: '/api' });
-  });
-
-  it('still throws for an invalid regex', () => {
-    expect(() => matchGrok('(%{WORD:w}', 'x')).toThrow();
   });
 });

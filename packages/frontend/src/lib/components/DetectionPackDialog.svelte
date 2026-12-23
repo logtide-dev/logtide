@@ -10,6 +10,7 @@
 	import Button from "$lib/components/ui/button/button.svelte";
 	import Label from "$lib/components/ui/label/label.svelte";
 	import { Badge } from "$lib/components/ui/badge";
+	import { Checkbox } from "$lib/components/ui/checkbox";
 	import * as Select from "$lib/components/ui/select";
 	import Spinner from "$lib/components/Spinner.svelte";
 	import { ChannelSelector } from "$lib/components/notification-channels";
@@ -49,6 +50,7 @@
 
 	let customThresholds = $state<ThresholdMap>({});
 	let selectedChannelIds = $state<string[]>([]);
+	let startInTest = $state(false);
 	let submitting = $state(false);
 	let disabling = $state(false);
 
@@ -83,6 +85,7 @@
 
 	function resetForm() {
 		selectedChannelIds = [];
+		startInTest = false;
 		submitting = false;
 		disabling = false;
 		initializeThresholds();
@@ -110,9 +113,10 @@
 				organizationId,
 				customThresholds,
 				channelIds: selectedChannelIds.length > 0 ? selectedChannelIds : undefined,
+				startInTest: startInTest || undefined,
 			});
 
-			toastStore.success(`${pack.name} enabled`);
+			toastStore.success(startInTest ? `${pack.name} enabled in test` : `${pack.name} enabled`);
 			resetForm();
 			open = false;
 			onSuccess?.();
@@ -334,7 +338,7 @@
 											href={rule.references[0]}
 											target="_blank"
 											rel="noopener noreferrer"
-											class="text-xs text-muted-foreground hover:text-primary flex items-center gap-1"
+											class="text-xs text-muted-foreground hover:text-primary-text flex items-center gap-1"
 										>
 											<ExternalLink class="w-3 h-3" />
 											{referenceLabel(rule.references[0])}
@@ -346,23 +350,42 @@
 					</div>
 				</div>
 
+				{#if !pack.enabled && canManage}
+					<label class="flex items-start gap-3 border-t pt-4 text-sm">
+						<Checkbox
+							class="mt-0.5"
+							checked={startInTest}
+							disabled={submitting}
+							onCheckedChange={(v) => (startInTest = v === true)}
+							aria-label="Start in test"
+						/>
+						<span>
+							<span class="font-medium">Start in test</span>
+							<span class="block text-xs text-muted-foreground">
+								The rules record what they find apart, open no incident and notify nobody until you promote them
+								to Production.
+							</span>
+						</span>
+					</label>
+				{/if}
+
 				<!-- Notification Settings (only for enabling) -->
 				{#if !pack.enabled}
 					<div class="space-y-4 border-t pt-4">
 						<h4 class="font-medium text-sm">Notification settings</h4>
 
 						<div class="space-y-2">
-							<Label>Notification channels (optional)</Label>
+							<Label>Notification destinations (optional)</Label>
 							<ChannelSelector
 								selectedIds={selectedChannelIds}
 								onSelectionChange={(ids) => (selectedChannelIds = ids)}
 								disabled={submitting}
-								placeholder="Select channels"
+								placeholder="Select destinations"
 							/>
 							<WillNotify eventType="sigma" channelIds={selectedChannelIds} />
 							<p class="text-xs text-muted-foreground">
-								Choose the channels that receive a notification when a detection triggers.
-								You can add these later from the Detection rules page.
+								Choose the destinations that receive a notification when a detection triggers.
+								You can add these later from the Rules page.
 							</p>
 						</div>
 					</div>

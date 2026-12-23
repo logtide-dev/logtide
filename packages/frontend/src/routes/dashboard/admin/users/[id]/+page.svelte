@@ -146,9 +146,9 @@
     const asCell = (s: unknown) => s as Snippet<[Membership]>;
 
     const orgColumns: DataTableColumn<Membership>[] = [
-        { key: "name", header: "Organization", class: "min-w-[12rem]", cell: asCell(orgCell) },
-        { key: "role", header: "Role", cell: asCell(roleCell) },
-        { key: "joined", header: "Joined", class: "whitespace-nowrap", cell: asCell(joinedCell) },
+        { key: "name", header: "Organization", main: true, cell: asCell(orgCell) },
+        { key: "role", header: "Role", priority: 1, fold: 'plain', cell: asCell(roleCell) },
+        { key: "joined", header: "Joined", priority: 2, cell: asCell(joinedCell) },
     ];
 
     const displayName = $derived(user?.name || user?.email || "User");
@@ -161,7 +161,7 @@
 {#snippet orgCell(o: Membership)}
     <a
         href="/dashboard/admin/organizations/{o.id}"
-        class="font-medium underline-offset-4 hover:text-primary hover:underline"
+        class="font-medium underline-offset-4 hover:text-primary-text hover:underline"
     >
         {o.name}
     </a>
@@ -254,7 +254,7 @@
             title="Organizations"
             description="Organizations this user belongs to"
         >
-            <DataTable columns={orgColumns} rows={user.organizations} rowKey={(o) => o.id}>
+            <DataTable columns={orgColumns} rows={user.organizations} rowKey={(o) => o.id} rowHref={(o) => `/dashboard/admin/organizations/${o.id}`}>
                 {#snippet empty()}
                     <EmptyState variant="no-data" title="No organizations" description="This user is not a member of any organization." />
                 {/snippet}
@@ -438,7 +438,7 @@
                 />
             </div>
             {#if passwordError}
-                <p class="text-sm text-destructive">{passwordError}</p>
+                <p class="text-sm text-destructive-text">{passwordError}</p>
             {/if}
         </div>
         <Dialog.Footer>

@@ -144,10 +144,10 @@ describe('AlertRuleForm', () => {
     );
   });
 
-  it('submit without a channel shows "Select at least one channel"', async () => {
+  it('submit without a destination shows "Select at least one destination"', async () => {
     const { onSubmit } = mount({ initial: { name: 'No channel' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Create alert' }));
-    expect(await screen.findByText('Select at least one channel')).toBeTruthy();
+    expect(await screen.findByText('Select at least one destination')).toBeTruthy();
     expect(onSubmit).not.toHaveBeenCalled();
   });
 

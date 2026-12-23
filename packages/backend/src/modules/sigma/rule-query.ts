@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { PACK_CATEGORIES, SIGMA_LEVELS } from '@logtide/shared';
+import { PACK_CATEGORIES, SIGMA_LEVELS, SIGMA_READINESS_STATES, SIGMA_RULE_STATES } from '@logtide/shared';
 
 /**
  * Query arrays arrive as repeated keys (`severity=a&severity=b`) or as comma
@@ -30,9 +30,16 @@ export const ruleListQuerySchema = z.object({
   search: z.string().max(200).optional(),
   severity: listParam(z.enum(SIGMA_LEVELS)),
   tactic: listParam(z.string().max(64)),
-  source: listParam(z.enum(['custom', 'sigmahq', 'pack'])),
+  source: listParam(z.enum(['custom', 'sigmahq', 'pack', 'repository'])),
   category: listParam(z.enum(PACK_CATEGORIES)),
   enabled: boolParam,
+  state: listParam(z.enum(SIGMA_RULE_STATES)),
+  supported: boolParam,
+  /** In the quiet period after its way of being read changed. */
+  quiet: boolParam,
+  /** Whether it ever found something. */
+  fired: boolParam,
+  readiness: listParam(z.enum(SIGMA_READINESS_STATES)),
   projectId: z.string().guid().optional(),
   sortBy: z.enum(['title', 'level', 'hits7d', 'lastFiredAt', 'createdAt']).optional(),
   sortOrder: z.enum(['asc', 'desc']).optional(),

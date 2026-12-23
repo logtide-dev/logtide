@@ -57,11 +57,11 @@ describe('audit log loads', () => {
     render(Page);
     await waitFor(() => expect(h.getAuditLog).toHaveBeenCalledTimes(1));
     organizationStore.setCurrentOrganization(org('org-2'));
-    await screen.findByText('new@example.com');
+    await screen.findByText(/new@example\.com/);
     slow(answer('old@example.com'));
     await new Promise((r) => setTimeout(r, 0));
-    expect(screen.queryByText('old@example.com')).toBeNull();
-    expect(screen.getByText('new@example.com')).toBeInTheDocument();
+    expect(screen.queryByText(/old@example\.com/)).toBeNull();
+    expect(screen.getByText(/new@example\.com/)).toBeInTheDocument();
   });
 
   it('a good tick clears an earlier error', async () => {
@@ -70,7 +70,7 @@ describe('audit log loads', () => {
     render(Page);
     await screen.findByText('first failed');
     poll.tick();
-    await screen.findByText('new@example.com');
+    await screen.findByText(/new@example\.com/);
     expect(screen.queryByText('first failed')).toBeNull();
   });
 });

@@ -6,6 +6,131 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [1.10.0] - 2026-12-23
+
+### Upgrading
+
+Read this part first, then follow `https://logtide.dev/docs/upgrade-1-10/`.
+
+- **Take a backup: without it there is no way back to 1.9.** The database is migrated when the backend starts (migrations 104 to 113), and 1.9 does not start on a migrated database. A 1.9 instance that restarts during a rolling update does not come back up either.
+- **Expected downtime**: in our tests, with up to 5 million logs and 3 million detections, the API answered about 30 seconds after the start. With the backup included, nothing could be written for 63 to 92 seconds.
+- **Take the new `docker-compose.yml`**: the old file does not pass the new variables. PostgreSQL, Redis, ClickHouse and MongoDB are now published on `127.0.0.1` only; `DATABASE_BIND_ADDRESS=0.0.0.0` opens them again. The `mongodb` profile needs `MONGODB_USERNAME` and `MONGODB_PASSWORD`, or `MONGODB_AUTH=none`. If you created the MongoDB user by hand, enter that user, and its database in `MONGODB_AUTH_SOURCE`: authentication then stays on.
+- **With the `logging` profile, replace `fluent-bit.conf`, `parsers.conf` and `map_syslog_level.lua` together** and recreate the `fluent-bit` container. Mixed versions can lose lines or keep Fluent Bit from starting. They need Fluent Bit 5.2, the new default image: if you set `FLUENT_BIT_IMAGE`, change it to 5.2.2.
+- **Syslog times without a zone (RFC 3164) follow `TZ`** when `SYSLOG_TZ_OFFSET` is not set, summer time included. If you set `TZ` but your devices send UTC, set `SYSLOG_TZ_OFFSET=0`.
+- **Behind a reverse proxy, set `TRUST_PROXY`**: sign-in attempts and other limits now count by client address. Without it everybody shares the address of the proxy.
+- **ClickHouse: stay on 24.1**, the version of our compose file. On 26.8 our tests store and read data correctly, but some reads may be slower. If your tables come from before 1.9.2, let LogTide finish moving them on 24.1 before you upgrade ClickHouse.
+- **Set `LOGTIDE_ENCRYPTION_KEY`** (`openssl rand -base64 32`) to connect GitHub, Linear, Jira or a private rule repository. Telegram, Pushover, ntfy and Jira Service Management work without it, with their tokens stored in clear. Keep a copy of the key: it cannot be recovered or rotated. A value of the wrong form stops the backend and the worker.
+- **Do not create destinations of the new types until every API and worker runs 1.10**: 1.9 does not hide their tokens from members.
+- **Senders have to retry a 503**: the API no longer confirms data it could not store, and a full server answers 503 with `Retry-After`. A batch sent again can store some logs twice. With an OpenTelemetry Collector set `send_batch_max_size`: an export too large for the memory of the server is refused and not sent again.
+- **Memory**: how much the backend takes in at once follows its memory limit, and the Traefik compose file now gives it 1 GB. Reading rules from git happens in the worker, for which 1.5 GB is enough for any repository within the limits.
+- **Saved pipelines start to work on ClickHouse and MongoDB**: try them on real logs first. Pipelines now run before the answer to the sender: in our tests one grok step brought a backend on one core from about 12,000 to 5,000 logs a second, while without pipelines the rate stayed within about 13% of 1.9.3.
+- **Sigma rules are checked again**: a rule that LogTide cannot run is switched off, and owners and admins are told which. Rules with `count()` or a time window keep firing on every matching log, as before, and are marked. Rules that may answer differently open no incidents and send nothing for 24 hours.
+- **Three rules of the Auth & Security pack go from high to medium** (brute force, privilege escalation, session hijacking), unless you changed them.
+- **Email addresses set on a Sigma rule now receive its notices**. They were ignored before, so check old ones. Webhook addresses set on a rule are still not called: the rule page can turn them into a destination.
+- **Webhooks and monitors stop following some redirects**: a webhook redirected to another host fails, so enter the final address. A monitor redirected elsewhere no longer sends its own headers there. Going from http to https on the same host still works.
+- **Replace credentials that a delivery error may show**: if a webhook had a malformed header, or a password in its address, change that secret.
+- **OTLP over gRPC listens on port 4317**. Docker Compose does not publish it; without containers it opens on the host. `OTLP_GRPC_ENABLED=false` turns it off.
+- **The worker downloads model prices from models.dev once a day** and sends nothing. `AI_PRICES_DOWNLOAD_ENABLED=false` turns it off.
+- **For API clients**:
+  - A detection made by a detector or by Wazuh has `sigmaRuleId: null`; `ruleId` and `sourceKind` are always there. `GET /api/v1/siem/detections` reads the last 7 days unless you pass `from`.
+  - Sigma rules have a `state` (`draft`, `test`, `production`, `off`). `enabled` is true only in production, and enabling a rule that cannot run answers 409.
+  - Ingestion lists invalid logs in `rejected`, with reason `invalid` and a `detail`. Only the first 100 are listed, and `rejectedCount` then has the total.
+  - Log searches add `totalAccuracy` (`estimate` or `lowerBound`) when the total is not exact.
+  - JSON bodies are limited to 1 MB, with more for ingestion, receivers and dashboards. Extensions that need more declare a `bodyLimit`.
+  - `GET /api/v1/webhooks/deliveries` has no headers and payloads. One delivery still has them.
+  - Members read only the host of the webhook address of alert rules and Sigma rules.
+
+### Added
+
+#### Logs and pipelines
+
+- **Pipelines run before storage, on every engine**: search, live tail, alerts, Sigma rules and error grouping see the extracted fields on TimescaleDB, ClickHouse and MongoDB. A slow or failing step never costs a log, only its fields.
+- **Try a pipeline on real logs**: the pipeline page shows which fields it would add or change on up to 50 recent logs, before you save it.
+- **Search with groups, OR and regex**: `(service:api level:error) OR (service:db "timeout")`, `-(...)`, `path:~("^/api/v[0-9]+/")` and `~i("...")`, with the same answers on the three engines. They work in live tail, log alerts, saved views, the API and MCP too, and queries that were valid keep their meaning.
+- **Log patterns**: a new view of Logs groups similar messages and shows what is new, gone or more frequent than in another period. It reads up to 20,000 logs, at random when there are more.
+- **OTLP over gRPC**: logs, traces and metrics on port 4317, with the keys, limits and quotas of HTTP and optional TLS.
+- **Syslog with octet counting (RFC 6587)**: Fluent Bit takes it over TCP on port 601, so messages can hold line breaks. The port is not published until you remove the `#` in front of it in `docker-compose.yml`.
+
+#### Security
+
+- **Rule states**: a Sigma rule is a draft, in test, in production or off. In test it records what it finds, opens no incident and tells nobody. Before production you see how often it fired and how many incidents it would have opened.
+- **Sample logs, versions and a longer preview**: keep logs that a rule must or must not match, compare and restore earlier versions, and try a rule on up to 30 days of logs, also before importing it.
+- **Rules from your own git repository**: over HTTPS, public or with a token, checked every night and applied at once or after your review. SigmaHQ now comes from its release packages with the same review.
+- **Log sources and readiness**: tell LogTide what each service sends, and public rules find their logs. Every rule says whether it can match your logs, and which fields are missing.
+- **Incidents by attacker**: detections about one address, user or host go into one incident instead of one for each match. A rule that fires from many addresses makes one campaign, and incidents can be merged and split.
+- **Detectors**: impossible travel between two sign-ins, and services that write far more than usual or go quiet. You create them, try them on past logs and start them in test.
+- **Risk score of addresses, hosts and users**: weak signals add up over days and can open an incident, with every point explained. It is off at first. Users have a switch of their own that only an owner can turn on, and only owners and admins see their scores and the names behind them.
+- **ATT&CK coverage**: which techniques your rules can find in the logs you send, what to do next, SigmaHQ rules for each technique, and an export for ATT&CK Navigator.
+- **Compliance evidence**: what your rules found for NIS2, ISO 27001, GDPR, SOC 2 and PCI DSS, to print or export. It helps to collect evidence and is not a certification.
+- **Case fields**: priority, TLP label and case reference on incidents, with filters, bulk actions and CSV export. For a TLP:RED incident, notifications and exports leave out the details.
+- **A page for all detections and one for all exceptions**: exceptions also take address ranges and entities, can expire, and show how much they held back.
+- **Wazuh, Grafana and Alertmanager receivers**: Wazuh 4 alerts arrive as logs and detections, and alerts of Grafana and Alertmanager can open and close incidents.
+- **osquery**: ready configuration for osquery, Fluent Bit and a pipeline, in `integrations/osquery`.
+
+#### Errors, AI and uptime
+
+- **Issues from errors**: create a GitHub, Linear or Jira Cloud issue from an error group, or link one, and see whether it is open. You see and edit the text before it is sent.
+- **Cost of AI conversations**: per conversation and per turn, from the token counts and the price of the model on that day, with your own prices when you need them. A cost that is not complete says so.
+- **Find and export conversations**: search the first message, filter by service, model and errors, copy or export one.
+- **Domain expiry monitors**: a warning before a domain registration expires, from RDAP or WHOIS. For extensions that publish no date you type it.
+
+#### Notifications
+
+- **Telegram, Pushover, ntfy and Jira Service Management** as destinations.
+- **A live bell and a page of all notifications**, with filters and actions on several at once.
+- **See what happened to a message**: destinations show where they are used, the last delivery and the last error. The delivery log has the details of each attempt and can send a message again.
+- **Email status** in System health, with a test email.
+
+#### Interface
+
+- **A new security menu**: Overview, Detections, Entities, Rules, Reports and Setup. Old links still work.
+- **One look for every list**: the same frame, filters and row menu, rows that open on click, and no sideways scroll on small screens.
+- **Your time zone**: zone, clock and theme follow the account, and daily charts and email digests use the days of a time zone. A chart that can only use UTC days says so.
+- **More keyboard shortcuts**: every page of the menu has a key sequence, and tabs and lists work with the keyboard on more pages. `?` lists them.
+- **MCP tools for the new features**: log patterns, detectors, entities and scores, exceptions, ATT&CK coverage, compliance and issues. With write access an assistant can add an exception, answer a question of a detector and create or link an issue; exceptions and new issues are shown first and need a confirmation.
+- **Smaller additions**: traces filter by a service they touch and live tail follows the filters; Web Vitals group routes by template; API keys and receivers can be edited; the setup guide can be skipped and sends a test log.
+
+### Changed
+
+- **Data is confirmed only once it is stored** (or handed to the async buffer): a failed write answers 503 with `Retry-After`, and a batch stored in part names the logs that are not.
+- **Large requests share the server**: one request takes at most 100,000 logs. When the memory for request bodies is full, a request waits up to 5 seconds and then gets 503 with `Retry-After`; a body the server could never hold gets 413.
+- **Size limits**: at most 50 steps in a pipeline (a longer one runs its first 50), 100 panels in a dashboard, 50 email recipients and 100 destinations on a rule. The correlation API returns at most 1,000 events over 7 days. Dashboards over the limit still open and can be saved if they do not grow.
+- **Dashboard panels load a few at a time**: 5 per request and 8 per organization.
+- **Security notices are fewer**: a new incident is announced once and its updates are collected. The time between two notices of a rule, 5 minutes, can be changed for each rule.
+- **"Identifier extraction" is now "Identifiers"**, and notification channels are called destinations everywhere.
+
+### Fixed
+
+- **Logs, spans and metrics confirmed but not stored when the database failed**: in our outage tests on the three engines, 1.10 lost nothing it had confirmed.
+- **Alerts lost or never evaluated**: the notice is saved with the decision and offered again if the queue or the worker stops in between. Metric and span rules evaluate every minute once, a rule that cannot be checked says so, and organizations take turns, so slow rules of one do not hold up the others.
+- **Redis or PostgreSQL going away**: requests, rate limits and caches go on without Redis, and the job queue without Redis starts again by itself after a database outage. A lost database connection no longer ends the process, and Docker checks that the worker is alive.
+- **Syslog in RFC 5424 and in the forward format of rsyslog was read wrong** (host, time and text), and some RFC 3164 lines lost part of their text. A line that matches no format now arrives whole.
+- **An empty line after several syslog messages over TCP made thousands of copies**, a defect of Fluent Bit 4.2: 20 messages became 21,165. The bundled image is now 5.2.2.
+- **Fluent Bit gave up on logs after less than a minute** while LogTide did not answer. It now keeps them in memory and tries for about eight minutes.
+- **Sigma rules that did not follow the specification**: lists of maps, `null`, wildcards, upper and lower case and IPv6 are read as Sigma defines them. Your own rules that relied on the old reading are rewritten to fire as before.
+- **Logs with `null` in an optional field were refused**, which stopped most logs of the Kotlin and Java SDK up to 0.10. They now arrive without changing the SDK; what was refused before is not recovered.
+- **Hardware health**: a failed power supply is no longer hidden by one with the same name, a sensor no longer appears twice with two temperatures, and findings name the sensor.
+- **OTLP over HTTP answers protobuf requests in protobuf**.
+- **ClickHouse 26.8 stored every new row in the year 9999**, because it reads our times in another unit. The bundled version, 24.1, was not affected, nor were 24.8 to 26.3. Rows already stored that way are not repaired.
+- **Traces longer than 49.7 days on ClickHouse** showed a wrong duration.
+- **Sessions show their true totals and duration**, not those of the events loaded so far.
+- **"Customize" on a dashboard made a new copy each time**: it now opens the one you have.
+
+### Security
+
+- **Masking covers extracted fields, identifiers and the host name of a log**. Identifiers stored before the upgrade are not changed.
+- **Stored tokens can be encrypted** with `LOGTIDE_ENCRYPTION_KEY`: those of the new destinations, issue trackers and rule repositories.
+- **Failed sign-ins slow down the next ones**: after five from one address for one account that address waits, up to 15 minutes. After twenty, the owner of the account is told.
+- **Request limits count a key or a session only once it is verified**, and the client address otherwise.
+- **Live streams end when their reader loses access**, hold a bounded amount for slow readers, and are at most 20 for each person.
+- **Expressions, documents and answers from other servers are bounded**: regular expressions written by users have a time limit, YAML and JSON a size limit, and so has what webhooks, monitors and identity providers answer.
+- **Credentials stay with their address**: headers and bodies are not sent on when a webhook or a monitor is redirected to another host.
+- **Secrets stay out of logs**: the request log, the delivery log and LogTide's own frontend monitoring hold no tokens or query strings.
+- **An external sign-in completes by itself only in the tab that started it**; otherwise you confirm the account.
+- **CSV exports write text that starts like a formula as text**.
+- **Incidents opened by the score of a person** show members neither the account nor the detections, in the interface, exports, live updates and MCP.
+- **Recent searches are kept per account** and removed at sign-out.
+
 ## [1.9.3] - 2026-12-21
 
 ### Added

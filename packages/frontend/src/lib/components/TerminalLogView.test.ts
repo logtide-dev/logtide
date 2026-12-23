@@ -179,3 +179,43 @@ describe('TerminalLogView', () => {
     expect(utils.lines()[0]).toHaveTextContent('TRACE');
   });
 });
+
+describe('TerminalLogView paging', () => {
+  function paged(props: { hasMore: boolean; loadingMore?: boolean; wrap?: boolean }) {
+    layoutStore.setTerminalWrap(props.wrap ?? true);
+    const onLoadMore = vi.fn();
+    const utils = render(TerminalLogView, {
+      props: { logs: manyLogs(50), hasMore: props.hasMore, loadingMore: props.loadingMore ?? false, onLoadMore },
+    });
+    const container = utils.getByRole('log');
+    Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 5000 });
+    const scrollTo = async (top: number) => {
+      container.scrollTop = top;
+      await fireEvent.scroll(container);
+    };
+    return { ...utils, onLoadMore, scrollTo };
+  }
+
+  it.each([true, false])('loads more near the bottom (wrap %s)', async (wrap) => {
+    const t = paged({ hasMore: true, wrap });
+    await t.scrollTo(100);
+    expect(t.onLoadMore).not.toHaveBeenCalled();
+    await t.scrollTo(4500);
+    expect(t.onLoadMore).toHaveBeenCalled();
+  });
+
+  it('has a Load more button', async () => {
+    const t = paged({ hasMore: true });
+    await fireEvent.click(t.getByRole('button', { name: 'Load more' }));
+    expect(t.onLoadMore).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for nothing while loading or at the end', async () => {
+    for (const props of [{ hasMore: true, loadingMore: true }, { hasMore: false }]) {
+      const t = paged(props);
+      await t.scrollTo(4500);
+      expect(t.onLoadMore).not.toHaveBeenCalled();
+      t.unmount();
+    }
+  });
+});

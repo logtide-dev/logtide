@@ -71,7 +71,7 @@
         aria-label="Configure columns"
       >
         <Columns3 class="w-4 h-4" />
-        <span class="hidden sm:inline">Columns</span>
+        <span class="hidden sm:inline [@container(max-width:36rem)]:sr-only">Columns</span>
         {#if columns.length > 0}
           <span class="ml-0.5 text-xs font-normal text-muted-foreground">({columns.length})</span>
         {/if}

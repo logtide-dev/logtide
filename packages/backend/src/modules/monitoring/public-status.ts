@@ -14,6 +14,9 @@ export type PublicOverallStatus =
 /** Error code of an SSL monitor whose certificate is only inside its warning window. */
 export const CERT_EXPIRING_ERROR_CODE = 'cert_expiring';
 
+/** Error code of a domain monitor whose registration has expired. */
+export const DOMAIN_EXPIRED_ERROR_CODE = 'domain_expired';
+
 /**
  * Status a visitor sees for one component.
  *
@@ -21,6 +24,8 @@ export const CERT_EXPIRING_ERROR_CODE = 'cert_expiring';
  *   threshold (the point where the internal incident opens and people are told),
  *   so one isolated failed check does not turn the page red.
  * - A certificate that is merely close to expiry is a warning, not an outage.
+ * - An expired domain is down at once: it is a confirmed date, not a failed
+ *   check that could be a blip.
  */
 export function publicComponentStatus(input: {
   status: string | null;
@@ -30,6 +35,7 @@ export function publicComponentStatus(input: {
 }): PublicComponentStatus {
   if (input.status === 'down') {
     if (input.lastErrorCode === CERT_EXPIRING_ERROR_CODE) return 'up';
+    if (input.lastErrorCode === DOMAIN_EXPIRED_ERROR_CODE) return 'down';
     if ((input.consecutiveFailures ?? 0) < input.failureThreshold) return 'up';
     return 'down';
   }

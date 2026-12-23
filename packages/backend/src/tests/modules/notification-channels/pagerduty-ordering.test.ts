@@ -12,7 +12,7 @@ vi.mock('../../../modules/webhooks/index.js', async (importOriginal) => {
 
 import { db } from '../../../database/index.js';
 import { webhookDeliveryService } from '../../../modules/webhooks/service.js';
-import { notifyPagerDuty } from '../../../modules/notification-channels/dispatch.js';
+import { notifyOnCall } from '../../../modules/notification-channels/dispatch.js';
 import { createTestContext } from '../../helpers/factories.js';
 
 const KEY = 'a'.repeat(32);
@@ -51,8 +51,8 @@ describe('pagerduty trigger and resolve ordering', () => {
     const delivered = await seedDelivery(organization.id, `monitor:m1:trigger:${CH}`, 'delivered');
     const otherKey = await seedDelivery(organization.id, `monitor:m2:trigger:${CH}`, 'failed');
 
-    await notifyPagerDuty(
-      { channelId: CH, routingKey: KEY },
+    await notifyOnCall(
+      { channelId: CH, service: 'pagerduty', routingKey: KEY },
       { organizationId: organization.id, action: 'resolve', dedupKey: 'monitor:m1', eventType: 'monitor.status_changed' }
     );
 
@@ -68,8 +68,8 @@ describe('pagerduty trigger and resolve ordering', () => {
     const { organization } = await createTestContext();
     const resolve = await seedDelivery(organization.id, `monitor:m1:resolve:${CH}`, 'failed');
 
-    await notifyPagerDuty(
-      { channelId: CH, routingKey: KEY },
+    await notifyOnCall(
+      { channelId: CH, service: 'pagerduty', routingKey: KEY },
       { organizationId: organization.id, action: 'trigger', dedupKey: 'monitor:m1', eventType: 'monitor.status_changed' }
     );
 
@@ -82,8 +82,8 @@ describe('pagerduty trigger and resolve ordering', () => {
     const b = await createTestContext();
     const foreign = await seedDelivery(b.organization.id, `monitor:m1:trigger:${CH}`, 'failed');
 
-    await notifyPagerDuty(
-      { channelId: CH, routingKey: KEY },
+    await notifyOnCall(
+      { channelId: CH, service: 'pagerduty', routingKey: KEY },
       { organizationId: a.organization.id, action: 'resolve', dedupKey: 'monitor:m1', eventType: 'monitor.status_changed' }
     );
 

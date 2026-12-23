@@ -166,7 +166,7 @@
             {:else}
               <ul class="space-y-1">
                 {#each detail.usedIn.dashboards as d (d.id)}
-                  <li><a class="text-primary hover:underline" href="/dashboard?id={encode(d.id)}">{d.name}</a></li>
+                  <li><a class="text-primary-text hover:underline" href="/dashboard?id={encode(d.id)}">{d.name}</a></li>
                 {/each}
               </ul>
             {/if}

@@ -40,6 +40,7 @@ describe('brand lookups', () => {
 
   it('maps vendor channels and storage engines only', () => {
     expect(channelBrand('teams')).toBe('microsoftteams');
+    for (const type of ['telegram', 'pushover', 'ntfy', 'jsm']) expect(channelBrand(type), type).not.toBeNull();
     expect(channelBrand('email')).toBeNull();
     expect(channelBrand('webhook')).toBeNull();
     expect(engineBrand('clickhouse')).toBe('clickhouse');

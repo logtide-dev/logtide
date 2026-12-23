@@ -21,7 +21,9 @@
   import { formatMetricValue, type MetricDisplay, type MetricQueryResponse, type MetricSeries, type SignalThreshold } from '@logtide/shared';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Sparkline from '$lib/components/app/Sparkline.svelte';
+  import { keyed } from '$lib/utils/keyed';
   import SeriesChart from './SeriesChart.svelte';
+  import DayZoneNote from '$lib/components/app/DayZoneNote.svelte';
   import {
     METER_TONE_CLASS,
     buildColorMap,
@@ -31,6 +33,7 @@
     sortByLastDesc,
     valueRange,
   } from '$lib/utils/metrics-series';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     response: MetricQueryResponse | null;
@@ -60,7 +63,12 @@
     threshold = null,
   }: Props = $props();
 
-  const allSeries = $derived(response?.series ?? []);
+  // Ids are joined from label values hosts decide: a repeat would break the keyed lists.
+  const allSeries = $derived(
+    keyed(response?.series ?? [], (s) => s.id).map(({ key, item }) =>
+      key === JSON.stringify(item.id) ? item : { ...item, id: key },
+    ),
+  );
   const current = $derived(allSeries.filter((s) => !s.comparison));
   const colors = $derived(buildColorMap(allSeries));
   // With several queries or formulas the legend says which one each series comes from.
@@ -91,12 +99,10 @@
 
 <div class="space-y-3">
   {#each queryErrors as q (q.id)}
-    <p class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive-text" role="alert">
-      Query {q.id}: {q.error}
-    </p>
+    <Notice tone="danger" compact text="Query {q.id}: {q.error}" />
   {/each}
   {#each warnings as w, i (i)}
-    <p class="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning-text" role="status">{w}</p>
+    <Notice tone="warning" compact text={w} />
   {/each}
   {#each capped as q (q.id)}
     <p class="text-sm text-muted-foreground" role="status">
@@ -118,6 +124,7 @@
     />
   {:else}
     <div class="relative">
+      <DayZoneNote zone={response.dayZone} partial={response.partialDay !== undefined} class="mb-1" />
       {#if loading}
         <div class="absolute right-2 top-0 z-10 text-xs text-muted-foreground" role="status">Updating</div>
       {/if}
@@ -131,6 +138,8 @@
           {height}
           {onSeriesClick}
           {threshold}
+          dayZone={response.dayZone}
+          partialDay={response.partialDay}
         />
         <div class="mt-2 overflow-x-auto">
           <table class="w-full text-sm" aria-label="Series legend">
@@ -204,6 +213,8 @@
                 height={110}
                 compact
                 yRange={sharedRange}
+                dayZone={response.dayZone}
+                partialDay={response.partialDay}
               />
             </div>
           {/each}

@@ -31,7 +31,7 @@ import { buildTraceConditions, traceConditionParts, traceFacetsOneReadSql, trace
 import { toDateTime64 } from './query-translator.js';
 import type { RepartitionRunner } from './repartition.js';
 import {
-  ADD_END_INDEX, buildTotalsSql, HOUR_MS, HOUR_SQL, HOURLY, HOURLY_STATE, HOURLY_TOTALS, HOURLY_TOUCHED, inHoursSql, MAX_DETAILS, TABLES, TOUCH_HOURS_SQL, traceHour,
+  ADD_END_INDEX, buildTotalsSql, HOUR_MS, HOUR_SQL, HOURLY, HOURLY_STATE, HOURLY_TOTALS, HOURLY_TOUCHED, inHoursSql, LONGEST_TOTALLED_MS, MAX_DETAILS, TABLES, TOUCH_HOURS_SQL, traceHour,
   tracesOfRangeSql, type HourSpan,
 } from './traces-by-hour-sql.js';
 
@@ -63,7 +63,7 @@ type Run = (native: NativeQuery, op: string) => Promise<Record<string, unknown>[
 export function totalsCanAnswer(params: TraceQueryParams): boolean {
   return (
     params.projectId !== undefined && !params.organizationId && params.minDurationMs === undefined && params.maxDurationMs === undefined &&
-    !params.durationComparisons?.length && !params.spanCountComparisons?.length && params.operation === undefined && !params.attributeFilters?.length
+    !params.durationComparisons?.length && !params.spanCountComparisons?.length && params.operation === undefined && !params.spanServiceName?.length && !params.attributeFilters?.length
   );
 }
 
@@ -215,8 +215,10 @@ export interface TraceTotalsOptions {
   keepMs?: number;
   /** Pause after a run, as a multiple of what it took: a project that sends late traces all the time must not keep the server busy with recounts. */
   rest?: number;
+  /** Hours of the first statement that counts hours for the first time; the next ones adapt to what it takes. */
+  firstChunk?: number;
 }
-const DEFAULTS = { minHours: 2, closeMs: 5 * 60_000, quietMs: 60_000, keepMs: 15_000, rest: 5 };
+const DEFAULTS = { minHours: 2, closeMs: 5 * 60_000, quietMs: 60_000, keepMs: 15_000, rest: 5, firstChunk: 24 };
 /** A run starts no further statement after this long. */
 const RUN_MS = 10_000;
 /** The totals go back this far. Ranges that start earlier count the traces before it. */
@@ -249,7 +251,7 @@ export class TraceTotals {
   private readonly o: Required<TraceTotalsOptions>;
   private present = false;
   private notBefore = 0;
-  private chunk = 24;
+  private chunk: number;
   private seenFloors = new Map<string, number>();
   /** Projects whose count failed, until when they are left out. */
   private failing = new Map<string, number>();
@@ -257,6 +259,7 @@ export class TraceTotals {
 
   constructor(private readonly run: RepartitionRunner, private readonly long: RepartitionRunner, options: TraceTotalsOptions = {}) {
     this.o = { ...DEFAULTS, ...options };
+    this.chunk = this.o.firstChunk;
   }
 
   get quietMs(): number {
@@ -320,7 +323,8 @@ export class TraceTotals {
     for (const { h } of rows.filter((r) => r.k === 'counted')) {
       const of = pids.map((p) => totals.get(key({ p, h })));
       // No row: nothing starts in the hour, unless something arrived since.
-      if (of.some((r, i) => (r ? details && !Number(r.detailed) : touched.has(key({ p: pids[i], h }))))) continue;
+      // A row with a duration too long for it leaves the hour to the traces.
+      if (of.some((r, i) => (r ? (details && !Number(r.detailed)) || Number(r.ms_max) >= LONGEST_TOTALLED_MS : touched.has(key({ p: pids[i], h }))))) continue;
       const found = of.filter((r) => r !== undefined);
       const add = (column: 'n' | 'e' | 's' | 'ms') => found.reduce((total, r) => total + Number(r[column]), 0);
       hours.set(Number(h), {

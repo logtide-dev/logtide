@@ -23,6 +23,7 @@ import type {
 } from './types.js';
 import { AuthErrorCode } from './types.js';
 import { IdTokenDecryptionError, parseDecryptionKey, withDecryptedIdToken } from './oidc-decryption.js';
+import { bufferedResponse } from '../../../utils/read-capped.js';
 
 // Dynamic import for openid-client (ESM only)
 let oidcClient: typeof import('openid-client') | null = null;
@@ -37,6 +38,14 @@ async function getOidcClient() {
 // Cache for OIDC configurations (issuer discovery)
 const issuerCache: Map<string, { issuer: any; expiresAt: number }> = new Map();
 const ISSUER_CACHE_TTL = 3600000; // 1 hour
+
+/** Discovery, keys and tokens are all a few KB. */
+const OIDC_ANSWER_MAX = 1024 * 1024;
+
+/** fetch for openid-client: it reads bodies itself, so it gets them bounded. */
+export async function boundedFetch(url: string, options: unknown): Promise<Response> {
+  return bufferedResponse(await fetch(url, options as RequestInit), OIDC_ANSWER_MAX);
+}
 
 export class OidcProvider implements AuthProvider {
   readonly type = 'oidc' as const;
@@ -77,7 +86,10 @@ export class OidcProvider implements AuthProvider {
 
     // For localhost, we need to allow HTTP (insecure) requests
     // allowInsecureRequests is a function that modifies the config, but also used as options key
-    const options = isLocalhost ? { execute: [oidc.allowInsecureRequests] } : undefined;
+    const options = {
+      [oidc.customFetch]: boundedFetch,
+      ...(isLocalhost ? { execute: [oidc.allowInsecureRequests] } : {}),
+    };
     console.log('[OIDC] Discovering issuer:', issuerUrl, 'allowInsecure:', isLocalhost);
 
     // Discover issuer metadata
@@ -121,7 +133,7 @@ export class OidcProvider implements AuthProvider {
     }
 
     config[oidc.customFetch] = async (url, options) =>
-      withDecryptedIdToken(await fetch(url, options as RequestInit), key);
+      withDecryptedIdToken(await boundedFetch(url, options), key);
 
     return config;
   }

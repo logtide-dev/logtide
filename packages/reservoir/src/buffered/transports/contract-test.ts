@@ -69,6 +69,35 @@ export function runTransportContract(
       expect(stats.dlqRecords).toBeGreaterThanOrEqual(1);
     });
 
+    it('nack with some of the records keeps those and ends the others', async () => {
+      await transport.enqueueMany([makeRecord('same'), makeRecord('same', 'span'), makeRecord('same')]);
+      let batch = null;
+      for (let s = 0; s < transport.shardCount && !batch; s++) {
+        batch = await transport.dequeue(s, 100, 50);
+      }
+      const before = (await transport.getStats()).dlqRecords;
+      await transport.nack({ ...batch!, records: batch!.records.filter((r) => r.kind === 'span') }, 'test', 1);
+      expect((await transport.getStats()).dlqRecords - before).toBe(1);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(await transport.dequeue(batch!.shardId, 100, 50)).toBeNull();
+    });
+
+    it('gives dates back as dates', async () => {
+      const at = new Date('2026-12-01T10:00:00.123Z');
+      await transport.enqueue({
+        kind: 'metric',
+        projectId: 'p1',
+        payload: { time: at, startTime: at, endTime: at, exemplars: [{ exemplarTime: at }] } as unknown as BufferRecord['payload'],
+        enqueuedAt: Date.now(),
+      });
+      let batch = null;
+      for (let s = 0; s < transport.shardCount && !batch; s++) {
+        batch = await transport.dequeue(s, 100, 50);
+      }
+      expect(batch!.records[0].payload).toEqual({ time: at, startTime: at, endTime: at, exemplars: [{ exemplarTime: at }] });
+      await transport.ack(batch!);
+    });
+
     it('attempt increments on redelivery without ack', async () => {
       await transport.enqueue(makeRecord('p1'));
       let first = null;

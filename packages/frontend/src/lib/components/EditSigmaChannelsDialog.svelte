@@ -71,7 +71,7 @@
 			toastStore.error(
 				error instanceof Error
 					? error.message
-					: "Could not update the channels",
+					: "Could not update the destinations",
 			);
 		} finally {
 			submitting = false;
@@ -103,20 +103,20 @@
 		{#if loading}
 			<div class="flex items-center justify-center py-8">
 				<Spinner />
-				<span class="ml-2 text-muted-foreground">Loading channels</span>
+				<span class="ml-2 text-muted-foreground">Loading destinations</span>
 			</div>
 		{:else}
 			<div class="space-y-4 py-4">
 				<div class="space-y-2">
-					<Label>Notification channels</Label>
+					<Label>Notification destinations</Label>
 					<ChannelSelector
 						selectedIds={selectedChannelIds}
 						onSelectionChange={(ids) => (selectedChannelIds = ids)}
 						disabled={submitting}
-						placeholder="Select channels"
+						placeholder="Select destinations"
 					/>
 					<p class="text-xs text-muted-foreground">
-						Choose the channels that receive a notification when this rule matches
+						Choose the destinations that receive a notification when this rule matches
 					</p>
 					<WillNotify eventType="sigma" channelIds={selectedChannelIds} />
 				</div>

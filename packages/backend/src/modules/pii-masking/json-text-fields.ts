@@ -5,9 +5,9 @@
  * without a parse they are found textually, so a truncated body cannot leak a
  * field the full body would not have.
  *
- * Linear in the text: one pass over the keys, each value skipped by a plain
- * scanner (strings, nested objects/arrays, scalars), an unterminated value
- * running to the end of the text.
+ * Linear in the text: the names are found in one pass, and only the value of a
+ * field that has a rule is looked at, an unterminated one running to the end of
+ * the text.
  */
 
 export type JsonTextValue =
@@ -16,36 +16,82 @@ export type JsonTextValue =
   /** A number, literal, object or array, as written. */
   | { kind: 'other'; text: string };
 
-/**
- * Returns the JSON text that replaces the value of the field, or null to
- * keep it. `keyLower` is the decoded field name in lower case.
- */
-export type JsonTextFieldMasker = (keyLower: string, value: JsonTextValue) => string | null;
+/** The JSON text that replaces a value, or null to keep it. */
+export type JsonTextValueMasker = (value: JsonTextValue) => string | null;
 
-// A quoted key followed by a colon. `(?:[^"\\]|\\.)*` cannot backtrack: each
-// character is either a plain one or the second of an escape pair.
-const KEY_PATTERN = /"((?:[^"\\]|\\.)*)"\s*:\s*/g;
+/** What to do with a field, by its decoded name in lower case. Null when no rule is about it. */
+export type JsonTextFieldRules = (keyLower: string) => JsonTextValueMasker | null;
 
-export function maskJsonTextFields(text: string, mask: JsonTextFieldMasker): string {
-  const re = new RegExp(KEY_PATTERN.source, 'g');
+export function maskJsonTextFields(text: string, maskerOf: JsonTextFieldRules): string {
+  const nextKey = keyFinder(text);
   let out = '';
   let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
-    const start = re.lastIndex;
+  let from = 0;
+  let key: FoundKey | null;
+  while ((key = nextKey(from)) !== null) {
+    const start = key.valueStart;
     if (start >= text.length) break;
+    from = start;
+    const mask = maskerOf(decodeBody(key.body).toLowerCase());
+    if (!mask) continue; // keep looking inside the value
     const end = valueEnd(text, start);
     const raw = text.slice(start, end);
     const value: JsonTextValue = text[start] === '"'
       ? { kind: 'string', text: decodeBody(raw.slice(1, closesString(text, start) ? -1 : undefined)) }
       : { kind: 'other', text: raw };
-    const replacement = mask(decodeBody(m[1]).toLowerCase(), value);
-    if (replacement === null) continue; // keep scanning inside the value
+    const replacement = mask(value);
+    if (replacement === null) continue;
     out += text.slice(last, start) + replacement;
     last = end;
-    re.lastIndex = end;
+    from = end;
   }
   return last === 0 ? text : out + text.slice(last);
+}
+
+interface FoundKey {
+  /** The name between its quotes, as written. */
+  body: string;
+  valueStart: number;
+}
+
+const COLON = /\s*:\s*/y;
+
+/**
+ * Finds the first quoted name followed by a colon from a position on, the same
+ * one as `"((?:[^"\\]|\\.)*)"\s*:\s*` would. Any quote can open a name, an
+ * escaped one too when the text was cut or is not JSON.
+ */
+function keyFinder(text: string): (from: number) => FoundKey | null {
+  let closing: Int32Array | null = null;
+  // Closing quotes without a colon after them.
+  const noColon = new Set<number>();
+  return (from) => {
+    for (let open = text.indexOf('"', from); open !== -1; open = text.indexOf('"', open + 1)) {
+      closing ??= closingQuotes(text);
+      const close = closing[open + 1];
+      if (close === -1 || noColon.has(close)) continue;
+      COLON.lastIndex = close + 1;
+      if (COLON.test(text)) return { body: text.slice(open + 1, close), valueStart: COLON.lastIndex };
+      noColon.add(close);
+    }
+    return null;
+  };
+}
+
+/** For each position, the quote that ends a string whose content goes on from there; -1 when none does. */
+function closingQuotes(text: string): Int32Array {
+  const closing = new Int32Array(text.length + 2).fill(-1);
+  for (let i = text.length - 1; i >= 0; i--) {
+    const c = text[i];
+    if (c === '"') closing[i] = i;
+    else if (c !== '\\') closing[i] = closing[i + 1];
+    else if (i + 1 < text.length && !isLineEnd(text[i + 1])) closing[i] = closing[i + 2];
+  }
+  return closing;
+}
+
+function isLineEnd(c: string): boolean {
+  return c === '\n' || c === '\r' || c === '\u2028' || c === '\u2029';
 }
 
 /** Index just past the value that starts at `i` (the end of the text when it is cut). */

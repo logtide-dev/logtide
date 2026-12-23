@@ -31,7 +31,7 @@ describe('IncidentStatusBadge', () => {
 
   it('uses tone tokens with no raw palette classes', () => {
     const { container } = render(IncidentStatusBadge, { props: { status: 'investigating' } });
-    expect(container.innerHTML).toContain('text-warning-text');
+    expect(container.innerHTML).toContain('text-info-text');
     expect(container.innerHTML).not.toMatch(/bg-(blue|yellow|green|gray)-\d/);
   });
 

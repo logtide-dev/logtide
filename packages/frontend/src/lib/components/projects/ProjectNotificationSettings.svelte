@@ -13,6 +13,7 @@
   import Label from '$lib/components/ui/label/label.svelte';
   import { Checkbox } from '$lib/components/ui/checkbox';
   import Spinner from '$lib/components/Spinner.svelte';
+  import GoLink from '$lib/components/app/GoLink.svelte';
 
   interface Props {
     projectId: string;
@@ -86,7 +87,7 @@
     if (!preview) return '';
     const names = preview.destinations.map((d) => `${d.name} (${d.type})`);
     if (preview.fallback) names.push('organization owners and admins by email');
-    return names.length > 0 ? names.join(', ') : 'nobody (no channel is configured)';
+    return names.length > 0 ? names.join(', ') : 'nobody (no destination is configured)';
   });
 
   const parsedMinutes = $derived(Number(minutes));
@@ -140,11 +141,11 @@
     {/if}
 
     <fieldset class="space-y-3" disabled={!canManage}>
-      <legend class="text-sm font-medium">Health notification channels</legend>
+      <legend class="text-sm font-medium">Health notification destinations</legend>
       {#if channels.length === 0}
-        <p class="text-sm text-muted-foreground">
-          No enabled channels yet.
-          <a href="/dashboard/settings/channels" class="text-primary hover:underline">Add a channel</a>
+        <p class="flex flex-wrap items-center gap-x-3 text-sm text-muted-foreground">
+          <span>No enabled destinations yet.</span>
+          <GoLink href="/dashboard/settings/channels">Add a destination</GoLink>
         </p>
       {:else}
         <ul class="grid gap-2 sm:grid-cols-2">
@@ -165,9 +166,9 @@
         </ul>
       {/if}
       {#if selected.length === 0 && preview}
-        <p class="text-sm text-muted-foreground" data-testid="org-defaults">
-          Using organization defaults: <span class="text-foreground">{defaultsText}</span>.
-          <a href="/dashboard/settings/notifications/routing" class="text-primary hover:underline">Edit routing</a>
+        <p class="flex flex-wrap items-center gap-x-3 text-sm text-muted-foreground" data-testid="org-defaults">
+          <span>Using organization defaults: <span class="text-foreground">{defaultsText}</span>.</span>
+          <GoLink href="/dashboard/settings/notifications/routing">Edit routing</GoLink>
         </p>
       {/if}
     </fieldset>
@@ -187,7 +188,7 @@
       <p class="text-xs text-muted-foreground" data-testid="silent-hint">
         Off by default: a project can be quiet without being broken (nights, batch jobs, low traffic).
         Turn it on only if this project should send data all the time. To know whether a service is up,
-        use an <a href="/dashboard/uptime" class="text-primary hover:underline">uptime monitor</a>
+        use an <a href="/dashboard/uptime" class="text-primary-text hover:underline">uptime monitor</a>
         instead: a heartbeat your app pings, or a log heartbeat on one service.
       </p>
     </div>

@@ -457,7 +457,7 @@ describe('span alert rule routes', () => {
      */
     const oldWorker = async (id: string) => {
       const row = await db.selectFrom('alert_rules').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
-      return (alertsService as any).checkRule(row, new Map(), new Date());
+      return (alertsService as any).checkRule(row, [projectId], new Date());
     };
 
     it('never fires a span rule, also not after an update', async () => {

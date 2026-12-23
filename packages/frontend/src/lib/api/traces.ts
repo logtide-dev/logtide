@@ -1,3 +1,4 @@
+import { viewerTimeZone } from '$lib/utils/day-buckets';
 import { projectIdsParam } from '$lib/utils/scope-ids';
 import { getApiBaseUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
@@ -60,6 +61,8 @@ export interface TraceFilters {
   operation?: string;
   /** Root service of the trace. Arrays are sent as repeated keys, never joined. */
   rootService?: string | string[];
+  /** Services the trace passes through, whatever its root; repeated keys. */
+  touches?: string | string[];
   /** Root operation name, exact match. */
   operationExact?: string;
   /** Whitespace separated field clauses (log query grammar), metadata keys only. */
@@ -83,6 +86,10 @@ export interface TraceFacets {
 }
 
 export interface TraceVolumeBucket {
+  /** Daily buckets only: the zone whose day this is. */
+  dayZone?: string;
+  /** The first day, when the range starts inside it. */
+  partial?: true;
   time: string;
   total: number;
   errors: number;
@@ -264,6 +271,10 @@ export interface SpanHeatmapResponse {
   cells: Array<{ time: string; bucket: number; count: number; errorCount: number }>;
   bucketSeconds: number;
   estimated?: boolean;
+  /** Daily columns only: the zone whose days they are. */
+  dayZone?: string;
+  /** Starts of those days when they are not UTC days. */
+  starts?: string[];
 }
 
 export interface SpanAttributeKey {
@@ -278,7 +289,22 @@ export interface SpanRankResponse {
   total: number;
 }
 
-export type ConversationSortBy = 'lastAt' | 'turns' | 'tokens' | 'errors';
+/** The cost of model calls and embeddings. */
+export interface Cost {
+  /** Null when nothing could be priced. */
+  usd: number | null;
+  /** The real cost is higher than `usd`. */
+  partial: boolean;
+  missingModels: string[];
+  unpricedTokens: boolean;
+  missingUsage: boolean;
+  /** Turns that were sampled out are not counted. */
+  sampled: boolean;
+  /** Calls reported more cached tokens than input. */
+  cacheOutsideInput: boolean;
+}
+
+export type ConversationSortBy = 'lastAt' | 'turns' | 'calls' | 'tokens' | 'errors';
 
 interface ConversationCounts {
   turns: number;
@@ -300,6 +326,28 @@ export interface ConversationRow extends ConversationCounts {
   projectIds: string[];
   /** The project of the first turn. */
   firstProjectId: string;
+  /** Null when it could not be read. */
+  cost: Cost | null;
+}
+
+export interface ConversationsResponse {
+  conversations: ConversationRow[];
+  total: number;
+  /** A search that could not look at every conversation: there may be more matches. */
+  totalAtLeast?: boolean;
+  /** How many of the most recently active conversations had their first message searched, when not all did. */
+  messagesSearched?: number;
+  /** How many id matches the sort was over, when more match. */
+  idMatchesCapped?: number;
+}
+
+export interface ConversationFilters {
+  services: string[];
+  models: string[];
+  /** More services than the list holds. */
+  servicesCapped?: boolean;
+  /** Set when the models are those seen since then, not over the whole range. */
+  modelsFrom?: string;
 }
 
 /** One trace of a conversation. */
@@ -326,12 +374,13 @@ export interface ConversationTurn {
   /** The model call that gave the answer. */
   spanId: string | null;
   sampled: boolean;
+  cost: Cost | null;
 }
 
 export interface ConversationTurnsResponse {
   id: string;
   total: number;
-  summary: ConversationCounts;
+  summary: ConversationCounts & { cost: Cost | null };
   /** Every turn in order, the last 1,000 when there are more. */
   traceIds: string[];
   turns: ConversationTurn[];
@@ -372,7 +421,7 @@ export class TracesAPI {
     if (filters.projectId !== undefined) {
       params.append('projectId', projectIdsParam(filters.projectId));
     }
-    for (const key of ['service', 'rootService'] as const) {
+    for (const key of ['service', 'rootService', 'touches'] as const) {
       const raw = filters[key];
       if (!raw) continue;
       for (const value of Array.isArray(raw) ? raw : [raw]) params.append(key, value);
@@ -435,6 +484,9 @@ export class TracesAPI {
   ): Promise<TraceVolumeBucket[]> {
     const params = new URLSearchParams();
     this.appendFilters(params, filters);
+
+    // Ranges long enough for daily buckets use the viewer's days.
+    params.append('timezone', viewerTimeZone());
 
     const response = await fetch(`${getApiBaseUrl()}/traces/volume?${params.toString()}`, {
       method: 'GET',
@@ -532,6 +584,22 @@ export class TracesAPI {
       throw new Error(`Failed to fetch trace stats: ${response.statusText}`);
     }
 
+    return response.json();
+  }
+
+  /** Totals of exactly the traces the list shows under `filters`; the p95 is of their durations. */
+  async getFilteredStats(
+    filters: Omit<TraceFilters, 'sortBy' | 'sortOrder' | 'limit' | 'offset'>,
+  ): Promise<Omit<TraceStats, 'p95_duration_ms'> & { p95_duration_ms: number | null }> {
+    const params = new URLSearchParams();
+    this.appendFilters(params, filters);
+    const response = await fetch(`${getApiBaseUrl()}/traces/stats/filtered?${params.toString()}`, {
+      method: 'GET',
+      headers: this.getHeaders(),
+    });
+    if (!response.ok) {
+      throw new Error(`Failed to fetch trace stats: ${response.statusText}`);
+    }
     return response.json();
   }
 
@@ -661,7 +729,8 @@ export class TracesAPI {
   async createTracesEventSource(
     filters: Pick<
       TraceFilters,
-      'projectId' | 'service' | 'rootService' | 'error' | 'minDurationMs' | 'maxDurationMs' | 'operationExact'
+      | 'projectId' | 'service' | 'rootService' | 'touches' | 'error' | 'minDurationMs' | 'maxDurationMs'
+      | 'operation' | 'operationExact' | 'attr'
     >,
   ): Promise<EventSource> {
     // Same encoding as the list: array filters are repeated keys, never joined on commas.
@@ -778,14 +847,22 @@ export class TracesAPI {
     from: string;
     to: string;
     q?: string;
+    hasService?: string;
+    model?: string;
+    hasErrors?: boolean;
     sortBy?: ConversationSortBy;
     sortOrder?: 'asc' | 'desc';
     limit?: number;
     offset?: number;
-  }): Promise<{ conversations: ConversationRow[]; total: number }> {
+  }): Promise<ConversationsResponse> {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(p)) if (value !== undefined) params.append(key, key === 'projectId' ? projectIdsParam(value as string | string[]) : String(value));
     return this.getSpanJson('/conversations', params);
+  }
+
+  getConversationFilters(p: { projectId: string | string[]; from: string; to: string }): Promise<ConversationFilters> {
+    const params = new URLSearchParams({ projectId: projectIdsParam(p.projectId), from: p.from, to: p.to });
+    return this.getSpanJson('/conversations/filters', params);
   }
 
   getConversationTurns(p: {
@@ -804,6 +881,7 @@ export class TracesAPI {
   getSpanHeatmap(f: SpanFilters): Promise<SpanHeatmapResponse> {
     const params = new URLSearchParams();
     this.appendSpanFilters(params, f);
+    params.append('timezone', viewerTimeZone());
     return this.getSpanJson<SpanHeatmapResponse>('/heatmap', params);
   }
 
@@ -822,6 +900,12 @@ export class TracesAPI {
     if (p.limit != null) params.append('limit', String(p.limit));
     const data = await this.getSpanJson<{ keys?: SpanAttributeKey[] }>('/attribute-keys', params);
     return data.keys ?? [];
+  }
+
+  /** The cost of the model calls of one trace, by span id. */
+  async getSpanCosts(projectId: string, traceId: string): Promise<Record<string, Cost>> {
+    const params = new URLSearchParams({ projectId, traceId });
+    return (await this.getSpanJson<{ costs: Record<string, Cost> }>('/costs', params)).costs;
   }
 
   getSpanRank(p: {

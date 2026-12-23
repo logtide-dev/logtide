@@ -7,6 +7,7 @@ import { settingsService } from '../settings/service.js';
 import { bootstrapService } from '../bootstrap/service.js';
 import { streamTicketService } from '../streaming/stream-ticket-service.js';
 import { matchesServiceToken } from './middleware.js';
+import { asIngestError } from '../ingestion/storage-write.js';
 import { isAllowedByAllowlist, normalizeIp } from './origin-allowlist.js';
 
 declare module 'fastify' {
@@ -109,7 +110,11 @@ const authPlugin: FastifyPluginAsync = async (fastify) => {
 
     // 2. Try API key (priority for ingestion/machine-to-machine)
     if (apiKey) {
-      const result = await apiKeysService.verifyApiKey(apiKey);
+      // A key that cannot be looked up is not a wrong key, and a 500 makes
+      // OpenTelemetry exporters drop what they were sending.
+      const result = await apiKeysService.verifyApiKey(apiKey).catch((err: unknown) => {
+        throw asIngestError(err);
+      });
 
       if (!result) {
         // Attribute attempts with a revoked key to its project (health check).

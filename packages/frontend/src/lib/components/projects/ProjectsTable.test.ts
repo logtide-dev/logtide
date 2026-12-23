@@ -1,3 +1,4 @@
+import { openRowMenu } from '$lib/test-utils/row-menu';
 import { describe, it, expect } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/svelte';
 import ProjectsTable from './ProjectsTable.svelte';
@@ -35,7 +36,7 @@ describe('ProjectsTable', () => {
     expect(screen.getByRole('link', { name: 'Alpha' })).toHaveAttribute('href', '/dashboard/projects/a');
   });
 
-  it('shows Connect only for projects with no data', () => {
+  it('shows Connect only for projects with no data', async () => {
     render(ProjectsTable, {
       ...base,
       health: {
@@ -47,10 +48,8 @@ describe('ProjectsTable', () => {
     const connect = screen.getAllByRole('link', { name: 'Connect' });
     expect(connect).toHaveLength(1);
     expect(connect[0]).toHaveAttribute('href', '/dashboard/projects/c/settings#connect');
-    expect(screen.getAllByRole('link', { name: 'Project settings' })[0]).toHaveAttribute(
-      'href',
-      '/dashboard/projects/a',
-    );
+    expect(await openRowMenu('Alpha')).toEqual(['Open logs', 'Project settings']);
+    expect(screen.getByRole('menuitem', { name: 'Project settings' })).toHaveAttribute('href', '/dashboard/projects/a/settings');
   });
 
   it('defaults to last event descending, missing last', () => {

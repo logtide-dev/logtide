@@ -7,9 +7,7 @@
 import {
   quickAddJob,
   parseCronItems,
-  run,
   type TaskList,
-  type Runner,
   type Job as GraphileJob,
   type JobHelpers,
   type ParsedCronItem,
@@ -26,6 +24,7 @@ import type {
   JobProcessor,
 } from '../abstractions/types.js';
 import { attachContextToPayload } from '../../context/bullmq-context.js';
+import { GraphileRunner } from './graphile-runner.js';
 
 /**
  * Convert Graphile Job + payload to unified IJob interface
@@ -135,11 +134,10 @@ export class GraphileQueueAdapter<T = unknown> implements IQueueAdapter<T>, ICro
 export class GraphileWorkerManager {
   private static instance: GraphileWorkerManager | null = null;
 
-  private runner: Runner | null = null;
+  private runner: GraphileRunner | null = null;
   private taskList: TaskList = {};
   private pool: Pool | null = null;
   private workers: Map<string, GraphileWorkerAdapter<unknown>> = new Map();
-  private isRunning = false;
   private cronItems: ParsedCronItem[] = [];
 
   private constructor() {}
@@ -203,7 +201,7 @@ export class GraphileWorkerManager {
    * Start the runner (call after all tasks are registered)
    */
   async start(): Promise<void> {
-    if (this.isRunning || !this.pool) {
+    if (this.runner || !this.pool) {
       return;
     }
 
@@ -217,18 +215,11 @@ export class GraphileWorkerManager {
     }
 
     try {
-      this.runner = await run({
-        pgPool: this.pool,
-        taskList: this.taskList,
-        parsedCronItems: this.cronItems,
-        concurrency: 5,
-        pollInterval: 1000, // 1 second
-        noHandleSignals: true, // We handle signals ourselves
-      });
-
-      this.isRunning = true;
+      this.runner = new GraphileRunner(this.pool, { taskList: this.taskList, cronItems: this.cronItems });
+      await this.runner.start();
       console.log(`[Graphile] Worker started with ${Object.keys(this.taskList).length} tasks`);
     } catch (error) {
+      this.runner = null;
       console.error('[Graphile] Failed to start worker:', error);
       throw error;
     }
@@ -238,14 +229,13 @@ export class GraphileWorkerManager {
    * Stop the runner gracefully
    */
   async stop(): Promise<void> {
-    if (!this.isRunning || !this.runner) {
+    if (!this.runner) {
       return;
     }
 
     try {
       await this.runner.stop();
       this.runner = null;
-      this.isRunning = false;
       console.log('[Graphile] Worker stopped');
     } catch (error) {
       console.error('[Graphile] Error stopping worker:', error);
@@ -253,10 +243,10 @@ export class GraphileWorkerManager {
   }
 
   /**
-   * Check if runner is active
+   * Whether jobs can be worked on now: false while the runner is stopped or cannot reach the database
    */
   isActive(): boolean {
-    return this.isRunning;
+    return this.runner?.isHealthy() ?? false;
   }
 
   /**

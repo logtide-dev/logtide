@@ -23,6 +23,7 @@
     statusUpdateSeverityTone,
     statusUpdateStatusLabel,
   } from '$lib/components/monitoring/monitor-meta';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   const theme = $derived($themeStore);
 
@@ -293,9 +294,7 @@
       </p>
     </div>
   {:else if fetchError && !data}
-    <div class="rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-center text-sm text-destructive-text" role="alert">
-      {fetchError}
-    </div>
+    <Notice tone="danger" text={fetchError} />
   {:else if data && overall}
     {@const bannerTone = overall.tone()}
     <PublicStatusHeader
@@ -387,7 +386,7 @@
       </p>
       <p>
         Powered by
-        <a href="https://logtide.dev" class="font-medium text-primary underline-offset-2 hover:underline">LogTide</a>
+        <a href="https://logtide.dev" class="font-medium text-primary-text underline-offset-2 hover:underline">LogTide</a>
       </p>
     </div>
   {/if}

@@ -1,3 +1,4 @@
+import { chooseRowAction } from '$lib/test-utils/row-menu';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 
@@ -186,7 +187,8 @@ describe('StatusPageSettings', () => {
   it('subscribers removal asks for confirmation', async () => {
     renderSettings();
     await ready();
-    await fireEvent.click(await screen.findByRole('button', { name: 'Remove a@example.com' }));
+    await screen.findByRole('button', { name: 'Actions for a@example.com' });
+    await chooseRowAction('a@example.com', 'Remove');
     const dialog = await screen.findByRole('alertdialog');
     expect(api.removeStatusSubscriber).not.toHaveBeenCalled();
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Remove subscriber' }));

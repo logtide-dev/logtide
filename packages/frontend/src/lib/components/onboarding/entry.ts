@@ -30,11 +30,17 @@ export function decideEntry(input: EntryInput): EntryDecision {
   const { server } = input;
   const ids = { organizationId: server.organizationId, projectId: server.projectId };
 
-  if (server.completed || server.skipped) {
+  // Whoever skipped is never brought back: "Resume setup" clears the skip first.
+  // The dashboard does not send them here again, with or without an organization.
+  if (server.skipped) {
+    return { kind: 'redirect', to: '/dashboard' };
+  }
+
+  if (server.completed) {
     if (input.organizationCount > 0) {
       return { kind: 'redirect', to: '/dashboard' };
     }
-    // Finished (or skipped) before, but the user has no organization any more
+    // Finished before, but the user has no organization any more
     // (deleted or removed): RequireOrganization sends them here, so offer the
     // workspace step instead of bouncing back to /dashboard forever.
     return { kind: 'step', step: 'workspace', organizationId: null, projectId: null };

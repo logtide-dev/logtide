@@ -1,11 +1,13 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import type { ProjectBasic } from '$lib/api/admin';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import MoreActions from '$lib/components/app/MoreActions.svelte';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn, DataTableSort } from '$lib/components/app/data-table';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import { Badge } from "$lib/components/ui/badge";
-  import { Button } from '$lib/components/ui/button';
   import { formatCount } from '$lib/utils/format-number';
 
   interface Props {
@@ -13,10 +15,14 @@
     sort?: DataTableSort;
     loading?: boolean;
     empty?: Snippet;
+    /** How many there are over all pages. */
+    total?: number;
+    /** The pages, at the foot of the card. */
+    footer?: Snippet;
     onDelete: (project: ProjectBasic) => void;
   }
 
-  let { projects, sort = $bindable(undefined), loading = false, empty, onDelete }: Props = $props();
+  let { projects, sort = $bindable(undefined), loading = false, empty, total = projects.length, footer, onDelete }: Props = $props();
 
   const asCell = (s: unknown) => s as Snippet<[ProjectBasic]>;
 
@@ -31,13 +37,13 @@
   }
 
   const columns: DataTableColumn<ProjectBasic>[] = [
-    { key: 'name', header: 'Project', sortable: true, class: 'min-w-[12rem] max-w-[22rem]', cell: asCell(nameCell) },
-    { key: 'organization', header: 'Organization', sortable: true, class: 'min-w-[10rem]', cell: asCell(orgCell) },
-    { key: 'logs', header: 'Logs (30d)', class: 'text-right tabular-nums', cell: asCell(logsCell) },
-    { key: 'keys', header: 'API keys', class: 'text-right tabular-nums', cell: asCell(keysCell) },
-    { key: 'rules', header: 'Alert rules (enabled / total)', class: 'text-right tabular-nums', cell: asCell(rulesCell) },
-    { key: 'created_at', header: 'Created', sortable: true, class: 'whitespace-nowrap', cell: asCell(createdCell) },
-    { key: 'actions', header: '', class: 'w-[1%] whitespace-nowrap text-right', cell: asCell(actionsCell) },
+    { key: 'name', header: 'Project', sortable: true, main: true, cell: asCell(nameCell) },
+    { key: 'organization', header: 'Organization', sortable: true, priority: 1, cell: asCell(orgCell) },
+    { key: 'logs', header: 'Logs (30d)', priority: 2, class: 'text-right tabular-nums', cell: asCell(logsCell) },
+    { key: 'keys', header: 'API keys', priority: 4, class: 'text-right tabular-nums', cell: asCell(keysCell) },
+    { key: 'rules', header: 'Alert rules', priority: 5, class: 'text-right tabular-nums', cell: asCell(rulesCell) },
+    { key: 'created_at', header: 'Created', sortable: true, priority: 3, cell: asCell(createdCell) },
+    { key: 'actions', header: '', cell: asCell(actionsCell) },
   ];
 </script>
 
@@ -46,7 +52,7 @@
     <div class="flex items-center gap-2">
       <a
         href="/dashboard/admin/projects/{p.id}"
-        class="truncate font-medium underline-offset-4 hover:text-primary hover:underline"
+        class="truncate font-medium underline-offset-4 hover:text-primary-text hover:underline"
       >
         {p.name}
       </a>
@@ -55,7 +61,7 @@
       {/if}
     </div>
     {#if p.description}
-      <p class="line-clamp-1 text-xs text-muted-foreground" title={p.description}>{p.description}</p>
+      <p class="truncate text-xs text-muted-foreground">{p.description}</p>
     {/if}
   </div>
 {/snippet}
@@ -63,7 +69,7 @@
 {#snippet orgCell(p: ProjectBasic)}
   <a
     href="/dashboard/admin/organizations/{p.organizationId ?? p.organization_id}"
-    class="underline-offset-4 hover:text-primary hover:underline"
+    class="underline-offset-4 hover:text-primary-text hover:underline"
   >
     {p.organization_name}
   </a>
@@ -79,32 +85,33 @@
 
 {#snippet actionsCell(p: ProjectBasic)}
   {#if !p.deletedAt}
-    <Button variant="ghost" size="sm" class="text-destructive-text" onclick={() => onDelete(p)}>Delete</Button>
+    <MoreActions row label="Actions for {p.name}" actions={[{ label: 'Delete', icon: Trash2, destructive: true, onSelect: () => onDelete(p) }]} />
   {/if}
 {/snippet}
 
 {#snippet mobileRow(p: ProjectBasic)}
   <div class="space-y-1.5">
     <div class="flex items-start justify-between gap-2">
-      <a href="/dashboard/admin/projects/{p.id}" class="min-w-0 truncate font-medium hover:text-primary">{p.name}</a>
+      <a href="/dashboard/admin/projects/{p.id}" class="min-w-0 truncate font-medium hover:text-primary-text">{p.name}</a>
       {#if p.deletedAt}<Badge variant="outline">Deleted</Badge>{/if}
+      {@render actionsCell(p)}
     </div>
     <p class="text-xs text-muted-foreground">{p.organization_name}</p>
     <p class="text-xs text-muted-foreground">
       {formatCount(logsOf(p))} logs (30d) - {formatCount(p.apiKeysCount)} keys - {rulesLabel(p)} rules
     </p>
-    {#if !p.deletedAt}
-      <Button variant="ghost" size="sm" class="text-destructive-text" onclick={() => onDelete(p)}>Delete project</Button>
-    {/if}
   </div>
 {/snippet}
 
-<DataTable
-  {columns}
-  rows={projects}
-  {loading}
-  rowKey={(p) => p.id}
-  bind:sort
-  mobileRow={asCell(mobileRow)}
-  {empty}
-/>
+<ListPanel label="Projects" count={total} noun={['project', 'projects']} {loading} {footer}>
+  <DataTable
+    {columns}
+    rows={projects}
+    {loading}
+    rowKey={(p) => p.id}
+    rowHref={(p) => `/dashboard/admin/projects/${p.id}`}
+    bind:sort
+    mobileRow={asCell(mobileRow)}
+    {empty}
+  />
+</ListPanel>

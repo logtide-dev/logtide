@@ -1,3 +1,4 @@
+import { chooseRowAction, openRowMenu } from '$lib/test-utils/row-menu';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within, cleanup } from '@testing-library/svelte';
 
@@ -109,16 +110,15 @@ describe('MonitorList', () => {
   it('a member sees the monitors without pause, edit, duplicate, delete or create', () => {
     renderList({ canManage: false });
     expect(screen.getByText('API health')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^(Pause|Resume|Edit|Duplicate|Delete) / })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Actions for / })).toBeNull();
     cleanupAndRenderEmpty();
     expect(screen.getByText('No monitors yet')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Create monitor' })).toBeNull();
   });
 
-  it('an admin sees the row actions', () => {
+  it('an admin has one menu per row, in words, with Delete last', async () => {
     renderList();
-    expect(screen.getByRole('button', { name: 'Edit API health' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Delete API health' })).toBeInTheDocument();
+    expect(await openRowMenu('API health')).toEqual(['Pause', 'Edit', 'Duplicate', 'Delete']);
   });
 
   it('summary cards count total, up, down and paused', () => {
@@ -153,14 +153,14 @@ describe('MonitorList', () => {
   it('paused monitors show the Paused tone and a Resume action', async () => {
     const { props } = renderList();
     expect(screen.getAllByText('Paused').length).toBeGreaterThan(0);
-    await fireEvent.click(screen.getByRole('button', { name: 'Resume Cron job' }));
+    await chooseRowAction('Cron job', 'Resume');
     await waitFor(() => expect(store.update).toHaveBeenCalledWith('c', 'org-1', { enabled: true }));
     await waitFor(() => expect(props.onChanged).toHaveBeenCalled());
   });
 
   it('pausing a monitor that is down asks first and warns about the incident', async () => {
     const { props } = renderList();
-    await fireEvent.click(screen.getByRole('button', { name: 'Pause Billing' }));
+    await chooseRowAction('Billing', 'Pause');
     const dialog = await screen.findByRole('alertdialog');
     expect(store.update).not.toHaveBeenCalled();
     expect(dialog.textContent).toMatch(/closes its open incident without a recovery notification/);
@@ -171,13 +171,13 @@ describe('MonitorList', () => {
 
   it('pausing a monitor that is up needs no confirmation', async () => {
     renderList();
-    await fireEvent.click(screen.getByRole('button', { name: 'Pause API health' }));
+    await chooseRowAction('API health', 'Pause');
     await waitFor(() => expect(store.update).toHaveBeenCalledWith('a', 'org-1', { enabled: false }));
   });
 
   it('Delete opens a ConfirmDialog and calls the API only after confirmation', async () => {
     const { props } = renderList();
-    await fireEvent.click(screen.getByRole('button', { name: 'Delete Billing' }));
+    await chooseRowAction('Billing', 'Delete');
     const dialog = await screen.findByRole('alertdialog');
     expect(store.delete).not.toHaveBeenCalled();
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete monitor' }));
@@ -198,13 +198,6 @@ describe('MonitorList', () => {
     expect(screen.getByRole('link', { name: 'Public API' })).toBeInTheDocument();
     expect(screen.getByText('internal-api-01')).toBeInTheDocument();
   });
-
-  it('icon buttons carry aria-labels', () => {
-    renderList();
-    for (const verb of ['Pause API health', 'Edit API health', 'Duplicate API health', 'Delete API health']) {
-      expect(screen.getByRole('button', { name: verb })).toBeInTheDocument();
-    }
-  });
 });
 
 describe('MonitorList project labels', () => {
@@ -222,5 +215,29 @@ describe('MonitorList project labels', () => {
   it('shows no label for a single project', () => {
     renderList({ monitors: [monitor({ id: 'x', name: 'Only' })], projects: [{ id: 'proj-1', name: 'Alpha' }] });
     expect(screen.queryByTestId('monitor-project')).toBeNull();
+  });
+});
+
+describe('MonitorList on a phone', () => {
+  it('shows the days left of a domain and keeps every action', async () => {
+    const real = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('max-width'),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const domain = monitor({ id: 'd', name: 'Shop domain', type: 'domain' });
+      domain.status!.detail = { phase: 'warning', daysRemaining: 21 } as never;
+      render(MonitorList, {
+        props: { monitors: [domain], loading: false, orgId: 'org-1', onEdit: vi.fn(), onDuplicate: vi.fn(), onChanged: vi.fn() },
+      });
+      expect(screen.queryByRole('table')).toBeNull();
+      expect(screen.getByText('21 days left')).toBeInTheDocument();
+      expect(await openRowMenu('Shop domain')).toEqual(['Pause', 'Edit', 'Duplicate', 'Delete']);
+    } finally {
+      window.matchMedia = real;
+    }
   });
 });

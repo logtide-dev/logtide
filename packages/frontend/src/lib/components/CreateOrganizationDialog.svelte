@@ -13,6 +13,7 @@
     organizationLimitMessage,
     type UserOrganizationLimits,
   } from '$lib/utils/limits';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     onSubmit: (data: { name: string; description?: string }) => Promise<void>;
@@ -118,13 +119,7 @@
       </div>
 
       {#if blockedMessage}
-        <div
-          class="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm"
-          role="status"
-          data-testid="org-limit-reached"
-        >
-          {blockedMessage}
-        </div>
+        <Notice tone="warning" compact text={blockedMessage} data-testid="org-limit-reached" />
       {:else if limitLines.length > 0}
         <p class="text-xs text-muted-foreground" data-testid="org-limit-usage">
           {limitLines.join(' ')}
@@ -132,9 +127,7 @@
       {/if}
 
       {#if error}
-        <div class="text-sm text-destructive bg-destructive/10 p-3 rounded-md">
-          {error}
-        </div>
+        <Notice tone="danger" compact text={error} />
       {/if}
 
       <DialogFooter>

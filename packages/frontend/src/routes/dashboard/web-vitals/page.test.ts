@@ -26,6 +26,7 @@ vi.mock('$lib/stores/organization', async () => {
 });
 
 import { page } from '$app/state';
+import { goto } from '$app/navigation';
 import { scopeStore } from '$lib/stores/scope';
 import { capabilitiesStore } from '$lib/stores/capabilities';
 import WebVitalsPage from './+page.svelte';
@@ -123,6 +124,23 @@ describe('web vitals page', () => {
     expect(lcp.className).toContain('destructive');
     const cls = cells.find((c) => c.textContent?.includes('0.050'))!;
     expect(cls.getAttribute('data-rating')).toBe('good');
+  });
+
+  it('says how many routes it shows and keeps the order in the address', async () => {
+    const route = (name: string, samples: number, lcp?: number) => ({
+      route: name,
+      samples,
+      metrics: lcp === undefined ? {} : { LCP: { p75: lcp, rating: 'good', samples } },
+    });
+    const routes = [route('/none', 100), ...Array.from({ length: 24 }, (_, i) => route(`/r${i}`, 50 - i, 1000 + i))];
+    h.getSummary.mockResolvedValue(summary({ routes, totalRoutes: 25 }));
+    (page as { url: URL }).url = new URL('http://localhost/dashboard/web-vitals?sort=LCP&order=desc');
+    render(WebVitalsPage);
+    expect(await screen.findByTestId('routes-count')).toHaveTextContent('20 of 25 routes');
+    expect(screen.getByText('/r23')).toBeInTheDocument();
+    expect(screen.queryByText('/none')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: /Samples/ }));
+    expect(vi.mocked(goto).mock.calls.at(-1)![0].toString()).toContain('sort=samples&order=asc');
   });
 
   it('scope change refetches', async () => {

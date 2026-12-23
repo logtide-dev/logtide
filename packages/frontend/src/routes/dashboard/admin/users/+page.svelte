@@ -6,6 +6,8 @@
     import { goto } from "$app/navigation";
     import { page } from "$app/state";
     import { adminAPI, type UserBasic, type UserSort } from "$lib/api/admin";
+    import ListFilters from '$lib/components/app/ListFilters.svelte';
+    import ListSearch from '$lib/components/app/ListSearch.svelte';
     import PageHeader from "$lib/components/app/PageHeader.svelte";
     import EmptyState from "$lib/components/app/EmptyState.svelte";
     import Pagination from "$lib/components/app/Pagination.svelte";
@@ -29,6 +31,7 @@
     import * as Dialog from "$lib/components/ui/dialog";
     import { Search, UserPlus } from "@lucide/svelte";
     import { toastStore } from "$lib/stores/toast";
+    import Notice from "$lib/components/app/Notice.svelte";
 
     const LIMIT = 50;
     const DEFAULT_SORT: DataTableSort = { key: "created_at", dir: "desc" };
@@ -234,7 +237,7 @@
     >
         {#snippet actions()}
             <RefreshControl refresh={autoRefresh} busy={loading} />
-            <Button
+            <Button {@attach shortcutKey(PAGE_KEYS.create, 'New user')}
                 onclick={() => {
                     resetCreateForm();
                     showCreateDialog = true;
@@ -246,24 +249,15 @@
         {/snippet}
     </PageHeader>
 
-    <div class="flex flex-wrap items-end gap-3">
-        <div class="relative min-w-[14rem] flex-1">
-            <Search
-                class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
-                aria-hidden="true"
-            />
-            <Input
-                {@attach shortcutKey(PAGE_KEYS.search, 'Search users')} type="search"
-                aria-label="Search users by email or name"
+    <ListFilters>
+        <ListSearch
+            label="Search users by email or name"
                 placeholder="Search by email or name"
                 bind:value={searchInput}
                 oninput={onSearchInput}
-                class="pl-10 max-md:h-11"
-            />
-        </div>
-        <label class="grid gap-1 text-xs font-medium text-muted-foreground">
-            Role
+        />
             <SelectField
+                aria-label="Role"
                 class="w-40 max-md:h-11"
                 value={role}
                 onValueChange={(v) => navigate({ role: v, page: 1 })}
@@ -273,10 +267,8 @@
                     { value: "user", label: "Users" },
                 ]}
             />
-        </label>
-        <label class="grid gap-1 text-xs font-medium text-muted-foreground">
-            Status
             <SelectField
+                aria-label="Status"
                 class="w-40 max-md:h-11"
                 value={status}
                 onValueChange={(v) => navigate({ status: v, page: 1 })}
@@ -286,8 +278,7 @@
                     { value: "disabled", label: "Disabled" },
                 ]}
             />
-        </label>
-    </div>
+    </ListFilters>
 
     {#if error && !loaded}
         <EmptyState variant="error" title="Could not load users" description={error}>
@@ -299,6 +290,7 @@
         <div class="space-y-4" aria-busy={loading}>
             <div class={loading && loaded ? "opacity-70 transition-opacity" : "transition-opacity"}>
                 <AdminUsersTable
+                    {total}
                     {users}
                     loading={!loaded}
                     bind:sort={() => sort, (s) => navigate({ sort: s, page: 1 })}
@@ -314,20 +306,21 @@
                             <EmptyState variant="no-data" title="No users yet" description="Create the first account with the button above." />
                         {/if}
                     {/snippet}
+                    {#snippet footer()}
+                    <Pagination
+                        page={pageNum}
+                        pageSize={LIMIT}
+                        {total}
+                        onPageChange={(p) => navigate({ page: p })}
+                    />
+                    {/snippet}
                 </AdminUsersTable>
             </div>
             {#if error}
-                <p class="text-sm text-destructive-text" role="alert">
-                    {error}
-                    <button type="button" class="underline underline-offset-4" onclick={() => loadUsers()}>Retry</button>
-                </p>
+                <Notice tone="danger" compact text={error}>
+                    {#snippet actions()}<Button size="sm" variant="outline" class="h-8 max-md:h-11" onclick={() => loadUsers()}>Retry</Button>{/snippet}
+                </Notice>
             {/if}
-            <Pagination
-                page={pageNum}
-                pageSize={LIMIT}
-                {total}
-                onPageChange={(p) => navigate({ page: p })}
-            />
         </div>
     {/if}
 </div>
@@ -417,7 +410,7 @@
                     />
                 </div>
                 {#if createError}
-                    <p class="text-sm text-destructive">{createError}</p>
+                    <p class="text-sm text-destructive-text">{createError}</p>
                 {/if}
             </div>
             <Dialog.Footer>

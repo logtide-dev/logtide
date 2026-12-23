@@ -6,10 +6,11 @@
  *
  * @see https://opentelemetry.io/docs/specs/otel/metrics/data-model/
  */
+import { boundedId, boundedName, boundedNumber } from './transformer.js';
 
 import type { MetricRecord, HistogramData, MetricExemplar } from '@logtide/reservoir';
 import { attributesToRecord, sanitizeForPostgres, extractServiceName, nanosToIso, type OtlpKeyValue } from './transformer.js';
-import { isGzipCompressed, decompressGzip } from './parser.js';
+import { isGzipCompressed, decompressGzip, PayloadTooLargeError } from './parser.js';
 import { createRequire } from 'module';
 import {
   EXP_CANONICAL_BOUNDS,
@@ -246,7 +247,7 @@ export function transformOtlpToMetrics(
 
     for (const scopeMetric of resourceMetric.scopeMetrics ?? []) {
       for (const metric of scopeMetric.metrics ?? []) {
-        const metricName = sanitizeForPostgres(metric.name || 'unknown');
+        const metricName = boundedName(sanitizeForPostgres(metric.name || 'unknown'));
         const firstIndex = records.length;
 
         if (metric.gauge) {
@@ -272,10 +273,10 @@ export function transformOtlpToMetrics(
         }
 
         // 1.8 catalog: carry the metric unit and description on every record
-        const unit = typeof metric.unit === 'string' && metric.unit !== '' ? sanitizeForPostgres(metric.unit) : undefined;
+        const unit = typeof metric.unit === 'string' && metric.unit !== '' ? boundedName(sanitizeForPostgres(metric.unit)) : undefined;
         const description =
           typeof metric.description === 'string' && metric.description !== ''
-            ? sanitizeForPostgres(metric.description)
+            ? boundedName(sanitizeForPostgres(metric.description))
             : undefined;
         if (unit !== undefined || description !== undefined) {
           for (let i = firstIndex; i < records.length; i++) {
@@ -353,16 +354,16 @@ function transformHistogramDataPoints(
 ): MetricRecord[] {
   return (histogram.dataPoints ?? []).map((dp) => {
     const histogramData: HistogramData = {
-      sum: dp.sum,
+      sum: boundedNumber(dp.sum),
       count: toNumber(dp.count),
-      min: dp.min,
-      max: dp.max,
+      min: boundedNumber(dp.min),
+      max: boundedNumber(dp.max),
       bucket_counts: dp.bucketCounts?.map(toNumber),
-      explicit_bounds: dp.explicitBounds,
+      explicit_bounds: dp.explicitBounds?.map((bound) => boundedNumber(bound) ?? 0),
     };
 
     // Use sum as the representative value, fallback to 0
-    const value = dp.sum ?? 0;
+    const value = boundedNumber(dp.sum) ?? 0;
 
     return {
       time: nanosToDate(dp.timeUnixNano),
@@ -392,27 +393,27 @@ function transformExpHistogramDataPoints(
 ): MetricRecord[] {
   return (expHistogram.dataPoints ?? []).map((dp) => {
     const histogramData: HistogramData = {
-      sum: dp.sum,
+      sum: boundedNumber(dp.sum),
       count: toNumber(dp.count),
-      min: dp.min,
-      max: dp.max,
+      min: boundedNumber(dp.min),
+      max: boundedNumber(dp.max),
       // Counts on the fixed canonical grid (grid id + counts, no explicit
       // bounds: readers expand the id), so every point of a series is in the
       // same merge class for hist_last / hist_sum.
       ...expToCanonicalBuckets(dp),
-      scale: dp.scale,
+      scale: boundedNumber(dp.scale),
       zero_count: toNumber(dp.zeroCount),
       positive: dp.positive ? {
-        offset: dp.positive.offset ?? 0,
+        offset: boundedNumber(dp.positive.offset) ?? 0,
         bucket_counts: dp.positive.bucketCounts?.map(toNumber) ?? [],
       } : undefined,
       negative: dp.negative ? {
-        offset: dp.negative.offset ?? 0,
+        offset: boundedNumber(dp.negative.offset) ?? 0,
         bucket_counts: dp.negative.bucketCounts?.map(toNumber) ?? [],
       } : undefined,
     };
 
-    const value = dp.sum ?? 0;
+    const value = boundedNumber(dp.sum) ?? 0;
 
     return {
       time: nanosToDate(dp.timeUnixNano),
@@ -442,15 +443,15 @@ function transformSummaryDataPoints(
 ): MetricRecord[] {
   return (summary.dataPoints ?? []).map((dp) => {
     const histogramData: HistogramData = {
-      sum: dp.sum,
+      sum: boundedNumber(dp.sum),
       count: toNumber(dp.count),
       quantile_values: dp.quantileValues?.map((qv) => ({
-        quantile: qv.quantile ?? 0,
-        value: qv.value ?? 0,
+        quantile: boundedNumber(qv.quantile) ?? 0,
+        value: boundedNumber(qv.value) ?? 0,
       })),
     };
 
-    const value = dp.sum ?? 0;
+    const value = boundedNumber(dp.sum) ?? 0;
 
     return {
       time: nanosToDate(dp.timeUnixNano),
@@ -477,8 +478,8 @@ function transformSummaryDataPoints(
  * Prefers asDouble, falls back to asInt, then 0.
  */
 function extractScalarValue(dp: OtlpNumberDataPoint): number {
-  if (dp.asDouble !== undefined) {
-    return dp.asDouble;
+  if (boundedNumber(dp.asDouble) !== undefined) {
+    return dp.asDouble!;
   }
   if (dp.asInt !== undefined) {
     return toNumber(dp.asInt);
@@ -614,6 +615,7 @@ export function expToCanonicalBuckets(
 function toNumber(v: string | number | undefined): number {
   if (v === undefined || v === null) return 0;
   if (typeof v === 'number') return v;
+  if (boundedNumber(v) === undefined) return 0;
   const parsed = Number(v);
   return Number.isNaN(parsed) ? 0 : parsed;
 }
@@ -636,8 +638,8 @@ function extractExemplars(exemplars?: OtlpExemplar[]): MetricExemplar[] | undefi
   }
 
   return exemplars.map((ex) => {
-    const value = ex.asDouble !== undefined
-      ? ex.asDouble
+    const value = boundedNumber(ex.asDouble) !== undefined
+      ? ex.asDouble!
       : toNumber(ex.asInt);
 
     return {
@@ -658,7 +660,7 @@ function extractExemplars(exemplars?: OtlpExemplar[]): MetricExemplar[] | undefi
  * Handles base64 encoded values from protobuf.
  */
 function normalizeHexId(id?: string): string | undefined {
-  if (!id) return undefined;
+  if (!id || !boundedId(id)) return undefined;
 
   // Check if all zeros (invalid per OTLP spec)
   if (/^0+$/.test(id)) return undefined;
@@ -986,6 +988,7 @@ export async function parseOtlpMetricsProtobuf(buffer: Buffer): Promise<OtlpExpo
     try {
       buffer = await decompressGzip(buffer);
     } catch (error) {
+      if (error instanceof PayloadTooLargeError) throw error;
       const errMsg = error instanceof Error ? error.message : 'Unknown error';
       console.error('[OTLP Metrics] Gzip decompression failed:', errMsg);
       throw new Error(`Failed to decompress gzip data: ${errMsg}`);
@@ -1002,6 +1005,14 @@ export async function parseOtlpMetricsProtobuf(buffer: Buffer): Promise<OtlpExpo
     // Not JSON, continue to protobuf parsing
   }
 
+  return decodeOtlpMetricsProtobuf(buffer);
+}
+
+/**
+ * The protobuf decoding alone: no gzip or JSON detection, for a transport that
+ * has already decompressed the message and takes protobuf only.
+ */
+export function decodeOtlpMetricsProtobuf(buffer: Buffer): OtlpExportMetricsRequest {
   // Verify ExportMetricsServiceRequest is available
   if (!ExportMetricsServiceRequest) {
     throw new Error(

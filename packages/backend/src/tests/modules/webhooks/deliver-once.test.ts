@@ -38,7 +38,7 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 function okResponse(status = 200, text = 'ok') {
-  return { ok: status >= 200 && status < 300, status, statusText: 'OK', text: async () => text };
+  return new Response(status === 204 ? null : text, { status, statusText: 'OK' });
 }
 
 describe('deliverOnce', () => {

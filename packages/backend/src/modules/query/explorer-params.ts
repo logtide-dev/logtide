@@ -6,6 +6,8 @@ import type { LogLevel } from '@logtide/shared';
 export const HISTOGRAM_TARGET_BUCKETS = 60;
 
 export interface LogHistogramResponse {
+  /** One-day buckets only: the zone whose days they are. */
+  dayZone?: string;
   buckets: { time: Date; total: number; byLevel: Partial<Record<LogLevel, number>> }[];
   /** The bucket size used (requested or picked automatically). */
   bucketSeconds: number;

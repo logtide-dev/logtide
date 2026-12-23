@@ -1,4 +1,5 @@
 import type { Selectable, Transaction } from 'kysely';
+import { QueryTimeoutError } from '@logtide/reservoir';
 import {
   METRIC_ALERT_MAX_GROUPS,
   METRIC_ALERT_WINDOW_MINUTES,
@@ -18,8 +19,11 @@ import { isPartialResultWarning, MAX_INTERNAL_RAW_SERIES, metricQueryService } f
 import { hooks } from '../../hooks/index.js';
 import { decideThreshold, type LifecycleDecision, type LifecycleSnapshot } from './lifecycle.js';
 import { evaluationQuery } from './metric-config.js';
+import { dueWindows, windowsLost, withGap } from './minute-windows.js';
+import { RULE_CONNECTIONS, withinReadLimit } from './query-limit.js';
 import { openMetricAlertIncident, resolveAlertIncident, retitleMetricAlertIncident } from './incident-sync.js';
-import type { AlertEvaluationResult, AlertNotificationKind } from './types.js';
+import { saveNotices, type AlertNotice } from './pending-notices.js';
+import type { AlertNotificationKind } from './types.js';
 
 /**
  * Metric alert rules (alert_type 'metric', 1.8).
@@ -202,6 +206,9 @@ export function groupsFromResponse(
   const info = response.queries.find((q) => q.id === target.id);
   // A metric that does not exist (yet) is no data, not a broken rule.
   if (info?.error && !info.error.startsWith('Unknown metric')) {
+    // The query service keeps the text of an engine error only.
+    const limit = /exceeded the (\d+) ms time limit/.exec(info.error);
+    if (limit) throw new QueryTimeoutError(Number(limit[1]));
     throw new Error(`Metric alert query ${target.id} failed: ${info.error}`);
   }
 
@@ -233,7 +240,8 @@ export async function computeMetricWindow(
   config: MetricAlertConfig,
   organizationId: string,
   projectIds: string[],
-  now: Date
+  now: Date,
+  signal?: AbortSignal
 ): Promise<MetricWindowResult> {
   const window = metricAlertWindowRange(config.window, now);
   const { from, to } = metricAlertQueryRange(config.window, now);
@@ -251,6 +259,8 @@ export async function computeMetricWindow(
       unfoldedGroups: true,
       maxRawSeries: MAX_INTERNAL_RAW_SERIES,
       rank: { direction: config.condition === 'below' ? 'lowest' : 'highest', from: window.from.toISOString() },
+      engineReads: RULE_CONNECTIONS,
+      ...(signal ? { signal } : {}),
     },
   });
   return groupsFromResponse(config, response, window.from);
@@ -525,6 +535,19 @@ export async function takeMetricInstances(
   return rows.filter((i) => i.state === 'firing');
 }
 
+/** Forget the breaches counted so far, not what fires: they were of another definition. */
+export async function forgetBreaches(
+  executor: Pick<typeof db, 'deleteFrom'>,
+  rule: { id: string; organization_id: string }
+): Promise<void> {
+  await executor
+    .deleteFrom('alert_metric_instances')
+    .where('rule_id', '=', rule.id)
+    .where('organization_id', '=', rule.organization_id)
+    .where('state', '=', 'ok')
+    .execute();
+}
+
 /**
  * Run `fn` while holding a share lock on the rule row, only when the rule is
  * still enabled; null otherwise. Disable / delete need the exclusive lock, so
@@ -610,19 +633,21 @@ async function activeIncidentId(rule: { id: string; organization_id: string }): 
   return row?.id ?? null;
 }
 
-/** Evaluate one metric rule at `now`. Returns the notifications to enqueue. */
+/** Evaluate one metric rule at `now`; `worked` is called when the storage answered. Returns the notifications to enqueue. */
 export async function evaluateMetricRule(
   rule: Selectable<AlertRulesTable>,
-  now: Date
-): Promise<AlertEvaluationResult[]> {
+  now: Date,
+  worked: () => void = () => {}
+): Promise<AlertNotice[]> {
   const config = rule.metric_config as MetricAlertConfig | null;
   if (!config) throw new Error('Metric rule without metric_config');
 
   const projectIds = await metricRuleProjects(rule.organization_id, config.query.projectIds);
   const window: MetricWindowResult =
     projectIds.length > 0
-      ? await computeMetricWindow(config, rule.organization_id, projectIds, now)
+      ? await withinReadLimit((signal) => computeMetricWindow(config, rule.organization_id, projectIds, now, signal))
       : { ...metricWindowFromConfig(config), groups: [] };
+  if (projectIds.length > 0) worked();
 
   return evaluateInstances(rule, config, window, now, (instance, reason) =>
     metricInstancePayload(config, window, instance, reason)
@@ -654,8 +679,7 @@ export async function evaluateInstances(
     reason?: MetricAlertResolveReason
   ) => MetricAlertInstancePayload,
   stillApplies: (trx: Transaction<Database>) => Promise<boolean> = async () => true
-): Promise<AlertEvaluationResult[]> {
-  const alertType = rule.alert_type === 'span' ? 'span' : 'metric';
+): Promise<AlertNotice[]> {
   const readEvaluatedAt = toDate(rule.last_evaluated_at);
   const snoozedUntil = toDate(rule.snoozed_until);
   const renotifyMinutes = rule.renotify_minutes != null ? Number(rule.renotify_minutes) : null;
@@ -663,17 +687,22 @@ export async function evaluateInstances(
   const applied = await db.transaction().execute(async (trx) => {
     const locked = await trx
       .selectFrom('alert_rules')
-      .select(['id', 'state', 'last_triggered_at', 'last_evaluated_at', 'updated_at'])
+      .select(['id', 'state', 'last_triggered_at', 'last_evaluated_at', 'updated_at', 'metadata'])
       .where('id', '=', rule.id)
       .where('organization_id', '=', rule.organization_id)
       .where('enabled', '=', true)
       .forUpdate()
       .executeTakeFirst();
     if (!locked || !sameTime(toDate(locked.last_evaluated_at), readEvaluatedAt)) return null;
+    // One window a minute: this one was applied already.
+    if (dueWindows({ last_evaluated_at: locked.last_evaluated_at }, now).length === 0) return null;
     // Edited or snoozed while the query ran: these values answer the old rule.
     if (!sameTime(toDate(locked.updated_at), toDate(rule.updated_at))) return null;
     if (!(await stillApplies(trx))) return null;
 
+    // Breaches in a row are of minutes in a row: windows nobody evaluated end the count.
+    const hole = windowsLost(readEvaluatedAt, now);
+    if (hole) await forgetBreaches(trx, rule);
     const instances = await loadInstances(trx, rule);
     const groups = selectAlertGroups(config, window.groups, instances);
     const plans = planMetricInstances(config, groups, instances, { snoozedUntil, renotifyMinutes }, now, {
@@ -740,6 +769,7 @@ export async function evaluateInstances(
       last_error: null;
       last_error_at: null;
       consecutive_timeouts: number;
+      metadata?: Record<string, unknown>;
     } = {
       state: anyFiring ? 'firing' : 'ok',
       last_evaluated_at: now,
@@ -748,6 +778,7 @@ export async function evaluateInstances(
       consecutive_timeouts: 0,
     };
     if (anyFiring && !wasFiring) ruleSet.last_triggered_at = now;
+    if (hole) ruleSet.metadata = withGap(locked.metadata, hole);
     if (notified) ruleSet.last_notified_at = now;
     await trx
       .updateTable('alert_rules')
@@ -756,9 +787,14 @@ export async function evaluateInstances(
       .where('organization_id', '=', rule.organization_id)
       .execute();
 
+    // With the state, or a crash before the hand over would lose them for good.
+    const notices = instanceNotices(rule, config, plans, histories, now, payloadFor);
+    await saveNotices(trx, rule, notices);
+
     return {
       plans,
       histories,
+      notices,
       wasFiring,
       anyFiring,
       firingLabels: firing.map((p) => p.labels),
@@ -767,9 +803,7 @@ export async function evaluateInstances(
   });
   if (!applied) return [];
 
-  const { plans, histories, wasFiring, anyFiring, firingLabels } = applied;
-  const results: AlertEvaluationResult[] = [];
-  const timeWindow = METRIC_ALERT_WINDOW_MINUTES[config.window];
+  const { plans, histories, notices, wasFiring, anyFiring, firingLabels } = applied;
 
   // Incident: opened or updated by every firing transition / notification.
   // Under a share lock of the still enabled rule: a disable or delete that
@@ -811,38 +845,8 @@ export async function evaluateInstances(
   const incidentId = incidents?.opened ?? null;
   const resolvedIncidentId = incidents?.resolved ?? null;
 
-  for (const plan of plans) {
-    const kind = notificationKind(plan.decision);
-    if (kind === null) continue;
-    const historyId = histories.get(plan.groupKey) ?? null;
-
-    if (kind === 'resolved') {
-      // A no data resolve has no value in this run: report the last known one.
-      const resolvedPayload = payloadFor(
-        { ...plan, value: plan.value ?? plan.previous?.last_value ?? null },
-        plan.reason ?? 'recovered'
-      );
-      results.push({
-        kind: 'resolved',
-        rule_id: rule.id,
-        rule_name: rule.name,
-        organization_id: rule.organization_id,
-        project_id: rule.project_id ?? null,
-        alert_type: alertType,
-        log_count: 0,
-        threshold: config.threshold,
-        time_window: timeWindow,
-        firing_since: (plan.previous?.last_triggered_at ?? now).toISOString(),
-        resolved_at: now.toISOString(),
-        incident_id: resolvedIncidentId,
-        metric: resolvedPayload,
-      });
-      continue;
-    }
-
-    const payload = payloadFor(plan);
-    if (!historyId) continue;
-    if (hooks.hasHandlers('afterAlertTriggered')) {
+  if (hooks.hasHandlers('afterAlertTriggered')) {
+    for (const historyId of histories.values()) {
       void hooks.runAfter('afterAlertTriggered', {
         organizationId: rule.organization_id,
         projectId: rule.project_id ?? null,
@@ -853,27 +857,60 @@ export async function evaluateInstances(
         baselineMetadata: null,
       });
     }
-    const firingSince = plan.decision.type === 'fire' ? now : (plan.previous?.last_triggered_at ?? now);
-    results.push({
-      historyId,
+  }
+  return notices.map((notice) => ({
+    ...notice,
+    incident_id: notice.kind === 'resolved' ? resolvedIncidentId : incidentId,
+  }));
+}
+
+/** The notices of one run, in the order of its instances. Their incident is not known yet. */
+function instanceNotices(
+  rule: Selectable<AlertRulesTable>,
+  config: InstanceRuleConfig,
+  plans: MetricInstancePlan[],
+  histories: Map<string, string>,
+  now: Date,
+  payloadFor: Parameters<typeof evaluateInstances>[4]
+): AlertNotice[] {
+  const notices: AlertNotice[] = [];
+  for (const plan of plans) {
+    const kind = notificationKind(plan.decision);
+    if (kind === null) continue;
+    const common = {
       rule_id: rule.id,
       rule_name: rule.name,
       organization_id: rule.organization_id,
       project_id: rule.project_id ?? null,
+      alert_type: rule.alert_type === 'span' ? ('span' as const) : ('metric' as const),
       log_count: 0,
       threshold: config.threshold,
-      time_window: timeWindow,
+      time_window: METRIC_ALERT_WINDOW_MINUTES[config.window],
+      incident_id: null,
+    };
+    if (kind === 'resolved') {
+      notices.push({
+        ...common,
+        kind,
+        firing_since: (plan.previous?.last_triggered_at ?? now).toISOString(),
+        resolved_at: now.toISOString(),
+        // A no data resolve has no value in this run: report the last known one.
+        metric: payloadFor({ ...plan, value: plan.value ?? plan.previous?.last_value ?? null }, plan.reason ?? 'recovered'),
+      });
+      continue;
+    }
+    const firingSince = plan.decision.type === 'fire' ? now : (plan.previous?.last_triggered_at ?? now);
+    notices.push({
+      ...common,
+      kind,
+      historyId: histories.get(plan.groupKey)!,
       email_recipients: rule.email_recipients,
       webhook_url: rule.webhook_url,
-      kind,
       firing_since: firingSince.toISOString(),
-      incident_id: incidentId,
-      alert_type: alertType,
-      metric: payload,
+      metric: payloadFor(plan),
     });
   }
-
-  return results;
+  return notices;
 }
 
 /**

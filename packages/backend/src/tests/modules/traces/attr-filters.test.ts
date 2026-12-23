@@ -137,3 +137,25 @@ describe('parseAttrFilters comparisons', () => {
     expect(parseAttrFilters('spans > 3', 'trace')).toMatchObject({ ok: false, position: 0 });
   });
 });
+
+describe('parseAttrFilters and the log search syntax', () => {
+  it.each([
+    ['(http.method:GET)', 0],
+    ['a:1 -(b:2)', 5],
+    ['path:~("x")', 0],
+  ])('refuses %j clearly', (attr, position) => {
+    expect(parseAttrFilters(attr)).toEqual({
+      ok: false,
+      error: 'Groups and regex are not supported here, use key:value clauses',
+      position,
+    });
+  });
+
+  it('does not suggest groups for an OR across attributes', () => {
+    expect(parseAttrFilters('a:1 OR b:2')).toEqual({
+      ok: false,
+      error: 'OR can only join values of one field, use key:(a OR b)',
+      position: 4,
+    });
+  });
+});

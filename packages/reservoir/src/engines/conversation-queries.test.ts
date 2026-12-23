@@ -4,6 +4,10 @@ import { spanConversationsSql as timescaleList, spanConversationTurnsSql as time
 import { spanConversationsSql as clickhouseList, spanConversationTurnsSql as clickhouseTurns } from './clickhouse/conversation-queries.js';
 import { escapeRegex } from './mongodb/text-query.js';
 import { spanConversationsPipeline, spanConversationTurnsPipeline } from './mongodb/conversation-queries.js';
+import { normalizeSpanModelsParams, normalizeSpanTokenUsageParams } from '../core/normalize.js';
+import { spanTokenUsageSql as usageTimescale, spanModelsSql as modelsTimescale } from './timescale/conversation-queries.js';
+import { spanTokenUsageSql as usageClickhouse, spanModelsSql as modelsClickhouse } from './clickhouse/conversation-queries.js';
+import { spanTokenUsagePipeline as usageMongo } from './mongodb/conversation-queries.js';
 
 const base = { projectId: 'p1', from: new Date('2026-01-01T10:00:00Z'), to: new Date('2026-01-01T11:00:00Z') };
 const HOSTILE = `x'; DROP TABLE spans; --%_\\"`;
@@ -127,5 +131,23 @@ describe('conversation queries over several projects', () => {
     const t = spanConversationTurnsPipeline(mTurns);
     expect(t.turns.find((stage) => stage.$group)!.$group._id).toEqual({ t: '$trace_id', p: '$project_id' });
     expect(t.turns.at(-1)).toEqual({ $sort: { started: 1, '_id.t': 1, '_id.p': 1 } });
+  });
+});
+
+describe('token usage queries', () => {
+  const scope = normalizeSpanTokenUsageParams({ ...base, service: [HOSTILE], conversationIds: [HOSTILE], groupByTrace: true, contextThresholds: [200_000, 100, 100] });
+  const models = normalizeSpanModelsParams({ projectId: HOSTILE, from: base.from, to: base.to });
+
+  it('binds every value of the timescale and clickhouse reads', () => {
+    for (const q of [usageTimescale('public', scope), usageClickhouse(scope), modelsTimescale('public', models), modelsClickhouse(models)]) {
+      expect(q.query).not.toContain(HOSTILE);
+      expect(JSON.stringify(q.parameters)).toContain(JSON.stringify(HOSTILE).slice(1, -1));
+    }
+  });
+
+  it('dedupes and sorts the thresholds and reads the ids with one pipeline', () => {
+    expect(scope.contextThresholds).toEqual([100, 200_000]);
+    expect(JSON.stringify(usageMongo(scope))).toContain('"$literal":[100,200000]');
+    expect(usageMongo(scope).filter((stage) => '$group' in stage)).toHaveLength(1);
   });
 });

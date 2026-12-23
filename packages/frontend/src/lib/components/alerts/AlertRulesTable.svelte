@@ -1,30 +1,40 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import type { ChannelDisplayType } from '@logtide/shared';
 	import type { AlertHistory, AlertRule } from '$lib/api/alerts';
+	import type { NotificationRoutingPreview } from '$lib/api/notification-routing';
+	import ListPanel from '$lib/components/app/ListPanel.svelte';
 	import DataTable from '$lib/components/app/DataTable.svelte';
+	import MoreActions from '$lib/components/app/MoreActions.svelte';
+	import StateBadge from '$lib/components/app/StateBadge.svelte';
 	import Timestamp from '$lib/components/app/Timestamp.svelte';
-	import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
 	import type { DataTableColumn } from '$lib/components/app/data-table';
+	import type { MoreAction } from '$lib/components/app/more-actions';
+	import DestinationIcons from '$lib/components/notification-channels/DestinationIcons.svelte';
 	import WillNotify from '$lib/components/notification-channels/WillNotify.svelte';
-	import SnoozeMenu from '$lib/components/alerts/SnoozeMenu.svelte';
-	import { countTriggers24h, deriveRuleState } from '$lib/components/alerts/alert-model';
-	import { summarizeMetricRule } from '$lib/components/alerts/metric/metric-alert-model';
-	import { summarizeSpanRule } from '$lib/components/alerts/span/span-alert-model';
+	import SnoozeDialog from '$lib/components/alerts/SnoozeDialog.svelte';
+	import { countTriggers24h, deriveRuleState, describeRule, RULE_STATE_LABEL } from '$lib/components/alerts/alert-model';
 	import { levelTone } from '$lib/utils/severity';
-	import Button from '$lib/components/ui/button/button.svelte';
-	import { Switch } from '$lib/components/ui/switch';
 	import Pencil from '@lucide/svelte/icons/pencil';
 	import Copy from '@lucide/svelte/icons/copy';
+	import History from '@lucide/svelte/icons/history';
+	import Bell from '@lucide/svelte/icons/bell';
+	import BellOff from '@lucide/svelte/icons/bell-off';
+	import Power from '@lucide/svelte/icons/power';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
+
+	type Destination = { name: string; type: ChannelDisplayType };
 
 	interface Props {
 		rules: AlertRule[];
 		history: AlertHistory[];
 		projectNames: Record<string, string>;
-		/** Display label per channel id, for example "Slack: #ops". */
-		channelNames: Record<string, string>;
+		/** Name and type of each destination, by id. */
+		channels: Record<string, Destination>;
 		loading: boolean;
 		busyIds: string[];
+		/** The history of a rule: what a click on its row opens. */
+		historyHref: (rule: AlertRule) => string;
 		onToggle: (rule: AlertRule) => void;
 		onEdit: (rule: AlertRule) => void;
 		onDuplicate: (rule: AlertRule) => void;
@@ -36,15 +46,22 @@
 		empty?: Snippet;
 		/** Owners and admins change rules; members only read them. */
 		canManage?: boolean;
+		/** With it, rows can be chosen for bulk actions. */
+		selected?: string[];
+		selectable?: boolean;
+		/** The history could not be read: its counts are unknown, not zero. */
+		historyUnknown?: boolean;
 	}
 
 	let {
 		rules,
 		history,
+		historyUnknown = false,
 		projectNames,
-		channelNames,
+		channels,
 		loading,
 		busyIds,
+		historyHref,
 		onToggle,
 		onEdit,
 		onDuplicate,
@@ -54,6 +71,8 @@
 		highlightRuleId = null,
 		empty,
 		canManage = true,
+		selected = $bindable([]),
+		selectable = false,
 	}: Props = $props();
 
 	const isBusy = (r: AlertRule) => busyIds.includes(r.id);
@@ -63,147 +82,170 @@
 		return projectNames[r.projectId] ?? 'Unknown project';
 	}
 
-	function channelSummary(r: AlertRule): string {
-		const ids = r.channelIds ?? [];
-		const names = ids.map((id) => channelNames[id]).filter((n): n is string => !!n);
-		if (names.length > 0) return names.join(', ');
-		return `${ids.length.toLocaleString('en-US')} ${ids.length === 1 ? 'channel' : 'channels'}`;
+	/** The destinations of its own that are known; one that was deleted, or could not be read, is not. */
+	const destinationsOf = (r: AlertRule) => (r.channelIds ?? []).map((id) => channels[id]).filter((c): c is Destination => !!c);
+
+	const routed = (preview: NotificationRoutingPreview): Destination[] =>
+		preview.destinations.map((d) => channels[d.id] ?? { name: d.name, type: d.type as ChannelDisplayType });
+
+	const TYPE_WORD: Partial<Record<AlertRule['alertType'], string>> = { rate_of_change: 'Anomaly', metric: 'Metric', span: 'Span' };
+
+	let snoozeOpen = $state(false);
+	let snoozing = $state<AlertRule | null>(null);
+
+	function actionsOf(r: AlertRule): MoreAction[] {
+		const disabled = isBusy(r);
+		const open: MoreAction = { label: 'Show history', icon: History, href: historyHref(r) };
+		if (!canManage) return [open];
+		return [
+			open,
+			{ label: 'Edit', icon: Pencil, disabled, onSelect: () => onEdit(r) },
+			{ label: 'Duplicate', icon: Copy, disabled, onSelect: () => onDuplicate(r) },
+			deriveRuleState(r) === 'snoozed'
+				? { label: 'Unsnooze', icon: Bell, disabled, onSelect: () => onUnsnooze(r) }
+				: {
+						label: 'Snooze...',
+						icon: BellOff,
+						disabled: disabled || !r.enabled,
+						onSelect: () => {
+							snoozing = r;
+							snoozeOpen = true;
+						},
+					},
+			{ label: r.enabled ? 'Turn off' : 'Turn on', icon: Power, disabled, onSelect: () => onToggle(r) },
+			{ label: 'Delete', icon: Trash2, destructive: true, disabled, onSelect: () => onDelete(r) },
+		];
 	}
+
+	/** A hole in the checks is worth a line for a day. */
+	const GAP_SHOWN_MS = 24 * 60 * 60_000;
+	const recentGap = (r: AlertRule) => (r.lastGap && Date.now() - Date.parse(r.lastGap.to) < GAP_SHOWN_MS ? r.lastGap : null);
 
 	// Snippets declared in the template are typed loosely by svelte-check.
 	const asCell = (s: unknown) => s as Snippet<[AlertRule]>;
 
 	const columns: DataTableColumn<AlertRule>[] = [
-		{ key: 'name', header: 'Name', class: 'min-w-[10rem] md:min-w-[12rem]', cell: asCell(nameCell) },
-		{ key: 'scope', header: 'Scope', class: 'hidden md:table-cell', cell: asCell(scopeCell) },
-		{ key: 'state', header: 'State', cell: asCell(stateCell) },
-		{ key: 'lastTriggered', header: 'Last triggered', class: 'hidden lg:table-cell', cell: asCell(lastTriggeredCell) },
-		{ key: 'triggers', header: 'Triggers (24 h)', class: 'hidden lg:table-cell', cell: asCell(triggersCell) },
-		{ key: 'notify', header: 'Will notify', class: 'hidden min-w-[12rem] lg:table-cell', cell: asCell(notifyCell) },
-		{ key: 'enabled', header: 'Enabled', cell: asCell(enabledCell) },
+		{ key: 'name', header: 'Name', main: true, cell: asCell(nameCell) },
+		{ key: 'state', header: 'State', priority: 1, fold: 'plain', cell: asCell(stateCell) },
+		{ key: 'lastTriggered', header: 'Last triggered', priority: 2, cell: asCell(lastTriggeredCell) },
+		{ key: 'notify', header: 'Notifies', priority: 3, cell: asCell(notifyCell) },
 		{ key: 'actions', header: 'Actions', cell: asCell(actionsCell) },
 	];
 </script>
 
 {#snippet nameCell(r: AlertRule)}
-	<span class="inline-flex items-center gap-2">
-		<span class="font-medium" data-rule-id={r.id}>{r.name}</span>
-		{#if r.alertType === 'rate_of_change'}
-			<span class="rounded border bg-secondary px-1.5 py-0.5 text-xs text-secondary-foreground">Anomaly</span>
-		{:else if r.alertType === 'metric'}
-			<span class="rounded border bg-secondary px-1.5 py-0.5 text-xs text-secondary-foreground" data-testid="metric-badge">Metric</span>
-		{:else if r.alertType === 'span'}
-			<span class="rounded border bg-secondary px-1.5 py-0.5 text-xs text-secondary-foreground" data-testid="span-badge">Span</span>
-		{/if}
-	</span>
-	{#if r.alertType === 'metric' && r.metricConfig}
-		<span class="block text-xs text-muted-foreground" data-testid="metric-summary">{summarizeMetricRule(r.metricConfig)}</span>
+	{@const watches = describeRule(r, scopeLabel(r))}
+	<a
+		href={historyHref(r)}
+		data-rule-id={r.id}
+		class="block truncate rounded-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+	>
+		{r.name}
+	</a>
+	<p class="truncate text-xs text-muted-foreground" data-testid={r.alertType === 'metric' || r.alertType === 'span' ? `${r.alertType}-summary` : 'rule-summary'}>
+		{#if TYPE_WORD[r.alertType]}<span data-testid="{r.alertType}-badge">{TYPE_WORD[r.alertType]}</span>{' · '}{/if}{watches}
+	</p>
+	{#if r.lastError}
+		<p class="truncate text-xs {levelTone('error').text}" data-testid="rule-error">
+			Last check failed{#if r.lastErrorAt}&nbsp;(<Timestamp value={r.lastErrorAt} relative />){/if}: {r.lastError}
+		</p>
 	{/if}
-	{#if r.alertType === 'span' && r.spanConfig}
-		<span class="block text-xs text-muted-foreground" data-testid="span-summary">{summarizeSpanRule(r.spanConfig)}</span>
+	{#if recentGap(r)}
+		{@const gap = recentGap(r)!}
+		<p class="truncate text-xs {levelTone('warn').text}" data-testid="rule-gap">
+			Not checked from <Timestamp value={gap.from} precision="minute" /> to <Timestamp value={gap.to} precision="minute" showZone />
+		</p>
 	{/if}
-	{#if r.alertType === 'span' && r.lastError}
-		<span class="block max-w-[32rem] break-words text-xs {levelTone('error').text}" data-testid="span-error">
-			Last check failed{#if r.lastErrorAt}&nbsp;(<Timestamp value={r.lastErrorAt} precision="minute" showZone />){/if}: {r.lastError}
-		</span>
-	{/if}
-{/snippet}
-
-{#snippet scopeCell(r: AlertRule)}
-	<span class={r.projectId ? '' : 'text-muted-foreground'}>{scopeLabel(r)}</span>
 {/snippet}
 
 {#snippet stateCell(r: AlertRule)}
 	{@const state = deriveRuleState(r)}
-	<span class="inline-flex flex-col items-start gap-0.5">
-		<SeverityBadge kind="state" value={state} />
-		{#if state === 'snoozed' && r.snoozedUntil}
-			<span class="text-xs text-muted-foreground">
-				until <Timestamp value={r.snoozedUntil} precision="minute" showZone />
-			</span>
-		{/if}
-	</span>
+	<StateBadge {state} label={RULE_STATE_LABEL[state]} />
+	{#if state === 'snoozed' && r.snoozedUntil}
+		<span class="block text-xs text-muted-foreground">until <Timestamp value={r.snoozedUntil} precision="minute" /></span>
+	{/if}
+	{#if r.enabled && r.lastError}
+		<!-- The state is the one of the last check that worked. -->
+		<span class="block text-xs {levelTone('warn').text}" data-testid="state-stale">
+			{#if r.lastEvaluatedAt}
+				as of <Timestamp value={r.lastEvaluatedAt} relative />
+			{:else}
+				never checked
+			{/if}
+		</span>
+	{/if}
 {/snippet}
 
 {#snippet lastTriggeredCell(r: AlertRule)}
+	{@const count = historyUnknown && typeof r.triggersLast24h !== 'number' ? 0 : countTriggers24h(r, history)}
 	{#if r.lastTriggeredAt}
-		<Timestamp value={r.lastTriggeredAt} precision="minute" showZone />
-	{:else}
-		<span class="text-muted-foreground">-</span>
+		<Timestamp value={r.lastTriggeredAt} relative />
+	{:else if count === 0}
+		<span class="text-muted-foreground">Never</span>
+	{/if}
+	{#if count > 0}
+		<span class="block text-xs tabular-nums text-muted-foreground">{count.toLocaleString('en-US')} in 24 h</span>
 	{/if}
 {/snippet}
 
-{#snippet triggersCell(r: AlertRule)}
-	<span class="tabular-nums">{countTriggers24h(r, history).toLocaleString('en-US')}</span>
+{#snippet routedTo(preview: NotificationRoutingPreview | null, failed: boolean)}
+	{#if failed}
+		<span class="text-xs text-muted-foreground">Unknown</span>
+	{:else if preview && (preview.destinations.length > 0 || preview.fallback)}
+		<span class="flex items-center gap-1.5">
+			{#if preview.destinations.length > 0}<DestinationIcons destinations={routed(preview)} />{/if}
+			{#if preview.fallback}<span class="text-xs text-muted-foreground">Owners and admins</span>{/if}
+		</span>
+	{:else if preview}
+		<span class="text-xs {levelTone('warn').text}">Nobody</span>
+	{/if}
 {/snippet}
 
 {#snippet notifyCell(r: AlertRule)}
-	{#if (r.channelIds ?? []).length > 0}
-		<span class="text-sm text-muted-foreground" data-testid="notify-summary">{channelSummary(r)}</span>
+	{@const own = destinationsOf(r)}
+	{@const count = (r.channelIds ?? []).length}
+	{#if own.length > 0}
+		<DestinationIcons destinations={own} />
+	{:else if count > 0}
+		<span class="text-xs text-muted-foreground">{count.toLocaleString('en-US')} {count === 1 ? 'destination' : 'destinations'}</span>
 	{:else}
-		<WillNotify eventType="alert" projectId={r.projectId} />
+		<WillNotify eventType="alert" projectId={r.projectId}>
+			{#snippet children(preview, failed)}{@render routedTo(preview, failed)}{/snippet}
+		</WillNotify>
 	{/if}
-{/snippet}
-
-{#snippet enabledCell(r: AlertRule)}
-	<Switch
-		checked={r.enabled}
-		disabled={isBusy(r) || !canManage}
-		aria-label="{r.enabled ? 'Disable' : 'Enable'} {r.name}"
-		onCheckedChange={() => onToggle(r)}
-	/>
 {/snippet}
 
 {#snippet actionsCell(r: AlertRule)}
-	{#if !canManage}
-		<span class="text-muted-foreground">-</span>
-	{:else}
-	<span class="inline-flex items-center">
-		<Button data-list-open
-			variant="ghost"
-			size="icon"
-			class="h-8 w-8"
-			aria-label="Edit alert {r.name}"
-			disabled={isBusy(r)}
-			onclick={() => onEdit(r)}
-		>
-			<Pencil class="h-4 w-4" aria-hidden="true" />
-		</Button>
-		<Button
-			variant="ghost"
-			size="icon"
-			class="h-8 w-8"
-			aria-label="Duplicate alert {r.name}"
-			disabled={isBusy(r)}
-			onclick={() => onDuplicate(r)}
-		>
-			<Copy class="h-4 w-4" aria-hidden="true" />
-		</Button>
-		<SnoozeMenu
-			rule={r}
-			busy={isBusy(r)}
-			onSnooze={(until) => onSnooze(r, until)}
-			onUnsnooze={() => onUnsnooze(r)}
-		/>
-		<Button
-			variant="ghost"
-			size="icon"
-			class="h-8 w-8"
-			aria-label="Delete alert {r.name}"
-			disabled={isBusy(r)}
-			onclick={() => onDelete(r)}
-		>
-			<Trash2 class="h-4 w-4 text-destructive-text" aria-hidden="true" />
-		</Button>
-	</span>
-	{/if}
+	<MoreActions row label="Actions for {r.name}" actions={actionsOf(r)} />
 {/snippet}
 
-<DataTable
-	{columns}
-	rows={rules}
-	rowKey={(r: AlertRule) => r.id}
-	selected={highlightRuleId ? [highlightRuleId] : []}
-	{loading}
-	{empty}
-/>
+{#snippet mobileRow(r: AlertRule)}
+	<div class="flex items-start gap-2">
+		<div class="min-w-0 flex-1">{@render nameCell(r)}</div>
+		{@render actionsCell(r)}
+	</div>
+	<div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+		<span>{@render stateCell(r)}</span>
+		<span>{@render lastTriggeredCell(r)}</span>
+		{@render notifyCell(r)}
+	</div>
+{/snippet}
+
+<ListPanel label="Alert rules" count={rules.length} noun={['rule', 'rules']} {loading}>
+	<DataTable
+		{columns}
+		rows={rules}
+		rowKey={(r: AlertRule) => r.id}
+		{selectable}
+		bind:selected
+		rowActive={(r: AlertRule) => r.id === highlightRuleId}
+		rowHref={historyHref}
+		mobileRow={asCell(mobileRow)}
+		mobileSkeletonClass="h-28"
+		rowLabel={(r: AlertRule) => r.name}
+		{loading}
+		{empty}
+	/>
+</ListPanel>
+
+<SnoozeDialog bind:open={snoozeOpen} rule={snoozing} {onSnooze} />

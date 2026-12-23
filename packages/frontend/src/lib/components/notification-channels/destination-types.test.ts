@@ -9,7 +9,7 @@ import {
 const SLACK = 'https://hooks.slack.com/services/T0001/B0002/abcDEF';
 
 describe('destination catalog', () => {
-  it('lists the six types in order with exact labels', () => {
+  it('lists the types in order with exact labels', () => {
     expect(DESTINATION_TYPES.map((t) => t.label)).toEqual([
       'Email',
       'Webhook',
@@ -17,6 +17,10 @@ describe('destination catalog', () => {
       'Microsoft Teams',
       'Discord',
       'PagerDuty',
+      'Telegram',
+      'Pushover',
+      'ntfy',
+      'Jira Service Management',
     ]);
     expect(DESTINATION_TYPES.map((t) => t.id)).toEqual([
       'email',
@@ -25,6 +29,10 @@ describe('destination catalog', () => {
       'teams',
       'discord',
       'pagerduty',
+      'telegram',
+      'pushover',
+      'ntfy',
+      'jsm',
     ]);
   });
 

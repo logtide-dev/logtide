@@ -1,3 +1,5 @@
+import { sampleOrderAt, type SampleWindow } from '../../core/log-sample.js';
+import { LOG_SAMPLE_MESSAGE_CHARS } from '../../core/constants.js';
 import { QueryTranslator, type NativeQuery } from '../../core/query-translator.js';
 import { GLOBAL_SCOPE } from '../../core/types.js';
 import type {
@@ -15,9 +17,12 @@ import type {
   QueryParams,
   TopValuesParams,
 } from '../../core/types.js';
+import { compileExpression } from './expression.js';
 import { compileTextQuery, resolveTextQuery } from './text-query.js';
 import { bindJsonKey, compileJsonFilters, scalarTextExpr } from './json-path.js';
-import { DISCOVER_DEFAULT_SAMPLE_SIZE, DISCOVER_MAX_KEYS, FACETS_SAMPLE_SIZE, FACETS_SCAN_LIMIT } from '../../core/constants.js';
+import { minuteRanges } from '../../core/log-volume.js';
+import type { NormalizedServiceActivity } from '../../core/normalize.js';
+import { DISCOVER_DEFAULT_DEPTH, DISCOVER_DEFAULT_SAMPLE_SIZE, DISCOVER_MAX_KEYS, FACETS_SAMPLE_SIZE, FACETS_SCAN_LIMIT } from '../../core/constants.js';
 
 
 const INTERVAL_MAP: Record<AggregationInterval, string> = {
@@ -129,6 +134,13 @@ export class TimescaleQueryTranslator extends QueryTranslator {
       values.push(exclude.hostname);
     }
 
+    if (params.expression) {
+      const expression = compileExpression(params.expression, idx);
+      conditions.push(expression.condition);
+      values.push(...expression.values);
+      idx = expression.nextIdx;
+    }
+
     return { conditions, values, nextIdx: idx };
   }
 
@@ -209,6 +221,51 @@ export class TimescaleQueryTranslator extends QueryTranslator {
     const { conditions, values } = this.buildLogConditions(params, 1);
     const query = `SELECT COUNT(*) AS count FROM ${this.table} WHERE ${conditions.join(' AND ')}`;
     return { query, parameters: values };
+  }
+
+  /**
+   * The count or the rows of a log sample. With windows, each is read on its
+   * own through the (project_id, time) index: `scope` (projects, service,
+   * level) inside the subquery, every other filter outside it, kept apart by
+   * OFFSET 0 so a text index is never searched once per window.
+   */
+  translateLogSample(
+    params: LogFilterParams,
+    scope: LogFilterParams,
+    windows: SampleWindow[] | undefined,
+    sample?: { size: number; seed: number },
+  ): NativeQuery {
+    const values: unknown[] = [];
+    let idx = 1;
+    let from: string;
+    let where: string;
+    if (windows) {
+      values.push(windows.map((w) => new Date(w.from)), windows.map((w) => new Date(w.to)));
+      const inner = this.buildLogConditions(scope, 3);
+      values.push(...inner.values);
+      const outer = this.buildLogConditions({ ...params, projectId: GLOBAL_SCOPE }, inner.nextIdx);
+      values.push(...outer.values);
+      idx = outer.nextIdx;
+      from =
+        'unnest($1::timestamptz[], $2::timestamptz[]) AS w(a, b) CROSS JOIN LATERAL (' +
+        `SELECT * FROM ${this.table} WHERE ${inner.conditions.join(' AND ')} AND time >= w.a AND time < w.b OFFSET 0) l`;
+      where = outer.conditions.join(' AND ');
+    } else {
+      const all = this.buildLogConditions(params, 1);
+      values.push(...all.values);
+      idx = all.nextIdx;
+      from = this.table;
+      where = all.conditions.join(' AND ');
+    }
+    if (!sample) return { query: `SELECT COUNT(*) AS count FROM ${from} WHERE ${where}`, parameters: values };
+    values.push(sampleOrderAt(sample.seed), LOG_SAMPLE_MESSAGE_CHARS, sample.size);
+    return {
+      query:
+        `SELECT id, time, service, level, left(message, $${idx + 1}) AS message FROM ${from} WHERE ${where} ` +
+        // The id rotated: the same order as the other engines (byte order).
+        `ORDER BY (substr(id::text, $${idx}::int + 1) || substr(id::text, 1, $${idx}::int)) COLLATE "C" LIMIT $${idx + 2}`,
+      parameters: values,
+    };
   }
 
   translateCountEstimate(params: CountParams): NativeQuery {
@@ -319,14 +376,74 @@ export class TimescaleQueryTranslator extends QueryTranslator {
    * the time-index walk over every tenant's logs that `project_id = ANY`
    * plus `ORDER BY time` gets (an array qual gives no index order).
    */
+  translateServiceActivity(params: NormalizedServiceActivity): NativeQuery {
+    this.validateArrayFilter('project_id', params.projects);
+    const logs = `FROM ${this.table} l WHERE l.project_id = `;
+    const range = `AND l.time >= $2 AND l.time < $3`;
+    // Two walks of the (project_id, service, time) index: from one service to
+    // the next, then from one minute of a service to the one before. Each step
+    // is one index probe, however many logs there are in between.
+    const query =
+      `WITH RECURSIVE svc(pid, service) AS (` +
+      `SELECT p.pid, x.service FROM unnest($1::${this.projectIdType}[]) AS p(pid) CROSS JOIN LATERAL (` +
+      `SELECT l.service ${logs}p.pid ${range} AND l.service > '' ORDER BY l.service LIMIT 1) x ` +
+      `UNION ALL SELECT s.pid, x.service FROM svc s CROSS JOIN LATERAL (` +
+      `SELECT l.service ${logs}s.pid ${range} AND l.service > s.service ORDER BY l.service LIMIT 1) x` +
+      `), act(pid, service, minute, n) AS (` +
+      `SELECT s.pid, s.service, x.minute, 1 FROM svc s CROSS JOIN LATERAL (` +
+      `SELECT date_trunc('minute', l.time) AS minute ${logs}s.pid AND l.service = s.service ${range} ORDER BY l.time DESC LIMIT 1) x ` +
+      `UNION ALL SELECT a.pid, a.service, x.minute, a.n + 1 FROM act a CROSS JOIN LATERAL (` +
+      `SELECT date_trunc('minute', l.time) AS minute ${logs}a.pid AND l.service = a.service AND l.time >= $2 AND l.time < a.minute ORDER BY l.time DESC LIMIT 1) x ` +
+      `WHERE a.n < $4::int` +
+      `) SELECT service, minute FROM act`;
+    return { query, parameters: [params.projects, params.from, params.to, params.minutes] };
+  }
+
   translateDiscoverKeys(params: DiscoverMetadataKeysParams): NativeQuery {
     const projects = [...new Set(Array.isArray(params.projectId) ? params.projectId : [params.projectId])];
     this.validateArrayFilter('project_id', projects);
-    const query =
-      `WITH recent AS (SELECT metadata, row_number() OVER () AS rid FROM (` +
+    const parameters: unknown[] = [projects, params.from, params.to, params.sampleSize ?? DISCOVER_DEFAULT_SAMPLE_SIZE];
+    let service = '';
+    if (params.service !== undefined) {
+      parameters.push([params.service].flat());
+      service = `AND l.service = ANY($${parameters.length}) `;
+    }
+    if (params.minutes !== undefined) {
+      const ranges = minuteRanges(params.minutes).map(({ from, to }) => {
+        parameters.push(from, to);
+        return `(l.time >= $${parameters.length - 1} AND l.time < $${parameters.length})`;
+      });
+      service += `AND (${ranges.join(' OR ') || 'false'}) `;
+    }
+    const recent =
+      `recent AS (SELECT metadata, row_number() OVER () AS rid FROM (` +
       `SELECT x.metadata FROM unnest($1::${this.projectIdType}[]) AS p(pid) CROSS JOIN LATERAL (` +
       `SELECT l.metadata, l.time, l.id FROM ${this.table} l WHERE l.project_id = p.pid AND l.time >= $2 AND l.time <= $3 ` +
-      `ORDER BY l.time DESC, l.id DESC LIMIT $4) x ORDER BY x.time DESC, x.id DESC LIMIT $4) sample) ` +
+      service +
+      `ORDER BY l.time DESC, l.id DESC LIMIT $4) x ORDER BY x.time DESC, x.id DESC LIMIT $4) sample) `;
+    const ordered = `GROUP BY key ORDER BY occurrences DESC, key COLLATE "C" ASC LIMIT ${DISCOVER_MAX_KEYS}`;
+
+    const depth = params.depth ?? DISCOVER_DEFAULT_DEPTH;
+    if (depth !== DISCOVER_DEFAULT_DEPTH) {
+      parameters.push(depth);
+      const max = `$${parameters.length}::int`;
+      const object = (expr: string) => `CASE WHEN jsonb_typeof(${expr}) = 'object' THEN ${expr} ELSE '{}'::jsonb END`;
+      return {
+        query:
+          `WITH RECURSIVE ${recent}, walk(rid, key, value, level) AS (` +
+          `SELECT r.rid, t.key, t.value, 1 FROM recent r CROSS JOIN LATERAL jsonb_each(${object('r.metadata')}) t ` +
+          `UNION ALL ` +
+          `SELECT w.rid, w.key || '.' || n.key, n.value, w.level + 1 FROM walk w ` +
+          `CROSS JOIN LATERAL jsonb_each(${object('w.value')}) n WHERE w.level < ${max}) ` +
+          `SELECT key, COUNT(DISTINCT rid)::bigint AS occurrences FROM walk ` +
+          `WHERE jsonb_typeof(value) <> 'object' OR level >= ${max} ` +
+          ordered,
+        parameters,
+      };
+    }
+
+    const query =
+      `WITH ${recent}` +
       `SELECT k.key, COUNT(DISTINCT r.rid)::bigint AS occurrences FROM recent r ` +
       `CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(r.metadata) = 'object' THEN r.metadata ELSE '{}'::jsonb END) t ` +
       `CROSS JOIN LATERAL (` +
@@ -335,10 +452,7 @@ export class TimescaleQueryTranslator extends QueryTranslator {
       `SELECT t.key || '.' || n.key FROM jsonb_each(CASE WHEN jsonb_typeof(t.value) = 'object' THEN t.value ELSE '{}'::jsonb END) n` +
       `) k ` +
       `GROUP BY k.key ORDER BY occurrences DESC, k.key COLLATE "C" ASC LIMIT ${DISCOVER_MAX_KEYS}`;
-    return {
-      query,
-      parameters: [projects, params.from, params.to, params.sampleSize ?? DISCOVER_DEFAULT_SAMPLE_SIZE],
-    };
+    return { query, parameters };
   }
 
   /**

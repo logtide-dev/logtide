@@ -1,0 +1,53 @@
+{
+  "receiver": "hook",
+  "status": "firing",
+  "alerts": [
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "HighCPU",
+        "instance": "web-1.example.org:9100",
+        "job": "node",
+        "severity": "critical"
+      },
+      "annotations": {
+        "description": "It has been above 90% for 5 minutes.",
+        "summary": "CPU above 90% on web-1"
+      },
+      "startsAt": "2026-12-22T01:38:12.500336785Z",
+      "endsAt": "0001-01-01T00:00:00Z",
+      "generatorURL": "http://prometheus.example.org:9090/graph?g0.expr=up",
+      "fingerprint": "80e85d3473807840"
+    },
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "HighCPU",
+        "instance": "web-2.example.org:9100",
+        "job": "node",
+        "severity": "warning"
+      },
+      "annotations": {
+        "summary": "CPU above 90% on web-2"
+      },
+      "startsAt": "2026-12-22T01:38:12.646154736Z",
+      "endsAt": "0001-01-01T00:00:00Z",
+      "generatorURL": "",
+      "fingerprint": "e3b70f9268735ab2"
+    }
+  ],
+  "notification_reason": "first notification",
+  "groupLabels": {
+    "alertname": "HighCPU"
+  },
+  "commonLabels": {
+    "alertname": "HighCPU",
+    "job": "node"
+  },
+  "commonAnnotations": {},
+  "routeLabels": {},
+  "externalURL": "http://alertmanager.example.org:9093",
+  "version": "4",
+  "groupKey": "{}:{alertname=\"HighCPU\"}",
+  "truncatedAlerts": 0
+}

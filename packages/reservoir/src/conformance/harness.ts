@@ -16,10 +16,12 @@ import { CORPUS_LOGS, CORPUS_METRICS, CORPUS_SPANS, CORPUS_TRACES, PROJECT_A, WI
 import { createConformanceReservoir, isConformanceRequired, resolveSubject } from './targets.js';
 import { describeBaselineConformance } from './suites/baseline.js';
 import { describeTextQueryConformance } from './suites/text-query.js';
+import { describeBooleanRegexConformance } from './suites/boolean-regex.js';
 import { describeFilterConformance } from './suites/filters.js';
 import { describeFieldClauseConformance } from './suites/field-clauses.js';
 import { describeHistogramConformance } from './suites/histogram.js';
 import { describeFacetsConformance } from './suites/facets.js';
+import { describeLogSampleConformance } from './suites/log-sample.js';
 import { describeMetadataKeysConformance } from './suites/metadata-keys.js';
 import { describeOperationStatsConformance } from './suites/operation-stats.js';
 import { describeLatencyHistogramConformance } from './suites/latency-histogram.js';
@@ -35,6 +37,7 @@ import { describeSpanScopeConformance } from './suites/span-scope.js';
 import { describeTraceLookupConformance } from './suites/trace-lookup.js';
 import { describeTraceFacetsConformance } from './suites/trace-facets.js';
 import { describeTraceVolumeConformance } from './suites/trace-volume.js';
+import { describeCalendarDaysConformance } from './suites/calendar-days.js';
 import { describeLeanReadsConformance } from './suites/lean-reads.js';
 import { describeSpanFiltersConformance } from './suites/span-filters.js';
 import { describeAttributeSearchConformance } from './suites/attribute-search.js';
@@ -48,6 +51,7 @@ import { describeSpanWeightConformance } from './suites/span-weight.js';
 import { describeSpanTotalsConformance } from './suites/span-totals.js';
 import { describeNumericComparisonConformance } from './suites/numeric-comparisons.js';
 import { describeMultiProjectConformance } from './suites/multi-project.js';
+import { describePipelineRecordsConformance } from './suites/pipeline-records.js';
 
 export type ConformanceEngine = EngineType | 'reference';
 
@@ -58,7 +62,9 @@ export type ConformanceSubject = Pick<
   | 'count'
   | 'histogram'
   | 'facets'
+  | 'sampleLogs'
   | 'discoverMetadataKeys'
+  | 'getServiceActivity'
   | 'topValues'
   | 'distinct'
   | 'ingestMetrics'
@@ -85,6 +91,9 @@ export type ConformanceSubject = Pick<
   | 'aggregateSpans'
   | 'getSpanConversations'
   | 'getSpanConversationTurns'
+  | 'getSpanTokenUsage'
+  | 'getSpanConversationOpenings'
+  | 'getSpanModels'
   | 'getSpanHeatmap'
   | 'getSpanDurationRank'
   | 'getSpanAttributeKeys'
@@ -291,10 +300,12 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
 
     describeBaselineConformance(ctx);
     describeTextQueryConformance(ctx);
+    describeBooleanRegexConformance(ctx);
     describeFilterConformance(ctx);
     describeFieldClauseConformance(ctx);
     describeHistogramConformance(ctx);
     describeFacetsConformance(ctx);
+    describeLogSampleConformance(ctx);
     describeMetadataKeysConformance(ctx);
     describeOperationStatsConformance(ctx);
     describeLatencyHistogramConformance(ctx);
@@ -310,6 +321,7 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
     describeTraceLookupConformance(ctx);
     describeTraceFacetsConformance(ctx);
     describeTraceVolumeConformance(ctx);
+    describeCalendarDaysConformance(ctx);
     describeLeanReadsConformance(ctx);
     describeSpanFiltersConformance(ctx);
     describeAttributeSearchConformance(ctx);
@@ -323,5 +335,6 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
     describeSpanTotalsConformance(ctx);
     describeNumericComparisonConformance(ctx);
     describeMultiProjectConformance(ctx);
+    describePipelineRecordsConformance(ctx);
   });
 }

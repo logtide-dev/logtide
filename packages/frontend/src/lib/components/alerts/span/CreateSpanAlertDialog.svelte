@@ -672,11 +672,11 @@
       </div>
 
       <div class="min-w-0 space-y-1">
-        <Label>Notification channels</Label>
+        <Label>Notification destinations</Label>
         <ChannelSelector
           selectedIds={channelIds}
           onSelectionChange={(ids) => (channelIds = ids)}
-          placeholder="Select channels..."
+          placeholder="Select destinations..."
         />
         <WillNotify eventType="alert" projectId={effectiveProjectId} {channelIds} />
       </div>

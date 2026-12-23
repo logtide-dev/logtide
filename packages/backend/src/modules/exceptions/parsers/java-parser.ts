@@ -31,7 +31,7 @@ export class JavaExceptionParser extends BaseExceptionParser {
     if (!message) return false;
     return (
       this.EXCEPTION_PATTERN.test(message) &&
-      /^\s*at\s+/m.test(message)
+      /^[^\S\n\r\u2028\u2029]*at\s/m.test(message)
     );
   }
 

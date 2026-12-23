@@ -1,3 +1,5 @@
+import { dayIndex, zonedDayKey } from '@logtide/shared';
+import { planDays } from '../../utils/day-plan.js';
 import { sql } from 'kysely';
 import { db } from '../../database/index.js';
 
@@ -7,6 +9,9 @@ import { db } from '../../database/index.js';
  * 24 h and 7 d read raw monitor_results (retention is 30 days); 30 d and 90 d
  * read the daily aggregate monitor_uptime_daily, whose buckets are UTC days.
  * Every query carries organization_id and monitor_id.
+ *
+ * A viewer in another zone also gets the last 30 days by their own days, added
+ * up from raw results: older ones exist only as UTC days.
  */
 
 export type UptimeWindowKey = '24h' | '7d' | '30d' | '90d';
@@ -120,6 +125,58 @@ export async function getUptimeSummary(
       '30d': toWindow(n(d?.total_30d), n(d?.up_30d)),
       '90d': toWindow(n(d?.total_90d), n(d?.up_90d)),
     },
+  };
+}
+
+export interface LocalUptimeHistory {
+  timeZone: string;
+  /** Days with checks, oldest first; `day` is the local date. */
+  days: Array<{ day: string; totalChecks: number; successfulChecks: number; uptimePct: number }>;
+}
+
+/**
+ * The last 30 days of one monitor by the days of a zone. Null when the zone's
+ * days are UTC days here, or do not start on whole hours (India, Nepal).
+ */
+export async function getLocalUptimeHistory(
+  monitorId: string,
+  organizationId: string,
+  timeZone: string,
+  now: Date = new Date()
+): Promise<LocalUptimeHistory | null> {
+  const plan = planDays(new Date(now.getTime() - 29 * DAY_MS), now, timeZone, 'hourly');
+  if (!plan) return null;
+
+  const rows = await sql<{ bucket: Date; total: string; up: string }>`
+    SELECT
+      time_bucket('1 hour', time) AS bucket,
+      COUNT(*) AS total,
+      COUNT(*) FILTER (WHERE status = 'up') AS up
+    FROM monitor_results
+    WHERE monitor_id = ${monitorId}
+      AND organization_id = ${organizationId}
+      AND time >= ${new Date(plan.starts[0])}
+    GROUP BY bucket
+  `.execute(db);
+
+  const counts = plan.starts.map(() => ({ total: 0, up: 0 }));
+  for (const row of rows.rows) {
+    const day = dayIndex(plan.starts, new Date(row.bucket).getTime());
+    if (day < 0) continue;
+    counts[day].total += Number(row.total);
+    counts[day].up += Number(row.up);
+  }
+
+  return {
+    timeZone: plan.zone,
+    days: plan.starts
+      .map((start, i) => ({
+        day: zonedDayKey(start, plan.zone),
+        totalChecks: counts[i].total,
+        successfulChecks: counts[i].up,
+        uptimePct: toWindow(counts[i].total, counts[i].up).uptimePct ?? 0,
+      }))
+      .filter((d) => d.totalChecks > 0),
   };
 }
 

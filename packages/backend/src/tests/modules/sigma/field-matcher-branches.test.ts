@@ -11,6 +11,48 @@ describe('SigmaFieldMatcher (modifier edge cases)', () => {
     });
 
     describe('|exists', () => {
+        it('answers as the matcher did before it charged for the walk, on random logs', () => {
+            // How a path was read then; the field exists when this is not undefined.
+            const has = Object.prototype.hasOwnProperty;
+            const follow = (current: any, parts: string[], index: number): any => {
+                if (index === parts.length) return current;
+                if (current === null || typeof current !== 'object') return undefined;
+                if (has.call(current, parts[index])) return follow(current[parts[index]], parts, index + 1);
+                if (!Array.isArray(current)) return undefined;
+                const found = current.flatMap((item) => {
+                    const value = follow(item, parts, index);
+                    return value === undefined ? [] : value;
+                });
+                return found.length > 0 ? found : undefined;
+            };
+            let seed = 7;
+            const random = (n: number) => (seed = (seed * 16807) % 2147483647) % n;
+            const value = (depth: number): unknown => {
+                const kind = random(depth > 3 ? 4 : 8);
+                if (kind < 4) return [null, '', 'x', 0][kind];
+                if (kind < 6) return Array.from({ length: random(3) }, () => value(depth + 1));
+                return Object.fromEntries(['a', 'b'].slice(random(2)).map((k) => [k, value(depth + 1)]));
+            };
+            const seen = { yes: 0, no: 0 };
+            for (let round = 0; round < 5000; round++) {
+                const log = { a: value(0), b: value(0) };
+                for (const path of ['a', 'a.b', 'b.a', 'a.a.b', 'c']) {
+                    const expected = (has.call(log, path) ? (log as any)[path] : follow(log, path.split('.'), 0)) !== undefined;
+                    seen[expected ? 'yes' : 'no']++;
+                    const answers = [true, false].map((asked) => SigmaFieldMatcher.matchSelection(log, { [`${path}|exists`]: asked }));
+                    expect(answers, JSON.stringify({ log, path })).toEqual([expected, !expected]);
+                }
+            }
+            expect(Math.min(seen.yes, seen.no)).toBeGreaterThan(1000);
+        });
+
+        it.each([[[]], [[null]], [[[]]], [[{ b: null }]]])('finds a field holding %j', (value) => {
+            expect(SigmaFieldMatcher.matchSelection({ a: value }, { 'a|exists': true })).toBe(true);
+            if (value.length > 0 && !Array.isArray(value[0]) && value[0]) {
+                expect(SigmaFieldMatcher.matchSelection({ a: value }, { 'a.b|exists': true })).toBe(true);
+            }
+        });
+
         it('matches present fields when the pattern is true', () => {
             expect(SigmaFieldMatcher.matchSelection({ user: 'alice' }, { 'user|exists': true })).toBe(true);
             expect(SigmaFieldMatcher.matchSelection({}, { 'user|exists': true })).toBe(false);
@@ -18,7 +60,8 @@ describe('SigmaFieldMatcher (modifier edge cases)', () => {
 
         it('matches absent fields when the pattern is false', () => {
             expect(SigmaFieldMatcher.matchSelection({}, { 'user|exists': false })).toBe(true);
-            expect(SigmaFieldMatcher.matchSelection({ user: null }, { 'user|exists': false })).toBe(true);
+            // a field that is there with a null value exists (Sigma: presence, not value)
+            expect(SigmaFieldMatcher.matchSelection({ user: null }, { 'user|exists': false })).toBe(false);
             expect(SigmaFieldMatcher.matchSelection({ user: 'alice' }, { 'user|exists': false })).toBe(false);
         });
 

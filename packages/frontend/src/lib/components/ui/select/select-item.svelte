@@ -21,6 +21,7 @@
 		className
 	)}
 	{...restProps}
+	aria-disabled={restProps.disabled || undefined}
 >
 	{#snippet children({ selected, highlighted })}
 		<span class="absolute left-2 flex size-3.5 items-center justify-center">

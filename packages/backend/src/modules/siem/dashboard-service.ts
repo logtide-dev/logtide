@@ -1,6 +1,11 @@
 import { Kysely, sql } from 'kysely';
-import { MITRE_TECHNIQUES, panelTimeRangeToMs } from '@logtide/shared';
+import { attackTechnique, dayIndex, panelTimeRangeToMs } from '@logtide/shared';
+import { planDays } from '../../utils/day-plan.js';
+import { markPartialDay } from '../../utils/date-range.js';
+import { startOfUtcDay } from '../../utils/time-buckets.js';
+import { readDetectionAttack } from './attack/read.js';
 import type { Database } from '../../database/types';
+import { SOURCE_COLUMNS, sourceIdOf, sourceOf } from './detection-source.js';
 import type {
   DashboardStats,
   DashboardFilters,
@@ -11,19 +16,11 @@ import type {
   MitreHeatmapCell,
 } from './types';
 
-function resolveTacticForTechnique(technique: string): string | null {
-  const direct = (MITRE_TECHNIQUES as Record<string, { tactic: string }>)[technique];
-  if (direct) return direct.tactic;
-  const base = technique.split('.')[0];
-  const parent = (MITRE_TECHNIQUES as Record<string, { tactic: string }>)[base];
-  return parent ? parent.tactic : null;
-}
-
 export class SiemDashboardService {
   constructor(private db: Kysely<Database>) {}
 
   async getDashboardStats(filters: DashboardFilters): Promise<DashboardStats> {
-    const { startTime, endTime } = this.getTimeRange(filters.timeRange);
+    const { startTime, endTime } = this.getTimeRange(filters);
 
     const [
       topThreats,
@@ -32,6 +29,7 @@ export class SiemDashboardService {
       severityDistribution,
       mitreHeatmap,
       totalStats,
+      enabledRules,
     ] = await Promise.all([
       this.getTopThreats(filters, startTime, endTime),
       this.getTimeline(filters, startTime, endTime),
@@ -39,6 +37,7 @@ export class SiemDashboardService {
       this.getSeverityDistribution(filters, startTime, endTime),
       this.getMitreHeatmap(filters, startTime, endTime),
       this.getTotalStats(filters, startTime, endTime),
+      this.countEnabledRules(filters),
     ]);
 
     return {
@@ -51,11 +50,12 @@ export class SiemDashboardService {
       totalIncidents: totalStats.totalIncidents,
       openIncidents: totalStats.openIncidents,
       criticalIncidents: totalStats.criticalIncidents,
+      enabledRules,
     };
   }
 
   /**
-   * Get top threats (Sigma rules with most detections)
+   * Get top threats (rules of any source with most detections)
    */
   private async getTopThreats(
     filters: DashboardFilters,
@@ -65,7 +65,7 @@ export class SiemDashboardService {
     let query = this.db
       .selectFrom('detection_events')
       .select([
-        'sigma_rule_id as ruleId',
+        ...SOURCE_COLUMNS,
         'rule_title as ruleTitle',
         'severity',
         'mitre_tactics as mitreTactics',
@@ -87,7 +87,7 @@ export class SiemDashboardService {
 
     const results = await query
       .groupBy([
-        'sigma_rule_id',
+        ...SOURCE_COLUMNS,
         'rule_title',
         'severity',
         'mitre_tactics',
@@ -98,12 +98,12 @@ export class SiemDashboardService {
       .execute();
 
     return results.map((row) => ({
-      ruleId: row.ruleId,
+      ruleId: sourceIdOf(row),
+      sourceKind: sourceOf(row).kind,
       ruleTitle: row.ruleTitle,
       count: row.count,
       severity: row.severity,
-      mitreTactics: row.mitreTactics,
-      mitreTechniques: row.mitreTechniques,
+      ...readDetectionAttack(row.mitreTechniques, row.mitreTactics),
     }));
   }
 
@@ -112,12 +112,16 @@ export class SiemDashboardService {
     startTime: Date,
     endTime: Date
   ): Promise<TimelineBucket[]> {
-    const bucketInterval = this.getBucketInterval(filters.timeRange);
+    const bucketInterval = this.getBucketInterval(endTime.getTime() - startTime.getTime());
+    const daily = bucketInterval === '1 day';
+    const days = daily ? planDays(startTime, endTime, filters.timeZone, 'events') : null;
+    // For the days of a zone: finer buckets, added up below.
+    const readInterval = days ? `${days.stepSeconds} seconds` : bucketInterval;
 
     let query = this.db
       .selectFrom('detection_events')
       .select([
-        sql<Date>`time_bucket(${bucketInterval}::interval, time)`.as('timestamp'),
+        sql<Date>`time_bucket(${readInterval}::interval, time)`.as('timestamp'),
         sql<number>`count(*)::int`.as('count'),
       ])
       .where('organization_id', '=', filters.organizationId)
@@ -138,10 +142,26 @@ export class SiemDashboardService {
       .orderBy('timestamp', 'asc')
       .execute();
 
-    return results.map((row) => ({
-      timestamp: row.timestamp,
-      count: row.count,
+    if (!daily) return results.map((row) => ({ timestamp: row.timestamp, count: row.count }));
+
+    const counts = new Map<number, number>();
+    for (const row of results) {
+      const at = new Date(row.timestamp).getTime();
+      const day = days ? days.starts[dayIndex(days.starts, at)] : at;
+      if (day === undefined) continue;
+      counts.set(day, (counts.get(day) ?? 0) + row.count);
+    }
+    const points = [...counts].map(([day, count]) => ({
+      timestamp: new Date(day),
+      count,
+      dayZone: days?.zone ?? 'UTC',
     }));
+    return markPartialDay(
+      points,
+      startTime,
+      days ? days.starts[0] : startOfUtcDay(startTime).getTime(),
+      (p) => p.timestamp.getTime()
+    );
   }
 
   private async getAffectedServices(
@@ -264,14 +284,16 @@ export class SiemDashboardService {
     const cells = new Map<string, MitreHeatmapCell>();
     for (const row of results) {
       if (!row.technique) continue;
-      const tactic = resolveTacticForTechnique(row.technique);
-      if (!tactic) continue;
-      const key = `${row.technique}|${tactic}`;
+      // One cell per technique, in its first tactic of the matrix.
+      const technique = attackTechnique(row.technique);
+      if (!technique) continue;
+      const tactic = technique.tactics[0];
+      const key = `${technique.id}|${tactic}`;
       const existing = cells.get(key);
       if (existing) {
         existing.count += row.count;
       } else {
-        cells.set(key, { technique: row.technique, tactic, count: row.count });
+        cells.set(key, { technique: technique.id, tactic, count: row.count });
       }
     }
 
@@ -340,21 +362,39 @@ export class SiemDashboardService {
     };
   }
 
-  private getTimeRange(timeRange: string): {
+  private async countEnabledRules(filters: DashboardFilters): Promise<number> {
+    let query = this.db
+      .selectFrom('sigma_rules')
+      .select(sql<number>`count(*)::int`.as('count'))
+      .where('organization_id', '=', filters.organizationId)
+      .where('category', '=', 'security')
+      .where('enabled', '=', true);
+
+    const projectId = filters.projectId;
+    if (projectId) {
+      query = query.where((eb) =>
+        eb.or([eb('project_id', 'is', null), eb('project_id', '=', projectId)])
+      );
+    }
+
+    return (await query.executeTakeFirst())?.count ?? 0;
+  }
+
+  private getTimeRange(filters: DashboardFilters): {
     startTime: Date;
     endTime: Date;
   } {
+    if (filters.from && filters.to) return { startTime: filters.from, endTime: filters.to };
     const endTime = new Date();
-    const startTime = new Date(endTime.getTime() - panelTimeRangeToMs(timeRange));
+    const startTime = new Date(endTime.getTime() - panelTimeRangeToMs(filters.timeRange));
     return { startTime, endTime };
   }
 
   // Timeline bucket width by window size. The historical mapping is preserved
   // (24h -> 1 hour, 7d -> 6 hours, 30d -> 1 day); the added tiers serve the
   // wider panel presets (#305).
-  private getBucketInterval(timeRange: string): string {
+  private getBucketInterval(ms: number): string {
     const hour = 60 * 60 * 1000;
-    const ms = panelTimeRangeToMs(timeRange);
     if (ms <= hour) return '5 minutes';
     if (ms <= 6 * hour) return '15 minutes';
     if (ms <= 12 * hour) return '30 minutes';

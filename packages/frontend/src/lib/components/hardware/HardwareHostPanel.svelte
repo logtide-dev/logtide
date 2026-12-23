@@ -14,8 +14,10 @@
   import Button from '$lib/components/ui/button/button.svelte';
   import { Badge } from '$lib/components/ui/badge';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
+  import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
+  import { keyed } from '$lib/utils/keyed';
   import ComponentChips from './ComponentChips.svelte';
   import HardwareComponentSections from './HardwareComponentSections.svelte';
   import HardwareEventsList from './HardwareEventsList.svelte';
@@ -29,10 +31,10 @@
   import Bell from '@lucide/svelte/icons/bell';
   import BellOff from '@lucide/svelte/icons/bell-off';
   import Check from '@lucide/svelte/icons/check';
-  import Info from '@lucide/svelte/icons/info';
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
+  import Notice from '$lib/components/app/Notice.svelte';
+  import GoLink from '$lib/components/app/GoLink.svelte';
 
   const EVENTS_LIMIT = 50;
 
@@ -173,7 +175,8 @@
 </script>
 
 <div class="flex flex-col gap-2">
-  <div class="flex flex-wrap items-center justify-end gap-2">
+  <!-- Its height is kept while it is empty: the buttons arrive after the data. -->
+  <div class="flex min-h-9 flex-wrap items-center justify-end gap-2">
     {#if host && canManage}
       <Button variant="outline" size="sm" onclick={toggleMute} disabled={muting}>
         {#if host.muted}
@@ -192,9 +195,7 @@
   </div>
 
   {#if loading && !host}
-    <div class="flex items-center justify-center py-16">
-      <RefreshCw class="h-6 w-6 animate-spin text-muted-foreground" aria-label="Loading" />
-    </div>
+    <PageSkeleton label="Loading" rows={5} rowClass="h-44" />
   {:else if error && !host}
     <EmptyState variant="error" title="Could not load this host" description={error}>
       {#snippet actions()}
@@ -266,33 +267,19 @@
       </div>
 
       {#if host.status === 'stale'}
-        <div
-          class="flex items-start gap-3 rounded-lg border border-warning/30 bg-warning/10 p-4 text-sm"
-          role="status"
-          data-testid="stale-banner"
-        >
-          <TriangleAlert class="mt-0.5 h-4 w-4 shrink-0 text-warning-text" aria-hidden="true" />
-          <p>
-            This host stopped reporting{#if host.lastSeenAt}
-              (last data <Timestamp value={host.lastSeenAt} relative />){/if}.
+        <Notice tone="warning" data-testid="stale-banner">
+            <!-- The space is written out: Svelte drops the one at the start of a block. -->
+            This host stopped reporting{#if host.lastSeenAt}{' '}(last data <Timestamp value={host.lastSeenAt} relative />){/if}.
             The agent may be stopped or the host may be down. The values below are the last known ones.
-          </p>
-        </div>
+        </Notice>
       {/if}
 
       {#if host.isVirtual}
-        <div
-          class="flex items-start gap-3 rounded-lg border border-info/30 bg-info/10 p-4 text-sm"
-          role="status"
-          data-testid="vm-banner"
-        >
-          <Info class="mt-0.5 h-4 w-4 shrink-0 text-info-text" aria-hidden="true" />
-          <p>
+        <Notice data-testid="vm-banner">
             This host is a virtual machine. Disk SMART data, temperatures, fans and power sensors are not
             exposed inside a VM, so those sections stay empty. Run the agent on the hypervisor to monitor the
             physical hardware.
-          </p>
-        </div>
+        </Notice>
       {/if}
 
       <HardwareFindings findings={host.findings} muted={host.muted} />
@@ -305,7 +292,7 @@
             <p class="mt-1 text-sm text-muted-foreground">The agent has not reported collector status yet.</p>
           {:else}
             <ul class="mt-2 flex flex-wrap gap-2">
-              {#each host.collectors as c (c.collector)}
+              {#each keyed(host.collectors, (c) => c.collector) as { key, item: c } (key)}
                 <li
                   class="inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-xs {c.ok
                     ? 'border-border text-muted-foreground'
@@ -321,7 +308,7 @@
             </ul>
             {#if unavailableCollectors.length > 0}
               <ul class="mt-2 space-y-0.5 text-xs text-muted-foreground" data-testid="collector-hints">
-                {#each unavailableCollectors as c (c.collector)}
+                {#each keyed(unavailableCollectors, (c) => c.collector) as { key, item: c } (key)}
                   <li><span class="font-mono">{c.collector}</span>: {collectorHint(c.collector)}</li>
                 {/each}
               </ul>
@@ -336,12 +323,9 @@
       <section class="rounded-lg border bg-card" aria-labelledby="hw-events-title" data-testid="events-section">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
           <h2 id="hw-events-title" class="text-sm font-medium">Recent hardware events</h2>
-          <a
-            class="text-xs text-primary-text hover:underline"
-            href={buildHardwareLogsUrl(host.projectId, host.hostName)}
-          >
+          <GoLink class="text-xs" href={buildHardwareLogsUrl(host.projectId, host.hostName)}>
             View in Logs
-          </a>
+          </GoLink>
         </div>
         {#if eventsError}
           <p class="px-4 py-3 text-sm text-destructive-text" role="alert">Could not load events: {eventsError}</p>
@@ -352,12 +336,9 @@
         {:else}
           <HardwareEventsList {events} />
         {/if}
-        <div class="border-t px-4 py-3 text-xs text-muted-foreground">
-          Get notified about kernel and BMC hardware events:
-          <a class="text-primary-text hover:underline" href={HARDWARE_PACK_URL} data-testid="pack-link">
-            enable the Hardware Health detection pack
-          </a>
-          in Alerts.
+        <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t px-4 py-3 text-xs text-muted-foreground">
+          <span>To be notified about kernel and BMC hardware events, enable the Hardware Health detection pack.</span>
+          <GoLink class="text-xs" href={HARDWARE_PACK_URL} data-testid="pack-link">Open the detection pack</GoLink>
         </div>
       </section>
     </div>

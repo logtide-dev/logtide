@@ -252,12 +252,6 @@
     "reason": "safe-by-PK: DELETE alert_rules by rule.alertRuleId; alertRuleId came from getSigmaRuleById(id, organizationId) which is org-scoped"
   },
   {
-    "file": "packages/backend/src/modules/sigma/sync-service.ts",
-    "table": "sigma_rules",
-    "snippet": ".updateTable('sigma_rules')",
-    "reason": "safe-by-PK: UPDATE by existing.id where existing was fetched with org+sigmahq_path scope"
-  },
-  {
     "file": "packages/backend/src/modules/status-incidents/service.ts",
     "table": "status_incidents",
     "snippet": ".updateTable('status_incidents')",
@@ -268,12 +262,6 @@
     "table": "projects",
     "snippet": ".selectFrom('projects')",
     "reason": "safe-by-PK: lookup projects by data.projectId; projectId came from server-enqueued job (exception-parsing)"
-  },
-  {
-    "file": "packages/backend/src/queue/jobs/incident-autogrouping.ts",
-    "table": "detection_events",
-    "snippet": ".selectFrom('detection_events')",
-    "reason": "scoped-indirect: SELECT by id IN eventIds where eventIds came from prior org-scoped query"
   },
   {
     "file": "packages/backend/src/scripts/seed-massive-data.ts",

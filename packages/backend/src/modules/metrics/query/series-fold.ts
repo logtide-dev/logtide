@@ -58,14 +58,21 @@ export function bucketsToSeries(
  * has no rate, and a bucket still open at `openAfterMs` (bucket end later than
  * it) is partial and dropped.
  */
-export function applyRate(series: GridSeries[], grid: number[], stepMs: number, openAfterMs: number): GridSeries[] {
+export function applyRate(
+  series: GridSeries[],
+  grid: number[],
+  stepMs: number,
+  openAfterMs: number,
+  /** End of each bucket, when they differ in length (days of a time zone). */
+  ends?: number[],
+): GridSeries[] {
   return series.map((s) => {
     const out: Array<number | null> = new Array(grid.length).fill(null);
     let prevIndex = -1;
     for (let i = 0; i < grid.length; i++) {
       const v = s.values[i];
       if (v === null) continue;
-      if (prevIndex >= 0 && grid[i] + stepMs <= openAfterMs) {
+      if (prevIndex >= 0 && (ends?.[i] ?? grid[i] + stepMs) <= openAfterMs) {
         const prev = s.values[prevIndex] as number;
         const seconds = (grid[i] - grid[prevIndex]) / 1000;
         const delta = v - prev;
@@ -82,11 +89,19 @@ export function applyRate(series: GridSeries[], grid: number[], stepMs: number, 
  * bucket length in seconds. A bucket still open at `openAfterMs` is partial
  * and dropped.
  */
-export function applyDeltaRate(series: GridSeries[], grid: number[], stepMs: number, openAfterMs: number): GridSeries[] {
-  const seconds = stepMs / 1000;
+export function applyDeltaRate(
+  series: GridSeries[],
+  grid: number[],
+  stepMs: number,
+  openAfterMs: number,
+  ends?: number[],
+): GridSeries[] {
   return series.map((s) => ({
     labels: s.labels,
-    values: s.values.map((v, i) => (v === null || grid[i] + stepMs > openAfterMs ? null : v / seconds)),
+    values: s.values.map((v, i) => {
+      const end = ends?.[i] ?? grid[i] + stepMs;
+      return v === null || end > openAfterMs ? null : v / ((end - grid[i]) / 1000);
+    }),
   }));
 }
 

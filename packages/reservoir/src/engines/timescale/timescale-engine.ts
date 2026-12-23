@@ -2,10 +2,13 @@ import pg from 'pg';
 import { randomUUID } from 'crypto';
 import { currentOrNull } from '@logtide/shared/context';
 import { StorageEngine } from '../../core/storage-engine.js';
+import { findRefused, notStored, RefusedRows, storedExcept } from '../../core/ingest-outcome.js';
+import { cleanJson, inspectJson, mayBeUuid, storableText } from '../../core/storable.js';
 import { collapseTraceSummaries, mergeTraceSummaries } from '../../core/trace-merge.js';
 import { readSpanDurationMs, spanDurationUs } from '../../core/span-duration.js';
 
 import type {
+  LogFilterParams,
   LogRecord,
   LogLevel,
   StoredLogRecord,
@@ -45,7 +48,13 @@ import type {
   SpanConversationsParams,
   SpanConversationsResult,
   SpanConversationTurnsParams,
-  SpanConversationTurnsResult,
+SpanConversationTurnsResult,
+  SpanModel,
+  SpanModelsParams,
+  SpanTokenUsage,
+  SpanTokenUsageParams,
+  SpanConversationOpening,
+  SpanConversationOpeningsParams,
   SpanAggregateParams,
   SpanAggregateResult,
   SpanHeatmapParams,
@@ -57,6 +66,8 @@ import type {
   TraceStatsParams,
   TraceStatsResult,
   IngestSpansResult,
+  UnstoredRow,
+  UpsertTracesResult,
   ServiceDependencyResult,
   ServiceHealthStat,
   SpanTimeseriesParams,
@@ -87,7 +98,12 @@ import type {
   LogHistogramResult,
   LogFacetsParams,
   LogFacetsResult,
+  LogSampleParams,
+  LogSampleResult,
+  SampledLog,
   DiscoverMetadataKeysParams,
+  ServiceActivityParams,
+  ServiceActivityResult,
   MetadataKeyOccurrence,
   OperationStatsParams,
   OperationStat,
@@ -104,11 +120,15 @@ import type {
   MetricSource,
 } from '../../core/types.js';
 import { metricAttrLabel } from '../../core/types.js';
+import { assembleServiceActivity } from '../../core/log-volume.js';
 import { ANALYTICS_TIMEOUT_MS, FACETS_DEFAULT_LIMIT, LATENCY_HISTOGRAM_BOUNDS_MS, OPERATION_STATS_DEFAULT_LIMIT, TRACE_FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
-import { asQueryTimeout } from '../../core/errors.js';
+import { asQueryTimeout, QueryTimeoutError } from '../../core/errors.js';
+import { ESTIMATE_COUNT_TIMEOUT_MS, guardRegexRead, readLimitMs } from '../../core/log-expression.js';
+import { runLogSample, sampleScope, sampleTimeLimit, type SampleWindow } from '../../core/log-sample.js';
 import {
   assertTimeRange,
   normalizeDiscoverParams,
+  normalizeServiceActivity,
   normalizeFacetsParams,
   normalizeHistogramParams,
   normalizeListSessionsParams,
@@ -118,6 +138,8 @@ import {
   normalizeTraceVolumeParams,
   normalizeSpanConversationsParams,
   normalizeSpanConversationTurnsParams,
+  normalizeSpanModelsParams,
+  normalizeSpanTokenUsageParams,
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
@@ -200,6 +222,12 @@ import {
 } from './apm-queries.js';
 import {
   spanConversationsSql,
+  spanTokenUsageSql,
+  spanConversationOpeningsSql,
+  toSpanConversationOpening,
+  spanModelsSql,
+  toSpanTokenUsage,
+  toSpanModel,
   spanConversationTurnsSql,
   toSpanConversation,
   toSpanConversationSummary,
@@ -214,9 +242,32 @@ const { Pool } = pg;
 // it we keep the fast estimate so huge datasets stay performant.
 const EXACT_COUNT_THRESHOLD = 50_000;
 
-function sanitizeNull(value: string): string {
-  return value.includes('\0') ? value.replace(/\0/g, '') : value;
+/** A row that cannot even be sent: a value JSON has no form for, or nested without end. */
+class UnencodableRowError extends Error {
+  readonly code = 'unencodable';
 }
+
+/** What JSON.stringify writes for a NUL or a lone surrogate, which jsonb does not take. */
+const UNSAFE_JSON = /\\u(?:0000|d[89a-f])/;
+
+/** The jsonb parameter of a value, null without one. */
+function jsonParam(value: unknown): string | null {
+  if (!value) return null;
+  try {
+    const text = JSON.stringify(value);
+    return UNSAFE_JSON.test(text) ? JSON.stringify(cleanJson(value)) : text;
+  } catch {
+    throw new UnencodableRowError('The value has no JSON form');
+  }
+}
+
+const textParam = (value: string | null | undefined): string | null => (value == null ? null : storableText(value));
+
+const INT4_MAX = 2_147_483_647;
+const INT4_MIN = -2_147_483_648;
+
+/** For an INTEGER column: 24.8 days in milliseconds. The start and end next to it stay exact. */
+const int4 = (value: number): number => Math.max(INT4_MIN, Math.min(INT4_MAX, Math.round(value)));
 
 /** getMetricSources: default number of sources, and values kept per co-key. */
 const DEFAULT_SOURCES_LIMIT = 500;
@@ -340,14 +391,116 @@ const SPAN_LIST_COLUMNS =
   'start_time, end_time, duration_ms, kind, status_code, status_message, attributes, resource_attributes, ' +
   'scope_name, scope_version, sample_weight';
 
+function mapRowToSampledLog(row: Record<string, unknown>): SampledLog {
+  return {
+    id: row.id as string,
+    time: row.time as Date,
+    service: row.service as string,
+    level: row.level as SampledLog['level'],
+    message: row.message as string,
+  };
+}
+
+type Run = (sql: string, params?: unknown[]) => Promise<pg.QueryResult>;
 /** A statement on the client of withTimedClient. */
-type TimedRun = (sql: string, params?: unknown[]) => Promise<pg.QueryResult>;
+type TimedRun = Run;
+
+/**
+ * The SQLSTATEs of a value the tables cannot hold, whatever the state of the
+ * database: too long, out of range, not a time, not valid jsonb or text, null
+ * where it cannot be, against a CHECK, over a size limit, nested too deep.
+ * Anything else counts as a failure of the service, a missing project (23503)
+ * and a full disk included.
+ */
+const REFUSED_ROW = new Set([
+  '22001', '22003', '22007', '22008', '22021', '22P02', '22P05', '22030', '22032', '23502', '23514', '54000', '54001', 'unencodable',
+]);
+
+function isRefusedRow(err: unknown): boolean {
+  return REFUSED_ROW.has(String(sqlState(err))) && !isSpanTotalsError(err);
+}
+
+/** A write to compressed chunks that had to unpack more rows than one transaction may. */
+const DECOMPRESSION_LIMIT = '53400';
+/**
+ * Lifts that limit for a transaction: late data for a compressed chunk would
+ * meet it at every try. How much one request can unpack stays bounded by its
+ * own size, and by the statement_timeout of the pool.
+ */
+const NO_DECOMPRESSION_LIMIT_SQL =
+  "SELECT set_config('timescaledb.max_tuples_decompressed_per_dml_transaction', '0', true)";
+
+/** A span is already there with that time and id (the primary key, which has no project). */
+const isRepeated = (err: unknown): boolean => sqlState(err) === '23505' && !isSpanTotalsError(err);
+/** Looks at the spans that are there: once for the batch, and again when others arrive meanwhile. */
+const MAX_CONFLICT_ROUNDS = 4;
+
+// What is known about the rows the database refuses. It is asked only about a
+// batch it refused, and spares the search for the rows (findRefused).
+interface RowRules<T> {
+  /** The database refuses the row in any case. */
+  bad: (record: T, code: unknown) => boolean;
+  /** It may well: the row has a text an index entry may be too small for, or of a size only the database can judge. */
+  suspect: (record: T) => boolean;
+}
+
+/** An entry of a btree index holds 2,704 bytes. A longer text fits when it compresses. */
+const long = (...texts: unknown[]): boolean => texts.some((text) => typeof text === 'string' && Buffer.byteLength(text) > 2_600);
+/** The words of a message can be more than the 1 MB of a tsvector. */
+const HUGE_MESSAGE = 256 * 1024;
+
+/** 4713 BC and 294276 AD are the ends of timestamptz; a Date ends before the second. */
+const FIRST_TIME = Date.UTC(-4712, 0, 1);
+const noTime = (time: Date): boolean => !(new Date(time).getTime() >= FIRST_TIME);
+const notJson = (value: unknown): boolean => {
+  if (!value) return false;
+  if (inspectJson(value) === 'too_deep') return true;
+  try {
+    JSON.stringify(value);
+    return false;
+  } catch {
+    return true;
+  }
+};
+const notUuid = (id: string | null | undefined): boolean => !mayBeUuid(id);
+
+/** The backend creates `service` and `level` with these lengths (22001); a table of initialize() has none. */
+const tooLong = (log: LogRecord, code: unknown): boolean => code === '22001' && ([...(log.service ?? '')].length > 100 || (log.level ?? '').length > 20);
+
+const logRules = (uuidProjects: boolean): RowRules<LogRecord> => ({
+  bad: (log, code) =>
+    noTime(log.time) || tooLong(log, code) || notJson(log.metadata) || (uuidProjects && notUuid(log.projectId)) || (log.id != null && notUuid(log.id)),
+  suspect: (log) =>
+    (log.message?.length ?? 0) > HUGE_MESSAGE || long(log.service, log.traceId, log.spanId, log.sessionId, log.metadata?.hostname),
+});
+
+const spanRules = (uuidProjects: boolean): RowRules<SpanRecord> => ({
+  bad: (span) =>
+    noTime(span.time) || noTime(span.startTime) || noTime(span.endTime) || Number.isNaN(span.durationMs) ||
+    [span.attributes, span.events, span.links, span.resourceAttributes].some(notJson) ||
+    (uuidProjects && notUuid(span.projectId)) || (span.organizationId != null && notUuid(span.organizationId)),
+  suspect: (span) => long(span.spanId, span.traceId, span.parentSpanId, span.serviceName, span.operationName, span.statusCode),
+});
+
+const metricRules: RowRules<MetricRecord> = {
+  bad: (m) =>
+    noTime(m.time) || notUuid(m.organizationId) || notUuid(m.projectId) ||
+    [m.attributes, m.resourceAttributes, m.histogramData].some(notJson) ||
+    (m.exemplars ?? []).some((ex) => notJson(ex.attributes) || (ex.exemplarTime != null && noTime(ex.exemplarTime))),
+  suspect: (m) => long(m.metricName, m.serviceName, ...(m.exemplars ?? []).map((ex) => ex.traceId)),
+};
+
+const traceRules: RowRules<TraceRecord> = {
+  bad: (trace) => noTime(trace.startTime) || noTime(trace.endTime),
+  suspect: (trace) => long(trace.traceId, trace.serviceName, trace.rootServiceName, trace.rootOperationName),
+};
 
 export class TimescaleEngine extends StorageEngine {
   private pool: pg.Pool | null = null;
   private ownsPool: boolean;
   private translator: TimescaleQueryTranslator;
   private options: TimescaleEngineOptions;
+  private readonly refusedRows = new RefusedRows();
   /** Hours the next piece of the span totals history may have (SPAN_TOTALS_FAST_PIECE_MS). */
   private spanTotalsPieceHours = 1;
   /** Time the last check took per hour, to size the next one. */
@@ -372,6 +525,10 @@ export class TimescaleEngine extends StorageEngine {
 
   private get tableName(): string {
     return this.options.tableName ?? 'logs';
+  }
+
+  private get uuidProjects(): boolean {
+    return this.options.projectIdType === 'uuid';
   }
 
   constructor(config: StorageConfig, options: TimescaleEngineOptions = {}) {
@@ -631,18 +788,14 @@ export class TimescaleEngine extends StorageEngine {
     }
 
     const start = Date.now();
-    const { query, values } = this.buildInsertQuery(logs);
-
     try {
-      await this.runQuery(query, values);
-      return { ingested: logs.length, failed: 0, durationMs: Date.now() - start };
+      const { unstored } = await this.writeRows(logs, logRules(this.uuidProjects), async (run, part) => {
+        const { query, values } = this.buildInsertQuery(part);
+        return (await run(query, values)).rows;
+      });
+      return storedExcept(logs.length, unstored, start);
     } catch (err) {
-      return {
-        ingested: 0,
-        failed: logs.length,
-        durationMs: Date.now() - start,
-        errors: [{ index: 0, error: err instanceof Error ? err.message : String(err) }],
-      };
+      return notStored(logs.length, err, start);
     }
   }
 
@@ -652,20 +805,14 @@ export class TimescaleEngine extends StorageEngine {
     }
 
     const start = Date.now();
-    const { query, values } = this.buildInsertQuery(logs, true);
-
     try {
-      const result = await this.runQuery(query, values);
-      const rows = result.rows.map(mapRowToStoredLogRecord);
-      return { ingested: logs.length, failed: 0, durationMs: Date.now() - start, rows };
+      const { rows, unstored } = await this.writeRows(logs, logRules(this.uuidProjects), async (run, part) => {
+        const { query, values } = this.buildInsertQuery(part, true);
+        return (await run(query, values)).rows;
+      });
+      return { ...storedExcept(logs.length, unstored, start), rows: rows.map(mapRowToStoredLogRecord) };
     } catch (err) {
-      return {
-        ingested: 0,
-        failed: logs.length,
-        durationMs: Date.now() - start,
-        rows: [],
-        errors: [{ index: 0, error: err instanceof Error ? err.message : String(err) }],
-      };
+      return { ...notStored(logs.length, err, start), rows: [] };
     }
   }
 
@@ -675,7 +822,7 @@ export class TimescaleEngine extends StorageEngine {
     const limit = (native.metadata?.limit as number) ?? 50;
     const offset = params.offset ?? 0;
 
-    const result = await this.runQuery(native.query as string, native.parameters);
+    const result = await this.logRead(params, native.query as string, native.parameters);
     const hasMore = result.rows.length > limit;
     const rows = hasMore ? result.rows.slice(0, limit) : result.rows;
 
@@ -741,9 +888,13 @@ export class TimescaleEngine extends StorageEngine {
 
   async getByIds(params: GetByIdsParams): Promise<StoredLogRecord[]> {
     if (params.ids.length === 0) return [];
+    const values: unknown[] = [params.ids, params.projectId];
+    let range = '';
+    if (params.from) range += ` AND time >= $${values.push(params.from)}`;
+    if (params.to) range += ` AND time <= $${values.push(params.to)}`;
     const result = await this.runQuery(
-      `SELECT * FROM ${this.schema}.${this.tableName} WHERE id = ANY($1::uuid[]) AND project_id = $2 ORDER BY time DESC`,
-      [params.ids, params.projectId],
+      `SELECT * FROM ${this.schema}.${this.tableName} WHERE id = ANY($1::uuid[]) AND project_id = $2${range} ORDER BY time DESC`,
+      values,
     );
     return result.rows.map(mapRowToStoredLogRecord);
   }
@@ -751,36 +902,53 @@ export class TimescaleEngine extends StorageEngine {
   async count(params: CountParams): Promise<CountResult> {
     const start = Date.now();
     const native = this.translator.translateCount(params);
-    const result = await this.runQuery(native.query as string, native.parameters);
+    const result = await this.logRead(params, native.query as string, native.parameters);
     return {
       count: Number(result.rows[0]?.count ?? 0),
       executionTimeMs: Date.now() - start,
     };
   }
 
+  /**
+   * The total shown next to a page of results. The rows do not wait for it: an
+   * exact count gets a short time, past which the planner's estimate stands,
+   * marked as one.
+   */
   async countEstimate(params: CountParams): Promise<CountResult> {
     const start = Date.now();
     const native = this.translator.translateCountEstimate(params);
-    const result = await this.runQuery(
-      `EXPLAIN (FORMAT JSON) ${native.query}`,
-      native.parameters,
-    );
-    const plan = (result.rows[0] as Record<string, unknown>)['QUERY PLAN'] as Array<{ Plan: { 'Plan Rows': number } }>;
-    const estimate = Math.round(plan[0]?.Plan?.['Plan Rows'] ?? 0);
+    let estimate: number;
+    try {
+      // The planner compiles a regex to plan it: under the same guard as the read.
+      const result = await this.logRead(params, `EXPLAIN (FORMAT JSON) ${native.query}`, native.parameters);
+      const plan = (result.rows[0] as Record<string, unknown>)['QUERY PLAN'] as Array<{ Plan: { 'Plan Rows': number } }>;
+      estimate = Math.round(plan[0]?.Plan?.['Plan Rows'] ?? 0);
+    } catch (err) {
+      if (!asQueryTimeout(err, 0, 'timescale')) throw err;
+      return { count: 0, accuracy: 'lowerBound', executionTimeMs: Date.now() - start };
+    }
 
     // The planner estimate is unreliable at small scale (stale ANALYZE stats, few rows
     // per chunk): it can be wrong in both directions, which users notice as a displayed
     // total that disagrees with the visible logs. Below a threshold an exact COUNT is
-    // cheap, so return it; above it keep the fast estimate for large datasets.
+    // usually cheap, so try it; above it keep the fast estimate for large datasets.
     if (estimate < EXACT_COUNT_THRESHOLD) {
-      const exact = await this.count(params);
-      return { count: exact.count, executionTimeMs: Date.now() - start };
+      const exact = this.translator.translateCount(params);
+      const limit = readLimitMs(this.options.analyticsTimeoutMs, params.expression);
+      const ms = limit > 0 ? Math.min(limit, ESTIMATE_COUNT_TIMEOUT_MS) : ESTIMATE_COUNT_TIMEOUT_MS;
+      try {
+        const result = await this.withTimedClient(
+          (run) => run(exact.query as string, exact.parameters),
+          'BEGIN',
+          ms,
+        );
+        return { count: Number(result.rows[0]?.count ?? 0), executionTimeMs: Date.now() - start };
+      } catch (err) {
+        if (!(err instanceof QueryTimeoutError)) throw err;
+      }
     }
 
-    return {
-      count: estimate,
-      executionTimeMs: Date.now() - start,
-    };
+    return { count: estimate, accuracy: 'estimate', executionTimeMs: Date.now() - start };
   }
 
   async histogram(params: LogHistogramParams): Promise<LogHistogramResult> {
@@ -788,7 +956,7 @@ export class TimescaleEngine extends StorageEngine {
     // same RangeError before any query (bucket size, bucket count, range).
     const normalized = normalizeHistogramParams(params);
     const native = this.translator.translateHistogram(normalized);
-    const result = await this.runQuery(native.query as string, native.parameters);
+    const result = await this.logRead(params, native.query as string, native.parameters);
     return histogramRowsToResult(normalized, result.rows as HistogramRow[]);
   }
 
@@ -797,8 +965,29 @@ export class TimescaleEngine extends StorageEngine {
     const normalized = normalizeFacetsParams(params);
     const limit = normalized.limit ?? FACETS_DEFAULT_LIMIT;
     const native = this.translator.translateFacets(normalized, limit);
-    const result = await this.runQuery(native.query as string, native.parameters);
+    const result = await this.logRead(params, native.query as string, native.parameters);
     return assembleFacets(normalized.fields, result.rows as FacetRow[], limit);
+  }
+
+  async sampleLogs(params: LogSampleParams): Promise<LogSampleResult> {
+    const ms = readLimitMs(this.options.analyticsTimeoutMs, params.expression);
+    const scope = sampleScope(params);
+    const read = (windows: SampleWindow[] | undefined, limitMs: number | undefined, sample?: { size: number; seed: number }) => {
+      const native = this.translator.translateLogSample(params, scope, windows, sample);
+      return this.withTimedClient((run) => run(native.query as string, native.parameters), 'BEGIN', limitMs ?? 0);
+    };
+    return guardRegexRead('timescale', params.expression, ms, () =>
+      runLogSample(
+        { ...params, timeoutMs: sampleTimeLimit(params.timeoutMs, ms) },
+        {
+          // The planner estimate: an exact count of a large range costs more than the sample.
+          volume: async () => ({ rows: (await this.countEstimate(scope)).count, exact: false }),
+          count: async (windows, limitMs) => Number((await read(windows, limitMs)).rows[0]?.count ?? 0),
+          rows: async (windows, size, seed, limitMs) =>
+            (await read(windows, limitMs, { size, seed })).rows.map(mapRowToSampledLog),
+        },
+      ),
+    );
   }
 
   async discoverMetadataKeys(params: DiscoverMetadataKeysParams): Promise<MetadataKeyOccurrence[]> {
@@ -806,6 +995,16 @@ export class TimescaleEngine extends StorageEngine {
     const native = this.translator.translateDiscoverKeys(normalized);
     const result = await this.runQuery(native.query as string, native.parameters);
     return result.rows.map((row) => ({ key: row.key as string, occurrences: Number(row.occurrences) }));
+  }
+
+  async getServiceActivity(params: ServiceActivityParams): Promise<ServiceActivityResult> {
+    const normalized = normalizeServiceActivity(params);
+    const native = this.translator.translateServiceActivity(normalized);
+    const { rows } = await this.runQuery(native.query as string, native.parameters);
+    return {
+      services: assembleServiceActivity(rows.map((r) => ({ service: r.service as string, minute: new Date(r.minute as string).getTime() })), normalized),
+      complete: true,
+    };
   }
 
   async listSessions(params: ListSessionsParams): Promise<ListSessionsResult> {
@@ -1081,6 +1280,17 @@ export class TimescaleEngine extends StorageEngine {
     return this.pool;
   }
 
+  /**
+   * One statement of a log read. With a user regex it runs under the analytics
+   * time limit: statement_timeout stops PostgreSQL inside a value too.
+   */
+  private logRead(params: LogFilterParams, sql: string, values?: unknown[]): Promise<pg.QueryResult> {
+    const ms = readLimitMs(this.options.analyticsTimeoutMs, params.expression);
+    return guardRegexRead('timescale', params.expression, ms, (hasRegex) =>
+      hasRegex ? this.withTimedClient((run) => run(sql, values), 'BEGIN', ms) : this.runQuery(sql, values),
+    );
+  }
+
   private async runQuery(sql: string, params?: unknown[]): Promise<pg.QueryResult> {
     const pool = this.getPool();
     const final = ctxComment() + sql;
@@ -1112,6 +1322,83 @@ export class TimescaleEngine extends StorageEngine {
   }
 
   /**
+   * Writes a batch, all of it or none: rejects when nothing was stored. When
+   * the database refuses the batch for what a row contains, the rows known to
+   * be refused are left out and the others written again; when it still
+   * refuses it, the guilty rows are looked for, the suspects apart. `unstored` lists the ones left
+   * out, `rows` are those of the others in the order of the batch. Whatever is
+   * stored is stored in one transaction, so that an error halfway leaves
+   * nothing behind that a second try would store twice.
+   */
+  private async writeRows<T extends object>(
+    records: T[],
+    rules: RowRules<T>,
+    write: (run: Run, records: T[]) => Promise<any[]>,
+    /** The write is more than one statement. */
+    inTransaction = false,
+  ): Promise<{ rows: any[]; unstored: UnstoredRow[] }> {
+    const unstored: UnstoredRow[] = [];
+    /** Positions still to write. */
+    let open = records.map((_, i) => i);
+    let unlimited = false;
+    const transaction = <R>(work: (run: Run) => Promise<R>) =>
+      this.inTransaction(async (run) => {
+        if (unlimited) await run(NO_DECOMPRESSION_LIMIT_SQL);
+        return work(run);
+      });
+
+    for (;;) {
+      const part = open.length === records.length ? records : open.map((i) => records[i]);
+      try {
+        const rows = inTransaction || unlimited
+          ? await transaction((run) => write(run, part))
+          : await write((sql, params) => this.runQuery(sql, params), part);
+        return { rows, unstored };
+      } catch (err) {
+        const code = sqlState(err);
+        if (code === DECOMPRESSION_LIMIT && !unlimited) {
+          unlimited = true;
+          continue;
+        }
+        if (!isRefusedRow(err)) throw err;
+        const guilty = new Set(open.length === 1 ? open : open.filter((i) => rules.bad(records[i], code) || this.refusedRows.has(records[i])));
+        if (guilty.size === 0) break;
+        for (const index of guilty) unstored.push({ index, refused: true });
+        open = open.filter((i) => !guilty.has(i));
+        if (open.length === 0) return { rows: [], unstored };
+      }
+    }
+
+    const suspects = new Set(open.filter((i) => rules.suspect(records[i])));
+    const order = [...open.filter((i) => !suspects.has(i)), ...suspects];
+    return transaction(async (run) => {
+      const written: Array<{ position: number; row: any }> = [];
+      const accepts = async (from: number, to: number): Promise<boolean> => {
+        const positions = order.slice(from, to);
+        await run('SAVEPOINT part');
+        try {
+          const rows = await write(run, positions.map((i) => records[i]));
+          rows.forEach((row, n) => written.push({ position: positions[n], row }));
+        } catch (err) {
+          if (!isRefusedRow(err)) throw err;
+          await run('ROLLBACK TO SAVEPOINT part');
+          return false;
+        }
+        await run('RELEASE SAVEPOINT part');
+        return true;
+      };
+      const found = await findRefused(order.length, accepts, {
+        suspectsFrom: order.length - suspects.size,
+        onRefused: (n) => this.refusedRows.add(records[order[n]]),
+      });
+      return {
+        rows: written.sort((a, b) => a.position - b.position).map(({ row }) => row),
+        unstored: [...unstored, ...found.map((row) => ({ ...row, index: order[row.index] }))],
+      };
+    });
+  }
+
+  /**
    * Runs the reads of one call under the analytics time limit, one after the
    * other on one pooled client: a call never holds more than one connection
    * of a pool it shares with everything else. The limit is a transaction
@@ -1120,10 +1407,15 @@ export class TimescaleEngine extends StorageEngine {
    * affected; 0 lifts the limit of the pool as well. A statement timeout
    * rejects with QueryTimeoutError.
    */
-  private async withTimedClient<T>(read: (run: TimedRun) => Promise<T>, begin = 'BEGIN'): Promise<T> {
-    const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
+  private async withTimedClient<T>(
+    read: (run: TimedRun) => Promise<T>,
+    begin = 'BEGIN',
+    ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS,
+  ): Promise<T> {
     const client = await this.getPool().connect();
     let broken: Error | undefined;
+    const ended = (err: Error) => { broken = err; }; // as in inTransaction
+    client.on?.('error', ended);
     try {
       await client.query(begin);
       await client.query("SELECT set_config('statement_timeout', $1, true)", [String(ms > 0 ? Math.ceil(ms) : 0)]);
@@ -1140,6 +1432,7 @@ export class TimescaleEngine extends StorageEngine {
       }
       throw asQueryTimeout(err, ms, 'timescale') ?? err;
     } finally {
+      client.off?.('error', ended);
       client.release(broken);
     }
   }
@@ -1159,10 +1452,11 @@ export class TimescaleEngine extends StorageEngine {
 
     const ids: string[] = [];
     const times: Date[] = [];
-    const projectIds: string[] = [];
-    const services: string[] = [];
-    const levels: string[] = [];
-    const messages: string[] = [];
+    // null for a text that is missing: the database refuses that row, not the batch.
+    const projectIds: (string | null)[] = [];
+    const services: (string | null)[] = [];
+    const levels: (string | null)[] = [];
+    const messages: (string | null)[] = [];
     const metadatas: (string | null)[] = [];
     const traceIds: (string | null)[] = [];
     const spanIds: (string | null)[] = [];
@@ -1171,14 +1465,14 @@ export class TimescaleEngine extends StorageEngine {
     for (const log of logs) {
       if (hasIds) ids.push(log.id ?? randomUUID());
       times.push(log.time);
-      projectIds.push(sanitizeNull(log.projectId));
-      services.push(sanitizeNull(log.service));
-      levels.push(log.level);
-      messages.push(sanitizeNull(log.message));
-      metadatas.push(log.metadata ? JSON.stringify(log.metadata) : null);
-      traceIds.push(log.traceId ?? null);
-      spanIds.push(log.spanId ?? null);
-      sessionIds.push(log.sessionId ?? null);
+      projectIds.push(textParam(log.projectId));
+      services.push(textParam(log.service));
+      levels.push(textParam(log.level));
+      messages.push(textParam(log.message));
+      metadatas.push(jsonParam(log.metadata));
+      traceIds.push(textParam(log.traceId));
+      spanIds.push(textParam(log.spanId));
+      sessionIds.push(textParam(log.sessionId));
     }
 
     let query: string;
@@ -1204,20 +1498,97 @@ export class TimescaleEngine extends StorageEngine {
   // Span & Trace Operations
   // =========================================================================
 
+  /**
+   * A span that is already there for the same project counts as stored (its
+   * first answer was lost, or a part of the request failed after it) and is
+   * listed in `repeated`. The key of the table has no project: one that is
+   * there for another project is left out with the reason `id_taken`.
+   */
   async ingestSpans(spans: SpanRecord[]): Promise<IngestSpansResult> {
-    if (spans.length === 0) return { ingested: 0, failed: 0, durationMs: 0 };
+    if (spans.length === 0) return { ingested: 0, failed: 0, durationMs: 0, repeated: [] };
 
     const start = Date.now();
+    const left: UnstoredRow[] = [];
+    const repeated: number[] = [];
+    /** Positions not known to be there. */
+    let open = spans.map((_, i) => i);
+    try {
+      let mark = !(await this.writesUnmarked());
+      for (let round = 1; open.length > 0; round++) {
+        const part = open.length === spans.length ? spans : open.map((i) => spans[i]);
+        try {
+          const { unstored } = await this.writeRows(part, spanRules(this.uuidProjects), async (run, records) => {
+            const { query, values } = this.buildSpanInsert(records, mark);
+            return (await run(query, values)).rows;
+          });
+          left.push(...unstored.map((row) => ({ ...row, index: open[row.index] })));
+          break;
+        } catch (err) {
+          if (mark && isSpanTotalsError(err)) {
+            // Spans are worth more than their totals: the hours stored without a change are found by the check of refreshSpanTotals.
+            mark = false;
+            continue;
+          }
+          if (!isRepeated(err) || round > MAX_CONFLICT_ROUNDS) throw err;
+          const there = await this.findSpans(part);
+          if (there.size === 0) throw err;
+          for (const [i, own] of there) {
+            if (own) repeated.push(open[i]);
+            else left.push({ index: open[i], refused: true, reason: 'id_taken' });
+          }
+          open = open.filter((_, i) => !there.has(i));
+        }
+      }
+      return { ...storedExcept(spans.length, left, start), repeated: repeated.sort((a, b) => a - b) };
+    } catch (err) {
+      return notStored(spans.length, err, start);
+    }
+  }
+
+  /**
+   * The spans of a batch whose time and id are taken, by position: true when
+   * by the same project. The second of two in the batch itself is one too.
+   */
+  private async findSpans(spans: SpanRecord[]): Promise<Map<number, boolean>> {
+    const found = new Map<number, boolean>();
+    const usable = spans.map((_, i) => i).filter((i) => !noTime(spans[i].time) && !(this.uuidProjects && notUuid(spans[i].projectId)));
+    if (usable.length === 0) return found;
+    const times = usable.map((i) => spans[i].time);
+    // The bounds let the planner leave out the other chunks.
+    const byTime = [...times].sort((a, b) => Number(a) - Number(b));
+    const { rows } = await this.runQuery(
+      `SELECT i.n::int AS n, bool_or(s.project_id = i.project_id) AS own
+       FROM UNNEST($1::timestamptz[], $2::text[], $3::${this.uuidProjects ? 'uuid' : 'text'}[]) WITH ORDINALITY AS i(time, span_id, project_id, n)
+       JOIN ${this.schema}.spans s ON s.time = i.time AND s.span_id = i.span_id
+       WHERE s.time >= $4 AND s.time <= $5
+       GROUP BY i.n`,
+      [times, usable.map((i) => storableText(spans[i].spanId)), usable.map((i) => spans[i].projectId), byTime[0], byTime[byTime.length - 1]],
+    );
+    for (const row of rows) found.set(usable[Number(row.n) - 1], row.own === true);
+
+    const first = new Map<string, string>();
+    for (const i of usable) {
+      if (found.has(i)) continue;
+      const key = `${new Date(spans[i].time).getTime()}|${storableText(spans[i].spanId)}`;
+      const project = first.get(key);
+      if (project === undefined) first.set(key, spans[i].projectId);
+      else found.set(i, project === spans[i].projectId);
+    }
+    return found;
+  }
+
+  /** `mark` notes the hours of late spans in the statement of the spans: no moment in which the totals of an hour look complete without them. */
+  private buildSpanInsert(spans: SpanRecord[], mark: boolean): { query: string; values: unknown[] } {
     const s = this.schema;
 
     const times: Date[] = [];
-    const spanIds: string[] = [];
-    const traceIds: string[] = [];
+    const spanIds: (string | null)[] = [];
+    const traceIds: (string | null)[] = [];
     const parentSpanIds: (string | null)[] = [];
     const orgIds: (string | null)[] = [];
     const projectIds: string[] = [];
-    const serviceNames: string[] = [];
-    const operationNames: string[] = [];
+    const serviceNames: (string | null)[] = [];
+    const operationNames: (string | null)[] = [];
     const startTimes: Date[] = [];
     const endTimes: Date[] = [];
     const durations: number[] = [];
@@ -1235,73 +1606,53 @@ export class TimescaleEngine extends StorageEngine {
 
     for (const span of spans) {
       times.push(span.time);
-      spanIds.push(span.spanId);
-      traceIds.push(span.traceId);
-      parentSpanIds.push(span.parentSpanId ?? null);
+      spanIds.push(textParam(span.spanId));
+      traceIds.push(textParam(span.traceId));
+      parentSpanIds.push(textParam(span.parentSpanId));
       orgIds.push(span.organizationId ?? null);
       projectIds.push(span.projectId);
-      serviceNames.push(sanitizeNull(span.serviceName));
-      operationNames.push(sanitizeNull(span.operationName));
+      serviceNames.push(textParam(span.serviceName));
+      operationNames.push(textParam(span.operationName));
       startTimes.push(span.startTime);
       endTimes.push(span.endTime);
-      durations.push(span.durationMs);
-      kinds.push(span.kind ?? null);
-      statusCodes.push(span.statusCode ?? null);
-      statusMessages.push(span.statusMessage ? sanitizeNull(span.statusMessage) : null);
-      attributesJsons.push(span.attributes ? JSON.stringify(span.attributes) : null);
-      eventsJsons.push(span.events ? JSON.stringify(span.events) : null);
-      linksJsons.push(span.links ? JSON.stringify(span.links) : null);
-      resourceAttrsJsons.push(span.resourceAttributes ? JSON.stringify(span.resourceAttributes) : null);
-      scopeNames.push(span.scopeName ? sanitizeNull(span.scopeName) : null);
-      scopeVersions.push(span.scopeVersion ? sanitizeNull(span.scopeVersion) : null);
+      durations.push(int4(span.durationMs));
+      kinds.push(textParam(span.kind));
+      statusCodes.push(textParam(span.statusCode));
+      statusMessages.push(span.statusMessage ? storableText(span.statusMessage) : null);
+      attributesJsons.push(jsonParam(span.attributes));
+      eventsJsons.push(jsonParam(span.events));
+      linksJsons.push(jsonParam(span.links));
+      resourceAttrsJsons.push(jsonParam(span.resourceAttributes));
+      scopeNames.push(span.scopeName ? storableText(span.scopeName) : null);
+      scopeVersions.push(span.scopeVersion ? storableText(span.scopeVersion) : null);
       sampleWeights.push(span.sampleWeight ?? null);
       durationsUs.push(spanDurationUs(span) ?? null);
     }
 
-    try {
-      const projectIdArray = `${this.options.projectIdType === 'uuid' ? 'uuid' : 'text'}[]`;
-      const insert = `INSERT INTO ${s}.spans (
-          time, span_id, trace_id, parent_span_id, organization_id, project_id,
-          service_name, operation_name, start_time, end_time, duration_ms,
-          kind, status_code, status_message, attributes, events, links, resource_attributes,
-          scope_name, scope_version, sample_weight, duration_us
-        )
-        SELECT * FROM UNNEST(
-          $1::timestamptz[], $2::text[], $3::text[], $4::text[], $5::uuid[], $6::${projectIdArray},
-          $7::text[], $8::text[], $9::timestamptz[], $10::timestamptz[], $11::integer[],
-          $12::text[], $13::text[], $14::text[], $15::jsonb[], $16::jsonb[], $17::jsonb[], $18::jsonb[],
-          $19::text[], $20::text[], $21::float8[], $22::bigint[]
-        )`;
-      const values = [times, spanIds, traceIds, parentSpanIds, orgIds, projectIds,
-         serviceNames, operationNames, startTimes, endTimes, durations,
-         kinds, statusCodes, statusMessages, attributesJsons, eventsJsons, linksJsons, resourceAttrsJsons,
-         scopeNames, scopeVersions, sampleWeights, durationsUs];
-      const unmarked = await this.writesUnmarked();
-      try {
-        if (unmarked) {
-          await this.runQuery(insert, values);
-          return { ingested: spans.length, failed: 0, durationMs: Date.now() - start };
-        }
-        // In the statement of the spans: no moment in which the totals of an hour look complete without them.
-        await this.runQuery(`WITH ${markLateSpansSql(s, `$6::${projectIdArray}`, '$1::timestamptz[]')} ${insert}`, values);
-      } catch (err) {
-        // Spans are worth more than their totals: the hours stored without a change are found by the check of refreshSpanTotals.
-        if (!isSpanTotalsError(err)) throw err;
-        await this.runQuery(insert, values);
-      }
-      return { ingested: spans.length, failed: 0, durationMs: Date.now() - start };
-    } catch (err) {
-      return {
-        ingested: 0,
-        failed: spans.length,
-        durationMs: Date.now() - start,
-        errors: [{ index: 0, error: err instanceof Error ? err.message : String(err) }],
-      };
-    }
+    const projectIdArray = `${this.options.projectIdType === 'uuid' ? 'uuid' : 'text'}[]`;
+    const insert = `INSERT INTO ${s}.spans (
+        time, span_id, trace_id, parent_span_id, organization_id, project_id,
+        service_name, operation_name, start_time, end_time, duration_ms,
+        kind, status_code, status_message, attributes, events, links, resource_attributes,
+        scope_name, scope_version, sample_weight, duration_us
+      )
+      SELECT * FROM UNNEST(
+        $1::timestamptz[], $2::text[], $3::text[], $4::text[], $5::uuid[], $6::${projectIdArray},
+        $7::text[], $8::text[], $9::timestamptz[], $10::timestamptz[], $11::integer[],
+        $12::text[], $13::text[], $14::text[], $15::jsonb[], $16::jsonb[], $17::jsonb[], $18::jsonb[],
+        $19::text[], $20::text[], $21::float8[], $22::bigint[]
+      )`;
+    const values = [times, spanIds, traceIds, parentSpanIds, orgIds, projectIds,
+       serviceNames, operationNames, startTimes, endTimes, durations,
+       kinds, statusCodes, statusMessages, attributesJsons, eventsJsons, linksJsons, resourceAttrsJsons,
+       scopeNames, scopeVersions, sampleWeights, durationsUs];
+    return {
+      query: mark ? `WITH ${markLateSpansSql(s, `$6::${projectIdArray}`, '$1::timestamptz[]')} ${insert}` : insert,
+      values,
+    };
   }
 
-  async upsertTraces(traces: TraceRecord[]): Promise<void> {
-    const s = this.schema;
+  async upsertTraces(traces: TraceRecord[]): Promise<UpsertTracesResult> {
     // One multi-row upsert on the (trace_id, project_id) primary key per chunk.
     // ON CONFLICT cannot touch the same row twice in one statement, so repeated
     // traces of the call are merged first. Postgres serializes the per-row merge
@@ -1311,36 +1662,87 @@ export class TimescaleEngine extends StorageEngine {
     // two concurrent batches with the same traces from deadlocking.
     const rows = collapseTraceSummaries(traces).sort((a, b) =>
       a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : a.traceId < b.traceId ? -1 : a.traceId > b.traceId ? 1 : 0);
+    let refused = 0;
     for (let i = 0; i < rows.length; i += TRACE_UPSERT_CHUNK) {
       const chunk = rows.slice(i, i + TRACE_UPSERT_CHUNK);
-      const values: unknown[] = [];
-      const tuples = chunk.map((trace, r) => {
-        values.push(
-          trace.traceId, trace.organizationId ?? null, trace.projectId, trace.serviceName,
-          trace.rootServiceName ?? null, trace.rootOperationName ?? null,
-          trace.startTime, trace.endTime, trace.durationMs, trace.spanCount, trace.error,
-        );
-        const b = r * 11;
-        return `($${b + 1}, $${b + 2}, $${b + 3}, $${b + 4}, $${b + 5}, $${b + 6}, $${b + 7}, $${b + 8}, $${b + 9}, $${b + 10}, $${b + 11})`;
-      });
-      await this.runQuery(
-        `INSERT INTO ${s}.traces (
+      // A summary the table cannot hold costs only itself: its spans are stored already.
+      const { unstored } = await this.writeRows(
+        chunk,
+        traceRules,
+        async (run, part) => (await run(...this.buildTraceUpsert(part))).rows,
+      );
+      refused += unstored.length;
+    }
+    await this.recountSpans(rows.filter((trace) => trace.recount));
+    return { refused };
+  }
+
+  private buildTraceUpsert(traces: TraceRecord[]): [sql: string, values: unknown[]] {
+    const s = this.schema;
+    const values: unknown[] = [];
+    const tuples = traces.map((trace, r) => {
+      values.push(
+        textParam(trace.traceId), trace.organizationId ?? null, trace.projectId, textParam(trace.serviceName),
+        textParam(trace.rootServiceName), textParam(trace.rootOperationName),
+        trace.startTime, trace.endTime, int4(trace.durationMs), trace.spanCount, trace.error,
+      );
+      const b = r * 11;
+      return `($${b + 1}, $${b + 2}, $${b + 3}, $${b + 4}, $${b + 5}, $${b + 6}, $${b + 7}, $${b + 8}, $${b + 9}, $${b + 10}, $${b + 11})`;
+    });
+    return [
+      `INSERT INTO ${s}.traces (
           trace_id, organization_id, project_id, service_name, root_service_name, root_operation_name,
           start_time, end_time, duration_ms, span_count, error
         ) VALUES ${tuples.join(', ')}
         ON CONFLICT (trace_id, project_id) DO UPDATE SET
           start_time = LEAST(${s}.traces.start_time, EXCLUDED.start_time),
           end_time = GREATEST(${s}.traces.end_time, EXCLUDED.end_time),
-          duration_ms = (EXTRACT(EPOCH FROM (
+          duration_ms = GREATEST(${INT4_MIN}, LEAST(${INT4_MAX}, EXTRACT(EPOCH FROM (
             GREATEST(${s}.traces.end_time, EXCLUDED.end_time) - LEAST(${s}.traces.start_time, EXCLUDED.start_time)
-          )) * 1000)::integer,
-          span_count = ${s}.traces.span_count + EXCLUDED.span_count,
+          )) * 1000))::integer,
+          span_count = LEAST(${INT4_MAX}, ${s}.traces.span_count::bigint + EXCLUDED.span_count)::integer,
           error = ${s}.traces.error OR EXCLUDED.error,
           root_service_name = COALESCE(EXCLUDED.root_service_name, ${s}.traces.root_service_name),
           root_operation_name = COALESCE(EXCLUDED.root_operation_name, ${s}.traces.root_operation_name)`,
-        values,
+      values,
+    ];
+  }
+
+  /**
+   * Traces with spans that were there before their batch: whether those were
+   * already in the summary is not known, so their number is read from the
+   * spans. When this fails the batch is sent again and ends here again.
+   *
+   * The summaries are locked first, and the spans counted by a later statement:
+   * a batch that added its own meanwhile is then in the count, and one that
+   * waits adds them after it. One whose spans are stored and whose summary is
+   * still to come is counted twice, as nothing tells it apart.
+   */
+  private async recountSpans(traces: TraceRecord[]): Promise<void> {
+    if (traces.length === 0) return;
+    const s = this.schema;
+    const project = this.uuidProjects ? 'uuid' : 'text';
+    const params = [traces.map((t) => storableText(t.traceId)), traces.map((t) => t.projectId)];
+    const wanted = `UNNEST($1::text[], $2::${project}[]) AS i(trace_id, project_id)`;
+    await this.inTransaction(async (run) => {
+      // In the order of the upsert, so that the two cannot deadlock.
+      await run(
+        `SELECT 1 FROM ${s}.traces t JOIN ${wanted} ON t.trace_id = i.trace_id AND t.project_id = i.project_id
+         ORDER BY t.project_id, t.trace_id COLLATE "C" FOR UPDATE OF t`,
+        params,
       );
-    }
+      await run(
+        `UPDATE ${s}.traces t SET span_count = LEAST(${INT4_MAX}, c.n)::integer
+         FROM (
+           SELECT i.trace_id, i.project_id, COUNT(*) AS n
+           FROM ${wanted}
+           JOIN ${s}.spans x ON x.trace_id = i.trace_id AND x.project_id = i.project_id
+           GROUP BY 1, 2
+         ) c
+         WHERE t.trace_id = c.trace_id AND t.project_id = c.project_id AND t.span_count <> c.n`,
+        params,
+      );
+    });
   }
 
   /** Count then page on one client under the analytics time limit (withTimedClient). */
@@ -1517,6 +1919,23 @@ export class TimescaleEngine extends StorageEngine {
       const [count] = (await query(total.query as string, total.parameters ?? [])).rows;
       return { conversations: rows.map((row) => toSpanConversation(row, scope.projectId)), total: Number(count?.n ?? 0) };
     });
+  }
+
+  async getSpanConversationOpenings(params: SpanConversationOpeningsParams): Promise<SpanConversationOpening[]> {
+    const { query: sql, parameters } = spanConversationOpeningsSql(this.schema, params);
+    return this.withTimedClient(async (query) => (await query(sql as string, parameters ?? [])).rows.map(toSpanConversationOpening));
+  }
+
+  async getSpanTokenUsage(params: SpanTokenUsageParams): Promise<SpanTokenUsage[]> {
+    const scope = normalizeSpanTokenUsageParams(params);
+    if (scope.conversationIds.length === 0) return [];
+    const { query: sql, parameters } = spanTokenUsageSql(this.schema, scope);
+    return this.withTimedClient(async (query) => (await query(sql as string, parameters ?? [])).rows.map(toSpanTokenUsage));
+  }
+
+  async getSpanModels(params: SpanModelsParams): Promise<SpanModel[]> {
+    const { query: sql, parameters } = spanModelsSql(this.schema, normalizeSpanModelsParams(params));
+    return this.withTimedClient(async (query) => (await query(sql as string, parameters ?? [])).rows.map(toSpanModel));
   }
 
   /** The turns of one conversation under the analytics time limit (withTimedClient); filters on `time`. */
@@ -2035,108 +2454,109 @@ export class TimescaleEngine extends StorageEngine {
     }
 
     const start = Date.now();
+    try {
+      // Together with their exemplars: points alone would be stored again by a second try.
+      const hasExemplars = metrics.some((m) => (m.exemplars?.length ?? 0) > 0);
+      const { unstored } = await this.writeRows(metrics, metricRules, (run, part) => this.insertMetrics(run, part), hasExemplars);
+      return storedExcept(metrics.length, unstored, start);
+    } catch (err) {
+      return notStored(metrics.length, err, start);
+    }
+  }
+
+  private async insertMetrics(run: Run, metrics: MetricRecord[]): Promise<any[]> {
     const s = this.schema;
 
     const times: Date[] = [];
     const orgIds: string[] = [];
     const projectIds: string[] = [];
-    const metricNames: string[] = [];
+    const metricNames: (string | null)[] = [];
     const metricTypes: string[] = [];
     const values: number[] = [];
     const isMonotonics: (boolean | null)[] = [];
-    const serviceNames: string[] = [];
+    const serviceNames: (string | null)[] = [];
     const attributesJsons: (string | null)[] = [];
     const resourceAttrsJsons: (string | null)[] = [];
     const histogramDataJsons: (string | null)[] = [];
 
     for (const m of metrics) {
       times.push(m.time);
-      orgIds.push(sanitizeNull(m.organizationId));
-      projectIds.push(sanitizeNull(m.projectId));
-      metricNames.push(sanitizeNull(m.metricName));
+      orgIds.push(m.organizationId);
+      projectIds.push(m.projectId);
+      metricNames.push(textParam(m.metricName));
       metricTypes.push(m.metricType);
       values.push(m.value);
       isMonotonics.push(m.isMonotonic ?? null);
-      serviceNames.push(sanitizeNull(m.serviceName));
-      attributesJsons.push(m.attributes ? JSON.stringify(m.attributes) : null);
-      resourceAttrsJsons.push(m.resourceAttributes ? JSON.stringify(m.resourceAttributes) : null);
-      histogramDataJsons.push(m.histogramData ? JSON.stringify(m.histogramData) : null);
+      serviceNames.push(textParam(m.serviceName));
+      attributesJsons.push(jsonParam(m.attributes));
+      resourceAttrsJsons.push(jsonParam(m.resourceAttributes));
+      histogramDataJsons.push(jsonParam(m.histogramData));
     }
 
     // Compute has_exemplars flags
     const hasExemplarsFlags: boolean[] = metrics.map(m => (m.exemplars?.length ?? 0) > 0);
 
-    try {
-      const insertResult = await this.runQuery(
-        `INSERT INTO ${s}.metrics (
-          time, organization_id, project_id, metric_name, metric_type,
-          value, is_monotonic, service_name, attributes, resource_attributes, histogram_data, has_exemplars
-        )
-        SELECT * FROM UNNEST(
-          $1::timestamptz[], $2::uuid[], $3::uuid[], $4::text[], $5::text[],
-          $6::double precision[], $7::boolean[], $8::text[], $9::jsonb[], $10::jsonb[], $11::jsonb[], $12::boolean[]
-        )
-        RETURNING id, time`,
-        [times, orgIds, projectIds, metricNames, metricTypes,
-         values, isMonotonics, serviceNames, attributesJsons, resourceAttrsJsons, histogramDataJsons, hasExemplarsFlags],
-      );
+    const insertResult = await run(
+      `INSERT INTO ${s}.metrics (
+        time, organization_id, project_id, metric_name, metric_type,
+        value, is_monotonic, service_name, attributes, resource_attributes, histogram_data, has_exemplars
+      )
+      SELECT * FROM UNNEST(
+        $1::timestamptz[], $2::uuid[], $3::uuid[], $4::text[], $5::text[],
+        $6::double precision[], $7::boolean[], $8::text[], $9::jsonb[], $10::jsonb[], $11::jsonb[], $12::boolean[]
+      )
+      RETURNING id, time`,
+      [times, orgIds, projectIds, metricNames, metricTypes,
+       values, isMonotonics, serviceNames, attributesJsons, resourceAttrsJsons, histogramDataJsons, hasExemplarsFlags],
+    );
 
-      // Insert exemplars if any metrics have them
-      const exemplarTimes: Date[] = [];
-      const exemplarMetricIds: string[] = [];
-      const exemplarOrgIds: string[] = [];
-      const exemplarProjectIds: string[] = [];
-      const exemplarValues: number[] = [];
-      const exemplarTimesReal: (Date | null)[] = [];
-      const exemplarTraceIds: (string | null)[] = [];
-      const exemplarSpanIds: (string | null)[] = [];
-      const exemplarAttrsJsons: (string | null)[] = [];
+    // Insert exemplars if any metrics have them
+    const exemplarTimes: Date[] = [];
+    const exemplarMetricIds: string[] = [];
+    const exemplarOrgIds: string[] = [];
+    const exemplarProjectIds: string[] = [];
+    const exemplarValues: number[] = [];
+    const exemplarTimesReal: (Date | null)[] = [];
+    const exemplarTraceIds: (string | null)[] = [];
+    const exemplarSpanIds: (string | null)[] = [];
+    const exemplarAttrsJsons: (string | null)[] = [];
 
-      for (let i = 0; i < metrics.length; i++) {
-        const m = metrics[i];
-        if (m.exemplars && m.exemplars.length > 0) {
-          const row = insertResult.rows[i];
-          const metricId = row.id as string;
-          const metricTime = row.time as Date;
+    for (let i = 0; i < metrics.length; i++) {
+      const m = metrics[i];
+      if (m.exemplars && m.exemplars.length > 0) {
+        const row = insertResult.rows[i];
+        const metricId = row.id as string;
+        const metricTime = row.time as Date;
 
-          for (const ex of m.exemplars) {
-            exemplarTimes.push(metricTime);
-            exemplarMetricIds.push(metricId);
-            exemplarOrgIds.push(sanitizeNull(m.organizationId));
-            exemplarProjectIds.push(sanitizeNull(m.projectId));
-            exemplarValues.push(ex.exemplarValue);
-            exemplarTimesReal.push(ex.exemplarTime ?? null);
-            exemplarTraceIds.push(ex.traceId ?? null);
-            exemplarSpanIds.push(ex.spanId ?? null);
-            exemplarAttrsJsons.push(ex.attributes ? JSON.stringify(ex.attributes) : null);
-          }
+        for (const ex of m.exemplars) {
+          exemplarTimes.push(metricTime);
+          exemplarMetricIds.push(metricId);
+          exemplarOrgIds.push(m.organizationId);
+          exemplarProjectIds.push(m.projectId);
+          exemplarValues.push(ex.exemplarValue);
+          exemplarTimesReal.push(ex.exemplarTime ?? null);
+          exemplarTraceIds.push(textParam(ex.traceId));
+          exemplarSpanIds.push(textParam(ex.spanId));
+          exemplarAttrsJsons.push(jsonParam(ex.attributes));
         }
       }
-
-      if (exemplarTimes.length > 0) {
-        await this.runQuery(
-          `INSERT INTO ${s}.metric_exemplars (
-            time, metric_id, organization_id, project_id,
-            exemplar_value, exemplar_time, trace_id, span_id, attributes
-          )
-          SELECT * FROM UNNEST(
-            $1::timestamptz[], $2::uuid[], $3::uuid[], $4::uuid[],
-            $5::double precision[], $6::timestamptz[], $7::text[], $8::text[], $9::jsonb[]
-          )`,
-          [exemplarTimes, exemplarMetricIds, exemplarOrgIds, exemplarProjectIds,
-           exemplarValues, exemplarTimesReal, exemplarTraceIds, exemplarSpanIds, exemplarAttrsJsons],
-        );
-      }
-
-      return { ingested: metrics.length, failed: 0, durationMs: Date.now() - start };
-    } catch (err) {
-      return {
-        ingested: 0,
-        failed: metrics.length,
-        durationMs: Date.now() - start,
-        errors: [{ index: 0, error: err instanceof Error ? err.message : String(err) }],
-      };
     }
+
+    if (exemplarTimes.length > 0) {
+      await run(
+        `INSERT INTO ${s}.metric_exemplars (
+          time, metric_id, organization_id, project_id,
+          exemplar_value, exemplar_time, trace_id, span_id, attributes
+        )
+        SELECT * FROM UNNEST(
+          $1::timestamptz[], $2::uuid[], $3::uuid[], $4::uuid[],
+          $5::double precision[], $6::timestamptz[], $7::text[], $8::text[], $9::jsonb[]
+        )`,
+        [exemplarTimes, exemplarMetricIds, exemplarOrgIds, exemplarProjectIds,
+         exemplarValues, exemplarTimesReal, exemplarTraceIds, exemplarSpanIds, exemplarAttrsJsons],
+      );
+    }
+    return insertResult.rows;
   }
 
   async queryMetrics(params: MetricQueryParams): Promise<MetricQueryResult> {
@@ -2521,14 +2941,16 @@ export class TimescaleEngine extends StorageEngine {
       ? 'metrics_daily_stats'
       : 'metrics_hourly_stats';
 
-    const aggColumn: Record<string, string> = {
-      avg: 'avg_value',
-      sum: 'sum_value',
-      min: 'min_value',
-      max: 'max_value',
-      count: 'point_count',
+    // One row per project and service in every bucket: add them up. An average
+    // of averages weighs each row with its points.
+    const aggExpr: Record<string, string> = {
+      avg: 'SUM(avg_value * point_count) / NULLIF(SUM(point_count), 0)',
+      sum: 'SUM(sum_value)',
+      min: 'MIN(min_value)',
+      max: 'MAX(max_value)',
+      count: 'SUM(point_count)',
     };
-    const col = aggColumn[params.aggregation] || 'avg_value';
+    const expr = aggExpr[params.aggregation] || aggExpr.avg;
 
     const projectIds = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
     const placeholders: unknown[] = [params.from, params.to, projectIds, params.metricName];
@@ -2541,12 +2963,13 @@ export class TimescaleEngine extends StorageEngine {
     }
 
     const sql = `
-      SELECT bucket, ${col} AS agg_value
+      SELECT bucket, ${expr} AS agg_value
       FROM ${s}.${rollupTable}
       WHERE bucket >= $1 AND bucket <= $2
         AND project_id = ANY($3)
         AND metric_name = $4
         ${serviceFilter}
+      GROUP BY bucket
       ORDER BY bucket ASC
     `;
 
@@ -2556,8 +2979,8 @@ export class TimescaleEngine extends StorageEngine {
     let metricType = params.metricType;
     if (!metricType && rows.length > 0) {
       const typeRes = await this.runQuery(
-        `SELECT metric_type FROM ${s}.${rollupTable} WHERE metric_name = $1 LIMIT 1`,
-        [params.metricName],
+        `SELECT metric_type FROM ${s}.${rollupTable} WHERE metric_name = $1 AND project_id = ANY($2) LIMIT 1`,
+        [params.metricName, projectIds],
       );
       metricType = typeRes.rows[0]?.metric_type || 'gauge';
     }

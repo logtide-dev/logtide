@@ -7,7 +7,7 @@
 			variant: {
 				default: "bg-background text-foreground",
 				destructive:
-					"border-destructive/50 text-destructive dark:border-destructive [&>svg]:text-destructive",
+					"border-destructive/50 text-destructive-text dark:border-destructive [&>svg]:text-destructive-text",
 			},
 		},
 		defaultVariants: {
@@ -34,6 +34,6 @@
 	} = $props();
 </script>
 
-<div bind:this={ref} class={cn(alertVariants({ variant }), className)} {...restProps} role="alert">
+<div bind:this={ref} role="alert" class={cn(alertVariants({ variant }), className)} {...restProps}>
 	{@render children?.()}
 </div>

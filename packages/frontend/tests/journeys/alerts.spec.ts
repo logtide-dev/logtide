@@ -84,7 +84,7 @@ test.describe('Alert Journey', () => {
     await dialog.locator('input#alert-threshold').fill('3');
     await dialog.locator('input#alert-window').fill('5');
 
-    await dialog.getByRole('button', { name: 'Select channels...' }).click();
+    await dialog.getByRole('button', { name: 'Select destinations...' }).click();
     await page.getByRole('button', { name: new RegExp(channelName) }).click();
     await page.keyboard.press('Escape');
     await expect(dialog).toBeVisible();
@@ -109,12 +109,16 @@ test.describe('Alert Journey', () => {
     await page.goto(alertsUrl(projectId));
     const enabledInApi = async () => (await listRules()).find((r: { name: string }) => r.name === name)?.enabled;
 
-    await page.getByRole('switch', { name: `Disable ${name}` }).click();
-    await expect(page.getByRole('switch', { name: `Enable ${name}` })).toBeVisible();
+    const choose = async (item: string) => {
+      await page.getByRole('button', { name: `Actions for ${name}` }).click();
+      await page.getByRole('menuitem', { name: item }).click();
+    };
+
+    await choose('Turn off');
     await expect.poll(enabledInApi).toBe(false);
 
-    await page.getByRole('switch', { name: `Enable ${name}` }).click();
-    await expect(page.getByRole('switch', { name: `Disable ${name}` })).toBeVisible();
+    // The menu offers the way back
+    await choose('Turn on');
     await expect.poll(enabledInApi).toBe(true);
   });
 
@@ -123,7 +127,8 @@ test.describe('Alert Journey', () => {
     await seedRule(alertName);
 
     await page.goto(alertsUrl(projectId));
-    await page.getByRole('button', { name: `Delete alert ${alertName}` }).click();
+    await page.getByRole('button', { name: `Actions for ${alertName}` }).click();
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
 
     // ConfirmDialog: Cancel has focus, Delete must be clicked explicitly
     const confirm = page.getByRole('alertdialog');
@@ -131,7 +136,7 @@ test.describe('Alert Journey', () => {
     await confirm.getByRole('button', { name: 'Delete', exact: true }).click();
     await expect(confirm).toBeHidden();
 
-    await expect(page.getByRole('button', { name: `Delete alert ${alertName}` })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: `Actions for ${alertName}` })).toHaveCount(0);
     await expect
       .poll(async () => (await listRules()).some((a: { name: string }) => a.name === alertName))
       .toBe(false);

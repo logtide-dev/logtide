@@ -1,3 +1,4 @@
+import { layoutTables, roomAt, tablesFit, WIDTHS } from '$lib/test-utils/table-width';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 import type { HostSourceSummary, ServiceSourceSummary, SourceSignalValue } from '@logtide/shared';
@@ -122,20 +123,18 @@ describe('metrics sources page', () => {
     expect(screen.getByRole('heading', { name: /^Hosts\s+4$/, level: 2 })).toBeTruthy();
   });
 
-  it('hosts table drops its wide columns below 2xl so it fits 1280-1440px', async () => {
-    render(Page);
-    const hosts = await screen.findByTestId('hosts-section');
-    const headers = within(hosts).getAllByRole('columnheader');
-    const byText = (t: string) => headers.find((th) => th.textContent?.includes(t))!;
-    for (const t of ['CPU trend', 'Services', 'Load 5m']) {
-      expect(byText(t).className).toContain('hidden');
-      expect(byText(t).className).toContain('2xl:table-cell');
+  it('both tables fit their card at every width, the least important columns leave first', async () => {
+    for (const width of WIDTHS.filter((w) => w >= 768)) {
+      const undo = layoutTables(() => roomAt(width), 100);
+      const { unmount } = render(Page);
+      const hosts = await screen.findByTestId('hosts-section');
+      await waitFor(() => expect(tablesFit(), `at ${width}`).toBe(true));
+      const headers = within(hosts).getAllByRole('columnheader').map((th) => th.textContent?.trim());
+      expect(headers).toContain('Host');
+      if (width <= 1280) expect(headers).not.toContain('CPU trend');
+      unmount();
+      undo();
     }
-    for (const t of ['CPU', 'Memory', 'Disk', 'Network', 'Last seen']) {
-      expect(byText(t).className).not.toMatch(/(^|\s)hidden(\s|$)/);
-    }
-    // meters are the narrow variant
-    expect(within(hosts).getAllByRole('meter')[0].className).toContain('w-10');
   });
 
   it('shows a quiet service rate per minute instead of 0/s', async () => {
@@ -430,5 +429,17 @@ describe('metrics sources page', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('metrics page when the projects cannot be loaded', () => {
+  it('shows the error with a retry and no empty state', async () => {
+    h.getProjects.mockRejectedValue(new Error('Internal Server Error'));
+    render(Page);
+    expect(await screen.findByText('Could not load projects')).toBeInTheDocument();
+    expect(screen.queryByText('Create a project first')).toBeNull();
+    h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'One' }] });
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByText('Could not load projects')).toBeNull());
   });
 });

@@ -1,9 +1,19 @@
+import { keyByIp } from '../../utils/rate-limit-key.js';
+import { getLocalUptimeHistory } from './uptime-stats.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { MONITOR_TYPES } from '@logtide/shared';
+import {
+  MONITOR_TYPES,
+  DOMAIN_CHECK_DEFAULT_INTERVAL_SECONDS,
+  DOMAIN_CHECK_MIN_INTERVAL_SECONDS,
+  DOMAIN_DEFAULT_CRITICAL_DAYS,
+  DOMAIN_DEFAULT_WARNING_DAYS,
+} from '@logtide/shared';
+import { normalizeDomain, requiresManualDate } from './domain-expiry/domain.js';
+import { parseManualDate } from './domain-expiry/phase.js';
 import { MonitorService, HeartbeatMonitorNotFoundError } from './service.js';
 import { parseTcpTarget, parseHostPort, isValidDnsHostname, isInternalDnsName } from './checker.js';
-import type { SslCheckConfig, DnsCheckConfig, UpdateMonitorInput } from './types.js';
+import type { SslCheckConfig, DnsCheckConfig, DomainCheckConfig, UpdateMonitorInput } from './types.js';
 import { authenticate } from '../auth/middleware.js';
 import { db } from '../../database/index.js';
 import { projectsService } from '../projects/service.js';
@@ -18,6 +28,7 @@ import { capabilities, assertWithinLimit, assertNotBelowFloor, withLimitLockWhen
 import { context } from '@logtide/shared/context';
 import { resolveOrgProjectFilter } from '../auth/org-project-scope.js';
 import { MonitorHeaderSecretError, mergeHeaderSecrets, serializeMonitor, serializeMonitors } from './serialize.js';
+import { channelIdsSchema } from '../../utils/input-limits.js';
 
 export const monitorService = new MonitorService(db);
 const organizationsService = new OrganizationsService();
@@ -133,6 +144,18 @@ const dnsCheckConfigSchema = z
   })
   .strict();
 
+const domainCheckConfigSchema = z
+  .object({
+    warningDays: z.number().int().min(2).max(365).default(DOMAIN_DEFAULT_WARNING_DAYS),
+    criticalDays: z.number().int().min(1).max(364).default(DOMAIN_DEFAULT_CRITICAL_DAYS),
+    manualExpiresAt: z.string().refine((v) => parseManualDate(v) !== null).optional(),
+  })
+  .strict()
+  .refine((c) => c.criticalDays < c.warningDays);
+
+const DOMAIN_INTERVAL_ERROR = 'Domain monitors are checked every 6 hours or less often';
+const MANUAL_DATE_ERROR = 'This extension publishes no expiry date: enter the date';
+
 /**
  * Validate and normalise the per-type checkConfig. ssl defaults to warnDays 14
  * and dns to record type A; other types carry no config.
@@ -140,7 +163,16 @@ const dnsCheckConfigSchema = z
 export function parseCheckConfig(
   type: string,
   raw: unknown
-): { ok: true; value: SslCheckConfig | DnsCheckConfig | null } | { ok: false; error: string } {
+): { ok: true; value: SslCheckConfig | DnsCheckConfig | DomainCheckConfig | null } | { ok: false; error: string } {
+  if (type === 'domain') {
+    const parsed = domainCheckConfigSchema.safeParse(raw ?? {});
+    return parsed.success
+      ? { ok: true, value: parsed.data }
+      : {
+          ok: false,
+          error: 'Invalid domain check config: warningDays must be above criticalDays, and the date as YYYY-MM-DD',
+        };
+  }
   if (type === 'ssl') {
     if (raw === undefined || raw === null) return { ok: true, value: { warnDays: 14 } };
     const parsed = sslCheckConfigSchema.safeParse(raw);
@@ -175,7 +207,7 @@ const createMonitorSchema = z.object({
   projectId: z.string().guid(),
   name: z.string().min(1).max(255),
   type: z.enum(MONITOR_TYPES),
-  target: z.string().optional().nullable(),
+  target: z.string().max(2048).optional().nullable(),
   intervalSeconds: z.number().int().min(30).max(86400).optional(),
   timeoutSeconds: z.number().int().min(1).max(60).optional(),
   gracePeriodSeconds: z.number().int().min(60).max(86400).optional().nullable(),
@@ -196,6 +228,7 @@ const createMonitorSchema = z.object({
     if (d.type === 'log_heartbeat') return !!d.target && d.target.trim().length > 0;
     if (d.type === 'ssl') return !!d.target && isValidSslTarget(d.target);
     if (d.type === 'dns') return !!d.target && isValidDnsHostname(d.target);
+    if (d.type === 'domain') return !!d.target;
     return true;
   },
   { message: 'Invalid target for monitor type' }
@@ -203,7 +236,7 @@ const createMonitorSchema = z.object({
 
 const updateMonitorSchema = z.object({
   name: z.string().min(1).max(255).optional(),
-  target: z.string().nullable().optional(),
+  target: z.string().max(2048).nullable().optional(),
   intervalSeconds: z.number().int().min(30).max(86400).optional(),
   timeoutSeconds: z.number().int().min(1).max(60).optional(),
   gracePeriodSeconds: z.number().int().min(60).max(86400).optional().nullable(),
@@ -237,6 +270,19 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     const monitors = await monitorService.listMonitors(organizationId, projectIds);
     const isAdmin = await organizationsService.isOwnerOrAdmin(organizationId, request.user.id);
     return reply.send({ monitors: serializeMonitors(monitors, { isAdmin }) });
+  });
+
+  // What a typed name will be monitored as, before saving. No lookup is made.
+  fastify.get('/domain-preview', async (request: any, reply) => {
+    const { domain } = request.query as { domain?: unknown };
+    const result = normalizeDomain(typeof domain === 'string' ? domain : '');
+    if (!result.ok) return reply.status(400).send({ error: result.error });
+    return reply.send({
+      domain: result.domain,
+      unicode: result.unicode,
+      reduced: result.reduced,
+      manualDateRequired: requiresManualDate(result.domain),
+    });
   });
 
   fastify.get('/:id', async (request: any, reply) => {
@@ -276,6 +322,21 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     const checkConfig = parseCheckConfig(input.type, input.checkConfig);
     if (!checkConfig.ok) return reply.status(400).send({ error: checkConfig.error });
 
+    if (input.type === 'domain') {
+      const normalized = normalizeDomain(input.target!);
+      if (!normalized.ok) return reply.status(400).send({ error: normalized.error });
+      input.target = normalized.domain;
+      input.httpConfig = null;
+      // Lookups are shared between organizations and run on server limits.
+      input.timeoutSeconds = undefined;
+      if (input.intervalSeconds !== undefined && input.intervalSeconds < DOMAIN_CHECK_MIN_INTERVAL_SECONDS) {
+        return reply.status(400).send({ error: DOMAIN_INTERVAL_ERROR });
+      }
+      if (requiresManualDate(normalized.domain) && !(checkConfig.value as DomainCheckConfig).manualExpiresAt) {
+        return reply.status(400).send({ error: MANUAL_DATE_ERROR });
+      }
+    }
+
     const monitor = await withLimitLockWhenCapped(input.organizationId, 'monitors.max', async () => {
       return context.runAsSystem('monitors:create-limit-check', async () => {
         return context.with({ organizationId: input.organizationId }, async () => {
@@ -284,7 +345,8 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
 
           // An omitted interval defaults to 60 s, raised to the floor when one is set.
           const floor = await capabilities.getLimit(input.organizationId, 'monitors.min_interval_seconds');
-          const intervalSeconds = input.intervalSeconds ?? Math.max(60, floor ?? 0);
+          const fallback = input.type === 'domain' ? DOMAIN_CHECK_DEFAULT_INTERVAL_SECONDS : 60;
+          const intervalSeconds = input.intervalSeconds ?? Math.max(fallback, floor ?? 0);
           await assertNotBelowFloor('monitors.min_interval_seconds', intervalSeconds);
 
           return monitorService.createMonitor({ ...input, intervalSeconds, checkConfig: checkConfig.value });
@@ -341,6 +403,35 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
       const checkConfig = parseCheckConfig(existingForConfig.type, rawCheckConfig);
       if (!checkConfig.ok) return reply.status(400).send({ error: checkConfig.error });
       update.checkConfig = checkConfig.value;
+    }
+
+    if (
+      update.target !== undefined ||
+      update.checkConfig !== undefined ||
+      update.intervalSeconds !== undefined ||
+      update.timeoutSeconds !== undefined
+    ) {
+      const existing = await monitorService.getMonitor(id, organizationId);
+      if (existing?.type === 'domain') {
+        delete update.timeoutSeconds;
+        if (update.intervalSeconds !== undefined && update.intervalSeconds < DOMAIN_CHECK_MIN_INTERVAL_SECONDS) {
+          return reply.status(400).send({ error: DOMAIN_INTERVAL_ERROR });
+        }
+        if (update.target !== undefined) {
+          const normalized = normalizeDomain(update.target ?? '');
+          if (!normalized.ok) return reply.status(400).send({ error: normalized.error });
+          update.target = normalized.domain;
+        }
+        const config = (update.checkConfig ?? existing.checkConfig) as DomainCheckConfig | null;
+        const domain = update.target ?? existing.target!;
+        if (
+          (update.target !== undefined || update.checkConfig !== undefined) &&
+          requiresManualDate(domain) &&
+          !config?.manualExpiresAt
+        ) {
+          return reply.status(400).send({ error: MANUAL_DATE_ERROR });
+        }
+      }
     }
 
     // Validate target format against monitor type if target is being changed
@@ -438,7 +529,7 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
   fastify.get('/:id/uptime', async (request: any, reply) => {
     const id = parseId(request.params);
     if (!id) return reply.status(400).send({ error: 'Invalid monitor ID' });
-    const { organizationId: rawOrgId, days } = request.query as any;
+    const { organizationId: rawOrgId, days, timezone } = request.query as any;
     const organizationId = parseOrgId(rawOrgId);
     if (!organizationId) return reply.status(400).send({ error: 'organizationId required' });
     if (!(await checkOrgMembership(request.user.id, organizationId))) return reply.status(403).send({ error: 'Forbidden' });
@@ -446,7 +537,9 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     const history = await monitorService.getUptimeHistory(
       id, organizationId, parsePositiveInt(days, 90, 365)
     );
-    return reply.send({ history });
+    // A zone this server does not know has no days of its own: the UTC ones stand.
+    const localHistory = typeof timezone === 'string' ? await getLocalUptimeHistory(id, organizationId, timezone) : null;
+    return reply.send({ history, ...(localHistory ? { localHistory } : {}) });
   });
 
   fastify.get('/:id/uptime-summary', async (request: any, reply) => {
@@ -516,7 +609,7 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
       return reply.status(403).send({ error: MONITOR_ADMIN_ERROR });
     }
 
-    const parse = z.object({ channelIds: z.array(z.string().guid()) }).safeParse(request.body);
+    const parse = z.object({ channelIds: channelIdsSchema }).safeParse(request.body);
     if (!parse.success) return reply.status(400).send({ error: parse.error.issues[0].message });
 
     const monitor = await monitorService.getMonitor(id, organizationId);
@@ -587,9 +680,15 @@ export async function settleSubscribeWork(): Promise<void> {
   }
 }
 
+/** A status page can ask for a password: tries count by page and address, whatever session is sent. */
+const byPageAndAddress = (request: { ip: string; params?: unknown }) => {
+  const { orgSlug, projectSlug } = (request.params ?? {}) as { orgSlug?: string; projectSlug?: string };
+  return `status-page:${orgSlug}/${projectSlug}:${keyByIp(request)}`;
+};
+
 export async function publicStatusRoutes(fastify: FastifyInstance) {
   fastify.get('/:orgSlug/:projectSlug', {
-    config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+    config: { rateLimit: { max: 60, timeWindow: '1 minute', keyGenerator: byPageAndAddress } },
   }, async (request: any, reply) => {
     const { orgSlug, projectSlug } = request.params as { orgSlug: string; projectSlug: string };
     const project = await monitorService.getProjectByOrgAndSlug(orgSlug, projectSlug);
@@ -652,10 +751,10 @@ export async function publicStatusRoutes(fastify: FastifyInstance) {
   // any X-Api-Key / Authorization header, which a caller controls: these
   // routes skip authentication, so a random header would mint a fresh bucket
   // per request and defeat the limit.
-  const keyByIp = (request: { ip: string }) => `status-subscription:${request.ip}`;
+  const bySubscriber = (request: { ip: string }) => `status-subscription:${keyByIp(request)}`;
 
   fastify.post('/:orgSlug/:projectSlug/subscribe', {
-    config: { rateLimit: { max: 5, timeWindow: '1 minute', keyGenerator: keyByIp } },
+    config: { rateLimit: { max: 5, timeWindow: '1 minute', keyGenerator: bySubscriber } },
   }, async (request: any, reply) => {
     const { orgSlug, projectSlug } = request.params as { orgSlug: string; projectSlug: string };
     const project = await monitorService.getProjectByOrgAndSlug(orgSlug, projectSlug);
@@ -688,7 +787,7 @@ export async function publicStatusRoutes(fastify: FastifyInstance) {
   });
 
   fastify.post('/:orgSlug/:projectSlug/subscribe/confirm', {
-    config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: keyByIp } },
+    config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: bySubscriber } },
   }, async (request: any, reply) => {
     const { orgSlug, projectSlug } = request.params as { orgSlug: string; projectSlug: string };
     const project = await monitorService.getProjectByOrgAndSlug(orgSlug, projectSlug);
@@ -700,7 +799,7 @@ export async function publicStatusRoutes(fastify: FastifyInstance) {
   });
 
   fastify.post('/:orgSlug/:projectSlug/unsubscribe', {
-    config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: keyByIp } },
+    config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: bySubscriber } },
   }, async (request: any, reply) => {
     const { orgSlug, projectSlug } = request.params as { orgSlug: string; projectSlug: string };
     const project = await monitorService.getProjectByOrgAndSlug(orgSlug, projectSlug);

@@ -5,6 +5,7 @@ import { env as privateEnv } from '$env/dynamic/private';
 import { logtideHandle, logtideHandleError, logtideHandleFetch } from '@logtide/sveltekit';
 import { hub } from '@logtide/core';
 import { buildRuntimeConfig } from '$lib/runtime-config';
+import { scrubClient } from '$lib/utils/telemetry-scrub';
 
 /**
  * Server hook to inject runtime configuration into the HTML.
@@ -78,17 +79,19 @@ const requestLogHandle: Handle = async ({ event, resolve }) => {
 // Compose LogTide SDK hooks with existing config injection
 const dsn = privateEnv?.LOGTIDE_DSN || '';
 
-export const handle = dsn
-  ? sequence(
-      logtideHandle({
-        dsn,
-        service: 'logtide-frontend',
-        environment: privateEnv?.NODE_ENV || 'production',
-        release: process.env.npm_package_version || '1.9.3',      }) as unknown as Handle,
-      requestLogHandle,
-      configHandle
-    )
-  : configHandle;
+/** The SDK starts with its handle; what it sends is scrubbed before the first request. */
+function sdkHandle(): Handle {
+  const sdk = logtideHandle({
+    dsn,
+    service: 'logtide-frontend',
+    environment: privateEnv?.NODE_ENV || 'production',
+    release: process.env.npm_package_version || '1.10.0',
+  }) as unknown as Handle;
+  scrubClient(hub.getClient());
+  return sdk;
+}
+
+export const handle = dsn ? sequence(sdkHandle(), requestLogHandle, configHandle) : configHandle;
 
 export const handleError = dsn ? logtideHandleError() : undefined;
 export const handleFetch = dsn ? logtideHandleFetch() : undefined;

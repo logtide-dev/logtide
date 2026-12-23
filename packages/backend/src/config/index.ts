@@ -101,6 +101,25 @@ const configSchema = z.object({
   // Frontend URL for OIDC redirects (defaults to localhost:5173 in development)
   FRONTEND_URL: z.string().url().optional(),
 
+  // OTLP over gRPC (see modules/otlp/grpc). The values are read when the server
+  // starts, where a wrong one turns gRPC off instead of stopping the process.
+  OTLP_GRPC_ENABLED: z.string().default('true').transform((val) => !['false', '0'].includes(val.trim().toLowerCase())),
+  OTLP_GRPC_PORT: z.string().default('4317'),
+  OTLP_GRPC_TLS_CERT: z.string().optional(),
+  OTLP_GRPC_TLS_KEY: z.string().optional(),
+  OTLP_GRPC_MAX_CONNECTIONS: z.string().optional(),
+  OTLP_GRPC_MAX_CONCURRENT_REQUESTS: z.string().optional(),
+  // Address clients use when it is not the API host with OTLP_GRPC_PORT.
+  OTLP_GRPC_PUBLIC_URL: z.string().optional(),
+
+  // Largest OTLP/HTTP export, on the wire and once decompressed. The default is
+  // the limit the routes always declared, 2.5 times the one the OpenTelemetry
+  // Collector's own HTTP receiver applies by default (20 MiB).
+  OTLP_MAX_BODY_BYTES: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z.coerce.number().int().positive().default(50 * 1024 * 1024)
+  ),
+
   // Database
   DATABASE_URL: z.string().url(),
 
@@ -109,6 +128,17 @@ const configSchema = z.object({
 
   // API
   API_KEY_SECRET: z.string().min(32),
+
+  // Key for the secrets LogTide stores (32 bytes in base64, `openssl rand -base64 32`).
+  // Unset or empty = new channels store their secrets like the older ones do
+  // and integrations cannot be connected. Any other value = boot failure.
+  LOGTIDE_ENCRYPTION_KEY: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z
+      .string()
+      .regex(/^[A-Za-z0-9+/]{43}=?$/, 'LOGTIDE_ENCRYPTION_KEY must be 32 bytes in base64 (openssl rand -base64 32)')
+      .optional()
+  ),
 
   // SMTP
   SMTP_HOST: z.string().optional(),
@@ -238,6 +268,9 @@ const configSchema = z.object({
   // a second source next to IPsum, refreshed hourly. Set to false to turn it off: nothing is downloaded or looked up.
   NETAPI_REPUTATION_ENABLED: z.string().default('true').transform((val) => val === 'true'),
 
+  // AI call cost: the daily download of model prices from https://models.dev. Nothing is sent.
+  AI_PRICES_DOWNLOAD_ENABLED: z.string().default('true').transform((val) => val === 'true'),
+
   // Storage snapshot job (#212 follow-up). Periodic per-project stored-bytes estimate.
   STORAGE_SNAPSHOT_ENABLED: z.string().default('true').transform((val) => val === 'true'),
   STORAGE_SNAPSHOT_INTERVAL_MS: z.string().default('86400000').transform(Number),
@@ -247,9 +280,17 @@ const configSchema = z.object({
   // deployments that legitimately monitor internal services can opt in.
   MONITOR_ALLOW_PRIVATE_TARGETS: z.string().default('false').transform((val) => val === 'true'),
 
+  // Git repositories of detection rules on private networks. Off by default: whoever
+  // administers an organization chooses the address the server connects to.
+  SIGMA_REPOSITORIES_ALLOW_PRIVATE: z.string().default('false').transform((val) => val === 'true'),
+
   // Span alert rules evaluated at the same time by the worker. Never more than a
   // quarter of the database pool (see span-pass.ts).
   SPAN_ALERT_CONCURRENCY: z.string().default('3').transform(Number).pipe(z.number().int().min(1).max(16)),
+
+  // Log and metric alert rules evaluated at the same time by the worker, one per
+  // organization. Bounded by the database pool too (logAlertConcurrency in log-pass.ts).
+  LOG_ALERT_CONCURRENCY: z.string().default('5').transform(Number).pipe(z.number().int().min(2).max(16)),
 
   // Outbound webhook dispatcher (#218).
   WEBHOOK_MAX_ATTEMPTS: z.string().default('5').transform(Number),

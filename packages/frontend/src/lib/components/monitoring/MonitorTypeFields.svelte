@@ -13,15 +13,28 @@
     type MonitorFormValues,
   } from './monitor-form-state';
 
+  import type { DomainPreview } from '$lib/api/monitoring';
+  import Notice from '$lib/components/app/Notice.svelte';
+
   interface Props {
     values: MonitorFormValues;
     errors: Record<string, string>;
     availableServices?: string[];
+    /** What the typed domain reduces to, or why it is refused. */
+    domainPreview?: DomainPreview | null;
+    domainError?: string;
     /** Fixed prefix so ids stay unique when two forms exist on a page. */
     idPrefix: string;
   }
 
-  let { values = $bindable(), errors, availableServices = [], idPrefix }: Props = $props();
+  let {
+    values = $bindable(),
+    errors,
+    availableServices = [],
+    domainPreview = null,
+    domainError = '',
+    idPrefix,
+  }: Props = $props();
 
   let serviceSearchOpen = $state(false);
 
@@ -172,13 +185,12 @@
     {#if errors.target}<p class="text-xs text-destructive-text">{errors.target}</p>{/if}
   </div>
 {:else if values.type === 'heartbeat'}
-  <div class="rounded-md border border-info/30 bg-info/15 px-3 py-2 text-sm text-info-text sm:col-span-2">
-    <p class="mb-1 font-medium">Push-based heartbeat</p>
-    <p class="text-xs">
-      After you create this monitor you get an endpoint URL. Your service must send a request to it on
-      a schedule.
-    </p>
-  </div>
+  <Notice
+    compact
+    class="sm:col-span-2"
+    title="Push-based heartbeat"
+    text="After you create this monitor you get an endpoint URL. Your service must send a request to it on a schedule."
+  />
 {:else if values.type === 'log_heartbeat'}
   <div class="space-y-1.5">
     <Label for={id('target')}>Service name</Label>
@@ -292,5 +304,69 @@
     <p class="text-xs text-muted-foreground">
       Leave blank to only require that the record exists. For MX records compare the mail server host.
     </p>
+  </div>
+{:else if values.type === 'domain'}
+  <div class="space-y-1.5 sm:col-span-2">
+    <Label for={id('target')}>Domain</Label>
+    <Input
+      id={id('target')}
+      bind:value={values.target}
+      placeholder="example.com"
+      aria-invalid={errors.target ? 'true' : undefined}
+    />
+    {#if errors.target}
+      <p class="text-xs text-destructive-text">{errors.target}</p>
+    {:else if domainError}
+      <p class="text-xs text-destructive-text">{domainError}</p>
+    {:else if domainPreview}
+      <p class="text-xs text-muted-foreground" data-testid="domain-preview">
+        Monitored as <span class="font-mono">{domainPreview.unicode}</span>{domainPreview.unicode !==
+        domainPreview.domain
+          ? ` (${domainPreview.domain})`
+          : ''}{domainPreview.reduced ? ', the registered domain of what you typed' : ''}.
+      </p>
+    {:else}
+      <p class="text-xs text-muted-foreground">A subdomain is reduced to its registered domain.</p>
+    {/if}
+  </div>
+  <div class="space-y-1.5">
+    <Label for={id('warning-days')}>First notice (days before)</Label>
+    <Input
+      id={id('warning-days')}
+      inputmode="numeric"
+      bind:value={values.warningDays}
+      aria-invalid={errors.warningDays ? 'true' : undefined}
+    />
+    {#if errors.warningDays}<p class="text-xs text-destructive-text">{errors.warningDays}</p>{/if}
+  </div>
+  <div class="space-y-1.5">
+    <Label for={id('critical-days')}>Open an incident (days before)</Label>
+    <Input
+      id={id('critical-days')}
+      inputmode="numeric"
+      bind:value={values.criticalDays}
+      aria-invalid={errors.criticalDays ? 'true' : undefined}
+    />
+    {#if errors.criticalDays}<p class="text-xs text-destructive-text">{errors.criticalDays}</p>{/if}
+  </div>
+  <div class="space-y-1.5 sm:col-span-2">
+    <Label for={id('manual-date')}>
+      Expiry date{domainPreview?.manualDateRequired ? '' : ' (optional)'}
+    </Label>
+    <Input
+      id={id('manual-date')}
+      type="date"
+      bind:value={values.manualExpiresAt}
+      aria-invalid={errors.manualExpiresAt ? 'true' : undefined}
+    />
+    {#if errors.manualExpiresAt}
+      <p class="text-xs text-destructive-text">{errors.manualExpiresAt}</p>
+    {:else if domainPreview?.manualDateRequired}
+      <p class="text-xs text-muted-foreground">
+        This extension publishes no expiry date: enter it, and update it after each renewal.
+      </p>
+    {:else}
+      <p class="text-xs text-muted-foreground">Used only if the registry does not publish the date.</p>
+    {/if}
   </div>
 {/if}

@@ -1,7 +1,9 @@
-import { MongoClient, type Db, type Collection, type Document, MongoBulkWriteError, type WriteError } from 'mongodb';
+import { MongoClient, type BulkWriteOptions, type Db, type Collection, type Document, BSON, MongoBulkWriteError, MongoInvalidArgumentError, MongoServerError, type WriteError } from 'mongodb';
 import { randomUUID } from 'crypto';
 import { currentOrNull } from '@logtide/shared/context';
 import { StorageEngine } from '../../core/storage-engine.js';
+import { MAX_ROW_CHECKS, notStored, storedExcept } from '../../core/ingest-outcome.js';
+import { cleanJson, inspectJson } from '../../core/storable.js';
 import type {
   LogRecord,
   LogLevel,
@@ -12,6 +14,7 @@ import type {
   AggregateResult,
   IngestResult,
   IngestReturningResult,
+  UnstoredRow,
   HealthStatus,
   EngineCapabilities,
   StorageSegment,
@@ -41,7 +44,13 @@ import type {
   SpanConversationsParams,
   SpanConversationsResult,
   SpanConversationTurnsParams,
-  SpanConversationTurnsResult,
+SpanConversationTurnsResult,
+  SpanModel,
+  SpanModelsParams,
+  SpanTokenUsage,
+  SpanTokenUsageParams,
+  SpanConversationOpening,
+  SpanConversationOpeningsParams,
   SpanAggregateParams,
   SpanAggregateResult,
   SpanFilterParams,
@@ -54,6 +63,7 @@ import type {
   TraceStatsParams,
   TraceStatsResult,
   IngestSpansResult,
+  UpsertTracesResult,
   ServiceDependencyResult,
   ServiceHealthStat,
   SpanTimeseriesParams,
@@ -92,7 +102,11 @@ import type {
   LogHistogramResult,
   LogFacetsParams,
   LogFacetsResult,
+  LogSampleParams,
+  LogSampleResult,
   DiscoverMetadataKeysParams,
+  ServiceActivityParams,
+  ServiceActivityResult,
   MetadataKeyOccurrence,
   OperationStatsParams,
   OperationStat,
@@ -103,7 +117,7 @@ import type {
   HasSessionsParams,
 } from '../../core/types.js';
 import { GLOBAL_SCOPE, metricAttrLabel, type LogFilterParams } from '../../core/types.js';
-import { isVolumeOnlyFilter, splitByStaleMinutes } from '../../core/log-volume.js';
+import { assembleServiceActivity, isVolumeOnlyFilter, minuteRanges, splitByStaleMinutes } from '../../core/log-volume.js';
 import { compareByteOrder, zeroFillHistogram } from '../../core/aggregation-helpers.js';
 import { MongoLogVolume, type WriteToken } from './log-volume.js';
 import { collapseTraceSummaries, mergeTraceSummaries } from '../../core/trace-merge.js';
@@ -127,6 +141,7 @@ import { toNumber } from './bson-number.js';
 import {
   assertTimeRange,
   normalizeDiscoverParams,
+  normalizeServiceActivity,
   normalizeFacetsParams,
   normalizeHistogramParams,
   normalizeListSessionsParams,
@@ -136,6 +151,8 @@ import {
   normalizeTraceVolumeParams,
   normalizeSpanConversationsParams,
   normalizeSpanConversationTurnsParams,
+  normalizeSpanModelsParams,
+  normalizeSpanTokenUsageParams,
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
@@ -145,6 +162,7 @@ import {
 import { attachSpanSeries, buildServiceDependencies, decodeSessionCursor, isPercentileOrder, parentRange } from '../../core/aggregation-helpers.js';
 import {
   ANALYTICS_TIMEOUT_MS,
+  SERVICE_ACTIVITY_RAW_MS,
   DEFAULT_OPERATION_KINDS,
   DISCOVER_DEFAULT_SAMPLE_SIZE,
   FACETS_DEFAULT_LIMIT,
@@ -155,19 +173,25 @@ import {
   TRACE_FACETS_DEFAULT_LIMIT,
 } from '../../core/constants.js';
 import { asQueryTimeout, QueryTimeoutError } from '../../core/errors.js';
+import { guardRegexRead, readLimitMs } from '../../core/log-expression.js';
+import { runLogSample, sampleScope, sampleTimeLimit } from '../../core/log-sample.js';
 import { MongoDBQueryTranslator, INTERVAL_MS } from './query-translator.js';
 import {
   assembleFacets,
   assembleHistogram,
   assembleMetadataKeys,
   assembleSessions,
+  countLogKeys,
   discoverKeysPipeline,
+  minuteKeysPipeline,
   facetsPipeline,
   histogramPipeline,
   listSessionsPipeline,
   sessionMatch,
   type FacetRow,
   type HistogramRow,
+  sampleMatch,
+  samplePipeline,
 } from './log-analytics.js';
 import { ATTRIBUTE_TOKENS_FIELD, ATTRIBUTE_TOKENS_INDEX, ATTRIBUTE_TOKENS_INDEX_NAME, ATTRIBUTE_TOKENS_RARE, attributeTokens } from './attribute-tokens.js';
 import {
@@ -213,12 +237,20 @@ import {
 } from './apm-queries.js';
 import {
   spanConversationsPipeline,
+  spanTokenUsagePipeline,
+  spanConversationOpeningsPipeline,
+  toSpanConversationOpening,
+  spanModelsPipeline,
+  toSpanTokenUsage,
+  toSpanModel,
   spanConversationTurnsPipeline,
   toSpanConversation,
   toSpanConversationSummary,
   toSpanConversationTurn,
 } from './conversation-queries.js';
 
+/** How long each of the two reads of countEstimate may take. */
+const ESTIMATE_TIMEOUT_MS = 2_000;
 
 export interface MongoDBEngineOptions {
   /** Use an existing MongoClient instead of creating a new one */
@@ -334,6 +366,9 @@ function inRange(from: Date | undefined, to: Date): Document {
   return from ? { $gte: from, $lte: to } : { $lte: to };
 }
 
+/** See MongoDBEngine.durable. */
+export type DurableOptions = Pick<BulkWriteOptions, 'writeConcern'>;
+
 export class MongoDBEngine extends StorageEngine {
   private mongoClient: MongoClient | null = null;
   private ownsClient: boolean;
@@ -402,6 +437,26 @@ export class MongoDBEngine extends StorageEngine {
     });
 
     await this.mongoClient.connect();
+  }
+
+  /**
+   * For the writes a sender is told are stored: they wait for the journal. By
+   * default a standalone server answers before it, and loses up to 100 ms of
+   * confirmed writes when it is killed. Nothing is said about `w`: the server
+   * keeps its own default then (majority on a replica set, 1 on a standalone),
+   * where `w: 1` would lower it. What the connection string sets is kept, a
+   * `journal=false` or `w=0` included.
+   */
+  private get durable(): DurableOptions {
+    const own = this.mongoClient?.writeConcern;
+    if (own?.w === 0 || own?.journal === false) return {};
+    return {
+      writeConcern: {
+        ...(own?.w !== undefined ? { w: own.w } : {}),
+        ...(own?.wtimeoutMS !== undefined ? { wtimeoutMS: own.wtimeoutMS } : {}),
+        journal: true,
+      },
+    };
   }
 
   async disconnect(): Promise<void> {
@@ -507,31 +562,16 @@ export class MongoDBEngine extends StorageEngine {
     // re-checked after it (log-volume.ts); real-time batches skip both.
     const token = await this.beforeVolumeInsert(logs);
     if (token instanceof Error) {
-      return { ingested: 0, failed: logs.length, durationMs: Date.now() - start, errors: [{ index: 0, error: token.message }] };
+      return notStored(logs.length, token, start);
     }
 
     try {
-      const docs = logs.map((log) => toMongoLogDoc(log, log.id ?? randomUUID()));
-      const result = await col.insertMany(docs, { ...ctxOpts(), ordered: false });
+      const unstored = await insertLogDocs(col, logs.map((log) => toMongoLogDoc(log, log.id ?? randomUUID())), this.durable);
       await this.afterVolumeInsert(logs, token);
-      return { ingested: result.insertedCount, failed: logs.length - result.insertedCount, durationMs: Date.now() - start };
+      return storedExcept(logs.length, unstored, start);
     } catch (err) {
       await this.afterVolumeInsert(logs, token);
-      if (err instanceof MongoBulkWriteError) {
-        const inserted = err.result?.insertedCount ?? 0;
-        return {
-          ingested: inserted,
-          failed: logs.length - inserted,
-          durationMs: Date.now() - start,
-          errors: extractWriteErrors(err),
-        };
-      }
-      return {
-        ingested: 0,
-        failed: logs.length,
-        durationMs: Date.now() - start,
-        errors: [{ index: 0, error: err instanceof Error ? err.message : String(err) }],
-      };
+      return notStored(logs.length, err, start);
     }
   }
 
@@ -558,79 +598,58 @@ export class MongoDBEngine extends StorageEngine {
 
     const token = await this.beforeVolumeInsert(logsWithIds);
     if (token instanceof Error) {
-      return { ingested: 0, failed: logs.length, durationMs: Date.now() - start, rows: [], errors: [{ index: 0, error: token.message }] };
+      return { ...notStored(logs.length, token, start), rows: [] };
     }
     try {
-      const docs = logsWithIds.map((log) => toMongoLogDoc(log, log.id));
-      await col.insertMany(docs, { ...ctxOpts(), ordered: false });
+      const unstored = await insertLogDocs(col, logsWithIds.map((log) => toMongoLogDoc(log, log.id)), this.durable);
       await this.afterVolumeInsert(logsWithIds, token);
 
-      const rows: StoredLogRecord[] = logsWithIds.map(toRow);
-
-      return { ingested: logs.length, failed: 0, durationMs: Date.now() - start, rows };
+      // Only the rows that landed, so that what comes after the storage runs for these.
+      const missing = new Set(unstored.map((row) => row.index));
+      const rows = logsWithIds.filter((_, i) => !missing.has(i)).map(toRow);
+      return { ...storedExcept(logs.length, unstored, start), rows };
     } catch (err) {
-      // A partial bulk failure still inserted most rows.
       await this.afterVolumeInsert(logsWithIds, token);
-      if (err instanceof MongoBulkWriteError) {
-        const inserted = err.result?.insertedCount ?? 0;
-        // With ordered:false every doc is attempted; the failed ones are reported
-        // with their indices. The inserted rows are therefore all inputs except
-        // those indices. Return them so downstream SIEM/pipeline processing still
-        // runs for the records that actually landed.
-        const writeErrors = extractWriteErrors(err);
-        const failedIdx = new Set(writeErrors.map((e) => e.index));
-        const rows = logsWithIds.filter((_, i) => !failedIdx.has(i)).map(toRow);
-        return {
-          ingested: inserted,
-          failed: logs.length - inserted,
-          durationMs: Date.now() - start,
-          rows,
-          errors: writeErrors,
-        };
-      }
-      return {
-        ingested: 0,
-        failed: logs.length,
-        durationMs: Date.now() - start,
-        rows: [],
-        errors: [{ index: 0, error: err instanceof Error ? err.message : String(err) }],
-      };
+      return { ...notStored(logs.length, err, start), rows: [] };
     }
   }
 
   async query(params: QueryParams): Promise<QueryResult<StoredLogRecord>> {
-    const start = Date.now();
-    const col = this.logsCol();
-    const native = this.translator.translateQuery(params);
-    const { limit, offset, base, keyset } = native.metadata as {
-      limit: number;
-      offset: number;
-      base: Document;
-      keyset: { time: Date; id: string } | null;
-    };
-    const dir: 1 | -1 = params.sortOrder === 'asc' ? 1 : -1;
+    return this.regexRead(params, async (hasRegex) => {
+      const start = Date.now();
+      const col = this.logsCol();
+      const native = this.translator.translateQuery(params);
+      const { limit, offset, base, keyset } = native.metadata as {
+        limit: number;
+        offset: number;
+        base: Document;
+        keyset: { time: Date; id: string } | null;
+      };
+      const dir: 1 | -1 = params.sortOrder === 'asc' ? 1 : -1;
 
-    const docs = await this.pageByTime(col, base, keyset, dir, offset + limit + 1);
-    const page = docs.slice(offset, offset + limit + 1);
-    const hasMore = page.length > limit;
-    const trimmed = hasMore ? page.slice(0, limit) : page;
+      const limits = hasRegex ? this.analyticsOpts(params) : {};
+      const docs = await this.pageByTime(col, base, keyset, dir, offset + limit + 1, limits);
+      const page = docs.slice(offset, offset + limit + 1);
+      const hasMore = page.length > limit;
+      const trimmed = hasMore ? page.slice(0, limit) : page;
 
-    let nextCursor: string | undefined;
-    if (hasMore && trimmed.length > 0) {
-      const last = trimmed[trimmed.length - 1];
-      const lastTime = last.time instanceof Date ? last.time : new Date(last.time);
-      nextCursor = Buffer.from(`${lastTime.toISOString()},${last.id}`).toString('base64');
-    }
+      let nextCursor: string | undefined;
+      if (hasMore && trimmed.length > 0) {
+        const last = trimmed[trimmed.length - 1];
+        const lastTime = last.time instanceof Date ? last.time : new Date(last.time);
+        nextCursor = Buffer.from(`${lastTime.toISOString()},${last.id}`).toString('base64');
+      }
 
-    return {
-      logs: trimmed.map(mapDocToStoredLogRecord),
-      total: trimmed.length,
-      hasMore,
-      limit,
-      offset,
-      nextCursor,
-      executionTimeMs: Date.now() - start,
-    };
+      return {
+        logs: trimmed.map(mapDocToStoredLogRecord),
+        total: trimmed.length,
+        hasMore,
+        limit,
+        offset,
+        nextCursor,
+        executionTimeMs: Date.now() - start,
+      };
+    });
   }
 
   /**
@@ -650,8 +669,9 @@ export class MongoDBEngine extends StorageEngine {
     keyset: { time: Date; id: string } | null,
     dir: 1 | -1,
     n: number,
+    limits: { maxTimeMS?: number } = {},
   ): Promise<Document[]> {
-    const opts = { ...ctxOpts(), projection: { _id: 0 } };
+    const opts = { ...ctxOpts(), ...limits, projection: { _id: 0 } };
     const after = dir === 1 ? '$gt' : '$lt';
     const and = (extra: Document): Document => ({ $and: [base, extra] });
     const byKey = (a: Document, b: Document): number => {
@@ -739,7 +759,13 @@ export class MongoDBEngine extends StorageEngine {
     const col = this.logsCol();
     const docs = await col
       .find(
-        { id: { $in: params.ids }, project_id: params.projectId },
+        {
+          id: { $in: params.ids },
+          project_id: params.projectId,
+          ...((params.from || params.to) && {
+            time: { ...(params.from && { $gte: params.from }), ...(params.to && { $lte: params.to }) },
+          }),
+        },
         { ...ctxOpts(), projection: { _id: 0 } },
       )
       .sort({ time: -1 })
@@ -748,30 +774,41 @@ export class MongoDBEngine extends StorageEngine {
   }
 
   async count(params: CountParams): Promise<CountResult> {
-    const start = Date.now();
-    const col = this.logsCol();
-    const projects = this.volumeProjects(params);
-    const stale = projects ? await this.logVolume().staleSpans(projects, params.from, params.to).catch(() => null) : null;
-    if (projects && stale) {
-      const split = splitByStaleMinutes(params, stale);
-      if (split.aggregate.length > 0) {
-        const parts = await Promise.all([
-          this.logVolume().count(params, projects, split.aggregate),
-          ...split.raw.map((r) =>
-            col.countDocuments(this.translator.translateCount({ ...params, ...r }).query as Document, { ...ctxOpts(), ...this.analyticsOpts() })),
-        ]);
-        return { count: parts.reduce((sum, n) => sum + n, 0), executionTimeMs: Date.now() - start };
+    return this.regexRead(params, async () => {
+      const start = Date.now();
+      const col = this.logsCol();
+      const projects = this.volumeProjects(params);
+      const stale = projects ? await this.logVolume().staleSpans(projects, params.from, params.to).catch(() => null) : null;
+      if (projects && stale) {
+        const split = splitByStaleMinutes(params, stale);
+        if (split.aggregate.length > 0) {
+          const parts = await Promise.all([
+            this.logVolume().count(params, projects, split.aggregate),
+            ...split.raw.map((r) =>
+              col.countDocuments(this.translator.translateCount({ ...params, ...r }).query as Document, { ...ctxOpts(), ...this.analyticsOpts(params) })),
+          ]);
+          return { count: parts.reduce((sum, n) => sum + n, 0), executionTimeMs: Date.now() - start };
+        }
       }
-    }
-    const native = this.translator.translateCount(params);
-    const filter = native.query as Document;
-    const count = await col.countDocuments(filter, { ...ctxOpts(), ...this.analyticsOpts() });
-    return { count, executionTimeMs: Date.now() - start };
+      const native = this.translator.translateCount(params);
+      const filter = native.query as Document;
+      const count = await col.countDocuments(filter, { ...ctxOpts(), ...this.analyticsOpts(params) });
+      return { count, executionTimeMs: Date.now() - start };
+    });
+  }
+
+  /**
+   * A log read that may carry user regexes. maxTimeMS is checked between
+   * documents only: the forms that could stay long inside one value are
+   * refused, see engineRegexProblem.
+   */
+  private regexRead<T>(params: LogFilterParams, run: (hasRegex: boolean) => Promise<T>): Promise<T> {
+    return guardRegexRead('mongodb', params.expression, readLimitMs(this.options.analyticsTimeoutMs, params.expression), run);
   }
 
   /** `maxTimeMS` of the log analytics reads (see MongoDBEngineOptions.analyticsTimeoutMs). */
-  private analyticsOpts(): { maxTimeMS?: number } {
-    const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
+  private analyticsOpts(params?: LogFilterParams): { maxTimeMS?: number } {
+    const ms = readLimitMs(this.options.analyticsTimeoutMs, params?.expression);
     return ms > 0 ? { maxTimeMS: ms } : {};
   }
 
@@ -790,22 +827,56 @@ export class MongoDBEngine extends StorageEngine {
   }
 
   async countEstimate(params: CountParams): Promise<CountResult> {
-    const start = Date.now();
-    const col = this.logsCol();
-    const native = this.translator.translateCount(params);
-    const filter = native.query as Document;
+    return this.regexRead(params, async (hasRegex) => {
+      const start = Date.now();
+      const col = this.logsCol();
+      const native = this.translator.translateCount(params);
+      const filter = native.query as Document;
 
-    // For simple filters, countDocuments is fast, but if it's entirely unfiltered or
-    // only filtering on time (which might cover the whole collection), estimated is faster.
-    // Given our use case (always filtering by project_id and time), countDocuments
-    // is usually the only way because estimatedDocumentCount doesn't take a filter.
-    // However, we can add a timeout to prevent it from hanging on massive datasets.
+      // For simple filters, countDocuments is fast, but if it's entirely unfiltered or
+      // only filtering on time (which might cover the whole collection), estimated is faster.
+      // Given our use case (always filtering by project_id and time), countDocuments
+      // is usually the only way because estimatedDocumentCount doesn't take a filter.
+      // However, we can add a timeout to prevent it from hanging on massive datasets.
+      try {
+        const count = await col.countDocuments(filter, { ...ctxOpts(), maxTimeMS: ESTIMATE_TIMEOUT_MS });
+        return { count, executionTimeMs: Date.now() - start };
+      } catch (err) {
+        // No stand-in for the number: what arrives in time is what is known.
+        if (!asQueryTimeout(err, ESTIMATE_TIMEOUT_MS, 'mongodb')) {
+          // A regex read says why it failed. Any other keeps the page: nothing was counted.
+          if (hasRegex) throw err;
+          return { count: 0, accuracy: 'lowerBound', executionTimeMs: Date.now() - start };
+        }
+        const found = await this.countAsFound(col, filter);
+        return { ...found, executionTimeMs: Date.now() - start };
+      }
+    });
+  }
+
+  /**
+   * Counts the matches as they arrive, for as long as countDocuments gets:
+   * what was received when the time ends is a floor. countDocuments gives
+   * nothing then.
+   */
+  private async countAsFound(col: Collection, filter: Document): Promise<Pick<CountResult, 'count' | 'accuracy'>> {
+    const stopAt = Date.now() + ESTIMATE_TIMEOUT_MS;
+    // maxTimeMS covers the server's time over all batches, not the time spent here.
+    const cursor = col.aggregate([{ $match: filter }, { $project: { _id: 0, n: { $literal: 1 } } }], {
+      ...ctxOpts(), maxTimeMS: ESTIMATE_TIMEOUT_MS, batchSize: 1_000,
+    });
+    let count = 0;
     try {
-      const count = await col.countDocuments(filter, { ...ctxOpts(), maxTimeMS: 2000 });
-      return { count, executionTimeMs: Date.now() - start };
+      for await (const _ of cursor) {
+        count++;
+        if (count % 1_000 === 0 && Date.now() > stopAt) return { count, accuracy: 'lowerBound' };
+      }
+      return { count };
     } catch (err) {
-      // If it times out, return a large safe fallback or try explain()
-      return { count: 100_000, executionTimeMs: Date.now() - start };
+      if (!asQueryTimeout(err, ESTIMATE_TIMEOUT_MS, 'mongodb')) throw err;
+      return { count, accuracy: 'lowerBound' };
+    } finally {
+      await cursor.close().catch(() => undefined);
     }
   }
 
@@ -887,74 +958,180 @@ export class MongoDBEngine extends StorageEngine {
   }
 
   async histogram(params: LogHistogramParams): Promise<LogHistogramResult> {
-    // Same validation as the client (bucket size, bucket cap, range), so a
-    // direct engine call cannot build an unbounded zero-filled result.
-    const normalized = normalizeHistogramParams(params);
-    const projects = normalized.bucketSeconds % 60 === 0 ? this.volumeProjects(normalized) : null;
-    // The volume collections unreadable (a transient error, permissions): the logs answer alone.
-    const stale = projects ? await this.logVolume().staleSpans(projects, normalized.from, normalized.to).catch(() => null) : null;
-    if (projects && stale) {
-      const split = splitByStaleMinutes(normalized, stale);
-      if (split.aggregate.length > 0) {
-        const bucketMs = normalized.bucketSeconds * 1000;
-        const [fromCounts, ...rawParts] = await Promise.all([
-          this.logVolume().histogramRows(normalized, projects, split.aggregate, bucketMs),
-          ...split.raw.map((r) =>
-            this.logsCol()
-              .aggregate(histogramPipeline(this.translator.buildLogFilter({ ...normalized, ...r }), bucketMs), { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true })
-              .toArray()),
-        ]);
-        const rows = [...fromCounts];
-        for (const part of rawParts) {
-          for (const r of part as HistogramRow[]) rows.push({ time: new Date(Number(r._id.b)), level: String(r._id.level) as LogLevel, count: Number(r.n) });
+    return this.regexRead(params, async () => {
+      // Same validation as the client (bucket size, bucket cap, range), so a
+      // direct engine call cannot build an unbounded zero-filled result.
+      const normalized = normalizeHistogramParams(params);
+      const projects = normalized.bucketSeconds % 60 === 0 ? this.volumeProjects(normalized) : null;
+      // The volume collections unreadable (a transient error, permissions): the logs answer alone.
+      const stale = projects ? await this.logVolume().staleSpans(projects, normalized.from, normalized.to).catch(() => null) : null;
+      if (projects && stale) {
+        const split = splitByStaleMinutes(normalized, stale);
+        if (split.aggregate.length > 0) {
+          const bucketMs = normalized.bucketSeconds * 1000;
+          const [fromCounts, ...rawParts] = await Promise.all([
+            this.logVolume().histogramRows(normalized, projects, split.aggregate, bucketMs),
+            ...split.raw.map((r) =>
+              this.logsCol()
+                .aggregate(histogramPipeline(this.translator.buildLogFilter({ ...normalized, ...r }), bucketMs), { ...ctxOpts(), ...this.analyticsOpts(normalized), allowDiskUse: true })
+                .toArray()),
+          ]);
+          const rows = [...fromCounts];
+          for (const part of rawParts) {
+            for (const r of part as HistogramRow[]) rows.push({ time: new Date(Number(r._id.b)), level: String(r._id.level) as LogLevel, count: Number(r.n) });
+          }
+          return zeroFillHistogram(normalized, rows);
         }
-        return zeroFillHistogram(normalized, rows);
       }
-    }
-    const filter = this.translator.buildLogFilter(normalized);
-    const rows = await this.logsCol()
-      .aggregate(histogramPipeline(filter, normalized.bucketSeconds * 1000), { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true })
-      .toArray();
-    return assembleHistogram(normalized, rows as HistogramRow[]);
+      const filter = this.translator.buildLogFilter(normalized);
+      const rows = await this.logsCol()
+        .aggregate(histogramPipeline(filter, normalized.bucketSeconds * 1000), { ...ctxOpts(), ...this.analyticsOpts(normalized), allowDiskUse: true })
+        .toArray();
+      return assembleHistogram(normalized, rows as HistogramRow[]);
+    });
   }
 
   async facets(params: LogFacetsParams): Promise<LogFacetsResult> {
-    // Same validation as the client (field list, keys, limit clamp).
-    const normalized = normalizeFacetsParams(params);
-    const limit = normalized.limit ?? FACETS_DEFAULT_LIMIT;
-    const filter = this.translator.buildLogFilter(normalized);
-    const window = {
-      from: normalized.from,
-      to: normalized.to,
-      ...(normalized.fromExclusive !== undefined ? { fromExclusive: normalized.fromExclusive } : {}),
-      ...(normalized.toExclusive !== undefined ? { toExclusive: normalized.toExclusive } : {}),
+    return this.regexRead(params, async () => {
+      // Same validation as the client (field list, keys, limit clamp).
+      const normalized = normalizeFacetsParams(params);
+      const limit = normalized.limit ?? FACETS_DEFAULT_LIMIT;
+      const filter = this.translator.buildLogFilter(normalized);
+      const window = {
+        from: normalized.from,
+        to: normalized.to,
+        ...(normalized.fromExclusive !== undefined ? { fromExclusive: normalized.fromExclusive } : {}),
+        ...(normalized.toExclusive !== undefined ? { toExclusive: normalized.toExclusive } : {}),
+      };
+      const projects = normalized.projectId === GLOBAL_SCOPE
+        ? [GLOBAL_SCOPE]
+        : [...new Set(Array.isArray(normalized.projectId) ? normalized.projectId : [normalized.projectId])];
+      const scopes = projects.map((projectId) => this.translator.buildLogFilter({ ...window, projectId }));
+      const pipeline = facetsPipeline(
+        this.logsCol().collectionName,
+        scopes,
+        filter,
+        normalized.fields,
+        limit,
+        normalized.scanLimit ?? FACETS_SCAN_LIMIT,
+        normalized.sampleSize ?? FACETS_SAMPLE_SIZE,
+      );
+      const rows = await this.logsCol()
+        .aggregate(pipeline, { ...ctxOpts(), ...this.analyticsOpts(normalized), allowDiskUse: true })
+        .toArray();
+      return assembleFacets(normalized.fields, rows as FacetRow[], limit);
+    });
+  }
+
+  async sampleLogs(params: LogSampleParams): Promise<LogSampleResult> {
+    const scope = sampleScope(params);
+    const ms = readLimitMs(this.options.analyticsTimeoutMs, params.expression);
+    const timed = async <T>(limitMs: number | undefined, run: (opts: { maxTimeMS?: number }) => Promise<T>): Promise<T> => {
+      try {
+        return await run(limitMs ? { maxTimeMS: Math.ceil(limitMs) } : {});
+      } catch (err) {
+        throw asQueryTimeout(err, limitMs ?? ms, 'mongodb') ?? err;
+      }
     };
-    const projects = normalized.projectId === GLOBAL_SCOPE
-      ? [GLOBAL_SCOPE]
-      : [...new Set(Array.isArray(normalized.projectId) ? normalized.projectId : [normalized.projectId])];
-    const scopes = projects.map((projectId) => this.translator.buildLogFilter({ ...window, projectId }));
-    const pipeline = facetsPipeline(
-      this.logsCol().collectionName,
-      scopes,
-      filter,
-      normalized.fields,
-      limit,
-      normalized.scanLimit ?? FACETS_SCAN_LIMIT,
-      normalized.sampleSize ?? FACETS_SAMPLE_SIZE,
-    );
-    const rows = await this.logsCol()
-      .aggregate(pipeline, { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true })
-      .toArray();
-    return assembleFacets(normalized.fields, rows as FacetRow[], limit);
+    return this.regexRead(params, () => {
+      const col = this.logsCol();
+      const filter = this.translator.buildLogFilter(params);
+      return runLogSample(
+        { ...params, timeoutMs: sampleTimeLimit(params.timeoutMs, ms) },
+        {
+          volume: () => timed(undefined, async () => ({ rows: (await this.count(scope)).count, exact: true })),
+          count: (windows, limitMs) =>
+            timed(limitMs, (opts) => col.countDocuments(sampleMatch(filter, windows), { ...ctxOpts(), ...opts })),
+          rows: async (windows, size, seed, limitMs) => {
+            const docs = await timed(limitMs, (opts) =>
+              col
+                .aggregate(samplePipeline(sampleMatch(filter, windows), size, seed), {
+                  ...ctxOpts(),
+                  ...opts,
+                  allowDiskUse: true,
+                })
+                .toArray(),
+            );
+            return docs.map((doc) => ({
+              id: doc.id as string,
+              time: doc.time as Date,
+              service: doc.service as string,
+              level: doc.level as LogLevel,
+              message: doc.message as string,
+            }));
+          },
+        },
+      );
+    });
   }
 
   async discoverMetadataKeys(params: DiscoverMetadataKeysParams): Promise<MetadataKeyOccurrence[]> {
     const normalized = normalizeDiscoverParams(params);
     const sampleSize = normalized.sampleSize ?? DISCOVER_DEFAULT_SAMPLE_SIZE;
+    if (normalized.minutes) return this.keysOfMinutes(normalized, normalized.minutes, sampleSize);
     const rows = await this.logsCol()
       .aggregate(discoverKeysPipeline({ ...normalized, sampleSize }, this.logsCol().collectionName), { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true })
       .toArray();
     return assembleMetadataKeys(rows as { _id: unknown; occurrences: unknown }[]);
+  }
+
+  /** Newest minutes first, until the sample is full. */
+  private async keysOfMinutes(params: DiscoverMetadataKeysParams, minutes: Date[], sampleSize: number): Promise<MetadataKeyOccurrence[]> {
+    const projects = [...new Set([params.projectId].flat())];
+    const sample: { time: Date; keys: string[] }[] = [];
+    for (const range of minuteRanges(minutes)) {
+      const missing = sampleSize - sample.length;
+      if (missing <= 0) break;
+      const found: { time: Date; keys: string[] }[] = [];
+      for (let i = 0; i < projects.length; i += 4) {
+        const reads = projects.slice(i, i + 4).map((projectId) =>
+          this.logsCol()
+            .aggregate<{ time: Date; keys: string[] }>(minuteKeysPipeline(params, projectId, range, missing), { ...ctxOpts(), ...this.analyticsOpts() })
+            .toArray());
+        found.push(...(await Promise.all(reads)).flat());
+      }
+      sample.push(...found.sort((a, b) => b.time.getTime() - a.time.getTime()).slice(0, missing));
+    }
+    return countLogKeys(sample);
+  }
+
+  /**
+   * From the minute counts the worker keeps; the minutes they do not answer
+   * for come from the logs, the newest first and SERVICE_ACTIVITY_RAW_MS of
+   * them at most: until the counts exist that would be the whole range.
+   */
+  async getServiceActivity(params: ServiceActivityParams): Promise<ServiceActivityResult> {
+    const normalized = normalizeServiceActivity(params);
+    const { projects, from, to, minutes } = normalized;
+    const stale = await this.logVolume().staleSpans(projects, from, to).catch(() => null);
+    const split = splitByStaleMinutes({ from, to, toExclusive: true }, stale ?? [[-Infinity, Infinity]]);
+
+    const raw: Document[] = [];
+    let budget = SERVICE_ACTIVITY_RAW_MS;
+    for (const range of [...split.raw].sort((a, b) => b.to.getTime() - a.to.getTime())) {
+      const length = Math.min(budget, range.to.getTime() - range.from.getTime());
+      budget -= range.to.getTime() - range.from.getTime();
+      if (length <= 0 && budget < 0) break;
+      const cut = length < range.to.getTime() - range.from.getTime();
+      raw.push({
+        [cut || !range.fromExclusive ? '$gte' : '$gt']: cut ? new Date(range.to.getTime() - length) : range.from,
+        [range.toExclusive ? '$lt' : '$lte']: range.to,
+      });
+      if (budget < 0) break;
+    }
+    const minute = { $dateTrunc: { date: '$time', unit: 'minute' } };
+    const [counted, ...read] = await Promise.all([
+      split.aggregate.length > 0 ? this.logVolume().serviceMinutes(projects, split.aggregate, minutes) : [],
+      ...raw.map((time) =>
+        this.logsCol()
+          .aggregate([
+            { $match: { project_id: { $in: projects }, time } },
+            { $group: { _id: { s: '$service', m: minute } } },
+          ], { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true })
+          .toArray()),
+    ]);
+    const fromLogs = read.flat().map((r) => ({ service: String(r._id.s ?? ''), minute: (r._id.m as Date).getTime() }));
+    return { services: assembleServiceActivity([...counted, ...fromLogs], normalized), complete: budget >= 0 };
   }
 
   async listSessions(params: ListSessionsParams): Promise<ListSessionsResult> {
@@ -1071,34 +1248,24 @@ export class MongoDBEngine extends StorageEngine {
     // while they land.
     const totals = this.usesTotals ? this.spanTotals() : null;
     const write = (await totals?.beforeInsert(spans)) ?? NOTHING_ANNOUNCED;
+    let unstored: UnstoredRow[];
     try {
-      const docs = spans.map(toMongoSpanDoc);
-      const result = await col.insertMany(docs, { ...ctxOpts(), ordered: false });
-      await totals?.landed(write);
-      return { ingested: result.insertedCount, failed: spans.length - result.insertedCount, durationMs: Date.now() - start };
+      unstored = await insertDocs(col, spans.map(toMongoSpanDoc), this.durable);
     } catch (err) {
-      if (err instanceof MongoBulkWriteError) {
-        await totals?.landed(write);
-        const inserted = err.result?.insertedCount ?? 0;
-        return {
-          ingested: inserted,
-          failed: spans.length - inserted,
-          durationMs: Date.now() - start,
-          errors: extractWriteErrors(err),
-        };
-      }
       await totals?.uncertain(write);
-      return {
-        ingested: 0,
-        failed: spans.length,
-        durationMs: Date.now() - start,
-        errors: [{ index: 0, error: err instanceof Error ? err.message : String(err) }],
-      };
+      return notStored(spans.length, err, start);
     }
+    try {
+      await totals?.landed(write);
+    } catch (err) {
+      // The spans are stored: reported as failed they would be sent again. The mark stays, and expires.
+      console.warn('[MongoDB] span totals after-insert note failed; the pending marks expire and are rebuilt:', err);
+    }
+    return storedExcept(spans.length, unstored, start);
   }
 
-  async upsertTraces(traces: TraceRecord[]): Promise<void> {
-    if (traces.length === 0) return;
+  async upsertTraces(traces: TraceRecord[]): Promise<UpsertTracesResult> {
+    if (traces.length === 0) return { refused: 0 };
     const rows = collapseTraceSummaries(traces);
     // One bulkWrite, one pipeline upsert per trace: the merge reads only the
     // stored summary (never the spans), so concurrent batches serialize on the
@@ -1130,8 +1297,16 @@ export class MongoDBEngine extends StorageEngine {
         upsert: true,
       },
     });
-    if (totals) await totals.upsert(rows, op);
-    else await this.tracesCol().bulkWrite(rows.map((trace) => op(trace, false)), { ordered: false });
+    try {
+      if (totals) await totals.upsert(rows, op, this.durable);
+      else await this.tracesCol().bulkWrite(rows.map((trace) => op(trace, false)), { ...this.durable, ordered: false });
+      return { refused: 0 };
+    } catch (err) {
+      if (!(err instanceof MongoBulkWriteError)) throw err;
+      const left = unstoredDocs(err, rows.length);
+      if (left.some((row) => !row.refused)) throw err;
+      return { refused: left.length };
+    }
   }
 
   /** Page and count in parallel, both under the analytics time limit (maxTimeMS). */
@@ -1406,6 +1581,26 @@ export class MongoDBEngine extends StorageEngine {
     const run = (pipeline: Document[]) => this.runTimed(() => this.spansCol().aggregate(pipeline, opts).toArray());
     const [rows, [count]] = await Promise.all([run(list), run(total)]);
     return { conversations: rows.map((row) => toSpanConversation(row, scope.projectId)), total: toNumber(count?.n ?? 0) };
+  }
+
+  async getSpanConversationOpenings(params: SpanConversationOpeningsParams): Promise<SpanConversationOpening[]> {
+    const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true };
+    const docs = await this.runTimed(() => this.spansCol().aggregate(spanConversationOpeningsPipeline(params), opts).toArray());
+    return docs.map(toSpanConversationOpening);
+  }
+
+  async getSpanTokenUsage(params: SpanTokenUsageParams): Promise<SpanTokenUsage[]> {
+    const scope = normalizeSpanTokenUsageParams(params);
+    if (scope.conversationIds.length === 0) return [];
+    const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true };
+    const docs = await this.runTimed(() => this.spansCol().aggregate(spanTokenUsagePipeline(scope), opts).toArray());
+    return docs.map(toSpanTokenUsage);
+  }
+
+  async getSpanModels(params: SpanModelsParams): Promise<SpanModel[]> {
+    const pipeline = spanModelsPipeline(normalizeSpanModelsParams(params));
+    const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true };
+    return (await this.runTimed(() => this.spansCol().aggregate(pipeline, opts).toArray())).map(toSpanModel);
   }
 
   /** The turns of one conversation and their count in parallel under the analytics time limit (maxTimeMS); filters on `time`. */
@@ -1835,8 +2030,10 @@ export class MongoDBEngine extends StorageEngine {
     try {
       const metricDocs: Document[] = [];
       const exemplarDocs: Document[] = [];
+      /** The metric of each exemplar. */
+      const exemplarOf: number[] = [];
 
-      for (const metric of metrics) {
+      for (const [index, metric] of metrics.entries()) {
         const metricId = randomUUID();
         const hasExemplars = (metric.exemplars?.length ?? 0) > 0;
 
@@ -1858,6 +2055,7 @@ export class MongoDBEngine extends StorageEngine {
 
         if (hasExemplars && metric.exemplars) {
           for (const ex of metric.exemplars) {
+            exemplarOf.push(index);
             exemplarDocs.push({
               id: randomUUID(),
               time: metric.time,
@@ -1874,22 +2072,22 @@ export class MongoDBEngine extends StorageEngine {
         }
       }
 
-      const insertOps: Promise<unknown>[] = [
-        db.collection('metrics').insertMany(metricDocs, { ...ctxOpts(), ordered: false }),
-      ];
-      if (exemplarDocs.length > 0) {
-        insertOps.push(db.collection('metric_exemplars').insertMany(exemplarDocs, { ...ctxOpts(), ordered: false }));
+      // Exemplars first: when they fail no point is stored yet, and a second
+      // try stores each point once. Exemplars without a point are never read.
+      const refused = new Set<number>();
+      for (const row of await insertDocs(db.collection('metric_exemplars'), exemplarDocs, this.durable)) {
+        if (!row.refused) throw new Error('Not every exemplar could be stored');
+        refused.add(exemplarOf[row.index]);
       }
-      await Promise.all(insertOps);
-
-      return { ingested: metrics.length, failed: 0, durationMs: Date.now() - start };
+      const kept = metricDocs.map((_, i) => i).filter((i) => !refused.has(i));
+      const missing = await insertDocs(db.collection('metrics'), kept.map((i) => metricDocs[i]), this.durable);
+      const unstored = [
+        ...[...refused].map((index) => ({ index, refused: true })),
+        ...missing.map((row) => ({ ...row, index: kept[row.index] })),
+      ].sort((x, y) => x.index - y.index);
+      return storedExcept(metrics.length, unstored, start);
     } catch (err) {
-      return {
-        ingested: 0,
-        failed: metrics.length,
-        durationMs: Date.now() - start,
-        errors: [{ index: 0, error: err instanceof Error ? err.message : String(err) }],
-      };
+      return notStored(metrics.length, err, start);
     }
   }
 
@@ -3183,11 +3381,134 @@ function mapDocToStoredMetricRecord(doc: Document): StoredMetricRecord {
   };
 }
 
-function extractWriteErrors(err: MongoBulkWriteError): Array<{ index: number; error: string }> {
-  const errors = err.writeErrors;
-  if (!errors) return [];
-  const arr = Array.isArray(errors) ? errors : [errors];
-  return arr.map((e: WriteError) => ({ index: e.index, error: e.errmsg ?? String(e) }));
+/** Over 180 levels in a document, or over 200 somewhere in the message, which is then refused as a whole. */
+const TOO_NESTED = 15;
+/** MongoDB errors about the content of one document, by code. Anything else may be the server. */
+const REFUSED_DOC = new Set([
+  2, // BadValue
+  TOO_NESTED,
+  22, // InvalidBSON
+  121, // DocumentValidationFailure
+  10334, // BSONObjectTooLarge
+  17280, // KeyTooLong
+]);
+/**
+ * Write concern errors of a primary that is stepping down or stopping: what it
+ * wrote can be rolled back. After any other one (a timeout, or a concern the
+ * replica set cannot meet, which would fail the same way every time) the
+ * documents are on the primary and count as stored.
+ */
+const MAY_ROLL_BACK = new Set([91, 189, 10058, 10107, 11600, 11602, 13435, 13436]);
+const MAX_DOC_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Inserts documents and returns the ones that are not stored. Rejects when it
+ * is not known which are: the server could not be reached, for instance.
+ */
+async function insertDocs(col: Collection<Document>, docs: Document[], durable: DurableOptions): Promise<UnstoredRow[]> {
+  if (docs.length === 0) return [];
+  try {
+    await col.insertMany(docs, { ...ctxOpts(), ...durable, ordered: false });
+    return [];
+  } catch (err) {
+    // The driver also wraps a message refused as a whole, without a word on the documents.
+    const wholeTooNested = err instanceof MongoServerError && err.code === TOO_NESTED && !reportedErrors(err).length;
+    if (err instanceof MongoBulkWriteError && !wholeTooNested) return unstoredDocs(err, docs.length);
+    // The driver encodes every document before it sends the first, and the
+    // server reads a whole message before it writes: nothing was written.
+    // Clean the ones that can be, and leave out the ones that can never be sent.
+    if (!wholeTooNested && !(err instanceof MongoInvalidArgumentError) && !BSON.BSONError.isBSONError(err)) throw err;
+    const sendable: number[] = [];
+    const refused: number[] = [];
+    let cleaned = false;
+    const ready = docs.map((doc, i) => {
+      const states = Object.values(doc).map(inspectJson);
+      const tooDeep = states.includes('too_deep');
+      const fixed = !tooDeep && states.includes('unsafe') ? cleanJson(doc) : doc;
+      if (fixed !== doc) cleaned = true;
+      (!tooDeep && isSendable(fixed) ? sendable : refused).push(i);
+      return fixed;
+    });
+    if (refused.length === 0 && !cleaned) throw err;
+    const missing = await insertDocs(col, sendable.map((i) => ready[i]), durable);
+    return [
+      ...refused.map((index) => ({ index, refused: true })),
+      ...missing.map((row) => ({ ...row, index: sendable[row.index] })),
+    ].sort((x, y) => x.index - y.index);
+  }
+}
+
+/** A document this large or this deep is likely to be the refused one. */
+const SUSPECT_BYTES = 1024 * 1024;
+function isSuspect(doc: Document): boolean {
+  if (Object.values(doc).some((value) => inspectJson(value) === 'too_deep')) return true;
+  return BSON.calculateObjectSize(doc) > SUSPECT_BYTES;
+}
+
+/**
+ * insertDocs for the logs, a time-series collection: one log its bucket cannot
+ * hold (from about 16 MB, or nested too deep) is reported, and every log after
+ * it in the bucket with it. So only a log that is refused first, or alone, is
+ * refused; the others are inserted again.
+ */
+async function insertLogDocs(col: Collection<Document>, docs: Document[], durable: DurableOptions): Promise<UnstoredRow[]> {
+  const first = await insertDocs(col, docs, durable);
+  let open = first.filter((row) => row.refused).map((row) => row.index);
+  if (open.length < 2) return first;
+
+  const unstored = first.filter((row) => !row.refused);
+  let tries = 0;
+  /** Inserts the logs at these positions and returns the ones reported as refused. */
+  const again = async (positions: number[]): Promise<number[]> => {
+    tries++;
+    try {
+      const rows = await insertDocs(col, positions.map((i) => docs[i]), durable);
+      for (const row of rows) if (!row.refused) unstored.push({ index: positions[row.index], refused: false });
+      return rows.filter((row) => row.refused).map((row) => positions[row.index]);
+    } catch {
+      // The rest of the batch is stored: these are reported one by one, not asked for again with it.
+      unstored.push(...positions.map((index) => ({ index, refused: false })));
+      return [];
+    }
+  };
+
+  const suspects = open.filter((i) => isSuspect(docs[i]));
+  open = open.filter((i) => !suspects.includes(i));
+  while (open.length > 0 && tries < MAX_ROW_CHECKS) {
+    const [guilty, ...after] = await again(open);
+    if (guilty !== undefined) unstored.push({ index: guilty, refused: true });
+    open = after;
+  }
+  while (suspects.length > 0 && tries < MAX_ROW_CHECKS) {
+    for (const index of await again([suspects.shift()!])) unstored.push({ index, refused: true });
+  }
+  for (const index of [...open, ...suspects]) unstored.push({ index, refused: false, reason: 'unsearched' });
+  return unstored.sort((x, y) => x.index - y.index);
+}
+
+function reportedErrors(err: MongoServerError): WriteError[] {
+  const reported = (err as Partial<MongoBulkWriteError>).writeErrors ?? [];
+  return Array.isArray(reported) ? reported : [reported as WriteError];
+}
+
+/** With ordered:false every document is tried and the ones that fail are reported by position. */
+function unstoredDocs(err: MongoBulkWriteError, total: number): UnstoredRow[] {
+  if (MAY_ROLL_BACK.has(Number(err.result?.getWriteConcernError?.()?.code))) throw err;
+  const errors = reportedErrors(err);
+  const { insertedCount = 0, matchedCount = 0, upsertedCount = 0 } = err.result ?? {};
+  // The driver wraps a lost connection in the same error, without a word on the documents.
+  if (insertedCount + matchedCount + upsertedCount + errors.length !== total) throw err;
+  return errors
+    .map((e) => ({ index: e.index, refused: REFUSED_DOC.has(Number(e.code)) }))
+    .sort((x, y) => x.index - y.index);
+}
+
+function isSendable(doc: Document): boolean {
+  try {
+    return BSON.serialize(doc).length < MAX_DOC_BYTES;
+  } catch {
+    return false;
+  }
 }
 
 async function safeCreateIndex(

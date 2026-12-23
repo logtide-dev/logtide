@@ -64,9 +64,9 @@ export interface EnablePackInput {
   customThresholds?: ThresholdMap;
   /** @deprecated Use channelIds instead */
   emailRecipients?: string[];
-  /** @deprecated Use channelIds instead */
-  webhookUrl?: string | null;
   channelIds?: string[];
+  /** The rules start in test: they record detections apart and notify nobody. */
+  startInTest?: boolean;
 }
 
 export interface UpdateThresholdsInput {

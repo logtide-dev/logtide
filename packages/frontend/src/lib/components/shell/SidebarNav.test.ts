@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 import SidebarNav from './SidebarNav.svelte';
 import { flatNavItems } from '$lib/nav/nav-items';
 
@@ -20,7 +20,11 @@ describe('SidebarNav', () => {
       if (i.id === 'metrics-sources') return ['metrics', i.id];
       // Traces is closed outside its area: only its row shows.
       if (i.id === 'traces-list') return ['traces'];
-      return i.id.startsWith('traces-') ? [] : [i.id];
+      if (i.id === 'security-rules') return ['rules'];
+      if (i.id === 'security-coverage') return ['reports'];
+      if (i.id === 'security-log-sources') return ['setup'];
+      const closed = ['security-detectors', 'security-exceptions', 'security-compliance', 'security-sources'];
+      return i.id.startsWith('traces-') || closed.includes(i.id) ? [] : [i.id];
     });
     expect(rendered).toEqual(expected);
   });
@@ -84,6 +88,45 @@ describe('SidebarNav', () => {
     expect(children()).toBe(0);
     await view.rerender({ pathname: '/dashboard/metrics', isAdmin: false });
     expect(children()).toBe(3);
+  });
+
+  it('opens one security group at a time, by the page and not by its address', async () => {
+    const view = renderNav({ pathname: '/dashboard/security/rules/r1' });
+    const groups = () => ['Rules', 'Reports', 'Setup'].filter((name) => screen.queryByRole('button', { name: `Collapse ${name}` }));
+    const current = () => view.container.querySelector('[aria-current="page"]')?.textContent?.trim();
+    expect(groups()).toEqual(['Rules']);
+    expect(current()).toBe('All rules');
+    // Below the address of the rules, but a page of Setup.
+    await view.rerender({ pathname: '/dashboard/security/rules/sync-results', isAdmin: false });
+    expect(groups()).toEqual(['Setup']);
+    expect(current()).toBe('Rule sources');
+    await view.rerender({ pathname: '/dashboard/security/compliance', isAdmin: false });
+    expect(groups()).toEqual(['Reports']);
+    expect(current()).toBe('Compliance');
+    await view.rerender({ pathname: '/dashboard/security', isAdmin: false });
+    expect(groups()).toEqual([]);
+    expect(current()).toBe('Overview');
+  });
+
+  it('brings the current entry into view by scrolling the menu, not the page', async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const [top, bottom] =
+        this.tagName === 'NAV' ? [64, 700]
+        : this.getAttribute('data-nav-item') === 'security-log-sources' ? [740, 770]
+        : this.getAttribute('data-nav-group') === 'setup' ? [700, 810]
+        : [100, 130];
+      return { top, bottom } as DOMRect;
+    });
+    const view = renderNav({ pathname: '/dashboard/logs' });
+    const nav = view.container.querySelector('nav')!;
+    await new Promise((r) => setTimeout(r));
+    expect(nav.scrollTop).toBe(0);
+    await view.rerender({ pathname: '/dashboard/security/log-sources', isAdmin: false });
+    await waitFor(() => expect(nav.scrollTop).toBeGreaterThan(0));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    rect.mockRestore();
   });
 
   it('hides the admin entry unless the user is an admin', () => {

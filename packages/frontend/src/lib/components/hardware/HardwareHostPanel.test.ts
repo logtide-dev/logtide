@@ -243,7 +243,7 @@ describe('HardwareHostPanel', () => {
     h.get.mockResolvedValue({ host: detail({ ...staleHost, findings: [] }), series: [] });
     await renderPage();
     const banner = await screen.findByTestId('stale-banner');
-    expect(banner.textContent).toContain('stopped reporting');
+    expect(banner.textContent).toMatch(/stopped reporting \(last data /);
     expect(banner.querySelector('time')).toBeTruthy();
     expect(screen.getByTestId('muted-badge')).toBeTruthy();
     expect(screen.getByRole('button', { name: /Unmute/ })).toBeTruthy();
@@ -321,5 +321,102 @@ describe('HardwareHostPanel', () => {
     render(Page, { hostId: 'h-crit', onForgotten: h.goto, refreshSignal: { n: 1, quiet: true } });
     await waitFor(() => expect(h.get).toHaveBeenCalledTimes(2));
     expect(await screen.findByTestId('host-header')).toBeTruthy();
+  });
+});
+
+// A repeated key in a keyed list makes Svelte throw and takes the page down.
+describe('HardwareHostPanel with repeated identities', () => {
+  const finding = (sensor: string | undefined, over: Record<string, unknown> = {}) => ({
+    component: 'cpu' as const,
+    hwId: 'coretemp-coretemp.0',
+    severity: 'critical' as const,
+    code: 'cpu.temperature_critical',
+    message: `CPU sensor ${sensor} is too hot`,
+    ...(sensor !== undefined && { sensor }),
+    ...over,
+  });
+
+  async function renderWith(mutate: (d: ReturnType<typeof detail>) => void, extra: { events?: unknown[] } = {}) {
+    const res = detailResponse();
+    mutate(res.host);
+    h.get.mockResolvedValue(res);
+    if (extra.events) h.events.mockResolvedValue({ events: extra.events });
+    await renderPage();
+    await screen.findByTestId('host-header');
+  }
+
+  it('renders two findings that differ only in the sensor', async () => {
+    await renderWith((d) => (d.findings = [finding('Core 0'), finding('Core 1')]));
+    expect(screen.getAllByTestId('finding')).toHaveLength(2);
+  });
+
+  it('renders findings stored before they had a sensor', async () => {
+    await renderWith((d) => (d.findings = [finding(undefined), finding(undefined)]));
+    expect(screen.getAllByTestId('finding')).toHaveLength(2);
+  });
+
+  it('renders one collector down finding per component', async () => {
+    const down = { hwId: 'ipmi', code: 'agent.collector_down', severity: 'warning' as const };
+    await renderWith((d) => (d.findings = [finding(undefined, { ...down, component: 'cooling' }), finding(undefined, { ...down, component: 'power' })]));
+    expect(screen.getAllByTestId('finding')).toHaveLength(2);
+  });
+
+  it('renders every list of the panel when rows repeat', async () => {
+    const twice = <T>(list: T[]) => [list[0], list[0]];
+    await renderWith(
+      (d) => {
+        d.collectors = twice(d.collectors);
+        d.collectors.push({ collector: 'ipmi', ok: false }, { collector: 'ipmi', ok: false });
+        const s = d.snapshot;
+        s.disks.disks = twice(s.disks.disks);
+        s.disks.missing = twice(s.disks.missing!);
+        s.memory.controllers = twice(s.memory.controllers);
+        s.cpu.sensors = twice(s.cpu.sensors);
+        s.cpu.throttle = twice(s.cpu.throttle);
+        s.cooling.fans = twice(s.cooling.fans);
+        s.cooling.temperatures = twice(s.cooling.temperatures!);
+        s.power.supplies = twice(s.power.supplies);
+        s.power.voltages = twice(s.power.voltages);
+        s.network.interfaces = twice(s.network.interfaces);
+      },
+      { events: twice(events) }
+    );
+    for (const id of ['disk-row', 'memory-row', 'cpu-row', 'throttle-row', 'fan-row', 'thermal-row', 'psu-row', 'voltage-row', 'nic-row']) {
+      expect(screen.getAllByTestId(id).length).toBeGreaterThanOrEqual(2);
+    }
+    expect(screen.getByTestId('events').querySelectorAll('li')).toHaveLength(2);
+  });
+
+  it('renders repeated trend lines', async () => {
+    const res = detailResponse();
+    res.series = [...res.series, ...res.series];
+    h.get.mockResolvedValue(res);
+    await renderPage();
+    await screen.findByTestId('host-header');
+    expect(screen.getAllByTestId('trend')).toHaveLength(4);
+  });
+
+  it('keeps sensor rows apart when chip and sensor names only join to the same text', async () => {
+    await renderWith((d) => {
+      const fan = d.snapshot.cooling.fans[0];
+      d.snapshot.cooling.fans = [
+        { ...fan, hwId: 'nct1', sensor: '2fan' },
+        { ...fan, hwId: 'nct', sensor: '12fan' },
+      ];
+    });
+    expect(screen.getAllByTestId('fan-row')).toHaveLength(2);
+  });
+
+  it('names the chip of sensors that share a name', async () => {
+    await renderWith((d) => {
+      const fan = d.snapshot.cooling.fans[0];
+      d.snapshot.cooling.fans = [
+        { ...fan, hwId: 'nct6775-a', sensor: 'fan1' },
+        { ...fan, hwId: 'nct6775-b', sensor: 'fan1' },
+      ];
+    });
+    const rows = screen.getAllByTestId('fan-row');
+    expect(rows[0].textContent).toContain('nct6775-a');
+    expect(rows[1].textContent).toContain('nct6775-b');
   });
 });

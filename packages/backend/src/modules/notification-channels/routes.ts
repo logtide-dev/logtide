@@ -4,6 +4,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { getChannelUsage } from './usage.js';
 import { notificationChannelsService } from './service.js';
 import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
@@ -19,6 +20,8 @@ import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 import { auditLogService } from '../audit-log/service.js';
 import { serializeChannel, serializeChannels } from './serialize.js';
+import { encryptionAvailable } from '../../utils/secret-box.js';
+import { boundedRecord, channelIdsSchema, emailRecipientsSchema } from '../../utils/input-limits.js';
 
 const organizationsService = new OrganizationsService();
 
@@ -27,35 +30,64 @@ const organizationsService = new OrganizationsService();
 // ============================================================================
 
 const emailConfigSchema = z.object({
-  recipients: z.array(z.string().email()).min(1, 'At least one email recipient is required'),
+  recipients: emailRecipientsSchema.min(1, 'At least one email recipient is required'),
 });
 
 const webhookConfigSchema = z.object({
-  url: z.string().url('Must be a valid URL'),
+  url: z.string().url('Must be a valid URL').max(2048),
   method: z.enum(['POST', 'PUT', 'PATCH']).optional(),
-  headers: z.record(z.string(), z.string()).optional(),
+  // Copied into every delivery.
+  headers: boundedRecord(z.string().max(4096), 50, 'At most 50 headers').optional(),
   auth: z
     .object({
       type: z.enum(['bearer', 'basic']),
-      token: z.string().optional(),
-      username: z.string().optional(),
-      password: z.string().optional(),
+      token: z.string().max(4096).optional(),
+      username: z.string().max(256).optional(),
+      password: z.string().max(1024).optional(),
     })
     .optional(),
 });
 
 const pagerDutyConfigSchema = z.object({
-  routingKey: z.string().min(1, 'Routing key is required'),
+  routingKey: z.string().min(1, 'Routing key is required').max(256),
 });
 
 // On update a blank or masked routing key means "keep the stored one".
-const pagerDutyUpdateConfigSchema = z.object({ routingKey: z.string().optional() }).strict();
+const pagerDutyUpdateConfigSchema = z.object({ routingKey: z.string().max(256).optional() }).strict();
+
+// Format checks live in the providers; here only the shape.
+const secret = z.string().max(500);
+const telegramConfigSchema = z.object({
+  botToken: secret.min(1, 'Bot token is required'),
+  chatId: z.string().min(1, 'Chat ID is required').max(64),
+  topicId: z.string().max(20).optional(),
+});
+const pushoverConfigSchema = z.object({
+  userKey: secret.min(1, 'User key is required'),
+  appToken: secret.min(1, 'Application token is required'),
+});
+const ntfyConfigSchema = z.object({
+  serverUrl: z.string().url('Must be a valid URL').max(500),
+  topic: z.string().min(1, 'Topic is required').max(64),
+  token: secret.nullable().optional(),
+});
+const jsmConfigSchema = z.object({ apiKey: secret.min(1, 'API key is required') });
 
 const updateChannelConfigSchema = z.union([
   emailConfigSchema,
   webhookConfigSchema,
   pagerDutyUpdateConfigSchema,
+  // On update a secret left out means "keep the stored one".
+  telegramConfigSchema.partial({ botToken: true }).strict(),
+  pushoverConfigSchema.partial().strict(),
+  ntfyConfigSchema.strict(),
+  jsmConfigSchema.partial().strict(),
 ]);
+
+const namedChannel = {
+  name: z.string().min(1, 'Name is required').max(255),
+  description: z.string().max(500).optional(),
+};
 
 // Discriminated on type so a webhook body cannot pass as pagerduty.
 const createChannelSchema = z.discriminatedUnion('type', [
@@ -77,6 +109,10 @@ const createChannelSchema = z.discriminatedUnion('type', [
     config: pagerDutyConfigSchema,
     description: z.string().max(500).optional(),
   }),
+  z.object({ ...namedChannel, type: z.literal('telegram'), config: telegramConfigSchema }),
+  z.object({ ...namedChannel, type: z.literal('pushover'), config: pushoverConfigSchema }),
+  z.object({ ...namedChannel, type: z.literal('ntfy'), config: ntfyConfigSchema }),
+  z.object({ ...namedChannel, type: z.literal('jsm'), config: jsmConfigSchema }),
 ]);
 
 const updateChannelSchema = z.object({
@@ -88,13 +124,13 @@ const updateChannelSchema = z.object({
 
 const testUnsavedSchema = z.object({
   organizationId: z.string().guid('organizationId must be a valid uuid'),
-  channelId: z.string().guid('Invalid channel ID format').optional(),
-  type: z.enum(['email', 'webhook', 'pagerduty']),
+  channelId: z.string().guid('Invalid destination ID format').optional(),
+  type: z.enum(['email', 'webhook', 'pagerduty', 'telegram', 'pushover', 'ntfy', 'jsm']),
   config: updateChannelConfigSchema,
 });
 
 const channelIdSchema = z.object({
-  id: z.string().guid('Invalid channel ID format'),
+  id: z.string().guid('Invalid destination ID format'),
 });
 
 const orgQuerySchema = z.object({
@@ -102,7 +138,7 @@ const orgQuerySchema = z.object({
 });
 
 const setChannelsSchema = z.object({
-  channelIds: z.array(z.string().guid()),
+  channelIds: channelIdsSchema,
 });
 
 const eventTypeSchema = z.enum(
@@ -158,13 +194,16 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
       });
 
       const isAdmin = await checkAdminRole(request.user.id, organizationId);
-      return reply.send({ channels: serializeChannels(channels, { isAdmin }) });
+      return reply.send({
+        channels: serializeChannels(channels, { isAdmin }),
+        encryptionAvailable: encryptionAvailable(),
+      });
     } catch (error) {
       if (error instanceof z.ZodError) {
         return reply.status(400).send({ error: 'organizationId query parameter is required' });
       }
       console.error(error, 'Failed to list notification channels');
-      return reply.status(500).send({ error: 'Failed to list channels' });
+      return reply.status(500).send({ error: 'Failed to list destinations' });
     }
   });
 
@@ -184,7 +223,7 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
 
       const channel = await notificationChannelsService.getChannel(id, organizationId);
       if (!channel) {
-        return reply.status(404).send({ error: 'Channel not found' });
+        return reply.status(404).send({ error: 'Destination not found' });
       }
 
       const isAdmin = await checkAdminRole(request.user.id, organizationId);
@@ -194,7 +233,7 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
         return reply.status(400).send({ error: 'Invalid request', details: error.issues });
       }
       console.error(error, 'Failed to get notification channel');
-      return reply.status(500).send({ error: 'Failed to get channel' });
+      return reply.status(500).send({ error: 'Failed to get destination' });
     }
   });
 
@@ -214,7 +253,7 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
 
       const isAdmin = await checkAdminRole(request.user.id, organizationId);
       if (!isAdmin) {
-        return reply.status(403).send({ error: 'Only admins can create notification channels' });
+        return reply.status(403).send({ error: 'Only admins can create notification destinations' });
       }
 
       const channel = await withLimitLock(organizationId, 'notifications.max_channels', async () => {
@@ -251,10 +290,11 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
         return reply.status(400).send({ error: error.message });
       }
       if (error instanceof Error && error.message.includes('unique')) {
-        return reply.status(409).send({ error: 'A channel with this name already exists' });
+        return reply.status(409).send({ error: 'A destination with this name already exists' });
       }
-      console.error(error, 'Failed to create notification channel');
-      return reply.status(500).send({ error: 'Failed to create channel' });
+      // The message only: a database error object can quote the whole row.
+      console.error('Failed to create notification channel:', error instanceof Error ? error.message : error);
+      return reply.status(500).send({ error: 'Failed to create destination' });
     }
   });
 
@@ -275,7 +315,7 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
 
       const isAdmin = await checkAdminRole(request.user.id, organizationId);
       if (!isAdmin) {
-        return reply.status(403).send({ error: 'Only admins can update notification channels' });
+        return reply.status(403).send({ error: 'Only admins can update notification destinations' });
       }
 
       const channel = await notificationChannelsService.updateChannel(
@@ -300,11 +340,11 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
       if (error instanceof Error && error.message.startsWith('Invalid configuration')) {
         return reply.status(400).send({ error: error.message });
       }
-      if (error instanceof Error && error.message === 'Channel not found') {
-        return reply.status(404).send({ error: 'Channel not found' });
+      if (error instanceof Error && error.message === 'Destination not found') {
+        return reply.status(404).send({ error: 'Destination not found' });
       }
-      console.error(error, 'Failed to update notification channel');
-      return reply.status(500).send({ error: 'Failed to update channel' });
+      console.error('Failed to update notification channel:', error instanceof Error ? error.message : error);
+      return reply.status(500).send({ error: 'Failed to update destination' });
     }
   });
 
@@ -324,12 +364,12 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
 
       const isAdmin = await checkAdminRole(request.user.id, organizationId);
       if (!isAdmin) {
-        return reply.status(403).send({ error: 'Only admins can delete notification channels' });
+        return reply.status(403).send({ error: 'Only admins can delete notification destinations' });
       }
 
       const deleted = await notificationChannelsService.deleteChannel(id, organizationId);
       if (!deleted) {
-        return reply.status(404).send({ error: 'Channel not found' });
+        return reply.status(404).send({ error: 'Destination not found' });
       }
 
       await auditLogService.record({
@@ -344,7 +384,7 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
         return reply.status(400).send({ error: 'Invalid request', details: error.issues });
       }
       console.error(error, 'Failed to delete notification channel');
-      return reply.status(500).send({ error: 'Failed to delete channel' });
+      return reply.status(500).send({ error: 'Failed to delete destination' });
     }
   });
 
@@ -367,7 +407,7 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
 
         const isAdmin = await checkAdminRole(request.user.id, body.organizationId);
         if (!isAdmin) {
-          return reply.status(403).send({ error: 'Only admins can test notification channels' });
+          return reply.status(403).send({ error: 'Only admins can test notification destinations' });
         }
 
         const result = await notificationChannelsService.testUnsaved(
@@ -385,11 +425,11 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
         if (error instanceof Error && error.message.startsWith('Invalid configuration')) {
           return reply.status(400).send({ error: error.message });
         }
-        if (error instanceof Error && error.message === 'Channel not found') {
-          return reply.status(404).send({ error: 'Channel not found' });
+        if (error instanceof Error && error.message === 'Destination not found') {
+          return reply.status(404).send({ error: 'Destination not found' });
         }
         console.error('Failed to test unsaved notification channel:', error);
-        return reply.status(500).send({ error: 'Failed to test channel' });
+        return reply.status(500).send({ error: 'Failed to test destination' });
       }
     }
   );
@@ -415,7 +455,7 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
 
       const isAdmin = await checkAdminRole(request.user.id, organizationId);
       if (!isAdmin) {
-        return reply.status(403).send({ error: 'Only admins can test notification channels' });
+        return reply.status(403).send({ error: 'Only admins can test notification destinations' });
       }
 
       const result = await notificationChannelsService.testChannel(id, organizationId);
@@ -425,17 +465,40 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
       if (error instanceof z.ZodError) {
         return reply.status(400).send({ error: 'organizationId is required' });
       }
-      if (error instanceof Error && error.message === 'Channel not found') {
-        return reply.status(404).send({ error: 'Channel not found' });
+      if (error instanceof Error && error.message === 'Destination not found') {
+        return reply.status(404).send({ error: 'Destination not found' });
       }
       console.error(error, 'Failed to test notification channel');
-      return reply.status(500).send({ error: 'Failed to test channel' });
+      return reply.status(500).send({ error: 'Failed to test destination' });
     }
   });
 
   // ============================================================================
   // ROUTING OVERRIDES
   // ============================================================================
+
+  /**
+   * GET /api/v1/notification-channels/usage
+   * Per destination: rules and defaults that use it, last delivery, last error (any member)
+   */
+  fastify.get('/usage', async (request: any, reply) => {
+    try {
+      const { organizationId } = orgQuerySchema.parse(request.query);
+
+      const isMember = await checkOrganizationMembership(request.user.id, organizationId);
+      if (!isMember) {
+        return reply.status(403).send({ error: 'Not a member of this organization' });
+      }
+
+      return reply.send({ usage: await getChannelUsage(organizationId) });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return reply.status(400).send({ error: 'organizationId is required' });
+      }
+      console.error(error, 'Failed to get destination usage');
+      return reply.status(500).send({ error: 'Failed to get destination usage' });
+    }
+  });
 
   /**
    * GET /api/v1/notification-channels/overrides
@@ -544,7 +607,7 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
 
       const isAdmin = await checkAdminRole(request.user.id, organizationId);
       if (!isAdmin) {
-        return reply.status(403).send({ error: 'Only admins can update default channels' });
+        return reply.status(403).send({ error: 'Only admins can update default destinations' });
       }
 
       // Channels must belong to this org: prevent setting defaults to another
@@ -552,7 +615,7 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
       if (!(await notificationChannelsService.channelsBelongToOrg(channelIds, organizationId))) {
         return reply
           .status(400)
-          .send({ error: 'One or more channels do not belong to this organization' });
+          .send({ error: 'One or more destinations do not belong to this organization' });
       }
 
       await notificationChannelsService.setOrganizationDefaults(
@@ -604,7 +667,7 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
       return reply.send({ channels: serializeChannels(channels, { isAdmin }) });
     } catch (error) {
       console.error(error, 'Failed to get alert rule channels');
-      return reply.status(500).send({ error: 'Failed to get channels' });
+      return reply.status(500).send({ error: 'Failed to get destinations' });
     }
   });
 
@@ -640,7 +703,7 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
       return reply.send({ channels: serializeChannels(channels, { isAdmin }) });
     } catch (error) {
       console.error(error, 'Failed to get sigma rule channels');
-      return reply.status(500).send({ error: 'Failed to get channels' });
+      return reply.status(500).send({ error: 'Failed to get destinations' });
     }
   });
 }

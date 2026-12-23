@@ -118,7 +118,7 @@
       <CommandInput placeholder="Search by name or slug" bind:value={query} />
       <CommandList>
         {#if error}
-          <p class="px-3 py-6 text-center text-sm text-destructive" role="alert">{error}</p>
+          <p class="px-3 py-6 text-center text-sm text-destructive-text" role="alert">{error}</p>
         {:else if loading && results.length === 0}
           <p class="px-3 py-6 text-center text-sm text-muted-foreground">Searching...</p>
         {:else}

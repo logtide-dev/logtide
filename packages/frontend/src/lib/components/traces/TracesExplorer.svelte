@@ -85,6 +85,7 @@
   import { compareUrl, traceDetailUrl } from '$lib/utils/trace-links';
   import { resolveTraceProject } from '$lib/utils/trace-resolve';
   import { stateTone } from '$lib/utils/severity';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   const LIVE_LIMIT_KEY = 'logtide_traces_livetail_limit';
   const RAIL_KEY = 'logtide_traces_rail';
@@ -196,6 +197,7 @@
   const filters = $derived(list.filters);
   let projects = $state<{ id: string; name: string }[]>([]);
   let projectsLoaded = $state(false);
+  let projectsError = $state<string | null>(null);
 
   // The projects the page reads: the scope bar's selection, or every project of the organization when none is
   // picked. Empty until the projects have loaded.
@@ -234,12 +236,16 @@
   const singleService = $derived(filters.services.length === 1 ? filters.services[0] : undefined);
   const scopeService = $derived((filters.tab === 'operations' ? filters.opService : undefined) ?? singleService);
   const multiService = $derived(filters.services.length > 1 && !filters.opService);
-  const liveBlocked = $derived(
-    !!filters.operation ||
-      !!filters.attr ||
-      filters.sortBy !== 'start_time' ||
-      filters.sortOrder !== 'desc',
+  // The tail takes every filter of the list; what it cannot do is another order, or a filter that is not valid.
+  const liveSorted = $derived(filters.sortBy !== 'start_time' || filters.sortOrder !== 'desc');
+  const liveBlockedReason = $derived(
+    liveSorted
+      ? 'Live tail needs the newest first order.'
+      : attrCheck.ok
+        ? null
+        : 'Live tail needs a valid attribute filter.',
   );
+  const liveBlocked = $derived(liveBlockedReason !== null);
 
   // ─── Data ──────────────────────────────────────────────────────────────
   let isLoading = $state(false);
@@ -258,7 +264,9 @@
   let volumeLoading = $state(false);
   let volumeError = $state<string | null>(null);
 
-  let stats = $state<TraceStats | null>(null);
+  let stats = $state<(Omit<TraceStats, 'p95_duration_ms'> & { p95_duration_ms: number | null }) | null>(null);
+  /** Whether `stats` is of the filtered list, where the p95 is of trace durations. */
+  let statsFiltered = $state(false);
   let statsLoading = $state(false);
   let statsError = $state<string | null>(null);
 
@@ -316,9 +324,11 @@
           ? res.projects.filter((p) => withTraces.includes(p.id))
           : res.projects;
       projects = list.map((p) => ({ id: p.id, name: p.name }));
+      projectsError = null;
     } catch (e) {
       console.error('Failed to load projects:', e);
       projects = [];
+      projectsError = errorMessage(e, 'Could not load projects');
     } finally {
       projectsLoaded = true;
     }
@@ -329,7 +339,19 @@
   const facetsSignature = $derived(`${scopeSig}|${rangeKey}|${list.facetsKey}|${facetsLimit}|${attrCheck.ok}`);
   const volumeSignature = $derived(`${scopeSig}|${rangeKey}|${list.volumeKey}|${attrCheck.ok}`);
   const histogramSignature = $derived(`${scopeSig}|${rangeKey}|${scopeService ?? ''}|${filters.operation ?? ''}`);
-  const statsSignature = $derived(histogramSignature);
+  const statsSameSet = $derived(
+    !isTracesTab ||
+      (filters.services.length === 0 &&
+        filters.touches.length === 0 &&
+        filters.status !== 'errors' &&
+        filters.status !== 'ok' &&
+        filters.minDuration === undefined &&
+        filters.maxDuration === undefined &&
+        !filters.rootOperation &&
+        !filters.attr),
+  );
+  // Under filters of the list the totals are read for exactly its traces.
+  const statsSignature = $derived(statsSameSet ? histogramSignature : `filtered|${scopeSig}|${rangeKey}|${list.volumeKey}|${attrCheck.ok}`);
   const operationsSignature = $derived(`${scopeSig}|${rangeKey}|${scopeService ?? ''}`);
   const mapSignature = $derived(`${scopeSig}|${rangeKey}`);
 
@@ -466,11 +488,18 @@
     }
     try {
       const range = currentRange();
-      const result = await tracesAPI.getStats(pid, range.from.toISOString(), range.to.toISOString(), {
-        service: scopeService,
-        operation: filters.operation,
-      });
+      const filtered = !statsSameSet;
+      // A bad attribute filter is not sent: the query bar says what is wrong.
+      const result = filtered
+        ? attrCheck.ok
+          ? await tracesAPI.getFilteredStats(toVolumeQuery(filters, range, pid))
+          : null
+        : await tracesAPI.getStats(pid, range.from.toISOString(), range.to.toISOString(), {
+            service: scopeService,
+            operation: filters.operation,
+          });
       if (isCurrent()) {
+        statsFiltered = filtered;
         stats = result;
         statsError = null;
       }
@@ -644,6 +673,45 @@
   const scopeServices = $derived([...new Set(scopeIds.flatMap((id) => $serviceColors[id] ?? []))].sort());
   const serviceOrder = $derived(mergeServiceOrder(scopeServices, knownServices));
 
+  // What "Touches service" offers: the services of the spans of the range, the root ones and the rest.
+  let touchServices = $state.raw<string[]>([]);
+  let touchNote = $state<string | null>(null);
+  // Spans are grouped over at most 31 days.
+  const TOUCH_RANGE_MS = 31 * 24 * 60 * 60 * 1000;
+  const touchGuard = createLatest();
+  $effect(() => {
+    void `${scopeSig}|${rangeKey}`;
+    if (!isTracesTab) return;
+    untrack(() => void loadTouchServices());
+  });
+  async function loadTouchServices() {
+    const pid = scopeProjects;
+    const isCurrent = touchGuard.begin();
+    if (!pid || !due('touch', `${scopeSig}|${rangeKey}`)) return;
+    try {
+      const range = currentRange();
+      const from = new Date(Math.max(range.from.getTime(), range.to.getTime() - TOUCH_RANGE_MS));
+      const { groups, totalGroups } = await tracesAPI.aggregateSpans({
+        projectId: pid,
+        from: from.toISOString(),
+        to: range.to.toISOString(),
+        groupBy: ['service'],
+        limit: 100,
+      });
+      if (!isCurrent()) return;
+      touchServices = groups.flatMap((g) => (g.values[0] ? [g.values[0]] : []));
+      touchNote =
+        [from > range.from ? 'Services of the last 31 days of the range.' : '', totalGroups > groups.length ? 'Only the busiest are listed.' : '']
+          .filter(Boolean)
+          .join(' ') || null;
+    } catch {
+      // The select then offers the services the page already knows.
+      if (!isCurrent()) return;
+      touchServices = [];
+      touchNote = null;
+    }
+  }
+
   let listWasLive = false;
   $effect(() => {
     const signature = listSignature;
@@ -740,9 +808,10 @@
     if (untrack(() => rangeNavigating)) return;
     untrack(() => {
       if (before.project !== now.project) {
-        if (filters.services.length > 0 || filters.opService || filters.operation || filters.rootOperation || filters.attr || filters.peek || filters.spanId || filters.spanStatuses.length > 0) {
+        if (filters.services.length > 0 || filters.touches.length > 0 || filters.opService || filters.operation || filters.rootOperation || filters.attr || filters.peek || filters.spanId || filters.spanStatuses.length > 0) {
           list.patch({
             services: [],
+            touches: [],
             opService: undefined,
             operation: undefined,
             rootOperation: undefined,
@@ -837,6 +906,13 @@
 
   // ─── Live tail ─────────────────────────────────────────────────────────
   let liveTail = $state(false);
+  /** Why the server ended the last tail; null once it is turned on again. */
+  let liveStoppedReason = $state<string | null>(null);
+  /** The server could not keep this connection supplied: traces may be missing from the tail. */
+  let liveBehind = $state(false);
+  $effect(() => {
+    if (liveTail) liveStoppedReason = null;
+  });
   let liveTailLimit = $state(100);
   let liveTailKey = $state<string | null>(null);
   // Rows whose highlight is still playing. One set mutated in place, bounded, and each id leaves it
@@ -891,12 +967,18 @@
   const liveFilters = $derived.by(() => {
     const f: {
       rootService?: string[];
+      touches?: string[];
+      operation?: string;
+      attr?: string;
       error?: boolean;
       minDurationMs?: number;
       maxDurationMs?: number;
       operationExact?: string;
     } = {};
     if (filters.services.length > 0) f.rootService = filters.services;
+    if (filters.touches.length > 0) f.touches = filters.touches;
+    if (filters.operation) f.operation = filters.operation;
+    if (filters.attr) f.attr = filters.attr;
     if (filters.status === 'errors') f.error = true;
     else if (filters.status === 'ok') f.error = false;
     if (filters.minDuration !== undefined) f.minDurationMs = filters.minDuration;
@@ -929,6 +1011,7 @@
 
   async function startLiveTail(pid: string | string[], query: typeof liveFilters, retrySeq?: number) {
     const seq = retrySeq ?? ++liveSeq;
+    if (retrySeq === undefined) liveBehind = false;
     try {
       const es = await tracesAPI.createTracesEventSource({ projectId: pid, ...query });
       if (seq !== liveSeq) {
@@ -938,6 +1021,17 @@
       es.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
+          // The server gave up on filters that are too slow: no reconnect, it would only start again.
+          if (data.type === 'stopped') {
+            liveStoppedReason = String(data.reason);
+            liveTail = false;
+            es.close();
+            return;
+          }
+          if (data.type === 'skipped') {
+            liveBehind = true;
+            return;
+          }
           if (data.type !== 'trace') return;
           const incoming = data.data as TraceRecord;
           const existing = traces.findIndex((t) => t.trace_id === incoming.trace_id);
@@ -1140,6 +1234,7 @@
       sortOrder: 'desc',
       opService: undefined,
       services: [],
+      touches: [],
     });
   }
 
@@ -1208,7 +1303,8 @@
     if (!alertProjectId) return;
     const seed = spanAlertFromTraceList(filters, alertProjectId);
     const { from, to } = currentRange();
-    const p95 = statsLine?.p95 ?? null;
+    // The p95 of a filtered list is of trace durations, which is not what the rule measures.
+    const p95 = statsSameSet ? (statsLine?.p95 ?? null) : null;
     // The count of the range scaled to the five minutes of the suggested window.
     const perWindow = hasLoadedOnce ? (totalTraces * 5 * 60_000) / Math.max(1, to.getTime() - from.getTime()) : null;
     openAlert({ ...seed, current: seed.config.measure === 'count' ? perWindow : p95 });
@@ -1244,6 +1340,8 @@
   });
 
   const bucketSeconds = $derived.by(() => {
+    // The first two days of a zone can be 23 or 25 hours apart.
+    if (volume[0]?.dayZone) return 86400;
     if (volume.length >= 2) {
       const step = (new Date(volume[1].time).getTime() - new Date(volume[0].time).getTime()) / 1000;
       if (Number.isFinite(step) && step > 0) return step;
@@ -1556,10 +1654,8 @@
   const pct = (rate: number) => `${((Number.isFinite(rate) ? rate : 0) * 100).toFixed(1)}%`;
 
   // The trace count and the error rate come from the facets, which carry the same filters as the list.
-  // The stats endpoint counts by the first span's service, and it ignores the status, duration,
-  // root operation and attribute filters, so with any of those on the Traces tab its spans and p95 would
-  // describe another set and are left out. The other tabs fetch no facets and show
-  // the stats endpoint as it is.
+  // Spans and p95 come from the stats: of the entry spans of the scope without filters, of the listed
+  // traces under them. An answer of the other kind is not shown while the right one loads.
   const facetTotals = $derived.by(() => {
     if (!isTracesTab || !facets) return null;
     // The status facet ignores the status filter itself, so a status filter picks its own count.
@@ -1568,22 +1664,13 @@
     const total = error + ok;
     return { traces: total, errorRate: total > 0 ? error / total : 0 };
   });
-  const statsSameSet = $derived(
-    !isTracesTab ||
-      (filters.services.length === 0 &&
-        filters.status !== 'errors' &&
-        filters.status !== 'ok' &&
-        filters.minDuration === undefined &&
-        filters.maxDuration === undefined &&
-        !filters.rootOperation &&
-        !filters.attr),
-  );
   const statsLine = $derived.by(() => {
-    const fromStats = stats && statsSameSet && !(isTracesTab && facetsLoading) ? stats : null;
+    const current = stats && statsFiltered === !statsSameSet ? stats : null;
+    const fromStats = current && !(isTracesTab && facetsLoading) ? current : null;
     const traces = facetTotals?.traces ?? fromStats?.total_traces ?? null;
     const errorRate = facetTotals?.errorRate ?? fromStats?.error_rate ?? null;
-    const spans = stats && statsSameSet ? stats.total_spans : null;
-    const p95 = stats && statsSameSet ? stats.p95_duration_ms : null;
+    const spans = current?.total_spans ?? null;
+    const p95 = current?.p95_duration_ms ?? null;
     if (traces === null && errorRate === null && spans === null && p95 === null) return null;
     return { traces, errorRate, spans, p95 };
   });
@@ -1610,12 +1697,15 @@
     error={facetsError}
     selected={{
       services: filters.services,
+      touches: filters.touches,
       rootOperation: filters.rootOperation,
       status: filters.status,
       minDuration: filters.minDuration,
       maxDuration: filters.maxDuration,
     }}
     {serviceOrder}
+    {touchServices}
+    {touchNote}
     {durationPresets}
     {expanded}
     embedded={$isMobile}
@@ -1624,6 +1714,7 @@
     onToggleService={list.toggleService}
     onExcludeService={(value) =>
       list.excludeService(value, (facets?.services ?? []).map((s) => s.value))}
+    onTouches={(value) => list.patch({ touches: value ? [value] : [] })}
     onToggleOperation={list.toggleRootOperation}
     onToggleStatus={list.toggleStatus}
     {onDuration}
@@ -1687,7 +1778,6 @@
   <div data-testid="traces-toolbar" class="flex flex-wrap items-center gap-2 max-md:w-full">
     <div
       class="flex min-h-9 items-center gap-2 max-md:h-11 max-md:rounded-md max-md:border max-md:bg-background max-md:px-3"
-      title={liveBlocked ? 'Live tail ignores operation, attribute and sort settings' : undefined}
     >
       <Label for="traces-live-tail" class="m-0 flex cursor-pointer items-center gap-1.5 text-sm font-normal">
         <Radio
@@ -1696,7 +1786,7 @@
         />
         Live tail
       </Label>
-      <Switch id="traces-live-tail" bind:checked={liveTail} disabled={liveBlocked} />
+      <Switch id="traces-live-tail" bind:checked={liveTail} disabled={liveBlocked} aria-describedby={liveBlocked ? 'traces-live-tail-why' : undefined} />
       {#if liveTail}
         <SelectField
           class="w-auto max-md:ml-auto"
@@ -1709,6 +1799,20 @@
     </div>
     {@render viewsMenu()}
     {@render moreMenu()}
+    {#if liveTail && liveBehind}
+      <p role="status" class="w-full text-xs text-warning-text md:text-right">This connection is too slow for the live tail: some traces may be missing. Refresh to see them all.</p>
+    {/if}
+    {#if liveStoppedReason}
+      <p role="alert" class="w-full text-xs text-destructive-text md:text-right">{liveStoppedReason}</p>
+    {/if}
+    {#if liveBlockedReason}
+      <p class="w-full text-xs text-muted-foreground md:text-right">
+        <span id="traces-live-tail-why">{liveBlockedReason}</span>
+        {#if liveSorted}
+          <Button size="sm" variant="ghost" class="h-7 px-2 text-xs max-md:h-11" onclick={() => list.patch({ sortBy: 'start_time', sortOrder: 'desc' })}>Sort newest first</Button>
+        {/if}
+      </p>
+    {/if}
   </div>
 {/snippet}
 
@@ -1726,7 +1830,15 @@
     {#if statsLine}
       <p class="flex flex-wrap items-center gap-x-3 tabular-nums text-muted-foreground">
         {#if statsLine.spans !== null}<span>{fmt(statsLine.spans)} spans</span>{/if}
-        {#if statsLine.p95 !== null}<span title="Approximate, from latency buckets">p95 {formatDuration(statsLine.p95)}</span>{/if}
+        {#if statsLine.p95 !== null}
+          {#if statsSameSet}
+            <span title="Approximate, from latency buckets">p95 {formatDuration(statsLine.p95)}</span>
+          {:else}
+            <span title="95th percentile of the duration of the listed traces">p95 trace duration {formatDuration(statsLine.p95)}</span>
+          {/if}
+        {:else if !statsSameSet && statsFiltered && stats && stats.total_traces > 0}
+          <span>p95 not available for this many traces</span>
+        {/if}
         {#if statsLine.errorRate !== null}<span>{pct(statsLine.errorRate)} errors</span>{/if}
       </p>
     {/if}
@@ -1758,7 +1870,23 @@
     {/snippet}
   </PageHeader>
 
-  {#if traceNotFound}
+  {#if projectsError}
+    <EmptyState variant="error" title="Could not load projects" description={projectsError}>
+      {#snippet actions()}
+        <Button
+          variant="outline"
+          size="sm"
+          onclick={() => {
+            projectsError = null;
+            projectsLoaded = false;
+            void loadProjects();
+          }}
+        >
+          Retry
+        </Button>
+      {/snippet}
+    </EmptyState>
+  {:else if traceNotFound}
     <EmptyState
       variant="no-results"
       title="No trace with id {traceNotFound} in your projects"
@@ -1815,16 +1943,14 @@
 
         <div class="mb-4 space-y-2">
             {#if volumeError}
-              <div class="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-xs" role="alert">
-                <span class="text-muted-foreground">Could not load the volume chart: {volumeError}</span>
-                <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry volume" onclick={() => loadVolume()}>Retry</Button>
-              </div>
+              <Notice tone="warning" role="alert" compact text="Could not load the volume chart: {volumeError}">
+                {#snippet actions()}<Button size="sm" variant="outline" class="h-8 max-md:h-11" aria-label="Retry volume" onclick={() => loadVolume()}>Retry</Button>{/snippet}
+              </Notice>
             {/if}
             {#if histogramError}
-              <div class="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-xs" role="alert">
-                <span class="text-muted-foreground">Could not load the latency histogram: {histogramError}</span>
-                <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry histogram" onclick={() => loadHistogram()}>Retry</Button>
-              </div>
+              <Notice tone="warning" role="alert" compact text="Could not load the latency histogram: {histogramError}">
+                {#snippet actions()}<Button size="sm" variant="outline" class="h-8 max-md:h-11" aria-label="Retry histogram" onclick={() => loadHistogram()}>Retry</Button>{/snippet}
+              </Notice>
             {/if}
             {#if $isMobile}
               <Button

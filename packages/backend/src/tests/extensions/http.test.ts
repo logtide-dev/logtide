@@ -7,6 +7,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import crypto from 'crypto';
 import { db } from '../../database/index.js';
+import { MAX_OPENINGS } from '../../utils/json-bounds.js';
 import { reservoirReady } from '../../database/reservoir.js';
 import { build } from '../../server.js';
 import { initExtensions } from '../../extensions/runtime.js';
@@ -178,6 +179,21 @@ describe('extension http surface', () => {
       });
       expect(res.statusCode).toBe(200);
       expect(res.json()).toEqual({ isBuffer: true, raw: payload });
+    });
+
+    it('the other routes of the extension get parsed JSON, counted when large', async () => {
+      const send = (payload: string) =>
+        app.inject({
+          method: 'POST',
+          url: '/api/v1/ext/fixture/echo',
+          headers: { 'content-type': 'application/json' },
+          payload,
+        });
+      expect((await send('{"a":1}')).json()).toEqual({ isBuffer: false, body: { a: 1 } });
+
+      // Only the counting parser refuses this: more objects and arrays than one body may hold.
+      const tooMany = await send(`[${'{},'.repeat(MAX_OPENINGS)}{}]`);
+      expect(tooMany.statusCode).toBe(413);
     });
 
     it('core JSON routes still parse bodies', async () => {

@@ -33,7 +33,13 @@ export function sectionListPath(pathname: string): string {
   if (section === 'security') {
     const sub = segments[2];
     if (!sub) return '/dashboard/security';
+    if (sub === 'rules' && (segments[3] === 'sources' || segments[3] === 'sync-results')) return '/dashboard/security/rules/sources';
     if (sub === 'rules') return '/dashboard/security/rules';
+    if (sub === 'log-sources') return '/dashboard/security/log-sources';
+    if (sub === 'exceptions') return '/dashboard/security/exceptions';
+    if (sub === 'detections') return '/dashboard/security/detections';
+    if (sub === 'coverage' || sub === 'compliance') return `/dashboard/security/${sub}`;
+    if (sub === 'detectors' || sub === 'entities') return `/dashboard/security/${sub}`;
     if (sub === 'incidents') return '/dashboard/incidents';
     return '/dashboard/security';
   }

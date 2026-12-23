@@ -1,5 +1,3 @@
-import { boundedRegexCompiles, boundedRegexGroups } from '../../sigma/regex-guard.js';
-
 const IPV4 = '(?:(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)\\.){3}(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)';
 const IPV6 = '(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|::1|::';
 
@@ -28,7 +26,7 @@ export const BUILTIN_PATTERNS: Record<string, string> = {
   METHOD:            '(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|CONNECT|TRACE)',
 };
 
-interface FieldMeta {
+export interface GrokField {
   name: string;
   type: 'string' | 'int' | 'float';
 }
@@ -36,13 +34,15 @@ interface FieldMeta {
 /**
  * Expand a grok-like pattern string into regex source.
  * Syntax: %{PATTERN_NAME:field_name} or %{PATTERN_NAME:field_name:type}
+ * Throws for an unknown %{NAME}. Text outside %{...} is the pipeline author's
+ * own regex, so the source must only ever be compiled and run by the grok pool.
  */
-function expandGrok(
+export function expandGrok(
   pattern: string,
   customPatterns: Record<string, string> = {}
-): { source: string; fields: FieldMeta[] } {
+): { source: string; fields: GrokField[] } {
   const all = { ...BUILTIN_PATTERNS, ...customPatterns };
-  const fields: FieldMeta[] = [];
+  const fields: GrokField[] = [];
 
   const re = pattern.replace(
     /%\{(\w+)(?::(\w+))?(?::(int|float|string))?\}/g,
@@ -51,7 +51,7 @@ function expandGrok(
       if (!pat) throw new Error(`Unknown grok pattern: ${patternName}`);
 
       if (fieldName) {
-        fields.push({ name: fieldName, type: (typeName as FieldMeta['type']) || 'string' });
+        fields.push({ name: fieldName, type: (typeName as GrokField['type']) || 'string' });
         return `(?<${fieldName}>${pat})`;
       }
       return `(?:${pat})`;
@@ -61,47 +61,25 @@ function expandGrok(
   return { source: re, fields };
 }
 
-const MAX_VALIDATED = 500;
-const validated = new Set<string>();
-
-/**
- * Compile a grok-like pattern string into regex source and its fields.
- * Throws for an unknown %{NAME} or a source that is not a valid regular
- * expression. The source is the pipeline author's own regex, so it is only
- * ever compiled and run inside the regex guard worker (see matchGrok).
- */
-export function compileGrok(
-  pattern: string,
-  customPatterns: Record<string, string> = {}
-): { source: string; fields: FieldMeta[] } {
-  const { source, fields } = expandGrok(pattern, customPatterns);
-  if (!validated.has(source)) {
-    if (!boundedRegexCompiles(source, '')) {
-      throw new Error('Invalid grok pattern: not a valid regular expression');
-    }
-    if (validated.size >= MAX_VALIDATED) validated.clear();
-    validated.add(source);
+/** The text of the numbers that is not how String() writes them. */
+export function readGrokNumberTexts(
+  fields: GrokField[],
+  groups: Record<string, string | undefined>
+): Record<string, string> {
+  const texts: Record<string, string> = {};
+  const values = readGrokFields(fields, groups);
+  for (const { name, type } of fields) {
+    const text = groups[name];
+    if (type !== 'string' && text !== undefined && String(values[name]) !== text) texts[name] = text;
   }
-  return { source, fields };
+  return texts;
 }
 
-/**
- * Match a grok pattern against input. Returns extracted fields or null.
- */
-export function matchGrok(
-  pattern: string,
-  input: string,
-  customPatterns: Record<string, string> = {}
-): Record<string, unknown> | null {
-  // Text outside %{...} is the pipeline author's own regex, so the match runs
-  // in the regex guard: a pattern that backtracks past the time budget is
-  // dropped (no extraction) instead of stalling ingestion for everyone.
-  // compileGrok first: an unknown %{NAME} or invalid regex still throws here.
-  const { source, fields } = compileGrok(pattern, customPatterns);
-  if (fields.length === 0) return null;
-  const groups = boundedRegexGroups(source, '', input);
-  if (!groups) return null;
-
+/** The fields of a match, converted to their types. */
+export function readGrokFields(
+  fields: GrokField[],
+  groups: Record<string, string | undefined>
+): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   for (const field of fields) {
     const raw = groups[field.name];
@@ -115,6 +93,5 @@ export function matchGrok(
       result[field.name] = raw;
     }
   }
-
   return result;
 }

@@ -63,3 +63,34 @@ export function takePostAuthRedirect(): string | null {
     return null;
   }
 }
+
+const SIGN_IN_START_KEY = 'logtide.signInStart';
+/** Longer than a sign-in at a provider takes, second factor included. */
+const SIGN_IN_START_MS = 15 * 60_000;
+
+/**
+ * To call before the browser leaves for an external sign-in: /auth/callback
+ * signs in by itself only what this tab started. `state` is the one of the
+ * authorization request, when there is one.
+ */
+export function rememberSignInStart(state: string | null = null): void {
+  try {
+    sessionStorage.setItem(SIGN_IN_START_KEY, JSON.stringify({ state, at: Date.now() }));
+  } catch {
+    // Storage unavailable: the callback asks before it signs in.
+  }
+}
+
+/** Whether this is the answer to a sign-in started here; the start is forgotten. */
+export function takeSignInStart(returnedState: string | null): boolean {
+  try {
+    const stored = sessionStorage.getItem(SIGN_IN_START_KEY);
+    sessionStorage.removeItem(SIGN_IN_START_KEY);
+    if (!stored) return false;
+    const { state, at } = JSON.parse(stored) as { state: string | null; at: number };
+    if (Date.now() - at > SIGN_IN_START_MS) return false;
+    return state === null || state === returnedState;
+  } catch {
+    return false;
+  }
+}

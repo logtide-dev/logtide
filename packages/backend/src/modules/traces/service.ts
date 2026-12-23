@@ -1,20 +1,28 @@
+import { markPartialDay } from '../../utils/date-range.js';
+import { startOfUtcDay } from '../../utils/time-buckets.js';
+import { planDays } from '../../utils/day-plan.js';
 import { pool } from '../../database/connection.js';
 import { reservoir } from '../../database/reservoir.js';
 import { projectsService } from '../projects/service.js';
 import { recordSpanIngestion, recordSpansSampledOut, metering } from '../metering/index.js';
 import { piiMaskingService } from '../pii-masking/service.js';
 import { createSkewTracker } from '../ingestion/skew.js';
+import { afterWrite, asIngestError, recordNotStored, writeToStorage } from '../ingestion/storage-write.js';
+import { storableBatch } from '../ingestion/storable.js';
 import { aggregateTraces, type TransformedSpan, type AggregatedTrace } from '../otlp/trace-transformer.js';
 import { decideSpan } from './trace-sampling.js';
 import { estimatedFlag, isEstimated } from './estimated.js';
+import { QueryTimeoutError } from '@logtide/reservoir';
 import type {
   SpanRecord as ReservoirSpanRecord,
   TraceRecord as ReservoirTraceRecord,
   TraceFacets,
 } from '@logtide/reservoir';
 import type { MetadataFilter, NumericComparison } from '@logtide/shared';
-import { planTraceVolume, zeroFillVolume, TRACE_VOLUME_MAX_BUCKETS, type TraceVolumePoint } from './volume.js';
+import { foldVolumeDays, planTraceVolume, zeroFillVolume, TRACE_VOLUME_MAX_BUCKETS, type TraceVolumePoint } from './volume.js';
 
+/** Above this many matching traces the p95 of a filtered list is not computed. */
+const FILTERED_P95_MAX_TRACES = 1_000_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const STATS_P95_OPERATION_LIMIT = 100;
 
@@ -23,6 +31,8 @@ export interface TraceListQuery {
   service?: string | string[];
   /** Root service of the trace, any of a list. Never an empty list: leave it out. */
   rootService?: string | string[];
+  /** Traces with a span of one of these services, whatever their root. */
+  touches?: string | string[];
   /** Root operation, exact match. */
   operationExact?: string;
   error?: boolean;
@@ -50,6 +60,8 @@ export interface TraceFacetsQuery extends TraceScopeQuery {
 }
 
 export interface TraceVolumeQuery extends Omit<TraceScopeQuery, 'from' | 'to'> {
+  /** Daily buckets by the days of this zone; UTC days without it. */
+  timeZone?: string;
   from: Date;
   to: Date;
 }
@@ -108,6 +120,10 @@ export interface IngestSpansOutcome {
   stored: number;
   /** Spans dropped before storage because PII masking failed (fail-closed). */
   maskingDropped: number;
+  /** Spans that cannot be stored, or were not while the others were: rejected. */
+  storageRejected: number;
+  /** Of those, the ones whose time and id are taken by a span of another project. */
+  idTaken: number;
   /** Spans left out by the trace sampling rate: accepted, not rejected. */
   sampledOut: number;
 }
@@ -235,6 +251,7 @@ interface LogCoOccurrenceRow {
 }
 
 export class TracesService {
+  /** Throws StorageUnavailableError when the whole batch has to be sent again. */
   async ingestSpans(
     spans: TransformedSpan[],
     traces: Map<string, AggregatedTrace>,
@@ -242,22 +259,47 @@ export class TracesService {
     organizationId: string,
     options: IngestSpansOptions = {}
   ): Promise<IngestSpansOutcome> {
-    if (spans.length === 0) return { stored: 0, maskingDropped: 0, sampledOut: 0 };
+    try {
+      return await this.ingestBatch(spans, traces, projectId, organizationId, options);
+    } catch (err) {
+      throw asIngestError(err);
+    }
+  }
+
+  private async ingestBatch(
+    spans: TransformedSpan[],
+    traces: Map<string, AggregatedTrace>,
+    projectId: string,
+    organizationId: string,
+    options: IngestSpansOptions
+  ): Promise<IngestSpansOutcome> {
+    if (spans.length === 0) return { stored: 0, maskingDropped: 0, storageRejected: 0, idTaken: 0, sampledOut: 0 };
 
     // Sampling comes first: a span it drops costs no masking, quota or
     // metering and is in no trace summary, which are rebuilt without it.
-    const { kept, weights } = sampleSpans(spans, options.traceSampleRate ?? 100);
-    const sampledOut = spans.length - kept.length;
-    if (kept.length === 0) {
+    const sampled = sampleSpans(spans, options.traceSampleRate ?? 100);
+    const sampledOut = spans.length - sampled.kept.length;
+    if (sampled.kept.length === 0) {
       recordSpansSampledOut({ spanCount: sampledOut, organizationId, projectId });
       // The project sends: the health check must not call it silent. Without a
       // stored trace it still has none to show.
       projectsService.markHasData(projectId, 'traces', { onlyIfSet: true }).catch(() => {});
-      return { stored: 0, maskingDropped: 0, sampledOut };
+      return { stored: 0, maskingDropped: 0, storageRejected: 0, idTaken: 0, sampledOut };
     }
-    const keptTraces = sampledOut > 0 ? aggregateTraces(kept) : traces;
 
     await options.beforeStore?.();
+
+    // Before masking, which walks the attributes.
+    const scope = { signal: 'spans' as const, organizationId, projectId };
+    const { records: kept, positions, tooDeep } = storableBatch(sampled.kept);
+    const weights = sampled.weights && positions.map((i) => sampled.weights![i]);
+    recordNotStored(scope, tooDeep.length, 'refused');
+    if (kept.length === 0) {
+      recordSpansSampledOut({ spanCount: sampledOut, organizationId, projectId });
+      return { stored: 0, maskingDropped: 0, storageRejected: tooDeep.length, idTaken: 0, sampledOut };
+    }
+    const asSent = sampledOut === 0 && kept.every((span, i) => span === spans[i]) && kept.length === spans.length;
+    let keptTraces = asSent ? traces : aggregateTraces(kept);
 
     const reservoirSpans: ReservoirSpanRecord[] = kept.map((span) => ({
       time: new Date(span.start_time),
@@ -297,9 +339,11 @@ export class TracesService {
       projectId
     );
     let spansToStore = reservoirSpans;
+    let sourceSpans = kept;
     if (failedIdx.length > 0) {
       const failedSet = new Set(failedIdx);
       spansToStore = reservoirSpans.filter((_, i) => !failedSet.has(i));
+      sourceSpans = kept.filter((_, i) => !failedSet.has(i));
       console.warn(
         `[Traces] PII masking failed for ${failedIdx.length} span(s); dropped pre-storage`
       );
@@ -329,30 +373,43 @@ export class TracesService {
     }
     const spanSkew = spanSkewTracker.summary();
 
-    const result = await reservoir.ingestSpans(spansToStore);
-
-    if (spanSkew && organizationId) {
-      metering.record({
-        type: 'ingestion.span_timestamp_skew',
-        quantity: spanSkew.count,
-        organizationId,
-        projectId,
-        metadata: { maxPastMs: spanSkew.maxPastMs, maxFutureMs: spanSkew.maxFutureMs },
-      });
+    const written = spansToStore;
+    const result = await writeToStorage(
+      written.length,
+      scope,
+      () => reservoir.ingestSpans(written)
+    );
+    const missing = new Set(result.unstored.map((row) => row.index));
+    if (missing.size > 0) {
+      // The summaries and the bill are about the spans that are there.
+      sourceSpans = sourceSpans.filter((_, i) => !missing.has(i));
+      keptTraces = aggregateTraces(sourceSpans);
     }
 
-    // Metering: record ingested span count and bytes of the spans as stored
-    // (fire-and-forget; feeds tracing.max_spans_monthly and telemetry.max_bytes_monthly).
-    if (organizationId) {
-      recordSpanIngestion({ spanCount: result.ingested, organizationId, projectId, spans: spansToStore });
+    // Fire-and-forget; feeds tracing.max_spans_monthly and telemetry.max_bytes_monthly.
+    const bill = (stored: ReservoirSpanRecord[]) => {
+      if (!organizationId) return;
+      afterWrite('Metering', () => recordSpanIngestion({ spanCount: stored.length, organizationId, projectId, spans: stored }));
+    };
+    if (result.repeated) {
+      // The engine stores a span once and tells which ones are new: they are
+      // billed now, whatever becomes of the summaries. When the batch comes
+      // again they are not new any more, so no span is left out or billed twice.
+      const there = new Set(result.repeated);
+      bill(written.filter((_, i) => !missing.has(i) && !there.has(i)));
     }
-    recordSpansSampledOut({ spanCount: sampledOut, organizationId, projectId });
+
+    // Spans that were there before: this is a batch sent again. Whether its
+    // summaries were written the first time is not known, so the engine counts
+    // the spans of those traces instead of adding these.
+    const recount = new Set(result.repeated?.map((i) => written[i].traceId));
 
     // One write for every trace summary of the request (issue #309): the
     // engines merge partial summaries, so this is correct whichever request
     // carries the root span and whether or not the spans above are still in
-    // the async buffer.
-    await reservoir.upsertTraces(
+    // the async buffer. A failure asks for the batch again: without a summary
+    // the trace is in no list, while a span stored twice reads once.
+    const summaries = await reservoir.upsertTraces(
       [...keptTraces.values()].map((trace) => ({
         traceId: trace.trace_id,
         organizationId,
@@ -365,13 +422,38 @@ export class TracesService {
         durationMs: trace.duration_ms,
         spanCount: trace.span_count,
         error: trace.error,
+        ...(recount.has(trace.trace_id) ? { recount: true } : {}),
       })),
     );
+    // The spans are stored: a summary that can never be is no reason to ask for them again.
+    recordNotStored({ ...scope, signal: 'traces' }, summaries?.refused ?? 0, 'refused');
+
+    // An engine that cannot tell stores the spans of a batch sent again a
+    // second time: they are billed when the whole request went through.
+    if (!result.repeated) bill(missing.size > 0 ? written.filter((_, i) => !missing.has(i)) : written);
+    afterWrite('Metering', () => {
+      if (spanSkew && organizationId) {
+        metering.record({
+          type: 'ingestion.span_timestamp_skew',
+          quantity: spanSkew.count,
+          organizationId,
+          projectId,
+          metadata: { maxPastMs: spanSkew.maxPastMs, maxFutureMs: spanSkew.maxFutureMs },
+        });
+      }
+      recordSpansSampledOut({ spanCount: sampledOut, organizationId, projectId });
+    });
 
     // Mark the project as having traces (debounced, fire-and-forget)
     projectsService.markHasData(projectId, 'traces').catch(() => {});
 
-    return { stored: result.ingested, maskingDropped: failedIdx.length, sampledOut };
+    return {
+      stored: result.ingested,
+      maskingDropped: failedIdx.length,
+      storageRejected: tooDeep.length + result.unstored.length,
+      idTaken: result.unstored.filter((row) => row.reason === 'id_taken').length,
+      sampledOut,
+    };
   }
 
   listTraces(query: TraceListQuery & { skipTotal: true }): Promise<TraceListResultWithoutTotal>;
@@ -404,6 +486,7 @@ export class TracesService {
       projectId: query.projectId,
       serviceName: query.service || undefined,
       rootServiceName: query.rootService && query.rootService.length > 0 ? query.rootService : undefined,
+      spanServiceName: query.touches && query.touches.length > 0 ? query.touches : undefined,
       operationExact: query.operationExact || undefined,
       error: query.error,
       minDurationMs: query.minDurationMs,
@@ -413,6 +496,42 @@ export class TracesService {
         query.attributeFilters && query.attributeFilters.length > 0 ? query.attributeFilters : undefined,
       durationComparisons: query.durationComparisons,
       spanCountComparisons: query.spanCountComparisons,
+    };
+  }
+
+  /**
+   * Totals of exactly the traces the list shows for these filters. The p95 is
+   * of their durations (not of entry spans, as in getStats), read as the trace
+   * at that rank; null above FILTERED_P95_MAX_TRACES or when it takes too long.
+   */
+  async getFilteredStats(query: TraceScopeQuery & { from: Date; to: Date }) {
+    const scope = { ...this.scopeParams(query), from: query.from, to: query.to };
+    const stats = await reservoir.getTraceStats(scope);
+    let p95: number | null = null;
+    if (stats.total > 0 && stats.total <= FILTERED_P95_MAX_TRACES) {
+      try {
+        const { traces } = await reservoir.queryTraces({
+          ...scope,
+          sortBy: 'duration',
+          sortOrder: 'desc',
+          // Nearest rank from the slow end.
+          offset: stats.total - Math.ceil(stats.total * 0.95),
+          limit: 1,
+          skipTotal: true,
+        });
+        p95 = traces[0]?.durationMs ?? null;
+      } catch (err) {
+        if (!(err instanceof QueryTimeoutError)) throw err;
+      }
+    }
+    return {
+      total_traces: stats.total,
+      total_spans: stats.spanCount,
+      avg_duration_ms: Math.round(stats.avgDurationMs),
+      max_duration_ms: stats.maxDurationMs,
+      error_count: stats.errorCount,
+      error_rate: stats.total > 0 ? stats.errorCount / stats.total : 0,
+      p95_duration_ms: p95,
     };
   }
 
@@ -443,13 +562,26 @@ export class TracesService {
       );
     }
 
+    const daily = bucketSeconds === 86_400;
+    const days = daily ? planDays(query.from, query.to, query.timeZone, 'hourly') : null;
+
     const rows = await reservoir.getTraceVolume({
       ...this.scopeParams(query),
       from: query.from,
       to: query.to,
-      bucketSeconds,
+      bucketSeconds: days ? days.stepSeconds : bucketSeconds,
     });
-    return zeroFillVolume(rows, query.from, query.to, bucketSeconds);
+    const points = days
+      ? foldVolumeDays(rows, days)
+      : zeroFillVolume(rows, query.from, query.to, bucketSeconds);
+    if (!daily) return points;
+    const firstDay = days ? days.starts[0] : startOfUtcDay(query.from).getTime();
+    return markPartialDay(
+      days ? points : points.map((p) => ({ ...p, dayZone: 'UTC' })),
+      query.from,
+      firstDay,
+      (p) => Date.parse(p.time)
+    );
   }
 
   async getOperations(params: {
@@ -829,7 +961,7 @@ function toTraceRecord(t: ReservoirTraceRecord): TraceRecord {
   };
 }
 
-function toSpanRecord(s: ReservoirSpanRecord): SpanRecord {
+export function toSpanRecord(s: ReservoirSpanRecord): SpanRecord {
   return {
     span_id: s.spanId,
     trace_id: s.traceId,

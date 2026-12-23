@@ -1,4 +1,6 @@
 import { QueryTranslator, type NativeQuery } from '../../core/query-translator.js';
+import { sampleOrderAt, type SampleWindow } from '../../core/log-sample.js';
+import { LOG_SAMPLE_MESSAGE_CHARS } from '../../core/constants.js';
 import { GLOBAL_SCOPE } from '../../core/types.js';
 import { FACETS_SAMPLE_SIZE, FACETS_SCAN_LIMIT } from '../../core/constants.js';
 import type {
@@ -15,12 +17,23 @@ import type {
   QueryParams,
   TopValuesParams,
 } from '../../core/types.js';
+import { compileExpression } from './expression.js';
 import { compileTextQuery, resolveTextQuery } from './text-query.js';
 import { bindJsonKey, chJsonScalarExpr, compileJsonFilters } from './json-path.js';
 
 /** ClickHouse can't parse 0 as DateTime64(3) - clamp to 1ms after epoch */
 export function toDateTime64(date: Date): number {
   return Math.max(date.getTime() / 1000, 0.001);
+}
+
+/**
+ * A time in a row to insert: seconds with three decimals, as text. ClickHouse
+ * up to 26.3 reads a bare number as milliseconds, 26.8 as seconds, which put
+ * every row into the year 9999. The text is read alike by all of them, in any
+ * time zone of the server.
+ */
+export function insertTime(date: Date): string {
+  return (date.getTime() / 1000).toFixed(3).padStart(14, '0');
 }
 
 const INTERVAL_MAP: Record<AggregationInterval, string> = {
@@ -107,7 +120,55 @@ export class ClickHouseQueryTranslator extends QueryTranslator {
       }
     }
 
+    if (params.expression) where.push(compileExpression(params.expression, queryParams));
+
     return { prewhere, where, queryParams };
+  }
+
+  /**
+   * The count or the rows of a log sample. The windows are literal numbers
+   * (hundreds of bound parameters would not fit in the request). Inside
+   * indexHint they only let the (project_id, time) key skip granules; a row
+   * is tested with two binary searches, not against every window.
+   */
+  translateLogSample(
+    params: LogFilterParams,
+    windows: SampleWindow[] | undefined,
+    sample?: { size: number; seed: number },
+  ): NativeQuery {
+    const { prewhere, where, queryParams } = this.buildLogPredicates(params);
+    if (windows) {
+      const at = (ms: number): string => `fromUnixTimestamp64Milli(toInt64(${Math.trunc(ms)}))`;
+      // Touching windows are one, so inside one the last start is past the last end.
+      const merged: SampleWindow[] = [];
+      for (const w of windows) {
+        const last = merged[merged.length - 1];
+        if (last && w.from <= last.to) last.to = w.to;
+        else merged.push({ ...w });
+      }
+      const edges = (of: (w: SampleWindow) => number): string =>
+        `CAST([0, ${merged.map((w) => Math.trunc(of(w))).join(', ')}], 'Array(Int64)')`;
+      const ms = 'toUnixTimestamp64Milli(time)';
+      prewhere.push(`indexHint(${merged.map((w) => `(time >= ${at(w.from)} AND time < ${at(w.to)})`).join(' OR ')})`);
+      prewhere.push(`roundDown(${ms}, ${edges((w) => w.from)}) > roundDown(${ms}, ${edges((w) => w.to)})`);
+    }
+    const filtered =
+      `FROM ${this.tableName}${prewhere.length > 0 ? ` PREWHERE ${prewhere.join(' AND ')}` : ''}` +
+      `${where.length > 0 ? ` WHERE ${where.join(' AND ')}` : ''}`;
+    if (!sample) return { query: `SELECT count() AS count ${filtered}`, parameters: [queryParams] };
+    queryParams.p_at = sampleOrderAt(sample.seed);
+    queryParams.p_size = sample.size;
+    queryParams.p_chars = LOG_SAMPLE_MESSAGE_CHARS;
+    return {
+      query:
+        'SELECT id, toUnixTimestamp64Milli(time) AS time_ms, service, level, ' +
+        // Not `AS message`: the alias would replace the column in WHERE.
+        `substringUTF8(message, 1, {p_chars:UInt32}) AS excerpt ${filtered} ` +
+        // The id rotated: the same order as the other engines.
+        'ORDER BY concat(substring(toString(id), {p_at:UInt8} + 1), substring(toString(id), 1, {p_at:UInt8})) ' +
+        'LIMIT {p_size:UInt32}',
+      parameters: [queryParams],
+    };
   }
 
   translateQuery(params: QueryParams): NativeQuery {

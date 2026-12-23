@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { db } from '../../../database/index.js';
 import { SiemService } from '../../../modules/siem/service.js';
+import { addDetections, deleteIncident } from '../../../modules/siem/incident-actions.js';
 import { createTestContext, createTestLog } from '../../helpers/factories.js';
 
 const siemService = new SiemService(db);
@@ -58,6 +59,42 @@ describe('SIEM Service - Detection Events', () => {
         expect(event.severity).toBe('high');
         expect(event.service).toBe('test-service');
         expect(event.mitreTactics).toEqual(['execution']);
+    });
+
+    it('lists no ATT&CK as empty arrays, on detections and on those of an incident', async () => {
+        const { organization, project } = await createTestContext();
+        const rule = await db
+            .insertInto('sigma_rules')
+            .values({ organization_id: organization.id, project_id: project.id, title: 'Plain rule', logsource: '{}', detection: '{}' })
+            .returning('id')
+            .executeTakeFirstOrThrow();
+        const incident = await siemService.createIncident({
+            organizationId: organization.id,
+            projectId: project.id,
+            title: 'No ATT&CK',
+            severity: 'high',
+        });
+        const log = await createTestLog({ projectId: project.id, service: 'api', level: 'error', message: 'boom' });
+        const created = await siemService.createDetectionEvent({
+            organizationId: organization.id,
+            projectId: project.id,
+            sigmaRuleId: rule.id,
+            logId: log.id,
+            severity: 'high',
+            ruleTitle: 'Plain rule',
+            service: 'api',
+            logLevel: 'error',
+            logMessage: 'boom',
+        });
+        await db.updateTable('detection_events').set({ incident_id: incident.id }).where('id', '=', created.id).execute();
+
+        const [listed] = await siemService.getDetectionEvents({ organizationId: organization.id });
+        const [ofIncident] = await siemService.getIncidentDetections(incident.id, organization.id);
+
+        for (const d of [created, listed, ofIncident]) {
+            expect(d.mitreTactics).toEqual([]);
+            expect(d.mitreTechniques).toEqual([]);
+        }
     });
 
     it('should get detection events with filters', async () => {
@@ -358,7 +395,7 @@ describe('SIEM Service - Incidents', () => {
             severity: 'low',
         });
 
-        await siemService.deleteIncident(incident.id, organization.id);
+        await deleteIncident(organization.id, incident.id, { userId: null });
 
         const retrieved = await siemService.getIncident(incident.id, organization.id);
         expect(retrieved).toBeNull();
@@ -429,7 +466,7 @@ describe('SIEM Service - Incidents', () => {
         });
 
         // Link events to incident
-        await siemService.linkDetectionEventsToIncident(incident.id, [event1.id, event2.id], organization.id);
+        await addDetections(incident.id, { organizationId: organization.id, detectionIds: [event1.id, event2.id] }, { userId: null });
 
         // Verify link
         const linkedEvents = await siemService.getIncidentDetections(incident.id, organization.id);
@@ -483,7 +520,7 @@ describe('SIEM Service - Incidents', () => {
             matchedFields: { source_ip: '1.1.1.1' },
         });
 
-        await siemService.linkDetectionEventsToIncident(incident.id, [event.id], organization.id);
+        await addDetections(incident.id, { organizationId: organization.id, detectionIds: [event.id] }, { userId: null });
 
         // Mock enrichment service
         const mockEnrichmentService = {

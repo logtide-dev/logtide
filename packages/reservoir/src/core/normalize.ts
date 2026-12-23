@@ -9,11 +9,14 @@ import { isValidFieldKey, SPAN_KINDS } from '@logtide/shared';
 import {
   MAX_HISTOGRAM_BUCKETS,
   FACETS_DEFAULT_LIMIT,
+  LOG_SAMPLE_SIZE,
+  LOG_SAMPLE_SCAN_LIMIT,
   FACETS_MAX_LIMIT,
   FACETS_SAMPLE_SIZE,
   FACETS_SCAN_LIMIT,
   FACETS_MAX_FIELDS,
-  DISCOVER_DEFAULT_SAMPLE_SIZE,
+  DISCOVER_DEFAULT_DEPTH, DISCOVER_DEFAULT_SAMPLE_SIZE, DISCOVER_MAX_DEPTH, DISCOVER_MAX_MINUTES,
+  SERVICE_ACTIVITY_DEFAULT_LIMIT, SERVICE_ACTIVITY_DEFAULT_MINUTES,
   DISCOVER_MAX_SAMPLE_SIZE,
   OPERATION_STATS_DEFAULT_LIMIT,
   OPERATION_STATS_MAX_LIMIT,
@@ -30,6 +33,7 @@ import {
   SPAN_CONVERSATION_ID_MAX_LENGTH,
   SPAN_CONVERSATION_TURNS_MAX_LIMIT,
   SPAN_CONVERSATIONS_DEFAULT_LIMIT,
+  SPAN_CONVERSATIONS_MAX_CANDIDATES,
   SPAN_CONVERSATIONS_MAX_LIMIT,
   SPAN_CONVERSATIONS_MAX_OFFSET,
   SPAN_GROUP_ATTRIBUTE_MAX_LENGTH,
@@ -37,6 +41,7 @@ import {
   SPAN_TIMESERIES_MIN_BUCKET_SECONDS,
   TRACE_FACETS_DEFAULT_LIMIT,
   TRACE_FACETS_MAX_LIMIT,
+  SPAN_TOKEN_USAGE_MAX_THRESHOLDS,
 } from './constants.js';
 import { decodeSessionCursor, facetFieldName } from './aggregation-helpers.js';
 import { checkComparisons } from './numeric-filter.js';
@@ -46,12 +51,17 @@ import type {
   LogExclude,
   LogHistogramParams,
   LogFacetsParams,
+  LogSampleParams,
   DiscoverMetadataKeysParams,
+  ServiceActivityParams,
   OperationStatsParams,
   SpanAggregateOrderBy,
   SpanConversationSortBy,
   SpanConversationsParams,
   SpanConversationTurnsParams,
+  SpanModelsParams,
+  SpanTokenUsageParams,
+  SpanConversationOpeningsParams,
   SpanAggregateParams,
   SpanAttributeKeysParams,
   SpanDurationRankParams,
@@ -157,6 +167,22 @@ export function normalizeLogFilter<T extends LogFilterParams>(params: T): T {
   return out as T;
 }
 
+/** Log sample: a positive size and scan limit (clamped), a non-negative integer seed, `from <= to`. */
+export function normalizeLogSampleParams<T extends LogSampleParams>(params: T): T {
+  assertTimeRange(params.from, params.to);
+  if (params.timeoutMs !== undefined && !(params.timeoutMs > 0)) {
+    throw new RangeError('timeoutMs must be a positive number');
+  }
+  if (!Number.isSafeInteger(params.seed) || params.seed < 0) {
+    throw new RangeError('seed must be a non-negative integer');
+  }
+  return {
+    ...normalizeLogFilter(params),
+    size: clampLimit(params.size, LOG_SAMPLE_SIZE, LOG_SAMPLE_SIZE, 'size'),
+    scanLimit: clampLimit(params.scanLimit, LOG_SAMPLE_SCAN_LIMIT, LOG_SAMPLE_SCAN_LIMIT, 'scanLimit'),
+  };
+}
+
 /** Histogram: positive integer `bucketSeconds`, at most MAX_HISTOGRAM_BUCKETS buckets, `from <= to`. */
 export function normalizeHistogramParams<T extends LogHistogramParams>(params: T): T {
   assertTimeRange(params.from, params.to);
@@ -212,11 +238,29 @@ export function normalizeFacetsParams<T extends LogFacetsParams>(params: T): T {
 /** Metadata key discovery: `sampleSize` defaulted and clamped, `from <= to`. */
 export function normalizeDiscoverParams<T extends DiscoverMetadataKeysParams>(params: T): T {
   assertTimeRange(params.from, params.to);
+  if (params.minutes && params.minutes.length > DISCOVER_MAX_MINUTES) {
+    throw new RangeError(`At most ${DISCOVER_MAX_MINUTES} minutes`);
+  }
   return {
     ...params,
     sampleSize: clampLimit(params.sampleSize, DISCOVER_DEFAULT_SAMPLE_SIZE, DISCOVER_MAX_SAMPLE_SIZE, 'sampleSize'),
+    depth: clampLimit(params.depth, DISCOVER_DEFAULT_DEPTH, DISCOVER_MAX_DEPTH, 'depth'),
   };
 }
+
+/** Service activity: whole minutes, defaults filled in; `to` becomes exclusive. */
+export function normalizeServiceActivity(params: ServiceActivityParams) {
+  assertTimeRange(params.from, params.to);
+  const minute = 60_000;
+  return {
+    projects: [...new Set([params.projectId].flat())],
+    from: new Date(Math.floor(params.from.getTime() / minute) * minute),
+    to: new Date((Math.floor(params.to.getTime() / minute) + 1) * minute),
+    minutes: clampLimit(params.minutes, SERVICE_ACTIVITY_DEFAULT_MINUTES, DISCOVER_MAX_MINUTES, 'minutes'),
+    limit: clampLimit(params.limit, SERVICE_ACTIVITY_DEFAULT_LIMIT, SERVICE_ACTIVITY_DEFAULT_LIMIT, 'limit'),
+  };
+}
+export type NormalizedServiceActivity = ReturnType<typeof normalizeServiceActivity>;
 
 /**
  * The project scope of the entry span, service map, sessions and conversations
@@ -588,7 +632,7 @@ export function normalizeSpanAggregateParams(params: SpanAggregateParams): SpanA
   };
 }
 
-const CONVERSATION_SORTS = new Set<string>(['lastAt', 'turns', 'tokens', 'errors'] satisfies SpanConversationSortBy[]);
+const CONVERSATION_SORTS = new Set<string>(['lastAt', 'turns', 'calls', 'tokens', 'errors'] satisfies SpanConversationSortBy[]);
 
 /** A valid range of at most SPAN_ANALYTICS_MAX_RANGE_MS and the projects (normalizeProjectScope). */
 function checkConversationScope(params: { projectId: unknown; from: Date; to: Date }): string | string[] {
@@ -600,8 +644,9 @@ function checkConversationScope(params: { projectId: unknown; from: Date; to: Da
 }
 
 /** getSpanConversations params as engines receive them. */
-export type SpanConversationsScope = Omit<SpanConversationsParams, 'service' | 'search'> & {
+export type SpanConversationsScope = Omit<SpanConversationsParams, 'service' | 'hasService' | 'search'> & {
   service?: string[];
+  hasService?: string[];
   search?: string;
   sortBy: SpanConversationSortBy;
   sortOrder: 'asc' | 'desc';
@@ -620,6 +665,8 @@ export type SpanConversationsScope = Omit<SpanConversationsParams, 'service' | '
 export function normalizeSpanConversationsParams(params: SpanConversationsParams): SpanConversationsScope {
   const projectId = checkConversationScope(params);
   const service = normalizeNameFilter(params.service, 'service');
+  const hasService = normalizeNameFilter(params.hasService, 'hasService');
+  if (params.model !== undefined && typeof params.model !== 'string') throw new RangeError('model must be a string');
   const { search } = params;
   if (search !== undefined && typeof search !== 'string') throw new RangeError('search must be a string');
   if (search !== undefined && search.length > SPAN_CONVERSATION_ID_MAX_LENGTH) {
@@ -639,9 +686,12 @@ export function normalizeSpanConversationsParams(params: SpanConversationsParams
     to: params.to,
     ...(service !== undefined ? { service: Array.isArray(service) ? service : [service] } : {}),
     ...(search ? { search } : {}),
+    ...(hasService !== undefined ? { hasService: Array.isArray(hasService) ? hasService : [hasService] } : {}),
+    ...(params.model ? { model: params.model } : {}),
+    ...(params.hasErrors ? { hasErrors: true } : {}),
     sortBy,
     sortOrder,
-    limit: clampLimit(params.limit, SPAN_CONVERSATIONS_DEFAULT_LIMIT, SPAN_CONVERSATIONS_MAX_LIMIT, 'limit'),
+    limit: clampLimit(params.limit, SPAN_CONVERSATIONS_DEFAULT_LIMIT, SPAN_CONVERSATIONS_MAX_CANDIDATES, 'limit'),
     offset,
   };
 }
@@ -665,6 +715,68 @@ export function normalizeSpanConversationTurnsParams(params: SpanConversationTur
   };
 }
 
+/** getSpanConversationOpenings: the scope rules of the conversation reads, ids and traces deduplicated. */
+export function normalizeSpanConversationOpeningsParams(params: SpanConversationOpeningsParams): SpanConversationOpeningsParams {
+  const projectId = checkConversationScope(params);
+  const names = (value: unknown, what: string): string[] => {
+    if (!Array.isArray(value) || value.some((v) => typeof v !== 'string' || v === '')) {
+      throw new RangeError(`${what} must be a list of non-empty strings`);
+    }
+    if (value.length > SPAN_CONVERSATIONS_MAX_LIMIT) throw new RangeError(`${what} can be at most ${fmt(SPAN_CONVERSATIONS_MAX_LIMIT)}`);
+    return [...new Set(value as string[])];
+  };
+  return {
+    projectId,
+    from: params.from,
+    to: params.to,
+    conversationIds: names(params.conversationIds, 'conversationIds'),
+    traceIds: names(params.traceIds, 'traceIds'),
+  };
+}
+
+/** getSpanTokenUsage params as engines receive them. */
+export type SpanTokenUsageScope = Omit<SpanTokenUsageParams, 'service'> & { service?: string[] };
+
+/**
+ * getSpanTokenUsage: the scope rules of the conversation reads, `service` as a
+ * list (empty dropped), the ids deduplicated (at most
+ * SPAN_CONVERSATIONS_MAX_LIMIT, each a conversation id) and the thresholds
+ * deduplicated and ascending.
+ */
+export function normalizeSpanTokenUsageParams(params: SpanTokenUsageParams): SpanTokenUsageScope {
+  const projectId = checkConversationScope(params);
+  const service = normalizeNameFilter(params.service, 'service');
+  const conversationIds = [...new Set(params.conversationIds)];
+  if (conversationIds.length > SPAN_CONVERSATIONS_MAX_LIMIT) {
+    throw new RangeError(`conversationIds can be at most ${fmt(SPAN_CONVERSATIONS_MAX_LIMIT)}`);
+  }
+  if (conversationIds.some((id) => typeof id !== 'string' || id === '' || id.length > SPAN_CONVERSATION_ID_MAX_LENGTH)) {
+    throw new RangeError(`Each conversation id must be 1 to ${fmt(SPAN_CONVERSATION_ID_MAX_LENGTH)} characters`);
+  }
+  const contextThresholds = [...new Set(params.contextThresholds)].sort((a, b) => a - b);
+  if (contextThresholds.length > SPAN_TOKEN_USAGE_MAX_THRESHOLDS || contextThresholds.some((t) => !Number.isSafeInteger(t) || t < 0)) {
+    throw new RangeError(`contextThresholds must be at most ${fmt(SPAN_TOKEN_USAGE_MAX_THRESHOLDS)} non-negative integers`);
+  }
+  return {
+    projectId,
+    from: params.from,
+    to: params.to,
+    ...(service !== undefined ? { service: Array.isArray(service) ? service : [service] } : {}),
+    conversationIds,
+    groupByTrace: params.groupByTrace === true,
+    contextThresholds,
+  };
+}
+
+/** getSpanModels: one project or several, a range of at most SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS. */
+export function normalizeSpanModelsParams(params: SpanModelsParams): SpanModelsParams {
+  const projectId = checkConversationScope(params);
+  if (params.to.getTime() - params.from.getTime() > SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS) {
+    throw new RangeError(`The time range can be at most ${fmt(SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS / 86_400_000)} days`);
+  }
+  return { projectId, from: params.from, to: params.to };
+}
+
 /**
  * The root filters shared by traces and trace facets: an empty
  * `rootServiceName` (string or list) means no filter and is dropped, a list
@@ -684,6 +796,11 @@ function normalizeTraceRootFilters<T extends TraceFacetParams>(out: T): T {
     }
   }
   if (out.operationExact !== undefined) checkOperationExact(out.operationExact);
+  if (out.spanServiceName !== undefined) {
+    const names = normalizeNameFilter(out.spanServiceName, 'spanServiceName');
+    if (names === undefined) delete out.spanServiceName;
+    else out.spanServiceName = names;
+  }
   setComparisons(out, 'durationComparisons');
   setComparisons(out, 'spanCountComparisons');
   return out;

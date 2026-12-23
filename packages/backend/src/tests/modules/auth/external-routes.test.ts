@@ -211,6 +211,7 @@ describe('External Auth Routes', () => {
                 expect(response.statusCode).toBe(302);
                 expect(response.headers.location).toContain('token=session-token-123');
                 expect(response.headers.location).toContain('new_user=false');
+                expect(response.headers.location).toMatch(/&state=[^&]+/);
                 expect(handleCallbackSpy).toHaveBeenCalledWith(
                     'auth-code',
                     'state-123',

@@ -47,6 +47,7 @@
 		title="Destinations"
 		description="Where LogTide sends notifications. Reuse them in alert rules, detection rules, monitors and routing."
 		appliesTo="organization"
+		beside="always"
 	>
 		{#snippet actions()}
 			{#if canManage}

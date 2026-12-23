@@ -14,8 +14,8 @@ export const toastStore = {
   error: (message: string, duration?: number) => {
     toast.error(message, { duration });
   },
-  info: (message: string, duration?: number) => {
-    toast.info(message, { duration });
+  info: (message: string, duration?: number, position?: 'bottom-center') => {
+    toast.info(message, { duration, ...(position && { position }) });
   },
   warning: (message: string, duration?: number) => {
     toast.warning(message, { duration });

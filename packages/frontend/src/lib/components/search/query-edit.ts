@@ -174,3 +174,13 @@ export function toggleFieldValue(q: string, key: string, value: string, mode: 'i
     ? setFieldValues(q, key, nextTarget, nextOther)
     : setFieldValues(q, key, nextOther, nextTarget);
 }
+
+/** Longest query a saved search or an alert rule stores (the bar itself takes more). */
+export const STORED_QUERY_MAX = 2000;
+
+/** Why `q` cannot be stored, or null. `what` and `fix` finish the two sentences. */
+export function storedQueryProblem(q: string, what: string, fix: string): string | null {
+  if (q.length <= STORED_QUERY_MAX) return null;
+  const count = (n: number) => n.toLocaleString('en-US');
+  return `This query is ${count(q.length)} characters long, ${what} hold at most ${count(STORED_QUERY_MAX)}. Shorten it to ${fix}.`;
+}

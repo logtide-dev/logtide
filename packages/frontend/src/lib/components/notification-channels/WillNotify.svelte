@@ -3,15 +3,19 @@
 	import { notificationRoutingAPI } from '$lib/api/notification-routing';
 	import type { NotificationRoutingPreview } from '$lib/api/notification-routing';
 	import type { NotificationEventType } from '@logtide/shared';
+	import type { Snippet } from 'svelte';
+	import GoLink from '$lib/components/app/GoLink.svelte';
 
 	interface Props {
 		eventType: NotificationEventType;
 		projectId?: string | null;
 		channelIds?: string[];
 		class?: string;
+		/** Draws the answer in its own way (null while it is asked for) in place of the sentence. */
+		children?: Snippet<[NotificationRoutingPreview | null, boolean]>;
 	}
 
-	let { eventType, projectId = null, channelIds = [], class: className = '' }: Props = $props();
+	let { eventType, projectId = null, channelIds = [], class: className = '', children }: Props = $props();
 
 	const DEBOUNCE_MS = 200;
 	const ROUTING_HREF = '/dashboard/settings/notifications/routing';
@@ -77,9 +81,11 @@
 	});
 </script>
 
-{#if orgId}
-	<p data-testid="will-notify" aria-live="polite" class="text-sm text-muted-foreground {className}">
+{#if orgId && children}
+	{@render children(preview, failed)}
+{:else if orgId}
+	<p data-testid="will-notify" aria-live="polite" class="flex flex-wrap items-center gap-x-3 text-sm text-muted-foreground {className}">
 		<span data-testid="will-notify-text">{sentence}</span>
-		<a href={ROUTING_HREF} class="underline underline-offset-2 hover:text-foreground">Edit routing</a>
+		<GoLink href={ROUTING_HREF}>Edit routing</GoLink>
 	</p>
 {/if}

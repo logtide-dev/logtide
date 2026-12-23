@@ -6,15 +6,22 @@
 	import type { Snippet } from 'svelte';
 	import { browser } from '$app/environment';
 	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import { untrack } from 'svelte';
+	import DeliveryDetailDialog from '$lib/components/notification-channels/DeliveryDetailDialog.svelte';
+	import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
 	import { authStore } from '$lib/stores/auth';
 	import { organizationStore } from '$lib/stores/organization';
 	import { notificationChannelsStore } from '$lib/stores/notification-channels';
 	import { webhookDeliveriesStore } from '$lib/stores/webhook-deliveries';
 	import { toastStore } from '$lib/stores/toast';
-	import { stateTone } from '$lib/utils/severity';
+	import MoreActions from '$lib/components/app/MoreActions.svelte';
+	import StateBadge from '$lib/components/app/StateBadge.svelte';
 	import Button from '$lib/components/ui/button/button.svelte';
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
+	import ListPanel from '$lib/components/app/ListPanel.svelte';
+	import ListFilters from '$lib/components/app/ListFilters.svelte';
 	import DataTable from '$lib/components/app/DataTable.svelte';
 	import Pagination from '$lib/components/app/Pagination.svelte';
 	import Timestamp from '$lib/components/app/Timestamp.svelte';
@@ -25,6 +32,7 @@
 		WebhookDeliveryStatus,
 	} from '@logtide/shared';
 	import { canManageMembers } from '@logtide/shared';
+	import FileText from '@lucide/svelte/icons/file-text';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 
 	const STATUS_OPTIONS: { value: WebhookDeliveryStatus | ''; label: string }[] = [
@@ -32,15 +40,15 @@
 		{ value: 'pending', label: 'Pending' },
 		{ value: 'delivered', label: 'Delivered' },
 		{ value: 'failed', label: 'Retrying' },
-		{ value: 'dead', label: 'Dead letter' },
+		{ value: 'dead', label: 'Gave up' },
 	];
 
 	// A failed row still has a retry queued, so it reads as retrying, not as an error.
 	const STATUS_VIEW: Record<WebhookDeliveryStatus, { label: string; tone: string }> = {
 		pending: { label: 'Pending', tone: 'pending' },
 		delivered: { label: 'Delivered', tone: 'ok' },
-		failed: { label: 'Retrying', tone: 'pending' },
-		dead: { label: 'Dead letter', tone: 'failed' },
+		failed: { label: 'Retrying', tone: 'warning' },
+		dead: { label: 'Gave up', tone: 'failed' },
 	};
 
 	let token: string | null = null;
@@ -58,6 +66,13 @@
 	});
 	let channelNames = $state<Record<string, string>>({});
 	let statusFilter = $state<WebhookDeliveryStatus | ''>('');
+	let destination = $state('');
+	let pageNumber = $state(1);
+	let detailId = $state<string | null>(null);
+	let resendOpen = $state(false);
+	let resendTarget = $state<WebhookDelivery | null>(null);
+	// Email is not in the log, so it is not offered as a filter.
+	let destinations = $state<{ value: string; label: string }[]>([]);
 	let replayingId = $state<string | null>(null);
 
 	const unsubAuthStore = authStore.subscribe((state) => {
@@ -71,6 +86,7 @@
 	});
 	const unsubChannels = notificationChannelsStore.subscribe((state) => {
 		channelNames = Object.fromEntries(state.channels.map((c) => [c.id, c.name]));
+		destinations = state.channels.filter((c) => c.type !== 'email').map((c) => ({ value: c.id, label: c.name }));
 	});
 
 	onDestroy(() => {
@@ -88,17 +104,34 @@
 
 	let canManage = $derived(currentOrg ? canManageMembers(currentOrg.role) : false);
 
+	// The URL holds the view, so reload, back and links from a destination keep it.
 	$effect(() => {
-		if (browser && currentOrg && currentOrg.id !== lastLoadedOrgId) {
-			lastLoadedOrgId = currentOrg.id;
-			void webhookDeliveriesStore.load(currentOrg.id);
-			void notificationChannelsStore.load(currentOrg.id);
-		}
+		const params = page.url.searchParams;
+		const status = params.get('status') ?? '';
+		statusFilter = STATUS_OPTIONS.some((o) => o.value === status) ? (status as WebhookDeliveryStatus | '') : '';
+		destination = params.get('destination') ?? '';
+		pageNumber = Math.max(1, Number.parseInt(params.get('page') ?? '1', 10) || 1);
+	});
+
+	$effect(() => {
+		if (!browser || !currentOrg) return;
+		const orgId = currentOrg.id;
+		void [statusFilter, destination, pageNumber];
+		untrack(() => {
+			if (orgId !== lastLoadedOrgId) {
+				lastLoadedOrgId = orgId;
+				void notificationChannelsStore.load(orgId);
+			}
+			void reload();
+		});
 	});
 
 	function reload(silent = false): Promise<void> {
 		if (!currentOrg) return Promise.resolve();
-		return webhookDeliveriesStore.load(currentOrg.id, statusFilter || undefined, storeState.page, { silent });
+		return webhookDeliveriesStore.load(currentOrg.id, statusFilter || undefined, pageNumber, {
+			silent,
+			channelId: destination,
+		});
 	}
 
 	const autoRefresh = createAutoRefresh({
@@ -107,27 +140,42 @@
 		disabled: () => !currentOrg,
 	});
 
-	function onStatusChange() {
-		if (!currentOrg) return;
-		void webhookDeliveriesStore.load(currentOrg.id, statusFilter || undefined, 1);
+	function navigate(next: { status?: WebhookDeliveryStatus | ''; destination?: string; page?: number }) {
+		statusFilter = next.status ?? statusFilter;
+		destination = next.destination ?? destination;
+		pageNumber = next.page ?? 1;
+		const params = new URLSearchParams();
+		if (statusFilter) params.set('status', statusFilter);
+		if (destination) params.set('destination', destination);
+		if (pageNumber > 1) params.set('page', String(pageNumber));
+		const query = params.toString();
+		void goto(`${page.url.pathname}${query ? `?${query}` : ''}`, { replaceState: true, keepFocus: true, noScroll: true });
 	}
 
-	function onPageChange(page: number) {
-		if (!currentOrg) return;
-		void webhookDeliveriesStore.setPage(currentOrg.id, page);
-	}
+	const destinationOptions = $derived([
+		{ value: '', label: 'All destinations' },
+		...destinations,
+		...(destination && !destinations.some((d) => d.value === destination)
+			? [{ value: destination, label: 'Deleted destination' }]
+			: []),
+	]);
 
 	async function handleReplay(delivery: WebhookDelivery) {
 		if (!currentOrg || replayingId) return;
 		replayingId = delivery.id;
 		try {
 			await webhookDeliveriesStore.replay(currentOrg.id, delivery.id);
-			toastStore.success('Delivery queued for retry');
+			toastStore.success('Delivery queued to be sent again');
 		} catch (e) {
-			toastStore.error(e instanceof Error ? e.message : 'Could not retry the delivery');
+			toastStore.error(e instanceof Error ? e.message : 'Could not send the delivery again');
 		} finally {
 			replayingId = null;
 		}
+	}
+
+	function askResend(delivery: WebhookDelivery) {
+		resendTarget = delivery;
+		resendOpen = true;
 	}
 
 	// Webhook URLs embed Slack and Discord tokens, so only the host is ever shown.
@@ -147,12 +195,10 @@
 	const asCell = (cell: unknown) => cell as Snippet<[WebhookDelivery]>;
 
 	const columns: DataTableColumn<WebhookDelivery>[] = [
-		{ key: 'event', header: 'Event', cell: asCell(eventCell) },
-		{ key: 'destination', header: 'Destination', cell: asCell(destinationCell) },
-		{ key: 'status', header: 'Status', cell: asCell(statusCell) },
-		{ key: 'attempts', header: 'Attempts', cell: asCell(attemptsCell) },
-		{ key: 'created', header: 'Created', cell: asCell(createdCell) },
-		{ key: 'actions', header: '', class: 'text-right', cell: asCell(actionsCell) },
+		{ key: 'destination', header: 'Destination', main: true, cell: asCell(destinationCell) },
+		{ key: 'status', header: 'Status', priority: 1, fold: 'plain', cell: asCell(statusCell) },
+		{ key: 'created', header: 'Created', priority: 2, fold: 'plain', cell: asCell(createdCell) },
+		{ key: 'actions', header: '', cell: asCell(actionsCell) },
 	];
 
 	// Total is only known as far as the next page, which is all Pagination needs.
@@ -163,17 +209,14 @@
 	);
 </script>
 
-{#snippet eventCell(d: WebhookDelivery)}
-	<span class="font-mono text-xs">{d.eventType}</span>
-{/snippet}
-
 {#snippet destinationCell(d: WebhookDelivery)}
 	{@const name = destinationName(d)}
 	<div class="min-w-0">
-		{#if name}<div class="truncate text-sm font-medium">{name}</div>{/if}
+		{#if name}<div class="truncate text-sm font-medium" title={name}>{name}</div>{/if}
 		<div class="truncate font-mono text-xs text-muted-foreground">{hostOf(d.url)}</div>
+		<div class="truncate font-mono text-xs">{d.eventType}</div>
 		{#if d.lastError && d.status !== 'delivered'}
-			<div class="mt-0.5 max-w-xs truncate text-xs text-destructive-text" title={d.lastError}>
+			<div class="mt-0.5 truncate text-xs text-destructive-text" title={d.lastError}>
 				{d.lastError}
 			</div>
 		{/if}
@@ -182,15 +225,10 @@
 
 {#snippet statusCell(d: WebhookDelivery)}
 	{@const view = STATUS_VIEW[d.status] ?? { label: d.status, tone: d.status }}
-	<span
-		class="inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium {stateTone(view.tone).badge}"
-	>
-		{view.label}
-	</span>
-{/snippet}
-
-{#snippet attemptsCell(d: WebhookDelivery)}
-	<span class="tabular-nums">{d.attemptCount.toLocaleString('en-US')}/{d.maxAttempts.toLocaleString('en-US')}</span>
+	<StateBadge state={view.tone} label={view.label} />
+	<div class="mt-1 text-xs tabular-nums text-muted-foreground">
+		{d.attemptCount.toLocaleString('en-US')}/{d.maxAttempts.toLocaleString('en-US')} attempts
+	</div>
 {/snippet}
 
 {#snippet createdCell(d: WebhookDelivery)}
@@ -198,17 +236,36 @@
 {/snippet}
 
 {#snippet actionsCell(d: WebhookDelivery)}
-	{#if d.status === 'dead' && canManage}
-		<Button
-			variant="outline"
-			size="sm"
-			disabled={replayingId === d.id}
-			onclick={() => handleReplay(d)}
-		>
-			<RotateCcw class="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-			Retry
-		</Button>
-	{/if}
+	<MoreActions
+		row
+		label="Actions for {destinationName(d) ?? hostOf(d.url)}"
+		actions={[
+			{ label: 'Details', icon: FileText, onSelect: () => (detailId = d.id) },
+			...(canManage && (d.status === 'dead' || d.status === 'delivered')
+				? [
+						{
+							label: d.status === 'dead' ? 'Retry' : 'Send again',
+							icon: RotateCcw,
+							disabled: replayingId === d.id,
+							onSelect: () => askResend(d),
+						},
+					]
+				: []),
+		]}
+	/>
+{/snippet}
+
+{#snippet mobileRow(d: WebhookDelivery)}
+	<div class="space-y-2">
+		<div class="flex items-start justify-between gap-2">
+			<div class="min-w-0 flex-1">{@render destinationCell(d)}</div>
+			<div class="shrink-0 text-right">{@render statusCell(d)}</div>
+		</div>
+		<div class="flex flex-wrap items-center justify-between gap-2">
+			{@render createdCell(d)}
+			{@render actionsCell(d)}
+		</div>
+	</div>
 {/snippet}
 
 <svelte:head>
@@ -218,25 +275,30 @@
 <div class="space-y-6">
 	<PageHeader
 		title="Delivery log"
-		description="Every outbound notification and webhook LogTide sent, with retries."
+		description="Webhook, Slack, PagerDuty, Jira Service Management, Telegram, Pushover and ntfy messages LogTide queued, with their attempts. Email, in-app notifications and destination tests are not recorded here."
 		appliesTo="organization"
 	>
 		{#snippet actions()}
-			<div class="flex items-center gap-2">
-				<SelectField
-					aria-label="Filter by status"
-					class="w-36"
-					value={statusFilter}
-					options={STATUS_OPTIONS}
-					onValueChange={(v) => {
-						statusFilter = v as WebhookDeliveryStatus | '';
-						onStatusChange();
-					}}
-				/>
-				<RefreshControl refresh={autoRefresh} busy={storeState.loading} disabled={!currentOrg} />
-			</div>
+			<RefreshControl refresh={autoRefresh} busy={storeState.loading} disabled={!currentOrg} />
 		{/snippet}
 	</PageHeader>
+
+	<ListFilters>
+		<SelectField
+			aria-label="Filter by destination"
+			class="w-56 max-md:h-11 max-md:w-full"
+			value={destination}
+			options={destinationOptions}
+			onValueChange={(v) => navigate({ destination: v })}
+		/>
+		<SelectField
+			aria-label="Filter by status"
+			class="w-40 max-md:h-11 max-md:w-full"
+			value={statusFilter}
+			options={STATUS_OPTIONS}
+			onValueChange={(v) => navigate({ status: v as WebhookDeliveryStatus | '' })}
+		/>
+	</ListFilters>
 
 	{#if storeState.error && storeState.deliveries.length === 0 && !storeState.loading}
 		<EmptyState variant="error" title="Could not load the delivery log" description={storeState.error}>
@@ -245,25 +307,43 @@
 			{/snippet}
 		</EmptyState>
 	{:else}
+		<ListPanel label="Deliveries" noun={['delivery', 'deliveries']} loading={storeState.loading}>
 		<DataTable
 			{columns}
 			rows={storeState.deliveries}
 			rowKey={(d) => d.id}
 			loading={storeState.loading}
+			onRowClick={(d) => (detailId = d.id)}
+			mobileRow={asCell(mobileRow)}
+			mobileSkeletonClass="h-32"
 		>
 			{#snippet empty()}
 				<EmptyState
 					variant="no-results"
-					title="No deliveries yet"
-					description="Notifications and webhooks LogTide sends will show up here."
+					title={statusFilter || destination || pageNumber > 1 ? 'No matching deliveries' : 'No deliveries yet'}
+					description="Messages LogTide sends to webhook, chat and on-call destinations show up here. Email does not."
 				/>
 			{/snippet}
 		</DataTable>
-		<Pagination
-			page={storeState.page}
-			pageSize={storeState.pageSize}
-			{total}
-			{onPageChange}
-		/>
+		{#snippet footer()}
+			<Pagination
+				page={storeState.page}
+				pageSize={storeState.pageSize}
+				{total}
+				onPageChange={(p) => navigate({ page: p })}
+			/>
+		{/snippet}
+		</ListPanel>
 	{/if}
 </div>
+
+<DeliveryDetailDialog bind:deliveryId={detailId} {channelNames} />
+
+<ConfirmDialog
+	bind:open={resendOpen}
+	title="Send this message again?"
+	description={`It goes to ${(resendTarget && destinationName(resendTarget)) ?? 'the same destination'} as it was first written, even if the event has since changed or been resolved. Whoever receives it may be notified or paged again.`}
+	confirmLabel="Send again"
+	destructive={false}
+	onConfirm={() => (resendTarget ? handleReplay(resendTarget) : undefined)}
+/>

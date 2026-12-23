@@ -59,14 +59,16 @@ describe('ingestionCounterItems', () => {
   it('labels counters and flags the alarming ones', () => {
     const items = ingestionCounterItems({
       piiRejected: 1,
+      storageFailed: 2,
       detectionEnqueueFailed: 0,
       exceptionEnqueueFailed: 0,
       identifierFailed: 3,
+      pipelineFailed: 2,
       timestampSkew: 4,
       spanTimestampSkew: 0,
       metricTimestampSkew: 0,
     });
-    expect(items).toHaveLength(7);
+    expect(items).toHaveLength(9);
     expect(items.find((i) => i.key === 'piiRejected')?.alarm).toBe(true);
     expect(items.find((i) => i.key === 'timestampSkew')?.alarm).toBe(false);
   });

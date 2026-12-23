@@ -6,9 +6,9 @@
     removeStatusSubscriber,
     type StatusSubscriber,
   } from '$lib/api/status-page';
-  import Button from '$lib/components/ui/button/button.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
+  import MoreActions from '$lib/components/app/MoreActions.svelte';
   import Trash2 from '@lucide/svelte/icons/trash-2';
 
   interface Props {
@@ -94,9 +94,11 @@
               </p>
             {/if}
           </div>
-          <Button variant="ghost" size="icon" onclick={() => askRemove(s)} aria-label="Remove {s.email}">
-            <Trash2 class="h-4 w-4 text-destructive-text" />
-          </Button>
+          <MoreActions
+            row
+            label="Actions for {s.email}"
+            actions={[{ label: 'Remove', icon: Trash2, destructive: true, onSelect: () => askRemove(s) }]}
+          />
         </li>
       {/each}
     </ul>

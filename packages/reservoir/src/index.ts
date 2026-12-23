@@ -20,6 +20,7 @@ export type {
   TimeBucket,
   IngestResult,
   IngestReturningResult,
+  UnstoredRow,
   HealthStatus,
   EngineCapabilities,
   StorageSegment,
@@ -28,6 +29,7 @@ export type {
   GetByIdsParams,
   CountParams,
   CountResult,
+  TotalAccuracy,
   DistinctParams,
   DistinctResult,
   TopValuesParams,
@@ -47,6 +49,7 @@ export type {
   TraceVolumeParams,
   TraceVolumeBucket,
   IngestSpansResult,
+  UpsertTracesResult,
   ServiceDependency,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -62,6 +65,12 @@ export type {
   SpanConversationsResult,
   SpanConversation,
   SpanConversationTurnsParams,
+  SpanModel,
+  SpanModelsParams,
+  SpanTokenUsage,
+  SpanTokenUsageParams,
+  SpanConversationOpening,
+  SpanConversationOpeningsParams,
   SpanConversationTurnsResult,
   SpanConversationSummary,
   SpanConversationTurn,
@@ -116,6 +125,7 @@ export { metricAttrLabel } from './core/types.js';
 export type {
   TextQuery,
   LogExclude,
+  CompiledNode,
   LogFilterParams,
   LogHistogramParams,
   LogHistogramBucket,
@@ -124,7 +134,14 @@ export type {
   LogFacetsParams,
   LogFacet,
   LogFacetsResult,
+  LogSampleParams,
+  LogSampleResult,
+  LogSampleWindows,
+  SampledLog,
   DiscoverMetadataKeysParams,
+  ServiceActivityParams,
+  ServiceActivity,
+  ServiceActivityResult,
   MetadataKeyOccurrence,
   OperationStatsParams,
   OperationStat,
@@ -142,7 +159,9 @@ export type {
 export { StorageEngine } from './core/storage-engine.js';
 export { QueryTranslator } from './core/query-translator.js';
 export type { NativeQuery } from './core/query-translator.js';
-export { NotImplementedError, QueryTimeoutError, asQueryTimeout } from './core/errors.js';
+export { isWriteFailed } from './core/ingest-outcome.js';
+export { MAX_JSON_DEPTH, cleanJson, inspectJson, storableText, type JsonState } from './core/storable.js';
+export { NotImplementedError, QueryTimeoutError, RegexNotSupportedError, asQueryTimeout } from './core/errors.js';
 export {
   MAX_HISTOGRAM_BUCKETS,
   FACETS_DEFAULT_LIMIT,
@@ -176,20 +195,30 @@ export {
   SPAN_CONVERSATION_MAX_TOKEN_VALUE,
   SPAN_CONVERSATIONS_DEFAULT_LIMIT,
   SPAN_CONVERSATIONS_MAX_LIMIT,
+  SPAN_CONVERSATIONS_MAX_CANDIDATES,
+  SPAN_CONVERSATION_OPENING_CALLS,
   SPAN_CONVERSATIONS_MAX_OFFSET,
   SPAN_CONVERSATION_ID_MAX_LENGTH,
   SPAN_CONVERSATION_TURNS_MAX_LIMIT,
+  SPAN_TOKEN_USAGE_OPERATIONS,
+  SPAN_CACHE_TOKEN_KEYS,
+  SPAN_UNPRICED_TOKEN_KEYS,
   SPAN_GROUP_ATTRIBUTE_MAX_LENGTH,
   SPAN_ATTRIBUTE_KEYS_SAMPLE,
   SPAN_ATTRIBUTE_KEYS_MAX,
+  LOG_SAMPLE_SIZE,
+  LOG_SAMPLE_SCAN_LIMIT,
+  LOG_SAMPLE_MESSAGE_CHARS,
 } from './core/constants.js';
-export { conversationIdOf, isModelCall } from './core/conversation.js';
+export { conversationIdOf, isModelCall, isBilledCall, billedTokens, modelOf, providerOf } from './core/conversation.js';
 export {
   normalizeSpanRecord,
   normalizeSpanFilterParams,
   normalizeSpanAggregateParams,
   normalizeSpanConversationsParams,
   normalizeSpanConversationTurnsParams,
+  normalizeSpanModelsParams,
+  normalizeSpanTokenUsageParams,
 
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
@@ -208,6 +237,8 @@ export {
 } from './core/aggregation-helpers.js';
 export { legacySearchToTextQuery, isEmptyTextQuery } from './core/text-query.js';
 export { compileLogSearch, mergeCompiledSearch } from './core/log-search.js';
+export { engineRegexProblem, toJs, toPcre, toPostgres, toRe2 } from './core/regex-dialect.js';
+export { expressionRegexes } from './core/log-expression.js';
 export type { CompiledLogSearch } from './core/log-search.js';
 
 // Factory and client

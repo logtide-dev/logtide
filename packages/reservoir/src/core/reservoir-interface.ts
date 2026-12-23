@@ -1,3 +1,4 @@
+import type { LogRegex } from '@logtide/shared';
 import type {
   EngineType,
   LogRecord,
@@ -31,6 +32,12 @@ import type {
   SpanConversationsParams,
   SpanConversationsResult,
   SpanConversationTurnsParams,
+  SpanModel,
+  SpanModelsParams,
+  SpanTokenUsage,
+  SpanTokenUsageParams,
+  SpanConversationOpening,
+  SpanConversationOpeningsParams,
   SpanConversationTurnsResult,
   SpanAggregateParams,
   SpanAggregateResult,
@@ -46,6 +53,7 @@ import type {
   TraceQueryResult,
   TraceQueryResultWithoutTotal,
   IngestSpansResult,
+  UpsertTracesResult,
   ServiceDependencyResult,
   ServiceHealthStat,
   SpanTimeseriesParams,
@@ -72,7 +80,11 @@ import type {
   LogHistogramResult,
   LogFacetsParams,
   LogFacetsResult,
+  LogSampleParams,
+  LogSampleResult,
   DiscoverMetadataKeysParams,
+  ServiceActivityParams,
+  ServiceActivityResult,
   MetadataKeyOccurrence,
   OperationStatsParams,
   OperationStat,
@@ -102,6 +114,13 @@ export interface IReservoir {
   healthCheck(): Promise<HealthStatus>;
   getCapabilities(): EngineCapabilities;
 
+  /**
+   * Asks the server, before something is saved, whether it will run these
+   * regexes: what engineRegexProblem cannot know. The message for the user, or
+   * null. Rejects when the server cannot be asked.
+   */
+  regexProblem(regexes: readonly LogRegex[]): Promise<string | null>;
+
   getById(params: GetByIdParams): Promise<StoredLogRecord | null>;
   getByIds(params: GetByIdsParams): Promise<StoredLogRecord[]>;
   count(params: CountParams): Promise<CountResult>;
@@ -115,8 +134,12 @@ export interface IReservoir {
   histogram(params: LogHistogramParams): Promise<LogHistogramResult>;
   /** Top values per field over the matching logs. */
   facets(params: LogFacetsParams): Promise<LogFacetsResult>;
+  /** A random sample of the matching logs, spread over the range; every one when there are fewer than `size`. */
+  sampleLogs(params: LogSampleParams): Promise<LogSampleResult>;
   /** Metadata keys of the most recent logs (top level and one nested level). */
   discoverMetadataKeys(params: DiscoverMetadataKeysParams): Promise<MetadataKeyOccurrence[]>;
+  /** When each service last wrote, from what the engine keeps for it, without reading the logs of the range. */
+  getServiceActivity(params: ServiceActivityParams): Promise<ServiceActivityResult>;
   /** Sessions grouped from logs, cursor paginated. */
   listSessions(params: ListSessionsParams): Promise<ListSessionsResult>;
   /** Whether any log in range carries a session id. */
@@ -126,7 +149,7 @@ export interface IReservoir {
   ingestSpans(spans: SpanRecord[]): Promise<IngestSpansResult>;
   upsertTrace(trace: TraceRecord): Promise<void>;
   /** Merge partial trace summaries in one write (see StorageEngine.upsertTraces). */
-  upsertTraces(traces: TraceRecord[]): Promise<void>;
+  upsertTraces(traces: TraceRecord[]): Promise<UpsertTracesResult>;
   /** See StorageEngine.refreshLogVolume. */
   refreshLogVolume(): Promise<void>;
   /** See StorageEngine.refreshSpanTotals. */
@@ -165,6 +188,12 @@ export interface IReservoir {
   aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult>;
   /** Conversations (spans sharing a `gen_ai.conversation.id`) with turns, model calls, tokens and errors, sorted and paged. */
   getSpanConversations(params: SpanConversationsParams): Promise<SpanConversationsResult>;
+  /** Tokens of the model calls and embeddings of the named conversations, grouped by project, model, provider, day and context band. */
+  getSpanTokenUsage(params: SpanTokenUsageParams): Promise<SpanTokenUsage[]>;
+  /** The first SPAN_CONVERSATION_OPENING_CALLS model calls of each named conversation in the named traces, by time then span id. */
+  getSpanConversationOpenings(params: SpanConversationOpeningsParams): Promise<SpanConversationOpening[]>;
+  /** The models called in the range, with their provider and how many calls. */
+  getSpanModels(params: SpanModelsParams): Promise<SpanModel[]>;
   /** The turns (traces) of one conversation, ascending; the last `limit` when there are more. */
   getSpanConversationTurns(params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult>;
 

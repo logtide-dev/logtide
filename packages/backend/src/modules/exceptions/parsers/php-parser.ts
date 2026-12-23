@@ -16,10 +16,10 @@ export class PHPExceptionParser extends BaseExceptionParser {
   readonly language: ExceptionLanguage = 'php';
 
   private readonly EXCEPTION_HEADER_PATTERN =
-    /^(?:Fatal error:|Uncaught )?([A-Z][a-zA-Z_\\]+(?:Exception|Error)):\s*(.+?)(?:\s+in\s+.+)?$/m;
+    /^(?:Fatal error:|Uncaught )?([A-Z][a-zA-Z_\\]+(?:Exception|Error)):\s*(.+?)(?:(?<!\s)\s+in\s+.+)?$/m;
 
   private readonly STACK_FRAME_PATTERN =
-    /^#(\d+)\s+(.+?)\((\d+)\):\s+(.+?)(?:\(.*\))?$/;
+    /^#(\d+)\s+(\S.*?|.)\((\d+)\):\s+(.+)$/;
 
   private readonly MAIN_FRAME = /^#\d+\s+\{main\}$/;
 
@@ -58,10 +58,10 @@ export class PHPExceptionParser extends BaseExceptionParser {
         break;
       }
 
-      const frameMatch = line.match(this.STACK_FRAME_PATTERN);
+      const frameMatch = this.isBroken(line) ? null : line.match(this.STACK_FRAME_PATTERN);
       if (frameMatch) {
-        const [, frameNum, filePath, lineNum, functionCall] = frameMatch;
-        const { className, methodName } = this.parseFunctionCall(functionCall);
+        const [, frameNum, filePath, lineNum, call] = frameMatch;
+        const { className, methodName } = this.parseFunctionCall(this.withoutArguments(call));
 
         frames.push({
           frameIndex: parseInt(frameNum, 10),
@@ -92,6 +92,12 @@ export class PHPExceptionParser extends BaseExceptionParser {
   private getSimpleClassName(fullClassName: string): string {
     const parts = fullClassName.split('\\');
     return parts[parts.length - 1];
+  }
+
+  /** `Service->process(1, 'a')` without what is in the parentheses at its end. */
+  private withoutArguments(call: string): string {
+    const open = call.indexOf('(', 1);
+    return open !== -1 && call.endsWith(')') ? call.slice(0, open) : call;
   }
 
   private parseFunctionCall(call: string): { className?: string; methodName: string } {

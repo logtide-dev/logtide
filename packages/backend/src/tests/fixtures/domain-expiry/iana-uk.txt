@@ -1,0 +1,28 @@
+% IANA WHOIS server
+% for more information on IANA, visit http://www.iana.org
+% This query returned 1 object
+
+domain:       UK
+
+
+
+
+nserver:      DNS1.NIC.UK 213.248.216.1 2a01:618:400:0:0:0:0:1
+nserver:      DNS2.NIC.UK 103.49.80.1 2401:fd80:400:0:0:0:0:1
+nserver:      DNS3.NIC.UK 213.248.220.1 2a01:618:404:0:0:0:0:1
+nserver:      DNS4.NIC.UK 2401:fd80:404:0:0:0:0:1 43.230.48.1
+nserver:      NSA.NIC.UK 156.154.100.3 2001:502:ad09:0:0:0:0:3
+nserver:      NSB.NIC.UK 156.154.101.3 2001:502:2eda:0:0:0:0:3
+nserver:      NSC.NIC.UK 156.154.102.3 2610:a1:1009:0:0:0:0:3
+nserver:      NSD.NIC.UK 156.154.103.3 2610:a1:1010:0:0:0:0:3
+ds-rdata:     43876 8 2 a107ed2ac1bd14d924173bc7e827a1153582072394f9272ba37e2353bc659603
+
+whois:        
+
+status:       ACTIVE
+remarks:      Registration information: http://www.nic.uk/
+
+created:      1985-07-24
+changed:      2026-08-04
+source:       IANA
+

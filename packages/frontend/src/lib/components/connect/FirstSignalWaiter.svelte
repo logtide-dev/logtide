@@ -1,10 +1,10 @@
 <script lang="ts">
   import { TROUBLESHOOTING_TIPS } from './troubleshooting-tips';
   import { untrack } from 'svelte';
-  import CheckCircle from '@lucide/svelte/icons/check-circle-2';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import { Button } from '$lib/components/ui/button';
   import { firstSignalAPI, type FirstSignal } from '$lib/api/first-signal';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     projectId: string;
@@ -79,16 +79,7 @@
 </script>
 
 {#if detected}
-  <div
-    class="flex items-start gap-3 rounded-lg border border-success/40 bg-success/10 p-4"
-    role="status"
-  >
-    <CheckCircle class="mt-0.5 size-5 shrink-0 text-success-text" aria-hidden="true" />
-    <div>
-      <p class="font-medium text-success-text">Received {received}</p>
-      <p class="text-sm text-muted-foreground">Your project is connected and sending data.</p>
-    </div>
-  </div>
+  <Notice tone="success" title="Received {received}" text="Your project is connected and sending data." />
 {:else}
   <EmptyState
     variant="setup"

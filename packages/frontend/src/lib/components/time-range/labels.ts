@@ -1,5 +1,5 @@
 import { TIME_RANGE_LABELS, type TimeRangePreset } from '@logtide/shared';
-import { formatRange, getDisplayZoneLabel } from '$lib/utils/datetime';
+import { formatDateTime, formatRange, getDisplayZoneLabel } from '$lib/utils/datetime';
 import type { TimeRangeValue } from '$lib/stores/scope-url';
 
 // Thin wrappers over the shared datetime formatter, which reads the display
@@ -22,4 +22,10 @@ export function presetLabel(preset: TimeRangePreset): string {
 export function rangeLabel(value: TimeRangeValue): string {
   if (value.kind === 'preset') return presetLabel(value.preset);
   return formatRangeLabel(new Date(value.from), new Date(value.to));
+}
+
+/** The range inside a sentence: "Seen {rangePhrase}". */
+export function rangePhrase(value: TimeRangeValue): string {
+  if (value.kind === 'preset') return `in the ${presetLabel(value.preset).toLowerCase()}`;
+  return `between ${formatDateTime(new Date(value.from))} and ${formatDateTime(new Date(value.to))}`;
 }

@@ -1,3 +1,4 @@
+import { timeZoneSchema } from '../../../utils/time-zone-param.js';
 import { z } from 'zod';
 import type { RequestContext } from '@logtide/shared/context';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -103,6 +104,9 @@ export function registerMetricTools(server: McpServer, ctx: McpAccessContext, ba
           .optional()
           .describe('Label filters: key to the allowed values, for example {"host":["web-1","web-2"]}.'),
         serviceName: z.string().max(200).optional().describe('Only data points of this service.'),
+        timezone: timeZoneSchema
+          .optional()
+          .describe('IANA time zone whose days are used when the buckets are days. Default UTC.'),
       },
       annotations: { readOnlyHint: true },
     },
@@ -125,6 +129,7 @@ export function registerMetricTools(server: McpServer, ctx: McpAccessContext, ba
             groupBy: args.groupBy,
             attributes: args.filters,
             serviceName: args.serviceName,
+            timeZone: args.timezone,
           }),
         );
         const { series, truncated } = viewMetricSeries(result.timeseries ?? [], result.seriesTotal);
@@ -133,6 +138,7 @@ export function registerMetricTools(server: McpServer, ctx: McpAccessContext, ba
           metricType: result.metricType,
           aggregation: args.aggregation,
           interval: result.interval,
+          ...('dayZone' in result ? { dayZone: result.dayZone } : {}),
           series,
           truncated,
         };

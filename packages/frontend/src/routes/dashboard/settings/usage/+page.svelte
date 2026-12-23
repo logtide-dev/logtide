@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { formatDateShort } from '$lib/utils/datetime';
+    import { formatDay } from '$lib/utils/day-buckets';
   import { onMount, onDestroy } from 'svelte';
   import { browser } from '$app/environment';
   import { goto } from '$app/navigation';
@@ -12,18 +12,13 @@
     CardTitle,
     CardDescription,
   } from '$lib/components/ui/card';
-  import {
-    Table,
-    TableBody,
-    TableCell,
-    TableHead,
-    TableHeader,
-    TableRow,
-  } from '$lib/components/ui/table';
   import { Button } from '$lib/components/ui/button';
+  import UsageTable from '$lib/components/admin/UsageTable.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
+  import LoadError from '$lib/components/pipelines/LoadError.svelte';
   import TimeRangeButtons from '$lib/components/TimeRangeButtons.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
+  import Skeleton from '$lib/components/ui/skeleton/skeleton.svelte';
   import QuotaStateBadge from '$lib/components/QuotaStateBadge.svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import { CAPABILITY_LABELS, nextQuotaReset, isMonthlyQuota } from '$lib/utils/quota';
@@ -50,7 +45,8 @@
   let currentOrg = $state<OrganizationWithRole | null>(null);
   let selectedDays = $state<RangeDays>(30);
 
-  let loading = $state(false);
+  // True until the first answer, so no zeros or empty texts show before it.
+  let loading = $state(true);
   let error = $state('');
 
   // Raw API data per groupBy
@@ -59,6 +55,8 @@
   let breakdown = $state<UsageBreakdown | null>(null);
   let storage = $state<StorageUsageResponse | null>(null);
   let capabilities = $state<CapabilityUsage[]>([]);
+  let storageFailed = $state(false);
+  let capabilitiesFailed = $state(false);
 
   let lastLoadedOrgId = $state<string | null>(null);
   let lastLoadedDays = $state<number | null>(null);
@@ -125,6 +123,8 @@
     loading = true;
     error = '';
     storage = null;
+    storageFailed = false;
+    capabilitiesFailed = false;
     try {
       const to = new Date().toISOString();
       const from = new Date(Date.now() - selectedDays * 86_400_000).toISOString();
@@ -134,8 +134,14 @@
         getUsage({ organizationId: orgId, from, to, groupBy: 'day', type: 'logs.ingested.events' }),
         getUsage({ organizationId: orgId, from, to, groupBy: 'day', type: 'logs.ingested.bytes' }),
         getUsageBreakdown({ organizationId: orgId, from, to }),
-        getStorageUsage({ organizationId: orgId, from, to }).catch(() => null),
-        getCapabilityUsage(orgId).catch(() => ({ capabilities: [] })),
+        getStorageUsage({ organizationId: orgId, from, to }).catch(() => {
+          storageFailed = true;
+          return null;
+        }),
+        getCapabilityUsage(orgId).catch(() => {
+          capabilitiesFailed = true;
+          return { capabilities: [] };
+        }),
       ]);
 
       byDayEvents = dayEvt.usage;
@@ -184,7 +190,8 @@
 
   function formatDate(iso: string): string {
     if (!iso) return '';
-    return formatDateShort(iso);
+    // A UTC calendar day: in the display zone it could read as the day before.
+    return formatDay(iso, 'UTC');
   }
 
   function formatTypeQty(type: string, qty: number): string {
@@ -216,6 +223,12 @@
   let resetsAt = $derived(nextQuotaReset());
 </script>
 
+{#snippet statSkeleton()}
+  <!-- Same height as the figure and the line under it. -->
+  <Skeleton height="2rem" width="6rem" />
+  <Skeleton height="1rem" width="8rem" class="mt-1" />
+{/snippet}
+
 <svelte:head>
   <title>Usage - LogTide</title>
 </svelte:head>
@@ -223,7 +236,7 @@
 <PageHeader
   title="Usage"
   appliesTo="organization"
-  description="Ingestion volume, storage and limits for this organization."
+  description="Ingestion volume, storage and limits for this organization. Usage, billing and quotas are counted by UTC day."
 />
 
 <div class="space-y-6">
@@ -261,7 +274,7 @@
   </div>
 
   {#if handoffError}
-    <p class="text-sm text-destructive">{handoffError}</p>
+    <p class="text-sm text-destructive-text">{handoffError}</p>
   {/if}
 
   {#if error}
@@ -270,7 +283,7 @@
         <Button variant="outline" size="sm" onclick={load}>Retry</Button>
       {/snippet}
     </EmptyState>
-  {/if}
+  {:else}
 
   <!-- Summary cards -->
   <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -281,7 +294,7 @@
       </CardHeader>
       <CardContent>
         {#if loading}
-          <Spinner size="sm" />
+          {@render statSkeleton()}
         {:else}
           <div class="text-2xl font-bold">{formatCount(totalEvents)}</div>
           <p class="text-xs text-muted-foreground mt-1">
@@ -298,7 +311,7 @@
       </CardHeader>
       <CardContent>
         {#if loading}
-          <Spinner size="sm" />
+          {@render statSkeleton()}
         {:else}
           <div class="text-2xl font-bold">{formatBytes(totalBytes)}</div>
           <p class="text-xs text-muted-foreground mt-1">
@@ -315,7 +328,7 @@
       </CardHeader>
       <CardContent>
         {#if loading}
-          <Spinner size="sm" />
+          {@render statSkeleton()}
         {:else}
           <div class="text-2xl font-bold">{storage ? formatBytes(storage.current) : '-'}</div>
           <p class="text-xs text-muted-foreground mt-1">
@@ -339,9 +352,15 @@
     </CardHeader>
     <CardContent>
       {#if loading}
-        <div class="flex justify-center py-10">
-          <Spinner />
+        <!-- Taller than the screen is better than shorter: what follows must not jump. -->
+        <div class="grid grid-cols-1 gap-x-8 gap-y-4 sm:grid-cols-2" aria-busy="true" data-testid="limits-skeleton">
+          <span class="sr-only">Loading limits</span>
+          {#each Array(20) as _, i (i)}
+            <Skeleton height="2.625rem" />
+          {/each}
         </div>
+      {:else if capabilitiesFailed}
+        <LoadError message="Could not load limits" onRetry={load} />
       {:else if capabilities.length === 0}
         <div class="py-10 text-center">
           <Gauge class="mx-auto h-10 w-10 text-muted-foreground/40" />
@@ -353,12 +372,12 @@
             This instance has no limits.
           </p>
         {/if}
-        <div class="grid gap-x-8 gap-y-4 sm:grid-cols-2">
+        <div class="grid grid-cols-1 gap-x-8 gap-y-4 sm:grid-cols-2">
           {#each sortedCapabilities as cap (cap.capability)}
             {@const pct = capPercent(cap)}
             <div class="space-y-1.5">
               <div class="flex items-center justify-between gap-2 text-sm">
-                <span class="font-medium truncate" title={cap.description}>{capLabel(cap)} <QuotaStateBadge state={cap.state} resetsAt={isMonthlyQuota(cap) ? resetsAt : null} /></span>
+                <span class="min-w-0 font-medium truncate" title={cap.description}>{capLabel(cap)} <QuotaStateBadge state={cap.state} resetsAt={isMonthlyQuota(cap) ? resetsAt : null} /></span>
                 <span class="text-muted-foreground whitespace-nowrap">
                   {capFormat(cap, cap.current)} / {cap.limit === null ? '∞' : capFormat(cap, cap.limit)}
                   {#if pct !== null}
@@ -394,30 +413,19 @@
         <div class="flex justify-center py-10">
           <Spinner />
         </div>
+      {:else if storageFailed}
+        <div class="p-6"><LoadError message="Could not load storage usage" onRetry={load} /></div>
       {:else if !storage || storage.series.length === 0}
         <div class="py-12 text-center">
           <BarChart3 class="mx-auto h-10 w-10 text-muted-foreground/40" />
           <p class="mt-3 text-sm text-muted-foreground">No storage data for this period.</p>
         </div>
       {:else}
-        <div class="overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Date</TableHead>
-                <TableHead class="text-right">Storage</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {#each [...storage.series].sort((a, b) => b.bucket.localeCompare(a.bucket)) as row (row.bucket)}
-                <TableRow>
-                  <TableCell class="text-sm">{formatDate(row.bucket)}</TableCell>
-                  <TableCell class="text-right font-mono text-sm">{formatBytes(row.quantity)}</TableCell>
-                </TableRow>
-              {/each}
-            </TableBody>
-          </Table>
-        </div>
+        <UsageTable
+          label="Storage trend (estimated)"
+          headers={[{ label: 'Date' }, { label: 'Storage', align: 'right' }]}
+          rows={[...storage.series].sort((a, b) => b.bucket.localeCompare(a.bucket)).map((row) => ({ key: row.bucket, cells: [formatDate(row.bucket), formatBytes(row.quantity)] }))}
+        />
       {/if}
     </CardContent>
   </Card>
@@ -437,24 +445,11 @@
           <p class="mt-3 text-sm text-muted-foreground">No data for this period.</p>
         </div>
       {:else}
-        <div class="overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Type</TableHead>
-                <TableHead class="text-right">Quantity</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {#each breakdown.byType as row (row.type)}
-                <TableRow>
-                  <TableCell class="font-mono text-sm">{row.type}</TableCell>
-                  <TableCell class="text-right font-mono text-sm">{formatTypeQty(row.type, row.quantity)}</TableCell>
-                </TableRow>
-              {/each}
-            </TableBody>
-          </Table>
-        </div>
+        <UsageTable
+          label="By event type"
+          headers={[{ label: 'Type' }, { label: 'Quantity', align: 'right' }]}
+          rows={breakdown.byType.map((row) => ({ key: row.type, cells: [row.type, formatTypeQty(row.type, row.quantity)] }))}
+        />
       {/if}
     </CardContent>
   </Card>
@@ -476,26 +471,11 @@
           <p class="mt-3 text-sm text-muted-foreground">No usage data for this period.</p>
         </div>
       {:else}
-        <div class="overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Date</TableHead>
-                <TableHead class="text-right">Events</TableHead>
-                <TableHead class="text-right">Bytes</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {#each dailyRows as row (row.date)}
-                <TableRow>
-                  <TableCell class="text-sm">{formatDate(row.date)}</TableCell>
-                  <TableCell class="text-right font-mono text-sm">{formatCount(row.events)}</TableCell>
-                  <TableCell class="text-right font-mono text-sm">{formatBytes(row.bytes)}</TableCell>
-                </TableRow>
-              {/each}
-            </TableBody>
-          </Table>
-        </div>
+        <UsageTable
+          label="Daily breakdown"
+          headers={[{ label: 'Date' }, { label: 'Events', align: 'right' }, { label: 'Bytes', align: 'right' }]}
+          rows={dailyRows.map((row) => ({ key: row.date, cells: [formatDate(row.date), formatCount(row.events), formatBytes(row.bytes)] }))}
+        />
       {/if}
     </CardContent>
   </Card>
@@ -517,26 +497,11 @@
           <p class="mt-3 text-sm text-muted-foreground">No project data for this period.</p>
         </div>
       {:else}
-        <div class="overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Project</TableHead>
-                <TableHead class="text-right">Events</TableHead>
-                <TableHead class="text-right">Bytes</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {#each breakdown.byProject as row (row.projectId)}
-                <TableRow>
-                  <TableCell class="text-sm">{row.projectName}</TableCell>
-                  <TableCell class="text-right font-mono text-sm">{formatCount(row.events)}</TableCell>
-                  <TableCell class="text-right font-mono text-sm">{formatBytes(row.bytes)}</TableCell>
-                </TableRow>
-              {/each}
-            </TableBody>
-          </Table>
-        </div>
+        <UsageTable
+          label="Breakdown by project"
+          headers={[{ label: 'Project' }, { label: 'Events', align: 'right' }, { label: 'Bytes', align: 'right' }]}
+          rows={breakdown.byProject.map((row) => ({ key: row.projectId, cells: [row.projectName, formatCount(row.events), formatBytes(row.bytes)] }))}
+        />
       {/if}
     </CardContent>
   </Card>
@@ -556,24 +521,11 @@
             <p class="text-sm text-muted-foreground">No data for this period.</p>
           </div>
         {:else}
-          <div class="overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Service</TableHead>
-                  <TableHead class="text-right">Events</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {#each breakdown.byService as row (row.value)}
-                  <TableRow>
-                    <TableCell class="text-sm">{row.value}</TableCell>
-                    <TableCell class="text-right font-mono text-sm">{formatCount(row.count)}</TableCell>
-                  </TableRow>
-                {/each}
-              </TableBody>
-            </Table>
-          </div>
+          <UsageTable
+            label="By service"
+            headers={[{ label: 'Service' }, { label: 'Events', align: 'right' }]}
+            rows={breakdown.byService.map((row) => ({ key: row.value, cells: [row.value, formatCount(row.count)] }))}
+          />
         {/if}
       </CardContent>
     </Card>
@@ -591,26 +543,14 @@
             <p class="text-sm text-muted-foreground">No data for this period.</p>
           </div>
         {:else}
-          <div class="overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Level</TableHead>
-                  <TableHead class="text-right">Events</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {#each breakdown.byLevel as row (row.value)}
-                  <TableRow>
-                    <TableCell class="text-sm capitalize">{row.value}</TableCell>
-                    <TableCell class="text-right font-mono text-sm">{formatCount(row.count)}</TableCell>
-                  </TableRow>
-                {/each}
-              </TableBody>
-            </Table>
-          </div>
+          <UsageTable
+            label="By level"
+            headers={[{ label: 'Level' }, { label: 'Events', align: 'right' }]}
+            rows={breakdown.byLevel.map((row) => ({ key: row.value, cells: [row.value.charAt(0).toUpperCase() + row.value.slice(1), formatCount(row.count)] }))}
+          />
         {/if}
       </CardContent>
     </Card>
   </div>
+  {/if}
 </div>

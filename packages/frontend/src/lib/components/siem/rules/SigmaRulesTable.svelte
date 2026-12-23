@@ -1,16 +1,16 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import type { SigmaRuleListItem } from '@logtide/shared';
+  import type { SigmaRuleListItem, SigmaRuleState } from '@logtide/shared';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn, DataTableSort } from '$lib/components/app/data-table';
   import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
-  import MitreTacticBadge from '$lib/components/siem/shared/MitreTacticBadge.svelte';
-  import { Switch } from '$lib/components/ui/switch';
-  import { Button } from '$lib/components/ui/button';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import { sourceLabel } from './rule-source';
+  import { getTacticName } from '@logtide/shared';
+  import RuleStatus from './RuleStatus.svelte';
+  import { MOVE_LABEL, statesFor } from './rule-states';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
 
   interface Props {
@@ -18,14 +18,17 @@
     loading: boolean;
     selected?: string[];
     sort?: DataTableSort;
-    togglingId: string | null;
-    onToggle: (rule: SigmaRuleListItem, enabled: boolean) => void;
+    /** The rule whose state is being saved. */
+    movingId: string | null;
+    onState: (rule: SigmaRuleListItem, state: SigmaRuleState) => void;
     /** Pack id to display name, used for the Source column. */
     packNames?: Record<string, string>;
     onEditDestinations?: (rule: SigmaRuleListItem) => void;
     onDelete?: (rule: SigmaRuleListItem) => void | Promise<void>;
     /** Owners and admins change rules; members only read them. */
     canManage?: boolean;
+    /** Column keys left out. */
+    hidden?: string[];
   }
 
   let {
@@ -33,18 +36,29 @@
     loading,
     selected = $bindable([]),
     sort = $bindable(undefined),
-    togglingId,
-    onToggle,
+    movingId,
+    onState,
     packNames = {},
     onEditDestinations,
     onDelete,
     canManage = true,
+    hidden = ['tags'],
   }: Props = $props();
 
   let deleteOpen = $state(false);
   let ruleToDelete = $state<SigmaRuleListItem | null>(null);
 
-  const MAX_TACTICS = 2;
+  const ruleHref = (rule: SigmaRuleListItem) => `/dashboard/security/rules/${rule.id}`;
+
+  /** The quiet second line of a row. */
+  const origin = (rule: SigmaRuleListItem) =>
+    [
+      hidden.includes('source') ? '' : sourceLabel(rule, packNames),
+      hidden.includes('mitre') ? '' : (rule.mitreTactics ?? []).map(getTacticName).join(', '),
+      rule.override ? 'Tuned' : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
 
   function askDelete(rule: SigmaRuleListItem) {
     ruleToDelete = rule;
@@ -54,53 +68,38 @@
   // Svelte types template snippets loosely; the table wants the Snippet type.
   const snip = (s: unknown) => s as Snippet<[SigmaRuleListItem]>;
 
-  const columns = $derived.by<DataTableColumn<SigmaRuleListItem>[]>(() => [
-    { key: 'title', header: 'Name', sortable: true, class: 'min-w-[16rem]', cell: snip(nameCell) },
-    { key: 'level', header: 'Severity', sortable: true, cell: snip(severityCell) },
-    { key: 'mitre', header: 'MITRE', cell: snip(mitreCell) },
-    { key: 'source', header: 'Source', cell: snip(sourceCell) },
-    { key: 'enabled', header: 'Enabled', cell: snip(enabledCell) },
-    { key: 'hits7d', header: 'Hits (7d)', sortable: true, class: 'text-right', cell: snip(hitsCell) },
-    { key: 'lastFiredAt', header: 'Last fired', sortable: true, cell: snip(lastFiredCell) },
-    { key: 'actions', header: '', class: 'w-10', cell: snip(actionsCell) },
+  const allColumns = $derived.by<DataTableColumn<SigmaRuleListItem>[]>(() => [
+    { key: 'title', header: 'Name', sortable: true, main: true, cell: snip(nameCell) },
+    { key: 'tags', header: 'Labels', priority: 5, cell: snip(tagsCell) },
+    { key: 'level', header: 'Severity', sortable: true, priority: 1, fold: 'plain', cell: snip(severityCell) },
+    { key: 'status', header: 'Status', priority: 2, fold: 'plain', cell: snip(statusCell) },
+    { key: 'hits7d', header: 'Hits (7d)', sortable: true, priority: 3, class: 'text-right', cell: snip(hitsCell) },
+    { key: 'lastFiredAt', header: 'Last fired', sortable: true, priority: 4, cell: snip(lastFiredCell) },
+    { key: 'actions', header: '', cell: snip(actionsCell) },
   ]);
+  const columns = $derived(allColumns.filter((c) => !hidden.includes(c.key)));
 </script>
 
 {#snippet mobileRow(rule: SigmaRuleListItem)}
-  {@const tactics = rule.mitreTactics ?? []}
   <div class="flex items-start gap-2">
     <div class="min-w-0 flex-1">
       <a
-        href="/dashboard/security/rules/{rule.id}"
-        class="block text-sm font-medium leading-snug hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        href={ruleHref(rule)}
+        class="block break-words text-sm font-medium leading-snug hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {rule.title}
       </a>
-      {#if rule.description}
-        <p class="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{rule.description}</p>
-      {/if}
+      {#if origin(rule)}<p class="mt-0.5 text-xs text-muted-foreground">{origin(rule)}</p>{/if}
     </div>
-    <Switch
-      checked={rule.enabled}
-      disabled={togglingId === rule.id || !canManage}
-      aria-label="Enable {rule.title}"
-      onCheckedChange={(v) => onToggle(rule, v)}
-    />
     {@render actionsCell(rule)}
   </div>
   <div class="mt-2 flex flex-wrap items-center gap-1.5">
     <SeverityBadge kind="severity" value={rule.level} />
-    {#each tactics.slice(0, 1) as tactic (tactic)}
-      <MitreTacticBadge {tactic} clickable={false} />
-    {/each}
-    {#if tactics.length > 1}
-      <span class="text-xs text-muted-foreground">+{tactics.length - 1}</span>
-    {/if}
+    {@render statusCell(rule)}
   </div>
   <p class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-    <span>{sourceLabel(rule, packNames)}</span>
-    <span aria-hidden="true">·</span>
     <span><span class="tabular-nums">{rule.hits7d.toLocaleString('en-US')}</span> hits in 7d</span>
+    {#if rule.testHits7d > 0}<span>{rule.testHits7d.toLocaleString('en-US')} in test</span>{/if}
     <span aria-hidden="true">·</span>
     {#if rule.lastFiredAt}
       <span>Last fired <Timestamp value={rule.lastFiredAt} relative /></span>
@@ -111,54 +110,41 @@
 {/snippet}
 
 {#snippet nameCell(rule: SigmaRuleListItem)}
-  <div class="min-w-0">
-    <a
-      href="/dashboard/security/rules/{rule.id}"
-      class="font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      {rule.title}
-    </a>
-    {#if rule.description}
-      <p class="max-w-md truncate text-xs text-muted-foreground">{rule.description}</p>
-    {/if}
-  </div>
+  <a
+    href={ruleHref(rule)}
+    title={rule.description ? `${rule.title}\n${rule.description}` : rule.title}
+    class="block truncate rounded-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+  >
+    {rule.title}
+  </a>
+  {#if origin(rule)}<p class="truncate text-xs text-muted-foreground">{origin(rule)}</p>{/if}
+{/snippet}
+
+{#snippet statusCell(rule: SigmaRuleListItem)}
+  <RuleStatus {rule} />
 {/snippet}
 
 {#snippet severityCell(rule: SigmaRuleListItem)}
   <SeverityBadge kind="severity" value={rule.level} />
 {/snippet}
 
-{#snippet mitreCell(rule: SigmaRuleListItem)}
-  {@const tactics = rule.mitreTactics ?? []}
-  {#if tactics.length === 0}
-    <span class="text-muted-foreground">-</span>
-  {:else}
-    <div class="flex flex-wrap items-center gap-1">
-      {#each tactics.slice(0, MAX_TACTICS) as tactic (tactic)}
-        <MitreTacticBadge {tactic} clickable={false} />
+{#snippet tagsCell(rule: SigmaRuleListItem)}
+  {#if rule.tags?.length}
+    <ul class="flex max-w-xs flex-wrap gap-1">
+      {#each rule.tags as tag (tag)}
+        <li class="break-all rounded-md border border-border bg-muted px-1.5 py-0.5 text-xs">{tag}</li>
       {/each}
-      {#if tactics.length > MAX_TACTICS}
-        <span class="text-xs text-muted-foreground">+{tactics.length - MAX_TACTICS}</span>
-      {/if}
-    </div>
+    </ul>
+  {:else}
+    <span class="text-muted-foreground">-</span>
   {/if}
-{/snippet}
-
-{#snippet sourceCell(rule: SigmaRuleListItem)}
-  <span class="text-sm">{sourceLabel(rule, packNames)}</span>
-{/snippet}
-
-{#snippet enabledCell(rule: SigmaRuleListItem)}
-  <Switch
-    checked={rule.enabled}
-    disabled={togglingId === rule.id || !canManage}
-    aria-label="Enable {rule.title}"
-    onCheckedChange={(v) => onToggle(rule, v)}
-  />
 {/snippet}
 
 {#snippet hitsCell(rule: SigmaRuleListItem)}
   <span class="tabular-nums">{rule.hits7d.toLocaleString('en-US')}</span>
+  {#if rule.testHits7d > 0}
+    <span class="block text-xs tabular-nums text-muted-foreground">{rule.testHits7d.toLocaleString('en-US')} in test</span>
+  {/if}
 {/snippet}
 
 {#snippet lastFiredCell(rule: SigmaRuleListItem)}
@@ -180,9 +166,18 @@
     <DropdownMenu.DropdownMenuContent align="end" class="w-48">
       <DropdownMenu.DropdownMenuItem>
         {#snippet child({ props })}
-          <a href="/dashboard/security/rules/{rule.id}" {...props}>Open</a>
+          <a href={ruleHref(rule)} {...props}>Open</a>
         {/snippet}
       </DropdownMenu.DropdownMenuItem>
+      {#if canManage}
+        <DropdownMenu.DropdownMenuSeparator />
+        {#each statesFor(rule).filter((s) => s.value !== rule.state) as state (state.value)}
+          <DropdownMenu.DropdownMenuItem title={state.hint} disabled={movingId === rule.id} onclick={() => onState(rule, state.value)}>
+            {MOVE_LABEL[state.value]}
+          </DropdownMenu.DropdownMenuItem>
+        {/each}
+        <DropdownMenu.DropdownMenuSeparator />
+      {/if}
       {#if onEditDestinations}
         <DropdownMenu.DropdownMenuItem onclick={() => onEditDestinations?.(rule)}>
           Edit destinations
@@ -210,7 +205,9 @@
   bind:selected
   bind:sort
   mobileRow={snip(mobileRow)}
+  mobileSkeletonClass="h-28"
   rowLabel={(r: SigmaRuleListItem) => r.title}
+  rowHref={ruleHref}
 />
 
 <ConfirmDialog

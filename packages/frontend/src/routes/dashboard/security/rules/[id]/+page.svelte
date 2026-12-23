@@ -1,36 +1,61 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { browser } from '$app/environment';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
-  import type { DetectionEvent, SigmaRuleDetail } from '@logtide/shared';
+  import type { DetectionEvent, SigmaRuleDetail, SigmaRuleSource, SigmaRuleState } from '@logtide/shared';
   import { currentOrganization } from '$lib/stores/organization';
-  import { sigmaAPI, SigmaApiError, type SigmaRule } from '$lib/api/sigma';
+  import { sigmaAPI, SigmaApiError } from '$lib/api/sigma';
   import { toastStore } from '$lib/stores/toast';
   import { layoutStore } from '$lib/stores/layout';
   import RefreshControl from '$lib/components/app/RefreshControl.svelte';
   import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
-  import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
-  import Timestamp from '$lib/components/app/Timestamp.svelte';
+  import FoldSection from '$lib/components/app/FoldSection.svelte';
+  import { scrollToPart } from '$lib/utils/scroll-to-part';
+  import type { MoreAction } from '$lib/components/app/more-actions';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import CirclePlus from '@lucide/svelte/icons/circle-plus';
+  import Copy from '@lucide/svelte/icons/copy';
+  import Pencil from '@lucide/svelte/icons/pencil';
   import { Button } from '$lib/components/ui/button';
-  import { Switch } from '$lib/components/ui/switch';
-  import Spinner from '$lib/components/Spinner.svelte';
-  import MitreTacticBadge from '$lib/components/siem/shared/MitreTacticBadge.svelte';
-  import MitreTechniqueBadge from '$lib/components/siem/shared/MitreTechniqueBadge.svelte';
+  import RuleStatus from '$lib/components/siem/rules/RuleStatus.svelte';
+  import RuleSummary from '$lib/components/siem/rules/RuleSummary.svelte';
+  import RuleNotices from '$lib/components/siem/rules/RuleNotices.svelte';
+  import RuleBehaviour from '$lib/components/siem/rules/RuleBehaviour.svelte';
+  import RuleEditSheet from '$lib/components/siem/rules/RuleEditSheet.svelte';
+  import RuleDetections from '$lib/components/siem/rules/RuleDetections.svelte';
+  import AddExceptionDialog from '$lib/components/siem/shared/AddExceptionDialog.svelte';
   import RuleYamlPanel from '$lib/components/siem/rules/RuleYamlPanel.svelte';
-  import RulePreviewPanel from '$lib/components/siem/rules/RulePreviewPanel.svelte';
-  import RuleExceptionsPanel from '$lib/components/siem/rules/RuleExceptionsPanel.svelte';
-  import WillNotify from '$lib/components/notification-channels/WillNotify.svelte';
-  import EditSigmaChannelsDialog from '$lib/components/EditSigmaChannelsDialog.svelte';
+  import RuleTryPanel from '$lib/components/siem/rules/RuleTryPanel.svelte';
+  import RuleVersionsPanel from '$lib/components/siem/rules/RuleVersionsPanel.svelte';
+  import PromoteRulesDialog from '$lib/components/siem/rules/PromoteRulesDialog.svelte';
+  import { cannotMatchNow, cannotRun, ignoresCount } from '$lib/components/siem/rules/readiness';
+  import { ruleName } from '$lib/components/siem/rules/rule-name';
+  import { ruleProjectIds, ruleProjects } from '$lib/components/siem/rules/rule-projects';
+  import { projectsAPI } from '$lib/api/projects';
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { notificationChannelsAPI } from '$lib/api/notification-channels';
-  import RuleMatchesTable from '$lib/components/siem/rules/RuleMatchesTable.svelte';
-  import { sourceLabel } from '$lib/components/siem/rules/rule-source';
-  import { extractReferences } from '$lib/components/siem/rules/yaml-references';
-  import { referenceLabel } from '$lib/components/siem/shared/reference-label';
+  import { duplicateRule, saveSample } from '$lib/components/siem/rules/rule-actions';
+  import { MOVE_LABEL, statesFor } from '$lib/components/siem/rules/rule-states';
 
-  const MATCH_PAGE_SIZE = 20;
+  /** Addresses of before, when the page had tabs, and the part each one leads to. */
+  const PARTS = new Map([
+    ['detections', 'rule-detections'],
+    ['definition', 'rule-definition'],
+    ['tuning', 'rule-tuning'],
+    ['history', 'rule-history'],
+  ]);
+
+  /** Why the text of a rule cannot be changed here. */
+  const NOT_EDITABLE: Partial<Record<SigmaRuleSource, string>> = {
+    sigmahq: 'This rule comes from SigmaHQ, so its text cannot be changed here: the next synchronization would write over it.',
+    pack: 'This rule comes from a detection pack, so its text cannot be changed here: the pack would write over it.',
+    repository: 'This rule comes from a repository. Change its text there, and it arrives here with the next synchronization.',
+  };
 
   // Rule changes are for owners and admins; members read the rule.
   const canManage = $derived(
@@ -42,15 +67,19 @@
   let notFound = $state(false);
   let error = $state('');
 
-  let matches = $state<DetectionEvent[]>([]);
-  let matchesTotal = $state(0);
-  let matchesLoading = $state(false);
-
   let yamlEditing = $state(false);
   let draftYaml = $state<string | null>(null);
   let toggling = $state(false);
   let showDelete = $state(false);
-  let showChannels = $state(false);
+  let editing = $state(false);
+  let showPromote = $state(false);
+  let definitionOpen = $state(false);
+  let historyOpen = $state(false);
+  let excepting = $state(false);
+  let detections = $state<ReturnType<typeof RuleDetections> | null>(null);
+  let detectionsBusy = $state(false);
+  let samplesAdded = $state(0);
+  let exceptionsVersion = $state(0);
   let channelIds = $state<string[]>([]);
 
   let maxWidthClass = $state('max-w-7xl');
@@ -60,7 +89,9 @@
   $effect(() => layoutStore.containerPadding.subscribe((v) => (containerPadding = v)));
 
   const ruleId = $derived(page.params.id ?? '');
-  const references = $derived(rule ? extractReferences(rule.yaml) : []);
+  const title = $derived(rule ? ruleName(rule) : { name: 'Rule', pack: null });
+
+  const unsaved = $derived(draftYaml !== null && draftYaml !== rule?.yaml);
 
   let loadSequence = 0;
 
@@ -76,9 +107,9 @@
     if (!keepCurrent) {
       // Navigating between rules must never show the previous rule's data.
       rule = null;
-      matches = [];
-      matchesTotal = 0;
       yamlEditing = false;
+      draftYaml = null;
+      editing = definitionOpen = historyOpen = false;
     }
     try {
       const res = await sigmaAPI.getRuleDetail(id, orgId);
@@ -92,30 +123,6 @@
       else error = e instanceof Error ? e.message : 'Failed to load rule';
     } finally {
       if (current === loadSequence) loading = false;
-    }
-  }
-
-  let matchSequence = 0;
-
-  // Offset of the matches page on screen: a reload asks for that page again.
-  let matchOffset = 0;
-
-  async function loadMatches(id: string, orgId: string, offset = 0, quiet = false) {
-    if (quiet && matchesLoading) return;
-    const current = ++matchSequence;
-    matchOffset = offset;
-    if (!quiet) matchesLoading = true;
-    try {
-      const res = await sigmaAPI.getMatches(id, orgId, { limit: MATCH_PAGE_SIZE, offset, days: 7 });
-      if (current !== matchSequence) return;
-      matches = res.matches;
-      matchesTotal = res.total;
-    } catch {
-      if (current !== matchSequence || quiet) return;
-      matches = [];
-      matchesTotal = 0;
-    } finally {
-      if (current === matchSequence) matchesLoading = false;
     }
   }
 
@@ -140,14 +147,22 @@
   });
 
   $effect(() => {
+    const asked = page.url.searchParams.get('tab') ?? '';
+    const part = PARTS.get(asked);
+    if (!browser || !loadedRuleId || !part) return;
+    if (asked === 'definition') definitionOpen = true;
+    if (asked === 'history') historyOpen = true;
+    return scrollToPart(part);
+  });
+
+  $effect(() => {
     const id = ruleId;
     const org = $currentOrganization;
     if (!browser || !org || !id) return;
-    loadRule(id, org.id);
-    loadMatches(id, org.id);
+    untrack(() => loadRule(id, org.id));
   });
 
-  // Reloads the rule in place and its recent matches.
+  // Reloads the rule in place and its recent detections.
   const autoRefresh = createAutoRefresh({
     key: 'security-rule-detail',
     onRefresh: async (reason) => {
@@ -156,26 +171,65 @@
       const quiet = reason === 'auto';
       await Promise.all([
         loadRule(rule.id, org.id, true, quiet),
-        loadMatches(rule.id, org.id, matchOffset, quiet),
+        detections?.reload(quiet),
       ]);
     },
     disabled: () => !rule || yamlEditing,
   });
 
-  async function toggleEnabled(enabled: boolean) {
+  let projects = $state.raw<Array<{ id: string; name: string }> | null>(null);
+  $effect(() => {
+    const org = loadedRuleOrgId;
+    if (!browser || !org) return;
+    projectsAPI
+      .getProjects(org)
+      .then((res) => (projects = res.projects.map((p) => ({ id: p.id, name: p.name }))))
+      .catch(() => (projects = []));
+  });
+  const runsIn = $derived(rule ? ruleProjects(ruleProjectIds(rule), projects) : '');
+
+  /** What waits for the answer of the dialog, and what the dialog says of the rule. */
+  let promoting = $state.raw<{ ids: string[]; cannotMatch: string | null; run: () => Promise<void> } | null>(null);
+
+  // Out of test only after its figures were on screen, and into production
+  // without a warning only when the rule can find something.
+  function toProduction(run: () => Promise<void>) {
+    if (!rule) return;
+    const cannotMatch = cannotMatchNow(rule);
+    if (rule.state !== 'test' && !cannotMatch) return void run().catch(() => {});
+    promoting = { ids: rule.state === 'test' ? [rule.id] : [], cannotMatch, run };
+    showPromote = true;
+  }
+
+  function chooseState(next: SigmaRuleState) {
+    if (next === 'production') toProduction(() => moveTo(next));
+    else void moveTo(next).catch(() => {});
+  }
+
+  async function moveTo(next: SigmaRuleState) {
     const org = $currentOrganization;
     if (!org || !rule) return;
-    const previous = rule.enabled;
-    rule = { ...rule, enabled };
+    const { id } = rule;
     toggling = true;
     try {
-      await sigmaAPI.updateRule(rule.id, { organizationId: org.id, enabled });
+      await sigmaAPI.updateRule(id, { organizationId: org.id, state: next });
+      if (rule?.id !== id) return;
+      rule = { ...rule, state: next, enabled: next === 'production' };
+      // The state pauses or resumes the linked alert.
+      if (rule.linkedAlert) loadRule(id, org.id, true, true);
     } catch (e) {
-      if (rule) rule = { ...rule, enabled: previous };
       toastStore.error(e instanceof Error ? e.message : 'Failed to update rule');
+      throw e;
     } finally {
       toggling = false;
     }
+  }
+
+  function edited(next: SigmaRuleDetail) {
+    if (rule?.id !== next.id) return;
+    rule = next;
+    void loadRule(next.id, next.organizationId, true, true);
+    void loadChannels(next.id);
   }
 
   async function deleteRule() {
@@ -192,18 +246,65 @@
   }
 
   function openYamlEditor() {
+    definitionOpen = true;
     yamlEditing = true;
-    document.getElementById('rule-yaml')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    scrollToPart('rule-yaml');
   }
+
+  function restored(next: SigmaRuleDetail) {
+    rule = next;
+    yamlEditing = false;
+  }
+
+  async function keepSample(d: DetectionEvent, shouldMatch: boolean) {
+    if (!rule || !d.projectId) return;
+    if (await saveSample(rule.id, rule.organizationId, { logId: d.logId, projectId: d.projectId }, shouldMatch)) samplesAdded++;
+  }
+
+  const EDIT: MoreAction = { label: 'Edit YAML', icon: Pencil, onSelect: openYamlEditor };
+  const COPY: MoreAction = {
+    label: 'Duplicate as custom',
+    icon: Copy,
+    onSelect: () => rule && void duplicateRule(rule.id, rule.organizationId),
+  };
+  const EXCEPT: MoreAction = { label: 'Add exception', icon: CirclePlus, onSelect: () => (excepting = true) };
+  const move = (state: SigmaRuleState): MoreAction => ({
+    label: MOVE_LABEL[state],
+    disabled: toggling,
+    onSelect: () => void chooseState(state),
+  });
+
+  /** The next step of the rule. One that runs is tuned, one that cannot run is changed. */
+  const primaryAction = $derived.by<MoreAction | null>(() => {
+    if (!rule || !canManage) return null;
+    if (rule.state === 'test') return move('production');
+    if (rule.state === 'production') return EXCEPT;
+    if (!cannotRun(rule)) return move('test');
+    return rule.editable ? EDIT : COPY;
+  });
+  const moreActions = $derived.by<MoreAction[]>(() => {
+    const r = rule;
+    if (!r || !canManage) return [];
+    const all: MoreAction[] = [
+      EXCEPT,
+      r.editable ? EDIT : COPY,
+      ...statesFor(r).filter((s) => s.value !== r.state).map((s) => move(s.value)),
+      { label: 'Delete rule', icon: Trash2, destructive: true, onSelect: () => (showDelete = true) },
+    ];
+    return all.filter((a) => a.label !== primaryAction?.label);
+  });
 
   function reloadAfterSave() {
     const org = $currentOrganization;
-    if (org && rule) loadRule(rule.id, org.id, true);
+    if (!org || !rule) return;
+    loadRule(rule.id, org.id, true);
+    // The figures above come with the rule: the list below them must be as new.
+    void detections?.reload(true);
   }
 </script>
 
 <svelte:head>
-  <title>{rule ? `${rule.title} - Detection rules` : 'Detection rule'} - LogTide</title>
+  <title>{rule ? `${title.name} - Detection rules` : 'Detection rule'} - LogTide</title>
 </svelte:head>
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
@@ -229,162 +330,161 @@
       {/snippet}
     </EmptyState>
   {:else if !rule}
-    <div class="flex items-center justify-center py-16" aria-busy={loading}>
-      <Spinner />
-      <span class="ml-3 text-muted-foreground">Loading rule</span>
+    <!-- The shape of the page, so nothing jumps when the rule comes. -->
+    <SecurityHeader
+      section="rules"
+      title="Rule"
+      description="Loading the rule"
+      breadcrumbs={[{ label: 'Rules', href: '/dashboard/security/rules' }, { label: 'Rule' }]}
+    />
+    <div class="space-y-4" role="status" aria-label="Loading rule">
+      <div class="h-52 animate-pulse rounded-lg border bg-muted/40"></div>
+      <div class="h-72 animate-pulse rounded-lg border bg-muted/40"></div>
+      <div class="h-56 animate-pulse rounded-lg border bg-muted/40"></div>
     </div>
   {:else}
-    <PageHeader
-      title={rule.title}
+    <SecurityHeader
+      section="rules"
+      title={title.name}
       breadcrumbs={[
-        { label: 'Security', href: '/dashboard/security' },
-        { label: 'Detection rules', href: '/dashboard/security/rules' },
-        { label: rule.title },
+        { label: 'Rules', href: '/dashboard/security/rules' },
+        { label: title.name },
       ]}
+      more={moreActions}
     >
       {#snippet meta()}
         <SeverityBadge kind="severity" value={rule!.level} />
-        <span class="text-sm text-muted-foreground">{sourceLabel(rule!)}</span>
-        {#if rule!.status}
-          <span class="text-sm text-muted-foreground">{rule!.status}</span>
-        {/if}
-        <Switch
-          checked={rule!.enabled}
-          disabled={toggling || !canManage}
-          aria-label="Enable {rule!.title}"
-          onCheckedChange={toggleEnabled}
-        />
+        <RuleStatus rule={rule!} />
+        {#if title.pack}<span class="text-sm text-muted-foreground">{title.pack}</span>{/if}
       {/snippet}
-      {#snippet actions()}
-        <RefreshControl refresh={autoRefresh} busy={loading || matchesLoading} />
-        {#if canManage}
-          {#if rule!.editable}
-            <Button variant="outline" onclick={openYamlEditor}>Edit YAML</Button>
+      {#snippet scope()}<RefreshControl refresh={autoRefresh} busy={loading || detectionsBusy} />{/snippet}
+      {#snippet primary()}
+        {#if primaryAction === EXCEPT}
+          <Button size="sm" class="h-9 max-md:h-11 max-md:flex-1" onclick={EXCEPT.onSelect} {@attach shortcutKey(PAGE_KEYS.create, 'Add exception')}>
+            {EXCEPT.label}
+          </Button>
+        {:else if primaryAction}
+          <Button size="sm" class="h-9 max-md:h-11 max-md:flex-1" disabled={primaryAction.disabled} onclick={primaryAction.onSelect}>
+            {primaryAction.label}
+          </Button>
+        {/if}
+      {/snippet}
+    </SecurityHeader>
+
+    <RuleNotices {rule} />
+
+    <div class="space-y-4">
+      <RuleSummary {rule} projects={runsIn} />
+
+      <div id="rule-detections" tabindex="-1" class="scroll-mt-4 focus:outline-none">
+        <RuleDetections
+          bind:this={detections}
+          bind:busy={detectionsBusy}
+          organizationId={loadedRuleOrgId!}
+          ruleId={loadedRuleId!}
+          {canManage}
+          inTest={rule.state === 'test'}
+          offerTest={rule.state === 'test' || rule.testHits7d > 0}
+          onSample={canManage ? keepSample : undefined}
+        />
+      </div>
+
+      <div id="rule-tuning" tabindex="-1" class="scroll-mt-4 focus:outline-none">
+        <RuleBehaviour
+          {rule}
+          organizationId={loadedRuleOrgId!}
+          {canManage}
+          {channelIds}
+          projects={runsIn}
+          {exceptionsVersion}
+          onEdit={() => (editing = true)}
+          onConverted={(next) => {
+            rule = next;
+            loadChannels(next.id);
+          }}
+        />
+      </div>
+
+      <FoldSection
+        id="rule-definition"
+        title="Definition"
+        note={unsaved ? 'You have unsaved changes' : 'The text of the rule, and trying it on past logs and samples'}
+        bind:open={definitionOpen}
+      >
+        <div id="rule-yaml" tabindex="-1" class="scroll-mt-4 space-y-3 focus:outline-none">
+          {#if !rule.editable && canManage}
+            <p class="text-sm text-muted-foreground">
+              {NOT_EDITABLE[rule.source] ?? 'The text of this rule cannot be changed here.'} To change what it looks for,
+              make a custom copy.
+            </p>
+            <Button variant="outline" size="sm" class="max-md:h-11" onclick={COPY.onSelect}>{COPY.label}</Button>
           {/if}
-          <Button variant="destructive" onclick={() => (showDelete = true)}>Delete rule</Button>
-        {/if}
-      {/snippet}
-    </PageHeader>
+          <RuleYamlPanel
+            yaml={rule.yaml}
+            reconstructed={rule.yamlReconstructed}
+            editable={rule.editable && canManage}
+            state={rule.state}
+            countIgnored={ignoresCount(rule)}
+            organizationId={loadedRuleOrgId!}
+            ruleId={loadedRuleId!}
+            bind:editing={yamlEditing}
+            bind:draft={draftYaml}
+            onSaved={reloadAfterSave}
+          />
+        </div>
+        <div class="mt-6 border-t pt-4">
+          <RuleTryPanel
+            organizationId={loadedRuleOrgId!}
+            ruleId={loadedRuleId!}
+            ruleTitle={rule.title}
+            {canManage}
+            {draftYaml}
+            version="{rule.updatedAt}:{samplesAdded}"
+            onExceptionAdded={() => exceptionsVersion++}
+          />
+        </div>
+      </FoldSection>
 
-    <div class="space-y-10">
-      <section aria-labelledby="rule-overview" class="space-y-4">
-        <h2 id="rule-overview" class="text-lg font-semibold">Overview</h2>
-        {#if rule.description}
-          <p class="max-w-3xl text-sm">{rule.description}</p>
-        {/if}
-        <dl class="grid grid-cols-1 gap-x-8 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
-          <div>
-            <dt class="text-muted-foreground">Author</dt>
-            <dd>{rule.author ?? 'Unknown'}</dd>
-          </div>
-          <div>
-            <dt class="text-muted-foreground">Date</dt>
-            <dd>{rule.date ?? 'Unknown'}</dd>
-          </div>
-          <div>
-            <dt class="text-muted-foreground">Hits (7d)</dt>
-            <dd class="tabular-nums">{rule.hits7d.toLocaleString('en-US')}</dd>
-          </div>
-          <div>
-            <dt class="text-muted-foreground">Last fired</dt>
-            <dd>
-              {#if rule.lastFiredAt}
-                <Timestamp value={rule.lastFiredAt} precision="second" />
-              {:else}
-                Never
-              {/if}
-            </dd>
-          </div>
-        </dl>
-        {#if (rule.mitreTactics?.length ?? 0) > 0 || (rule.mitreTechniques?.length ?? 0) > 0}
-          <div class="flex flex-wrap items-center gap-2">
-            {#each rule.mitreTactics ?? [] as tactic (tactic)}
-              <MitreTacticBadge {tactic} />
-            {/each}
-            {#each rule.mitreTechniques ?? [] as technique (technique)}
-              <MitreTechniqueBadge {technique} compact />
-            {/each}
-          </div>
-        {/if}
-        {#if references.length > 0}
-          <div>
-            <h3 class="mb-1 text-sm text-muted-foreground">References</h3>
-            <ul class="space-y-1 text-sm">
-              {#each references as url (url)}
-                <li>
-                  <a
-                    href={url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="underline underline-offset-2 hover:text-foreground"
-                  >
-                    {referenceLabel(url)}
-                  </a>
-                </li>
-              {/each}
-            </ul>
-          </div>
-        {/if}
-      </section>
-
-      <section id="rule-yaml" aria-labelledby="rule-yaml-title" class="space-y-3">
-        <h2 id="rule-yaml-title" class="text-lg font-semibold">YAML</h2>
-        <RuleYamlPanel
-          yaml={rule.yaml}
-          reconstructed={rule.yamlReconstructed}
-          editable={rule.editable && canManage}
+      <FoldSection id="rule-history" title="History" note="Every change of the text, and who made it" bind:open={historyOpen}>
+        <RuleVersionsPanel
           organizationId={loadedRuleOrgId!}
           ruleId={loadedRuleId!}
-          bind:editing={yamlEditing}
-          bind:draft={draftYaml}
-          onSaved={reloadAfterSave}
+          {canManage}
+          editable={rule.editable}
+          source={rule.source}
+          version={String(rule.updatedAt)}
+          onRestored={restored}
         />
-      </section>
-
-      <section aria-labelledby="rule-matches" class="space-y-3">
-        <h2 id="rule-matches" class="text-lg font-semibold">Recent matches</h2>
-        <RuleMatchesTable
-          {matches}
-          total={matchesTotal}
-          loading={matchesLoading}
-          pageSize={MATCH_PAGE_SIZE}
-          onPage={(offset) => $currentOrganization && loadMatches(rule!.id, $currentOrganization.id, offset)}
-        />
-      </section>
-      <section aria-labelledby="rule-preview" class="space-y-3">
-        <h2 id="rule-preview" class="text-lg font-semibold">Preview on history</h2>
-        <p class="text-sm text-muted-foreground">
-          Run this rule against recent logs to see what it would have matched.
-          {#if draftYaml}Unsaved YAML edits are used for the preview.{/if}
-        </p>
-        <RulePreviewPanel
-          organizationId={loadedRuleOrgId!}
-          ruleId={loadedRuleId!}
-          getDraftYaml={() => draftYaml}
-        />
-      </section>
-
-      <section aria-labelledby="rule-exceptions" class="space-y-3">
-        <h2 id="rule-exceptions" class="text-lg font-semibold">Exceptions</h2>
-        <RuleExceptionsPanel organizationId={loadedRuleOrgId!} ruleId={loadedRuleId!} ruleTitle={rule.title} {canManage} />
-      </section>
-
-      <section aria-labelledby="rule-destinations" class="space-y-3">
-        <h2 id="rule-destinations" class="text-lg font-semibold">Destinations</h2>
-        <WillNotify eventType="sigma" projectId={rule.projectId} {channelIds} />
-        {#if canManage}
-          <Button variant="outline" onclick={() => (showChannels = true)}>Edit destinations</Button>
-        {/if}
-      </section>
+      </FoldSection>
     </div>
   {/if}
 </div>
 
-{#if rule}
-  <EditSigmaChannelsDialog
-    bind:open={showChannels}
-    rule={rule as unknown as SigmaRule}
-    onSuccess={() => rule && loadChannels(rule.id)}
+{#if rule && canManage}
+  <AddExceptionDialog
+    bind:open={excepting}
+    organizationId={rule.organizationId}
+    ruleId={rule.id}
+    ruleTitle={rule.title}
+    onCreated={() => exceptionsVersion++}
+  />
+  <RuleEditSheet
+    bind:open={editing}
+    {rule}
+    organizationId={rule.organizationId}
+    projects={projects ?? []}
+    onSaved={edited}
+    onProduction={toProduction}
+    onEditYaml={openYamlEditor}
+  />
+  <PromoteRulesDialog
+    bind:open={showPromote}
+    organizationId={rule.organizationId}
+    ids={promoting?.ids ?? []}
+    others={promoting?.ids.length ? 0 : 1}
+    cannotMatch={promoting?.cannotMatch ? 1 : 0}
+    cannotMatchReason={promoting?.cannotMatch}
+    onConfirm={async () => promoting?.run()}
   />
 {/if}
 

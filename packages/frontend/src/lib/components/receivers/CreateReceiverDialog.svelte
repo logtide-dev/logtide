@@ -1,28 +1,41 @@
 <script lang="ts">
+  import WazuhSetup from './WazuhSetup.svelte';
   import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '$lib/components/ui/dialog';
   import Button from '$lib/components/ui/button/button.svelte';
   import Input from '$lib/components/ui/input/input.svelte';
   import Label from '$lib/components/ui/label/label.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
-  import * as Alert from '$lib/components/ui/alert';
   import Plus from '@lucide/svelte/icons/plus';
   import Copy from '@lucide/svelte/icons/copy';
   import Check from '@lucide/svelte/icons/check';
   import { copyToClipboard } from '$lib/utils/clipboard';
   import { BrandIcon } from '$lib/components/brand';
   import { getApiUrl } from '$lib/config';
-  import type { CreateReceiverResponse, ReceiverAdapterType, ReceiverFieldMapping } from '$lib/api/receivers';
+  import ReceiverOptions from './ReceiverOptions.svelte';
+  import type { ReceiverChoices } from './options';
+  import type {
+    CreateReceiverResponse,
+    ReceiverAdapterType,
+    ReceiverFieldMapping,
+    ReceiverIncidentSettings,
+    ReceiverTestInput,
+    ReceiverTestResult,
+  } from '$lib/api/receivers';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     onSubmit: (data: {
       name: string;
       adapterType: ReceiverAdapterType;
       fieldMapping?: ReceiverFieldMapping | null;
+      incidentSettings?: ReceiverIncidentSettings | null;
+      minLevel?: number | null;
     }) => Promise<CreateReceiverResponse>;
+    onTest?: (input: ReceiverTestInput) => Promise<ReceiverTestResult>;
     open?: boolean;
   }
 
-  let { onSubmit, open = $bindable(false) }: Props = $props();
+  let { onSubmit, onTest, open = $bindable(false) }: Props = $props();
 
   const ADAPTER_OPTIONS: { value: ReceiverAdapterType; label: string; description: string }[] = [
     {
@@ -41,6 +54,21 @@
       description: 'Record changes from Odoo 17+ Automated Actions (Send Webhook Notification).'
     },
     {
+      value: 'grafana',
+      label: 'Grafana',
+      description: 'Alerts from a webhook contact point.'
+    },
+    {
+      value: 'alertmanager',
+      label: 'Alertmanager',
+      description: 'Alerts from a Prometheus Alertmanager webhook.'
+    },
+    {
+      value: 'wazuh',
+      label: 'Wazuh',
+      description: 'Alerts of Wazuh 4.x as logs and detections.'
+    },
+    {
       value: 'generic',
       label: 'Generic JSON',
       description: 'Any JSON payload, with optional field mapping to log fields.'
@@ -53,6 +81,7 @@
   let mapLevel = $state('');
   let mapService = $state('');
   let mapTimestamp = $state('');
+  let choices = $state<ReceiverChoices>();
   let submitting = $state(false);
   let error = $state('');
   let created = $state<CreateReceiverResponse | null>(null);
@@ -84,7 +113,9 @@
       created = await onSubmit({
         name: name.trim(),
         adapterType,
-        fieldMapping: buildFieldMapping()
+        fieldMapping: buildFieldMapping(),
+        incidentSettings: choices?.incidentSettings ?? null,
+        minLevel: choices?.minLevel ?? null
       });
     } catch (e) {
       error = e instanceof Error ? e.message : 'Could not create the receiver';
@@ -138,7 +169,7 @@
       <DialogHeader>
         <DialogTitle>Create receiver</DialogTitle>
         <DialogDescription>
-          Receivers receive events from other tools (GitHub, uptime checkers, generic JSON) and store them as logs.
+          Receivers receive events from other tools (GitHub, uptime checkers, Grafana, generic JSON) and store them as logs or open incidents.
         </DialogDescription>
       </DialogHeader>
 
@@ -161,7 +192,7 @@
 
         <div class="space-y-2">
           <Label>Source type</Label>
-          <div class="grid grid-cols-3 gap-3">
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
             {#each ADAPTER_OPTIONS as option (option.value)}
               <button
                 type="button"
@@ -186,7 +217,7 @@
               Field mapping
               <span class="text-muted-foreground font-normal">(optional, dot paths into the payload)</span>
             </Label>
-            <div class="grid grid-cols-2 gap-3">
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div class="space-y-1">
                 <Label for="map-message" class="text-xs font-normal text-muted-foreground">Message path</Label>
                 <Input id="map-message" type="text" placeholder="error.message" bind:value={mapMessage} disabled={submitting} />
@@ -210,17 +241,24 @@
           </div>
         {/if}
 
+        <ReceiverOptions
+          {adapterType}
+          {name}
+          fieldMapping={buildFieldMapping()}
+          {onTest}
+          disabled={submitting}
+          bind:choices
+        />
+
         {#if error}
-          <div class="text-sm text-destructive-text bg-destructive/10 p-3 rounded-md">
-            {error}
-          </div>
+          <Notice tone="danger" compact text={error} />
         {/if}
 
         <DialogFooter>
           <Button type="button" variant="outline" onclick={handleClose} disabled={submitting}>
             Cancel
           </Button>
-          <Button type="submit" disabled={submitting || !name.trim()} class="gap-2">
+          <Button type="submit" disabled={submitting || !name.trim() || choices?.incomplete} class="gap-2">
             {#if submitting}
               <Spinner size="sm" />
               Creating...
@@ -238,15 +276,13 @@
       </DialogHeader>
 
       <div class="space-y-4 py-4">
-        <Alert.Root variant="destructive">
-          <Alert.Title>Save this URL now</Alert.Title>
-          <Alert.Description>
+        <Notice tone="warning" compact title="Save this URL now">
             The URL contains the receiver token and is the only credential the external system needs.
             This is the only time it will be shown. If you lose it, delete the receiver and create a new one.
-          </Alert.Description>
-        </Alert.Root>
+          </Notice>
 
         <div class="space-y-2">
+          {#if adapterType === 'wazuh'}<WazuhSetup />{/if}
           <Label>Webhook URL</Label>
           <div class="flex gap-2 items-start">
             <div class="flex-1 min-w-0">

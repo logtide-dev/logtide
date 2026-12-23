@@ -8,6 +8,8 @@
         type ProjectSort,
         type ProjectsSummary,
     } from "$lib/api/admin";
+    import ListFilters from '$lib/components/app/ListFilters.svelte';
+    import ListSearch from '$lib/components/app/ListSearch.svelte';
     import PageHeader from "$lib/components/app/PageHeader.svelte";
     import EmptyState from "$lib/components/app/EmptyState.svelte";
     import Pagination from "$lib/components/app/Pagination.svelte";
@@ -24,14 +26,13 @@
     } from "$lib/components/admin/admin-list-url";
     import { Button } from "$lib/components/ui/button";
     import { SelectField } from "$lib/components/ui/select";
-    import { Input } from "$lib/components/ui/input";
-    import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
     import RefreshControl from '$lib/components/app/RefreshControl.svelte';
     import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
     import { FolderKanban, Database, Key, Bell, Search } from "@lucide/svelte";
     import { toastStore } from "$lib/stores/toast";
     import { formatCount } from "$lib/utils/format-number";
     import { PROJECT_TRASH_DIALOG_TEXT, PROJECT_TRASH_TOAST } from "$lib/utils/project-trash";
+    import Notice from "$lib/components/app/Notice.svelte";
 
     const LIMIT = 50;
     const DEFAULT_SORT: DataTableSort = { key: "created_at", dir: "desc" };
@@ -271,23 +272,15 @@
         />
     </div>
 
-    <div class="flex flex-wrap items-end gap-3">
-        <div class="relative min-w-[14rem] flex-1">
-            <Search
-                class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
-                aria-hidden="true"
-            />
-            <Input
-                {@attach shortcutKey(PAGE_KEYS.search, 'Search projects')} type="search"
-                aria-label="Search projects by name or description"
+    <ListFilters>
+        <ListSearch
+            label="Search projects by name or description"
                 placeholder="Search by name or description"
                 bind:value={searchInput}
                 oninput={onSearchInput}
-                class="pl-10 max-md:h-11"
-            />
-        </div>
-        <div class="grid gap-1">
-            <label for="projects-org-filter" class="text-xs font-medium text-muted-foreground">Organization</label>
+        />
+        <div>
+            <label for="projects-org-filter" class="sr-only">Organization</label>
             <AdminOrgPicker
                 id="projects-org-filter"
                 class="w-56 max-md:h-11"
@@ -300,9 +293,8 @@
                 onClear={() => navigate({ organizationId: "", page: 1 })}
             />
         </div>
-        <label class="grid gap-1 text-xs font-medium text-muted-foreground">
-            Deleted projects
             <SelectField
+                aria-label="Deleted projects"
                 class="w-44 max-md:h-11"
                 value={deleted}
                 onValueChange={(v) => navigate({ deleted: v, page: 1 })}
@@ -312,8 +304,7 @@
                     { value: "only", label: "Only deleted" },
                 ]}
             />
-        </label>
-    </div>
+    </ListFilters>
 
     {#if error && !loaded}
         <EmptyState variant="error" title="Could not load projects" description={error}>
@@ -325,6 +316,7 @@
         <div class="space-y-4" aria-busy={loading}>
             <div class={loading && loaded ? "opacity-70 transition-opacity" : "transition-opacity"}>
                 <AdminProjectsTable
+                    {total}
                     {projects}
                     loading={!loaded}
                     onDelete={askDelete}
@@ -341,20 +333,21 @@
                             <EmptyState variant="no-data" title="No projects yet" description="Projects appear here once an organization creates one." />
                         {/if}
                     {/snippet}
+                    {#snippet footer()}
+                    <Pagination
+                        page={pageNum}
+                        pageSize={LIMIT}
+                        {total}
+                        onPageChange={(p) => navigate({ page: p })}
+                    />
+                    {/snippet}
                 </AdminProjectsTable>
             </div>
             {#if error}
-                <p class="text-sm text-destructive-text" role="alert">
-                    {error}
-                    <button type="button" class="underline underline-offset-4" onclick={() => loadProjects()}>Retry</button>
-                </p>
+                <Notice tone="danger" compact text={error}>
+                    {#snippet actions()}<Button size="sm" variant="outline" class="h-8 max-md:h-11" onclick={() => loadProjects()}>Retry</Button>{/snippet}
+                </Notice>
             {/if}
-            <Pagination
-                page={pageNum}
-                pageSize={LIMIT}
-                {total}
-                onPageChange={(p) => navigate({ page: p })}
-            />
         </div>
     {/if}
 </div>

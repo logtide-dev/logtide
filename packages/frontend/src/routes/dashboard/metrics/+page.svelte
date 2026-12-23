@@ -1,7 +1,6 @@
 <script lang="ts">
   import RefreshControl from '$lib/components/app/RefreshControl.svelte';
   import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
-  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack, type Snippet } from 'svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
@@ -19,6 +18,9 @@
   import { ProjectsAPI } from '$lib/api/projects';
   import { metricsV2API } from '$lib/api/metrics-v2';
   import { getAuthToken } from '$lib/utils/auth';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import ListFilters from '$lib/components/app/ListFilters.svelte';
+  import ListSearch from '$lib/components/app/ListSearch.svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import ScopeBar from '$lib/components/app/ScopeBar.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
@@ -27,7 +29,6 @@
   import Sparkline from '$lib/components/app/Sparkline.svelte';
   import type { DataTableColumn, DataTableSort } from '$lib/components/app/data-table';
   import Button from '$lib/components/ui/button/button.svelte';
-  import Input from '$lib/components/ui/input/input.svelte';
   import SourceMeterCell from '$lib/components/metrics/sources/SourceMeterCell.svelte';
   import SourceStatusDot from '$lib/components/metrics/v2/SourceStatusDot.svelte';
   import HardwareStatusBadge from '$lib/components/hardware/HardwareStatusBadge.svelte';
@@ -51,7 +52,7 @@
     type KindFilter,
     type StatusFilter,
   } from '$lib/components/metrics/sources/source-model';
-  import Search from '@lucide/svelte/icons/search';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   // A background refresh that has not answered after this long stops counting.
   const STUCK_MS = 3 * 60_000;
@@ -72,12 +73,16 @@
 
   let projects = $state<{ id: string; name: string }[]>([]);
   let projectsLoaded = $state(false);
+  let projectsError = $state<string | null>(null);
+  let projectsAttempt = $state(0);
 
   $effect(() => {
     const orgId = org?.id;
     if (!orgId) return;
+    void projectsAttempt;
     let cancelled = false;
     projectsLoaded = false;
+    projectsError = null;
     projectsAPI
       .getProjects(orgId)
       .then((res) => {
@@ -85,9 +90,10 @@
         projects = res.projects.map((p) => ({ id: p.id, name: p.name }));
         projectsLoaded = true;
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return;
         projects = [];
+        projectsError = err instanceof Error ? err.message : 'Could not load projects';
         projectsLoaded = true;
       });
     return () => {
@@ -233,35 +239,32 @@
   const hostCell = (s: unknown) => s as Snippet<[HostSourceSummary]>;
   const svcCell = (s: unknown) => s as Snippet<[ServiceSourceSummary]>;
 
-  // Columns that do not fit next to the sidebar below 1536px are hidden there
-  // (the table must never scroll sideways at 1280-1440px); the same facts stay
-  // on the detail page. px-2 keeps the cells tight.
+  // What leaves on a narrow window is on the detail page; only the figures that matter most are kept in the row.
   const CELL = 'px-2';
-  const WIDE_ONLY = 'hidden px-2 2xl:table-cell';
 
   const hostColumns: DataTableColumn<HostSourceSummary>[] = [
-    { key: 'status', header: 'Status', sortable: true, class: 'w-12 px-2', cell: hostCell(hostStatusCell) },
-    { key: 'name', header: 'Host', sortable: true, class: 'max-w-56 px-2', cell: hostCell(hostNameCell) },
-    { key: 'hardware', header: 'Hardware', sortable: true, class: CELL, cell: hostCell(hostHardwareCell) },
-    { key: 'cpu', header: 'CPU', sortable: true, class: CELL, cell: hostCell(hostCpuCell) },
-    { key: 'memory', header: 'Memory', sortable: true, class: CELL, cell: hostCell(hostMemoryCell) },
-    { key: 'disk', header: 'Disk', sortable: true, class: CELL, cell: hostCell(hostDiskCell) },
-    { key: 'network', header: 'Network', sortable: true, class: CELL, cell: hostCell(hostNetworkCell) },
-    { key: 'load', header: 'Load 5m', sortable: true, class: WIDE_ONLY, cell: hostCell(hostLoadCell) },
-    { key: 'trend', header: 'CPU trend', class: WIDE_ONLY, cell: hostCell(hostTrendCell) },
-    { key: 'services', header: 'Services', sortable: true, class: `${WIDE_ONLY} max-w-48`, cell: hostCell(hostServicesCell) },
-    { key: 'lastSeen', header: 'Last seen', sortable: true, class: CELL, cell: hostCell(lastSeenCell) },
+    { key: 'status', header: 'Status', sortable: true, priority: 1, fold: 'plain', class: 'w-12 px-2', cell: hostCell(hostStatusCell) },
+    { key: 'name', header: 'Host', sortable: true, main: true, class: 'px-2', cell: hostCell(hostNameCell) },
+    { key: 'hardware', header: 'Hardware', sortable: true, priority: 5, class: CELL, cell: hostCell(hostHardwareCell) },
+    { key: 'cpu', header: 'CPU', sortable: true, priority: 2, class: CELL, cell: hostCell(hostCpuCell) },
+    { key: 'memory', header: 'Memory', sortable: true, priority: 3, class: CELL, cell: hostCell(hostMemoryCell) },
+    { key: 'disk', header: 'Disk', sortable: true, priority: 4, class: CELL, cell: hostCell(hostDiskCell) },
+    { key: 'network', header: 'Network', sortable: true, priority: 7, fold: false, class: CELL, cell: hostCell(hostNetworkCell) },
+    { key: 'load', header: 'Load 5m', sortable: true, priority: 8, fold: false, class: CELL, cell: hostCell(hostLoadCell) },
+    { key: 'trend', header: 'CPU trend', priority: 10, fold: false, class: CELL, cell: hostCell(hostTrendCell) },
+    { key: 'services', header: 'Services', sortable: true, priority: 9, fold: false, class: CELL, cell: hostCell(hostServicesCell) },
+    { key: 'lastSeen', header: 'Last seen', sortable: true, priority: 6, class: CELL, cell: hostCell(lastSeenCell) },
   ];
 
   const serviceColumns: DataTableColumn<ServiceSourceSummary>[] = [
-    { key: 'status', header: 'Status', sortable: true, class: 'w-12 px-2', cell: svcCell(serviceStatusCell) },
-    { key: 'name', header: 'Service', sortable: true, class: 'max-w-64 px-2', cell: svcCell(serviceNameCell) },
-    { key: 'requestRate', header: 'Requests/s', sortable: true, class: CELL, cell: svcCell(requestRateCell) },
-    { key: 'errorRate', header: 'Errors', sortable: true, class: CELL, cell: svcCell(errorRateCell) },
-    { key: 'p95', header: 'p95', sortable: true, class: CELL, cell: svcCell(p95Cell) },
-    { key: 'hosts', header: 'Hosts', sortable: true, class: `${WIDE_ONLY} max-w-48`, cell: svcCell(serviceHostsCell) },
-    { key: 'redSource', header: 'RED source', class: WIDE_ONLY, cell: svcCell(redSourceCell) },
-    { key: 'lastSeen', header: 'Last seen', sortable: true, class: CELL, cell: svcCell(lastSeenCell) },
+    { key: 'status', header: 'Status', sortable: true, priority: 1, fold: 'plain', class: 'w-12 px-2', cell: svcCell(serviceStatusCell) },
+    { key: 'name', header: 'Service', sortable: true, main: true, class: 'px-2', cell: svcCell(serviceNameCell) },
+    { key: 'requestRate', header: 'Requests/s', sortable: true, priority: 2, class: CELL, cell: svcCell(requestRateCell) },
+    { key: 'errorRate', header: 'Errors', sortable: true, priority: 3, class: CELL, cell: svcCell(errorRateCell) },
+    { key: 'p95', header: 'p95', sortable: true, priority: 4, class: CELL, cell: svcCell(p95Cell) },
+    { key: 'hosts', header: 'Hosts', sortable: true, priority: 6, fold: false, class: CELL, cell: svcCell(serviceHostsCell) },
+    { key: 'redSource', header: 'RED source', priority: 7, fold: false, class: CELL, cell: svcCell(redSourceCell) },
+    { key: 'lastSeen', header: 'Last seen', sortable: true, priority: 5, class: CELL, cell: svcCell(lastSeenCell) },
   ];
 
   const hostKey = (h: HostSourceSummary) => `host:${h.name}`;
@@ -425,6 +428,12 @@
 
   {#if !projectsLoaded || (loading && !data)}
     <div class="py-16 text-center text-sm text-muted-foreground" role="status">Loading sources</div>
+  {:else if projectsError}
+    <EmptyState variant="error" title="Could not load projects" description={projectsError}>
+      {#snippet actions()}
+        <Button variant="outline" size="sm" onclick={() => projectsAttempt++}>Retry</Button>
+      {/snippet}
+    </EmptyState>
   {:else if projects.length === 0}
     <EmptyState variant="setup" title="Create a project first" description="Hosts and services send their metrics to a project.">
       {#snippet actions()}
@@ -468,7 +477,8 @@
       {/each}
     </div>
 
-    <div class="flex flex-wrap items-center gap-2">
+    <ListFilters>
+      <ListSearch label="Filter sources" placeholder="Filter by name, OS or service" bind:value={filter} />
       <div class="flex items-center gap-1.5" role="group" aria-label="Kind">
         {#each chips as chip (chip.id)}
           <button
@@ -484,14 +494,10 @@
           </button>
         {/each}
       </div>
-      <div class="relative min-w-48 flex-1">
-        <Search class="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" aria-hidden="true" />
-        <Input class="h-9 pl-8" {@attach shortcutKey(PAGE_KEYS.search, 'Filter hosts and services')} placeholder="Filter by name, OS or service" aria-label="Filter sources" bind:value={filter} />
-      </div>
-    </div>
+    </ListFilters>
 
     {#if error}
-      <p class="text-sm text-destructive-text" role="alert">Could not refresh the list: {error}</p>
+      <Notice tone="danger" compact text="Could not refresh the list: {error}" />
     {/if}
 
     {#if nothingVisible}
@@ -509,34 +515,38 @@
       </EmptyState>
     {:else}
       {#if showHosts && hosts.length > 0}
-        <section aria-labelledby="sources-hosts" class="space-y-2" data-testid="hosts-section">
-          <h2 id="sources-hosts" class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Hosts <span class="tabular-nums">{hosts.length}</span>
-          </h2>
-          <DataTable
-            columns={hostColumns}
-            rows={hosts}
-            rowKey={hostKey}
-            rowHref={hostHref}
-            bind:sort={hostSort}
-            mobileRow={hostCell(hostMobile)}
-          />
-        </section>
+        <div data-testid="hosts-section">
+          <ListPanel label="Hosts">
+            {#snippet heading()}
+              <h2 class="font-medium">Hosts <span class="tabular-nums">{hosts.length}</span></h2>
+            {/snippet}
+            <DataTable
+              columns={hostColumns}
+              rows={hosts}
+              rowKey={hostKey}
+              rowHref={hostHref}
+              bind:sort={hostSort}
+              mobileRow={hostCell(hostMobile)}
+            />
+          </ListPanel>
+        </div>
       {/if}
       {#if showServices && services.length > 0}
-        <section aria-labelledby="sources-services" class="space-y-2" data-testid="services-section">
-          <h2 id="sources-services" class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Services <span class="tabular-nums">{services.length}</span>
-          </h2>
-          <DataTable
-            columns={serviceColumns}
-            rows={services}
-            rowKey={serviceKey}
-            rowHref={serviceHref}
-            bind:sort={serviceSort}
-            mobileRow={svcCell(serviceMobile)}
-          />
-        </section>
+        <div data-testid="services-section">
+          <ListPanel label="Services">
+            {#snippet heading()}
+              <h2 class="font-medium">Services <span class="tabular-nums">{services.length}</span></h2>
+            {/snippet}
+            <DataTable
+              columns={serviceColumns}
+              rows={services}
+              rowKey={serviceKey}
+              rowHref={serviceHref}
+              bind:sort={serviceSort}
+              mobileRow={svcCell(serviceMobile)}
+            />
+          </ListPanel>
+        </div>
       {/if}
     {/if}
 

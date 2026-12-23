@@ -17,13 +17,28 @@ import type {
   ChannelDisplayType,
 } from '@logtide/shared';
 import { getChannelDisplayType } from '@logtide/shared';
+import { randomUUID } from 'node:crypto';
+import { sql } from 'kysely';
+import { CHANNEL_EMAIL_PREFIX } from '../../lib/email-status.js';
 import type { NotificationProvider } from './providers/interface.js';
 import { EmailProvider } from './providers/email-provider.js';
 import { WebhookProvider } from './providers/webhook-provider.js';
 import { PagerDutyProvider } from './providers/pagerduty-provider.js';
 import { mergeConfigSecrets } from './serialize.js';
+import { openConfig, sealConfig } from './channel-secrets.js';
+import { cleanConfig, mergeMessagingConfig } from './messaging-config.js';
+import { isMessagingType } from './providers/messaging.js';
+import { MessagingChannelProvider } from './providers/messaging-channel-provider.js';
+import { RECONNECT_MESSAGE } from './render.js';
 
 const OVERRIDES_LIMIT = 200;
+
+/** Columns that hold channel ids in an array, each table with its organization_id. */
+const CHANNEL_ID_LISTS = [
+  ['detectors', 'channel_ids'],
+  ['sigma_rule_overrides', 'channel_ids'],
+  ['project_notification_settings', 'health_channel_ids'],
+] as const;
 
 export interface RoutingOverride {
   eventType: NotificationEventType;
@@ -41,6 +56,9 @@ export class NotificationChannelsService {
     this.providers.set('email', new EmailProvider());
     this.providers.set('webhook', new WebhookProvider());
     this.providers.set('pagerduty', new PagerDutyProvider());
+    for (const type of ['telegram', 'pushover', 'ntfy', 'jsm'] as const) {
+      this.providers.set(type, new MessagingChannelProvider(type));
+    }
   }
 
   // ============================================================================
@@ -58,20 +76,27 @@ export class NotificationChannelsService {
     // Validate config using provider
     const provider = this.providers.get(input.type);
     if (!provider) {
-      throw new Error(`Unsupported channel type: ${input.type}`);
+      throw new Error(`Unsupported destination type: ${input.type}`);
     }
 
-    if (!provider.validateConfig(input.config)) {
-      throw new Error(`Invalid configuration for ${input.type} channel`);
+    const config = isMessagingType(input.type)
+      ? (cleanConfig(input.type, input.config) as unknown as ChannelConfig)
+      : input.config;
+
+    if (!provider.validateConfig(config)) {
+      throw new Error(`Invalid configuration for ${input.type} destination`);
     }
 
+    // Chosen here because the encrypted secrets are bound to the row id.
+    const id = randomUUID();
     const channel = await db
       .insertInto('notification_channels')
       .values({
+        id,
         organization_id: organizationId,
         name: input.name,
         type: input.type,
-        config: input.config,
+        config: sealConfig(input.type, config, { organizationId, rowId: id }),
         description: input.description || null,
         created_by: createdBy || null,
       })
@@ -274,68 +299,142 @@ export class NotificationChannelsService {
 
     return [
       ...toOverrides(alertRows as Row[], 'alert', 'alert_rule'),
-      ...toOverrides(sigmaRows as Row[], 'sigma', 'sigma_rule'),
+      ...toOverrides(await this.withTunedChannels(organizationId, sigmaRows as Row[]), 'sigma', 'sigma_rule'),
       ...toOverrides(monitorRows as Row[], 'monitoring', 'monitor'),
       ...toOverrides(errorMapped, 'error', 'error_group'),
     ].slice(0, OVERRIDES_LIMIT);
   }
 
+  /** Sigma rules whose channels are tuned by an override list those instead. */
+  private async withTunedChannels<R extends { ruleId: string }>(organizationId: string, rows: R[]): Promise<R[]> {
+    const tuned = await db
+      .selectFrom('sigma_rule_overrides as o')
+      .innerJoin('sigma_rules as r', 'r.id', 'o.sigma_rule_id')
+      .select(['r.id as ruleId', 'r.title as ruleName', 'o.channel_ids'])
+      .where('o.organization_id', '=', organizationId)
+      .where('r.organization_id', '=', organizationId)
+      .where('o.channel_ids', 'is not', null)
+      .execute();
+    if (tuned.length === 0) return rows;
+    const channels = await db
+      .selectFrom('notification_channels')
+      .select(['id', 'name', 'type', 'config'])
+      .where('organization_id', '=', organizationId)
+      .where('enabled', '=', true)
+      .execute();
+    const byId = new Map(channels.map((c) => [c.id, c]));
+    const replaced = new Set(tuned.map((t) => t.ruleId));
+    const own = tuned.flatMap((t) =>
+      t.channel_ids!.flatMap((id) => {
+        const c = byId.get(id);
+        return c
+          ? [{ ruleId: t.ruleId, ruleName: t.ruleName, channelId: c.id, channelName: c.name, channelType: c.type, channelConfig: c.config }]
+          : [];
+      })
+    );
+    return [...rows.filter((r) => !replaced.has(r.ruleId)), ...(own as unknown as R[])];
+  }
+
   /**
-   * Update a channel
+   * Update a channel. The row is locked from the read to the write: the config
+   * is built from the stored one (kept secrets, late encryption), so a change
+   * saved in between would otherwise be undone.
    */
   async updateChannel(
     id: string,
     organizationId: string,
     input: UpdateNotificationChannelInput
   ): Promise<NotificationChannel> {
-    // If config is being updated, keep stored secrets the caller did not
-    // retype, then validate the merged result.
-    let mergedConfig: ChannelConfig | undefined;
-    if (input.config) {
-      const existing = await this.getChannel(id, organizationId);
-      if (!existing) {
-        throw new Error('Channel not found');
+    return db.transaction().execute(async (trx) => {
+      const row = await trx
+        .selectFrom('notification_channels')
+        .selectAll()
+        .where('id', '=', id)
+        .where('organization_id', '=', organizationId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!row) {
+        throw new Error('Destination not found');
       }
 
-      mergedConfig = mergeConfigSecrets(existing.config, input.config);
+      const updateData: Record<string, unknown> = {
+        updated_at: new Date(),
+      };
+
+      const config = this.updatedConfig(this.mapChannel(row), input.config);
+      // Written only when it changes: a rename must not rewrite the secrets.
+      if (config !== undefined) updateData.config = config;
+      if (input.name !== undefined) updateData.name = input.name;
+      if (input.description !== undefined) updateData.description = input.description;
+      if (input.enabled !== undefined) updateData.enabled = input.enabled;
+
+      const channel = await trx
+        .updateTable('notification_channels')
+        .set(updateData)
+        .where('id', '=', id)
+        .where('organization_id', '=', organizationId)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+
+      return this.mapChannel(channel);
+    });
+  }
+
+  /** The config an update has to store, or undefined to leave the stored one. */
+  private updatedConfig(
+    existing: NotificationChannel,
+    incoming: ChannelConfig | undefined
+  ): ChannelConfig | undefined {
+    const context = { organizationId: existing.organizationId, rowId: existing.id };
+    let config: ChannelConfig | undefined;
+    // Keep stored secrets the caller did not retype, then validate the merged result.
+    if (incoming) {
+      config = this.mergeConfig(existing, incoming);
+
+      let plain: ChannelConfig = config;
+      if (isMessagingType(existing.type)) {
+        const opened = openConfig(existing.type, config, context);
+        if (!opened.ok) {
+          throw new Error(`Invalid configuration: ${RECONNECT_MESSAGE}`);
+        }
+        plain = opened.config;
+      }
 
       const provider = this.providers.get(existing.type);
-      if (!provider || !provider.validateConfig(mergedConfig)) {
-        throw new Error(`Invalid configuration for ${existing.type} channel`);
+      if (!provider || !provider.validateConfig(plain)) {
+        throw new Error(`Invalid configuration for ${existing.type} destination`);
       }
     }
+    if (!isMessagingType(existing.type)) return config;
 
-    const updateData: Record<string, unknown> = {
-      updated_at: new Date(),
-    };
-
-    if (input.name !== undefined) updateData.name = input.name;
-    if (mergedConfig !== undefined) updateData.config = mergedConfig;
-    if (input.description !== undefined) updateData.description = input.description;
-    if (input.enabled !== undefined) updateData.enabled = input.enabled;
-
-    const channel = await db
-      .updateTable('notification_channels')
-      .set(updateData)
-      .where('id', '=', id)
-      .where('organization_id', '=', organizationId)
-      .returningAll()
-      .executeTakeFirstOrThrow();
-
-    return this.mapChannel(channel);
+    // Secrets saved without a key are encrypted by the first save that has one.
+    const sealed = sealConfig(existing.type, config ?? existing.config, context);
+    return config || JSON.stringify(sealed) !== JSON.stringify(existing.config) ? sealed : undefined;
   }
 
   /**
    * Delete a channel
    */
   async deleteChannel(id: string, organizationId: string): Promise<boolean> {
-    const result = await db
-      .deleteFrom('notification_channels')
-      .where('id', '=', id)
-      .where('organization_id', '=', organizationId)
-      .executeTakeFirst();
+    return db.transaction().execute(async (trx) => {
+      const result = await trx
+        .deleteFrom('notification_channels')
+        .where('id', '=', id)
+        .where('organization_id', '=', organizationId)
+        .executeTakeFirst();
+      if ((result.numDeletedRows ?? 0n) === 0n) return false;
 
-    return (result.numDeletedRows ?? 0n) > 0n;
+      // Lists of ids have no foreign key: a dead id left in one would keep a
+      // detector from being saved again.
+      for (const [table, column] of CHANNEL_ID_LISTS) {
+        await sql`
+          UPDATE ${sql.table(table)} SET ${sql.ref(column)} = array_remove(${sql.ref(column)}, ${id}::uuid)
+          WHERE organization_id = ${organizationId} AND ${id}::uuid = ANY(${sql.ref(column)})
+        `.execute(trx);
+      }
+      await trx.deleteFrom('system_settings').where('key', '=', CHANNEL_EMAIL_PREFIX + id).execute();
+      return true;
+    });
   }
 
   /**
@@ -344,7 +443,7 @@ export class NotificationChannelsService {
   async testChannel(id: string, organizationId: string): Promise<DeliveryResult> {
     const channel = await this.getChannel(id, organizationId);
     if (!channel) {
-      throw new Error('Channel not found');
+      throw new Error('Destination not found');
     }
 
     const provider = this.providers.get(channel.type);
@@ -352,7 +451,7 @@ export class NotificationChannelsService {
       throw new Error(`Provider not found for type: ${channel.type}`);
     }
 
-    return provider.test(channel.config, organizationId);
+    return this.testStored(provider, channel.type, channel.config, organizationId, id);
   }
 
   /**
@@ -368,26 +467,51 @@ export class NotificationChannelsService {
   ): Promise<DeliveryResult> {
     const provider = this.providers.get(type);
     if (!provider) {
-      throw new Error(`Unsupported channel type: ${type}`);
+      throw new Error(`Unsupported destination type: ${type}`);
     }
 
     let effective = config;
     if (channelId) {
       const existing = await this.getChannel(channelId, organizationId);
       if (!existing) {
-        throw new Error('Channel not found');
+        throw new Error('Destination not found');
       }
       if (existing.type !== type) {
-        throw new Error(`Invalid configuration for ${type} channel`);
+        throw new Error(`Invalid configuration for ${type} destination`);
       }
-      effective = mergeConfigSecrets(existing.config, config);
+      effective = this.mergeConfig(existing, config);
+    } else if (isMessagingType(type)) {
+      effective = cleanConfig(type, config) as unknown as ChannelConfig;
     }
 
-    if (!provider.validateConfig(effective)) {
-      throw new Error(`Invalid configuration for ${type} channel`);
-    }
+    return this.testStored(provider, type, effective, organizationId, channelId, true);
+  }
 
-    return provider.test(effective, organizationId);
+  private mergeConfig(existing: NotificationChannel, incoming: ChannelConfig): ChannelConfig {
+    return isMessagingType(existing.type)
+      ? (mergeMessagingConfig(existing.type, existing.config, incoming) as unknown as ChannelConfig)
+      : mergeConfigSecrets(existing.config, incoming);
+  }
+
+  /** Test a config that may hold stored secrets: they are opened first. */
+  private async testStored(
+    provider: NotificationProvider,
+    type: NotificationChannelType,
+    config: ChannelConfig,
+    organizationId: string,
+    channelId: string | undefined,
+    validate = false
+  ): Promise<DeliveryResult> {
+    let plain = config;
+    if (channelId && isMessagingType(type)) {
+      const opened = openConfig(type, config, { organizationId, rowId: channelId });
+      if (!opened.ok) return { success: false, error: RECONNECT_MESSAGE };
+      plain = opened.config;
+    }
+    if (validate && !provider.validateConfig(plain)) {
+      throw new Error(`Invalid configuration for ${type} destination`);
+    }
+    return provider.test(plain, organizationId);
   }
 
   // ============================================================================
@@ -403,7 +527,7 @@ export class NotificationChannelsService {
     organizationId: string
   ): Promise<void> {
     if (channelIds.length > 0 && !(await this.channelsBelongToOrg(channelIds, organizationId))) {
-      throw new Error('One or more channels do not belong to this organization');
+      throw new Error('One or more destinations do not belong to this organization');
     }
     await db.transaction().execute(async (trx) => {
       // Delete existing associations
@@ -509,7 +633,7 @@ export class NotificationChannelsService {
     organizationId: string
   ): Promise<void> {
     if (channelIds.length > 0 && !(await this.channelsBelongToOrg(channelIds, organizationId))) {
-      throw new Error('One or more channels do not belong to this organization');
+      throw new Error('One or more destinations do not belong to this organization');
     }
     await db.transaction().execute(async (trx) => {
       await trx
@@ -532,12 +656,31 @@ export class NotificationChannelsService {
   }
 
   /**
-   * Get channels for a sigma rule
+   * The channels a sigma rule notifies: the ones tuned on it, if any, else its
+   * own.
    */
   async getSigmaRuleChannels(
     sigmaRuleId: string,
     organizationId?: string
   ): Promise<NotificationChannel[]> {
+    const override = await db
+      .selectFrom('sigma_rule_overrides')
+      .select(['channel_ids', 'organization_id'])
+      .where('sigma_rule_id', '=', sigmaRuleId)
+      .executeTakeFirst();
+    if (override?.channel_ids) {
+      if (organizationId && override.organization_id !== organizationId) return [];
+      if (override.channel_ids.length === 0) return [];
+      const rows = await db
+        .selectFrom('notification_channels')
+        .selectAll()
+        .where('organization_id', '=', override.organization_id)
+        .where('id', 'in', override.channel_ids)
+        .where('enabled', '=', true)
+        .execute();
+      return rows.map((r) => this.mapChannel(r));
+    }
+
     let query = db
       .selectFrom('sigma_rule_channels')
       .innerJoin(
@@ -582,7 +725,7 @@ export class NotificationChannelsService {
     organizationId: string
   ): Promise<void> {
     if (channelIds.length > 0 && !(await this.channelsBelongToOrg(channelIds, organizationId))) {
-      throw new Error('One or more channels do not belong to this organization');
+      throw new Error('One or more destinations do not belong to this organization');
     }
     await db.transaction().execute(async (trx) => {
       await trx
@@ -874,7 +1017,15 @@ export class NotificationChannelsService {
       }
 
       try {
-        const result = await provider.send({ ...context, channelId: channel.id }, channel.config as ChannelConfig);
+        const opened = openConfig(channel.type, channel.config as ChannelConfig, {
+          organizationId,
+          rowId: channel.id,
+        });
+        if (!opened.ok) {
+          results.set(channel.id, { success: false, error: RECONNECT_MESSAGE });
+          return;
+        }
+        const result = await provider.send({ ...context, channelId: channel.id }, opened.config);
         results.set(channel.id, result);
       } catch (error) {
         results.set(channel.id, {

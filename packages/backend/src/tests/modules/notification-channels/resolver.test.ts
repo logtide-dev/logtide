@@ -248,8 +248,8 @@ describe('toDeliveryTargets', () => {
       ['w1', 'slack'],
       ['w3', 'webhook'],
     ]);
-    expect(targets.pagerDuty).toEqual([
-      { channelId: 'p1', name: 'p1', routingKey: 'k'.repeat(32) },
+    expect(targets.onCall).toEqual([
+      { channelId: 'p1', name: 'p1', service: 'pagerduty', routingKey: 'k'.repeat(32) },
     ]);
   });
 });

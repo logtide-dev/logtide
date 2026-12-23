@@ -230,6 +230,51 @@ Manage notifications: ${frontendUrl}/dashboard/settings/notifications/destinatio
 }
 
 // ============================================================================
+// ALERT RULES THAT CANNOT BE CHECKED
+// ============================================================================
+
+export interface AlertChecksEmailData {
+  /** The rules started to fail, or work again. */
+  failing: boolean;
+  title: string;
+  message: string;
+  /** One line per rule, empty when the message says it all. */
+  lines: string[];
+  organizationName?: string;
+  link: string;
+}
+
+export function generateAlertChecksEmail(data: AlertChecksEmailData): { html: string; text: string } {
+  const html = renderEmail({
+    title: data.title,
+    preheader: data.message,
+    context: emailContext(data.organizationName),
+    body:
+      ui.pill(data.failing ? 'Not checked' : 'Checked again', data.failing ? 'warning' : 'success') +
+      ui.title(data.title) +
+      ui.paragraph(data.message) +
+      (data.lines.length > 0 ? ui.paragraph(data.lines.join('\n'), { muted: false, preWrap: true }) : '') +
+      ui.button('View alert rules', data.link),
+    footer: { kind: 'notifications' },
+  });
+
+  const text = `
+${data.title}
+${'='.repeat(50)}
+
+${data.message}
+${data.lines.length > 0 ? `\n${data.lines.map((line) => `- ${line}`).join('\n')}\n` : ''}
+View alert rules: ${data.link}
+
+--
+Sent by LogTide
+Manage notifications: ${getFrontendUrl()}/dashboard/settings/notifications/destinations
+`.trim();
+
+  return { html, text };
+}
+
+// ============================================================================
 // ERROR NOTIFICATION EMAIL
 // ============================================================================
 
@@ -326,12 +371,21 @@ Manage notifications: ${frontendUrl}/dashboard/settings/notifications/destinatio
 // ============================================================================
 
 export interface IncidentEmailData {
-  incidentId: string;
+  /** Opened by a receiver: not a security incident. */
+  external?: boolean;
+  /** Null on a summary of several incidents. */
+  incidentId: string | null;
+  kind?: 'updated' | 'summary';
+  /** Incidents a summary lists. */
+  /** Without a severity: a TLP:RED one. */
+  incidents?: { id: string; title: string; severity?: string }[];
   title: string;
   description?: string | null;
   severity: 'critical' | 'high' | 'medium' | 'low' | 'informational';
   affectedServices?: string[] | null;
   organizationName: string;
+  /** Authors of the rules that matched. */
+  ruleAuthors?: string[];
 }
 
 const severityLabels: Record<string, string> = {
@@ -342,29 +396,71 @@ const severityLabels: Record<string, string> = {
   informational: 'Info',
 };
 
+const listedLabel = (severity: string | undefined): string =>
+  severity ? severityLabels[severity] || severity : 'TLP:RED';
+
+/**
+ * The whole email about a TLP:RED incident, whatever it was about: no title,
+ * rule, service or severity, in the body or in the subject.
+ */
+export function generateRestrictedIncidentEmail(data: {
+  organizationName: string;
+  message: string;
+  url: string;
+}): { subject: string; html: string; text: string } {
+  const subject = 'An incident changed (TLP:RED)';
+  const html = renderEmail({
+    title: subject,
+    preheader: subject,
+    context: data.organizationName,
+    body: ui.title(subject) + ui.paragraph(data.message) + ui.button('View incident', data.url),
+    footer: { kind: 'notifications' },
+  });
+  const text = `
+${subject}
+${'='.repeat(50)}
+${data.message}
+
+View details: ${data.url}
+
+---
+Sent by LogTide
+Manage notifications: ${getFrontendUrl()}/dashboard/settings/notifications/destinations
+`.trim();
+  return { subject, html, text };
+}
+
 export function generateIncidentEmail(data: IncidentEmailData): { html: string; text: string } {
   const frontendUrl = getFrontendUrl();
-  const incidentUrl = `${frontendUrl}/dashboard/incidents/${data.incidentId}`;
+  const incidentUrl = `${frontendUrl}/dashboard/incidents${data.incidentId ? `/${data.incidentId}` : ''}`;
   const severityLabel = severityLabels[data.severity] || data.severity;
+  const heading =
+    data.kind === 'summary'
+      ? data.title
+      : `${data.external ? 'Incident' : 'Security incident'}${data.kind === 'updated' ? ' updated' : ''}: ${data.title}`;
+  const listed = data.incidents ?? [];
+  const by = data.ruleAuthors?.length ? `Rule by ${data.ruleAuthors.join(', ')}` : '';
 
   const html = renderEmail({
-    title: `Security incident: ${data.title}`,
+    title: heading,
     preheader: `[${severityLabel}] ${data.title}`,
     context: data.organizationName,
     body:
       ui.pill(severityLabel, severityTone(data.severity)) +
       ui.title(data.title) +
       (data.description ? ui.paragraph(truncate(data.description, 500)) : '') +
-      (data.severity === 'critical' || data.severity === 'high'
+      (data.kind !== 'summary' && (data.severity === 'critical' || data.severity === 'high')
         ? ui.notice('This incident requires immediate attention.', data.severity === 'critical' ? 'critical' : 'error')
         : '') +
       ui.logBlock(data.affectedServices?.length ? [{ key: 'services', value: data.affectedServices.join(', ') }] : []) +
-      ui.button('View incident', incidentUrl),
+      ui.logBlock(listed.map((i) => ({ key: listedLabel(i.severity), value: truncate(i.title, 200) }))) +
+      (by ? ui.paragraph(by) : '') +
+      ui.button(data.incidentId ? 'View incident' : 'View incidents', incidentUrl),
     footer: { kind: 'notifications' },
   });
 
   const text = `
-Security incident: ${data.title}
+${heading}
 ${'='.repeat(50)}
 Severity: ${severityLabel}
 
@@ -374,6 +470,8 @@ Details
 -------
 Organization: ${data.organizationName}
 ${data.affectedServices?.length ? `Affected Services: ${data.affectedServices.join(', ')}` : ''}
+${listed.map((i) => `[${listedLabel(i.severity)}] ${i.title}`).join('\n')}
+${by}
 
 Detected: ${formatEmailDate()}
 
@@ -403,6 +501,9 @@ export interface SigmaDetectionEmailData {
   incidentId?: string | null;
   /** Sigma rule id; the call to action falls back to the rule page without an incident. */
   ruleId?: string | null;
+  ruleAuthor?: string | null;
+  /** What the cooldown of the rule held back since the last notice, as a sentence. */
+  heldNotices?: string | null;
 }
 
 export function generateSigmaDetectionEmail(data: SigmaDetectionEmailData): { html: string; text: string } {
@@ -433,6 +534,8 @@ export function generateSigmaDetectionEmail(data: SigmaDetectionEmailData): { ht
       (data.matchedFields && Object.keys(data.matchedFields).length > 0
         ? ui.codeBlock(JSON.stringify(data.matchedFields, null, 2))
         : '') +
+      (data.heldNotices ? ui.paragraph(data.heldNotices) : '') +
+      (data.ruleAuthor ? ui.paragraph(`Rule by ${data.ruleAuthor}`) : '') +
       ui.button(ctaLabel, detectionUrl),
     footer: { kind: 'notifications' },
   });
@@ -449,6 +552,7 @@ Details
 Service: ${data.service}
 Organization: ${data.organizationName}
 ${data.matchedFields ? `Matched: ${JSON.stringify(data.matchedFields)}` : ''}
+${[data.heldNotices, data.ruleAuthor && `Rule by ${data.ruleAuthor}`].filter(Boolean).join('\n')}
 
 Detected: ${formatEmailDate()}
 
@@ -1100,8 +1204,8 @@ export function generateDigestEmail(data: DigestEmailData): { html: string; text
       ]) +
       (data.logBreakdown.daily?.length
         ? digestTable(
-            ['Day', 'Logs'],
-            data.logBreakdown.daily.map((d) => [d.date, d.count.toLocaleString('en-US')])
+            [`Day (${data.logBreakdown.timeZone ?? 'UTC'})`, 'Logs'],
+            data.logBreakdown.daily.map((d) => [d.partial ? `${d.date} (partial)` : d.date, d.count.toLocaleString('en-US')])
           )
         : '')
     : '';
@@ -1203,6 +1307,9 @@ export function generateDigestEmail(data: DigestEmailData): { html: string; text
             ])
           )
         : '') +
+      (data.securityActivity.restrictedLinks ?? [])
+        .map((link) => ui.paragraph(`TLP:RED incident changed: ${link}`))
+        .join('') +
       (data.securityActivity.topTechniques.length > 0
         ? digestTable(
             ['MITRE technique', 'Detections'],
@@ -1341,9 +1448,9 @@ export function generateDigestEmail(data: DigestEmailData): { html: string; text
       `Error rate: ${formatPct(data.logBreakdown.errorRatePct)} (previous: ${formatPct(data.logBreakdown.previousErrorRatePct)})`
     );
     if (data.logBreakdown.daily?.length) {
-      lines.push('Per day:');
+      lines.push(`Per day (${data.logBreakdown.timeZone ?? 'UTC'}):`);
       for (const d of data.logBreakdown.daily) {
-        lines.push(`${d.date}: ${d.count.toLocaleString('en-US')}`);
+        lines.push(`${d.date}${d.partial ? ' (partial)' : ''}: ${d.count.toLocaleString('en-US')}`);
       }
     }
   }
@@ -1432,6 +1539,9 @@ export function generateDigestEmail(data: DigestEmailData): { html: string; text
         lines.push(`${s.severity}: ${s.count.toLocaleString('en-US')}`);
       }
     }
+    for (const link of data.securityActivity.restrictedLinks ?? []) {
+      lines.push(`TLP:RED incident changed: ${link}`);
+    }
     if (data.securityActivity.topTechniques.length > 0) {
       lines.push('Top MITRE techniques:');
       for (const t of data.securityActivity.topTechniques) {
@@ -1501,3 +1611,54 @@ export function generateDigestEmail(data: DigestEmailData): { html: string; text
   return { html, text: lines.join('\n') };
 }
 
+
+export interface DomainExpiryEmailData {
+  title: string;
+  message: string;
+  /** EXPIRING, EXPIRED or RENEWED. */
+  label: string;
+  domain: string;
+  expiresAt: string | null;
+  organizationName: string;
+  url: string;
+}
+
+export function generateDomainExpiryEmail(data: DomainExpiryEmailData): { html: string; text: string } {
+  const tone = data.label === 'RENEWED' ? 'success' : data.label === 'EXPIRED' ? 'error' : 'warning';
+  const expires = data.expiresAt?.slice(0, 10) ?? '-';
+
+  const html = renderEmail({
+    title: data.title,
+    preheader: data.message,
+    context: data.organizationName,
+    body:
+      ui.pill(data.label.charAt(0) + data.label.slice(1).toLowerCase(), tone) +
+      ui.title(data.title) +
+      ui.paragraph(data.message) +
+      ui.logBlock([
+        { key: 'domain', value: data.domain },
+        { key: 'expires', value: expires },
+      ]) +
+      ui.button('View monitor', data.url),
+    footer: { kind: 'notifications' },
+  });
+
+  const text = `
+${data.title}
+${'='.repeat(50)}
+
+${data.message}
+
+Organization: ${data.organizationName}
+Domain: ${data.domain}
+Expires: ${expires}
+
+View details: ${data.url}
+
+---
+Sent by LogTide
+Manage notifications: ${getFrontendUrl()}/dashboard/settings/notifications/destinations
+`.trim();
+
+  return { html, text };
+}

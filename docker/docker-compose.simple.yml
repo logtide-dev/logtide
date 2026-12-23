@@ -31,6 +31,7 @@ x-backend-env: &backend-env
   DB_NAME: ${DB_NAME}
   # REDIS_URL intentionally not set - uses PostgreSQL queue (graphile-worker)
   API_KEY_SECRET: ${API_KEY_SECRET}
+  LOGTIDE_ENCRYPTION_KEY: ${LOGTIDE_ENCRYPTION_KEY:-}
   PORT: 8080
   HOST: 0.0.0.0
   SMTP_HOST: ${SMTP_HOST:-}
@@ -38,10 +39,21 @@ x-backend-env: &backend-env
   SMTP_USER: ${SMTP_USER:-}
   SMTP_PASS: ${SMTP_PASS:-}
   SMTP_FROM: ${SMTP_FROM:-noreply@logtide.local}
+  SIGMA_REPOSITORIES_ALLOW_PRIVATE: ${SIGMA_REPOSITORIES_ALLOW_PRIVATE:-false}
+  AI_PRICES_DOWNLOAD_ENABLED: ${AI_PRICES_DOWNLOAD_ENABLED:-true}
   INTERNAL_LOGGING_ENABLED: ${INTERNAL_LOGGING_ENABLED:-false}
   INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
   INTERNAL_DSN: ${INTERNAL_DSN:-}
   DOCKER_CONTAINER: "true"
+  # OTLP over gRPC (see .env.example)
+  OTLP_GRPC_PORT: ${OTLP_GRPC_PORT:-4317}
+  OTLP_MAX_BODY_BYTES: ${OTLP_MAX_BODY_BYTES:-}
+  OTLP_GRPC_ENABLED: ${OTLP_GRPC_ENABLED:-true}
+  OTLP_GRPC_TLS_CERT: ${OTLP_GRPC_TLS_CERT:-}
+  OTLP_GRPC_TLS_KEY: ${OTLP_GRPC_TLS_KEY:-}
+  OTLP_GRPC_PUBLIC_URL: ${OTLP_GRPC_PUBLIC_URL:-}
+  OTLP_GRPC_MAX_CONNECTIONS: ${OTLP_GRPC_MAX_CONNECTIONS:-}
+  OTLP_GRPC_MAX_CONCURRENT_REQUESTS: ${OTLP_GRPC_MAX_CONCURRENT_REQUESTS:-}
   # Hosting seams: empty = inert (see https://logtide.dev/docs/hosting/)
   CAPABILITY_DEFAULTS_JSON: ${CAPABILITY_DEFAULTS_JSON:-}
   LOGTIDE_ADMIN_SERVICE_TOKEN: ${LOGTIDE_ADMIN_SERVICE_TOKEN:-}
@@ -63,6 +75,7 @@ x-backend-env: &backend-env
   RESERVED_ORGANIZATION_SLUGS: ${RESERVED_ORGANIZATION_SLUGS:-}
   ANALYTICS_TIMEOUT_MS: ${ANALYTICS_TIMEOUT_MS:-}
   SPAN_ALERT_CONCURRENCY: ${SPAN_ALERT_CONCURRENCY:-3}
+  LOG_ALERT_CONCURRENCY: ${LOG_ALERT_CONCURRENCY:-5}
   CLICKHOUSE_INSERT_FLUSH_MS: ${CLICKHOUSE_INSERT_FLUSH_MS:-}
   CLICKHOUSE_TRACE_SUMMARY_FLUSH_MS: ${CLICKHOUSE_TRACE_SUMMARY_FLUSH_MS:-}
   CLICKHOUSE_DAILY_PARTITIONS: ${CLICKHOUSE_DAILY_PARTITIONS:-}
@@ -87,8 +100,10 @@ services:
       POSTGRES_DB: ${DB_NAME}
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
+    # Only this host (the containers use their own network). Up to 1.9 open on
+    # every interface: DATABASE_BIND_ADDRESS=0.0.0.0 in .env opens it again.
     ports:
-      - "${DB_PORT:-5432}:5432"
+      - "${DATABASE_BIND_ADDRESS:-127.0.0.1}:${DB_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     command:
@@ -132,10 +147,16 @@ services:
       - logtide-network
 
   backend:
+    # Time to finish the requests in progress and write what is buffered.
+    stop_grace_period: 30s
     image: ${LOGTIDE_BACKEND_IMAGE:-logtide/backend:latest}
     container_name: logtide-simple-backend
     ports:
       - "${BACKEND_PORT:-8080}:8080"
+      # OTLP over gRPC. Uncomment to send to it from outside the docker network.
+      # Not published by default: a collector on this host may hold port 4317,
+      # then set OTLP_GRPC_PORT to a free one.
+      # - "${OTLP_GRPC_PORT:-4317}:${OTLP_GRPC_PORT:-4317}"
     environment:
       <<: [ *tz-conf, *backend-env ]
       SERVICE_NAME: logtide-backend
@@ -153,11 +174,17 @@ services:
       - logtide-network
 
   worker:
+    # Time to finish the requests in progress and write what is buffered.
+    stop_grace_period: 30s
     image: ${LOGTIDE_BACKEND_IMAGE:-logtide/backend:latest}
     container_name: logtide-simple-worker
     command: ["worker"]
     healthcheck:
-      disable: true
+      test: ["CMD", "node", "-e", "const f = require('fs').statSync(require('os').tmpdir() + '/logtide-worker-alive', { throwIfNoEntry: false }); process.exit(!f || Date.now() - f.mtimeMs < 120000 ? 0 : 1)"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 60s
     environment:
       <<: [ *tz-conf, *backend-env ]
       SERVICE_NAME: logtide-worker

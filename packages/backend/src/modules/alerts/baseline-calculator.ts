@@ -4,16 +4,23 @@ import { reservoir } from '../../database/reservoir.js';
 import type { LogLevel, MetadataFilter } from '@logtide/shared';
 import type { LogLevel as ReservoirLogLevel } from '@logtide/reservoir';
 import type { BaselineType } from '../../database/types.js';
+import { mapWithConcurrency } from '../../utils/concurrency.js';
+import { RULE_CONNECTIONS } from './query-limit.js';
 
 export interface BaselineResult {
   value: number;
   samplesUsed: number;
 }
 
+/**
+ * Every number here comes from a read that is whole or throws: a count that runs out of
+ * time must fail the evaluation, never pass for a low baseline (which would resolve the rule).
+ */
 export class BaselineCalculatorService {
   /**
    * Calculate baseline log count for a given method.
-   * Uses logs_hourly_stats continuous aggregate for fast queries.
+   * Uses logs_hourly_stats continuous aggregate for fast queries. Once `abort` fires no
+   * further query starts.
    */
   async calculate(
     method: BaselineType,
@@ -21,6 +28,7 @@ export class BaselineCalculatorService {
     levels: LogLevel[],
     service: string | null,
     metadataFilters?: MetadataFilter[],
+    abort?: AbortSignal,
   ): Promise<BaselineResult | null> {
     if (projectIds.length === 0) return null;
 
@@ -30,9 +38,9 @@ export class BaselineCalculatorService {
       case 'same_day_last_week':
         return this.sameDayLastWeek(projectIds, levels, service, metadataFilters);
       case 'rolling_7d_avg':
-        return this.rolling7dAvg(projectIds, levels, service, metadataFilters);
+        return this.rolling7dAvg(projectIds, levels, service, metadataFilters, abort);
       case 'percentile_p95':
-        return this.percentileP95(projectIds, levels, service, metadataFilters);
+        return this.percentileP95(projectIds, levels, service, metadataFilters, abort);
       default:
         return null;
     }
@@ -60,6 +68,21 @@ export class BaselineCalculatorService {
       metadataFilters,
     });
     return result.count;
+  }
+
+  /** countBucket for the hours that start at `starts`, a few at a time. */
+  private countHours(
+    starts: Date[],
+    projectIds: string[],
+    levels: LogLevel[],
+    service: string | null,
+    metadataFilters: MetadataFilter[],
+    abort: AbortSignal | undefined,
+  ): Promise<number[]> {
+    return mapWithConcurrency(starts, RULE_CONNECTIONS, (start) => {
+      abort?.throwIfAborted();
+      return this.countBucket(projectIds, levels, service, start, new Date(start.getTime() + 60 * 60 * 1000), metadataFilters);
+    });
   }
 
   /**
@@ -149,6 +172,7 @@ export class BaselineCalculatorService {
     levels: LogLevel[],
     service: string | null,
     metadataFilters?: MetadataFilter[],
+    abort?: AbortSignal,
   ): Promise<BaselineResult | null> {
     const now = new Date();
     const currentHour = new Date(now);
@@ -163,15 +187,7 @@ export class BaselineCalculatorService {
     if (metadataFilters && metadataFilters.length > 0) {
       // Metadata-aware path: count each of the 7 hour buckets via the reservoir
       // (the continuous aggregate has no metadata columns). Average non-zero buckets.
-      const counts = await Promise.all(
-        bucketTimes.map((bucketStart) =>
-          this.countBucket(
-            projectIds, levels, service,
-            bucketStart, new Date(bucketStart.getTime() + 60 * 60 * 1000),
-            metadataFilters,
-          ),
-        ),
-      );
+      const counts = await this.countHours(bucketTimes, projectIds, levels, service, metadataFilters, abort);
       let total = 0;
       let bucketCount = 0;
       for (const c of counts) {
@@ -213,8 +229,11 @@ export class BaselineCalculatorService {
     let total = 0;
     let bucketCount = 0;
 
-    const results = await Promise.all(
-      bucketTimes.map(async (bucketStart) => {
+    const results = await mapWithConcurrency(
+      bucketTimes,
+      RULE_CONNECTIONS,
+      async (bucketStart) => {
+        abort?.throwIfAborted();
         const bucketEnd = new Date(bucketStart.getTime() + 60 * 60 * 1000);
         const aggResult = await reservoir.aggregate({
           projectId: projectIds,
@@ -234,7 +253,7 @@ export class BaselineCalculatorService {
           }
         }
         return count;
-      })
+      }
     );
 
     for (const count of results) {
@@ -261,6 +280,7 @@ export class BaselineCalculatorService {
     levels: LogLevel[],
     service: string | null,
     metadataFilters?: MetadataFilter[],
+    abort?: AbortSignal,
   ): Promise<BaselineResult | null> {
     const fromTime = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
     const now = new Date();
@@ -269,25 +289,14 @@ export class BaselineCalculatorService {
 
     if (metadataFilters && metadataFilters.length > 0) {
       // Metadata-aware path: count each hourly bucket over the last 7 days via the
-      // reservoir (no metadata columns in the rollup). Bounded concurrency so we
-      // don't open ~168 connections at once.
+      // reservoir (no metadata columns in the rollup).
       const currentHour = new Date(now);
       currentHour.setMinutes(0, 0, 0);
       const buckets: Date[] = [];
       for (let i = 1; i <= 168; i++) {
         buckets.push(new Date(currentHour.getTime() - i * 60 * 60 * 1000));
       }
-      const hourly: number[] = [];
-      const CONCURRENCY = 12;
-      for (let i = 0; i < buckets.length; i += CONCURRENCY) {
-        const chunk = buckets.slice(i, i + CONCURRENCY);
-        const chunkCounts = await Promise.all(
-          chunk.map((b) =>
-            this.countBucket(projectIds, levels, service, b, new Date(b.getTime() + 60 * 60 * 1000), metadataFilters),
-          ),
-        );
-        hourly.push(...chunkCounts);
-      }
+      const hourly = await this.countHours(buckets, projectIds, levels, service, metadataFilters, abort);
       const nonZero = hourly.filter((c) => c > 0).sort((a, b) => a - b);
       if (nonZero.length === 0) return null;
       const idx = Math.min(Math.ceil(nonZero.length * 0.95) - 1, nonZero.length - 1);

@@ -1,5 +1,6 @@
-import yaml from 'js-yaml';
 import { randomUUID } from 'crypto';
+import { DocumentTooLargeError, loadYaml } from '../../utils/document-size.js';
+import { MAX_RULE_BYTES } from './rule-size.js';
 import type { SigmaRule, ParsedSigmaRule } from './types.js';
 
 /**
@@ -18,14 +19,16 @@ export class SigmaParser {
    */
   static parseYaml(yamlContent: string): SigmaRule {
     try {
-      const parsed = yaml.load(yamlContent) as SigmaRule;
+      const parsed = loadYaml(yamlContent, { maxWrittenBytes: MAX_RULE_BYTES }) as SigmaRule;
 
       if (!parsed || typeof parsed !== 'object') {
         throw new Error('Invalid YAML: expected object');
       }
-
       return parsed;
     } catch (error) {
+      if (error instanceof DocumentTooLargeError) {
+        throw new Error('YAML parsing failed: The rule is too large once its YAML aliases are written out: more than 256 KB, or nested too deeply');
+      }
       if (error instanceof Error) {
         throw new Error(`YAML parsing failed: ${error.message}`);
       }
@@ -38,6 +41,13 @@ export class SigmaParser {
    */
   static validate(rule: SigmaRule): { valid: boolean; errors: string[] } {
     const errors: string[] = [];
+
+    if ('correlation' in rule) {
+      return { valid: false, errors: ['Sigma correlation rules are not supported yet'] };
+    }
+    if ('filter' in rule) {
+      return { valid: false, errors: ['Sigma filter rules are not supported yet'] };
+    }
 
     // Required: title
     if (!rule.title || typeof rule.title !== 'string') {

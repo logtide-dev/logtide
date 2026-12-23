@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { markListPanel } from './list-panel';
 
   interface Props {
     title: string;
@@ -8,6 +9,9 @@
   }
 
   let { title, description, children }: Props = $props();
+
+  // A table in a section looks as in a ListPanel.
+  markListPanel();
 
   const uid = $props.id();
   const headingId = `settings-section-${uid}`;

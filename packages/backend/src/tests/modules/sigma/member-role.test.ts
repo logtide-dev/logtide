@@ -74,6 +74,20 @@ describe('Sigma rule and detection pack writes need an owner or admin', () => {
     expect(rows).toEqual([{ id: rule.id, enabled: true }]);
   });
 
+  it('shows the whole webhook address of a rule to owners and admins only', async () => {
+    const { orgId, rule, member, admin } = await setup();
+    const address = 'https://hooks.example.test/services/T000/opaque-part?key=abc';
+    await db.updateTable('sigma_rules').set({ webhook_url: address }).where('id', '=', rule.id).execute();
+    const read = async (headers: Record<string, string>) => {
+      const list = await app.inject({ method: 'GET', url: `/api/v1/sigma/rules?organizationId=${orgId}`, headers });
+      const one = await app.inject({ method: 'GET', url: `/api/v1/sigma/rules/${rule.id}?organizationId=${orgId}`, headers });
+      return [list.json().rules[0].webhookUrl, one.json().rule.webhookUrl];
+    };
+
+    expect(await read(member.headers)).toEqual(['https://hooks.example.test/…', 'https://hooks.example.test/…']);
+    expect(await read(admin.headers)).toEqual([address, address]);
+  });
+
   it('a user of another organization changes nothing on bulk, exceptions or rules', async () => {
     const { orgId, rule } = await setup();
     const outsider = await createTestContext();
@@ -116,7 +130,7 @@ describe('Sigma rule and detection pack writes need an owner or admin', () => {
   it('an admin imports, toggles, bulk-changes, syncs and deletes', async () => {
     const { orgId, rule, admin } = await setup();
     const h = admin.headers;
-    vi.spyOn(sigmaSyncService, 'syncFromSigmaHQ').mockResolvedValueOnce({ imported: 0 } as never);
+    vi.spyOn(sigmaSyncService, 'syncFromSigmaHQ').mockResolvedValueOnce({ imported: 0, warnings: [] } as never);
 
     const imported = await app.inject({ method: 'POST', url: '/api/v1/sigma/import', headers: h, payload: { organizationId: orgId, yaml: YAML } });
     expect(imported.statusCode).toBe(200);

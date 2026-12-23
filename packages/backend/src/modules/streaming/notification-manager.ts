@@ -197,6 +197,9 @@ export class NotificationManager extends EventEmitter {
 
     if (this.client) {
       this.client.removeAllListeners();
+      // A server that shuts down reports twice, its message and then the closed
+      // socket: an error nobody listens to would end the process.
+      this.client.on('error', () => {});
       this.client.end().catch(() => {});
       this.client = null;
     }

@@ -147,7 +147,7 @@ describe('trace sampling at ingest', () => {
     const outcome = await service.ingestSpans(spans, traces, ctx.project.id, ctx.organization.id, {
       traceSampleRate: 100,
     });
-    expect(outcome).toEqual({ stored: 2, maskingDropped: 0, sampledOut: 0 });
+    expect(outcome).toEqual({ stored: 2, maskingDropped: 0, storageRejected: 0, idTaken: 0, sampledOut: 0 });
     for (const record of write.mock.calls[0][0]) expect('sampleWeight' in record).toBe(false);
     expect((await storedSpans()).map((s) => s.sampleWeight)).toEqual([1, 1]);
     await storedTraces(2);
@@ -158,7 +158,7 @@ describe('trace sampling at ingest', () => {
     const ids = ['e6666666666667', 'e6666666666666', 'e6666666666666', KEPT, DROPPED].map((r, i) => traceId(i + 1, r));
     const spans = ids.flatMap((id) => [span(id), span(id)]);
     const outcome = await ingest(spans, { traceSampleRate: 10 });
-    expect(outcome).toEqual({ stored: 4, maskingDropped: 0, sampledOut: 6 });
+    expect(outcome).toEqual({ stored: 4, maskingDropped: 0, storageRejected: 0, idTaken: 0, sampledOut: 6 });
 
     const stored = await storedSpans();
     expect(new Set(stored.map((s) => s.traceId))).toEqual(new Set([ids[0], ids[3]]));
@@ -196,10 +196,11 @@ describe('trace sampling at ingest', () => {
       await postProtobuf([otlpSpan(dropped), otlpSpan(kept)]),
       await postJson([otlpSpan(kept.toUpperCase()), otlpSpan(dropped.toUpperCase())]),
     ];
-    for (const res of responses) {
-      expect(res.statusCode).toBe(200);
-      expect(res.json()).toEqual({ partialSuccess: { rejectedSpans: 0 } });
-    }
+    for (const res of responses) expect(res.statusCode).toBe(200);
+    expect([responses[0].json(), responses[2].json()]).toEqual(Array(2).fill({ partialSuccess: { rejectedSpans: 0 } }));
+    // The protobuf export is answered in protobuf: nothing to say is an empty message.
+    expect(responses[1].headers['content-type']).toBe('application/x-protobuf');
+    expect(responses[1].rawPayload).toHaveLength(0);
     const stored = await storedSpans();
     expect(stored).toHaveLength(3);
     expect(stored.every((s) => s.traceId.toLowerCase() === kept && s.sampleWeight === 2)).toBe(true);
@@ -238,7 +239,7 @@ describe('trace sampling at ingest', () => {
     });
     const outcome = await ingest(spans, { traceSampleRate: 10 });
     expect(mask).toHaveBeenCalledTimes(1);
-    expect(outcome).toEqual({ stored: 1, maskingDropped: 1, sampledOut: 1 });
+    expect(outcome).toEqual({ stored: 1, maskingDropped: 1, storageRejected: 0, idTaken: 0, sampledOut: 1 });
     expect((await storedSpans()).map((s) => s.operationName)).toEqual(['kept']);
   });
 

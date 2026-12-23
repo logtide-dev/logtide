@@ -10,6 +10,7 @@
   SourceTemplateView; Hardware embeds the hardware host panel.
 -->
 <script lang="ts">
+  import { keyboardTabs } from '$lib/utils/page-shortcuts';
   import RefreshControl from '$lib/components/app/RefreshControl.svelte';
   import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import { untrack } from 'svelte';
@@ -31,9 +32,11 @@
   import { ProjectsAPI } from '$lib/api/projects';
   import { metricsV2API } from '$lib/api/metrics-v2';
   import { getAuthToken } from '$lib/utils/auth';
+  import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import ScopeBar from '$lib/components/app/ScopeBar.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
+  import LoadError from '$lib/components/pipelines/LoadError.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
   import { Badge } from '$lib/components/ui/badge';
   import SourceStatusDot from '$lib/components/metrics/v2/SourceStatusDot.svelte';
@@ -78,25 +81,33 @@
   let projects = $state<{ id: string; name: string }[]>([]);
   let projectsLoaded = $state(false);
 
+  let projectsError = $state<string | null>(null);
+  let projectsSeq = 0;
+
+  async function loadProjects(orgId: string) {
+    const mine = ++projectsSeq;
+    projectsError = null;
+    try {
+      const res = await projectsAPI.getProjects(orgId);
+      if (mine !== projectsSeq) return;
+      projects = res.projects.map((p) => ({ id: p.id, name: p.name }));
+    } catch (err) {
+      if (mine !== projectsSeq) return;
+      projects = [];
+      projectsError = err instanceof Error ? err.message : 'Could not load projects';
+    }
+    projectsLoaded = true;
+  }
+
   $effect(() => {
     const orgId = org?.id;
     if (!orgId) return;
-    let cancelled = false;
-    projectsLoaded = false;
-    projectsAPI
-      .getProjects(orgId)
-      .then((res) => {
-        if (cancelled) return;
-        projects = res.projects.map((p) => ({ id: p.id, name: p.name }));
-        projectsLoaded = true;
-      })
-      .catch(() => {
-        if (cancelled) return;
-        projects = [];
-        projectsLoaded = true;
-      });
+    untrack(() => {
+      projectsLoaded = false;
+      void loadProjects(orgId);
+    });
     return () => {
-      cancelled = true;
+      projectsSeq++;
     };
   });
 
@@ -255,6 +266,7 @@
         organizationId: org.id,
         projectIds: effectiveProjectIds,
       });
+      if (res.existing) toastStore.info('Opened the dashboard made from this source earlier');
       await goto(`/dashboard?id=${encodeURIComponent(res.dashboardId)}`);
     } catch (err) {
       toastStore.error(err instanceof Error ? err.message : 'Could not create the dashboard');
@@ -344,10 +356,13 @@
 <div class="container mx-auto flex flex-col gap-4 {containerPadding} {maxWidthClass}">
   <PageHeader
     {title}
-    description={infoLine}
+    description={infoLine || '\u00a0'}
     breadcrumbs={breadcrumbs}
   >
     {#snippet meta()}
+      {#if !detail && loading}
+        <span class="h-6 w-40 animate-pulse rounded-md bg-muted" aria-hidden="true"></span>
+      {/if}
       {#if detail}
         <SourceStatusDot status={detail.status} reason={detail.statusReason} showLabel />
         {#if detail.statusReason && detail.status !== 'ok'}
@@ -371,7 +386,7 @@
 
 
   {#if !projectsLoaded || (loading && !detail)}
-    <div class="py-16 text-center text-sm text-muted-foreground" role="status">Loading {kind}</div>
+    <PageSkeleton label="Loading {kind}" rows={5} rowClass="h-44" />
   {:else if error && !detail}
     <EmptyState variant="error" title="Could not load this {kind}" description={error}>
       {#snippet actions()}
@@ -380,7 +395,9 @@
       {/snippet}
     </EmptyState>
   {:else if detail && org}
-    <div class="flex gap-5 overflow-x-auto border-b border-border" role="tablist" aria-label="{kind === 'host' ? 'Host' : 'Service'} views">
+    <div class="flex gap-5 overflow-x-auto border-b border-border">
+      <!-- Only tabs inside the tab list: the catalog link sits beside it. -->
+      <div {@attach keyboardTabs()} class="flex gap-5" role="tablist" aria-label="{kind === 'host' ? 'Host' : 'Service'} views">
       {#each tabs as tab (tab.id)}
         <button
           type="button"
@@ -396,6 +413,7 @@
           {tab.label}
         </button>
       {/each}
+      </div>
       <!-- Every metric of the source lives in the catalog, filtered on it. -->
       <a
         class="-mb-px inline-flex items-center gap-1 whitespace-nowrap border-b-2 border-transparent px-0.5 pb-2 text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -485,6 +503,8 @@
           from={win.from}
           to={win.to}
         />
+      {:else if (activeTab === 'logs' || activeTab === 'traces') && projectsError}
+        <LoadError message="Could not load projects" onRetry={() => org && void loadProjects(org.id)} />
       {:else if activeTab === 'logs'}
         <SourceLogsTab {kind} {name} projectIds={tabProjectIds} from={win.from} to={win.to} />
       {:else if activeTab === 'traces'}

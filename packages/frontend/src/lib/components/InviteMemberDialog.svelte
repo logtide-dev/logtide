@@ -8,6 +8,7 @@
   import UserPlus from '@lucide/svelte/icons/user-plus';
   import Mail from '@lucide/svelte/icons/mail';
   import type { OrgRole } from '@logtide/shared';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     onSubmit: (data: { email: string; role: OrgRole }) => Promise<{ type: 'notification_sent' | 'email_sent'; message: string }>;
@@ -113,15 +114,11 @@
       </div>
 
       {#if error}
-        <div class="text-sm text-destructive bg-destructive/10 p-3 rounded-md">
-          {error}
-        </div>
+        <Notice tone="danger" compact text={error} />
       {/if}
 
       {#if successMessage}
-        <div class="text-sm text-success-text bg-success/10 p-3 rounded-md">
-          {successMessage}
-        </div>
+        <Notice tone="success" compact text={successMessage} />
       {/if}
 
       <DialogFooter>

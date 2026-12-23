@@ -85,20 +85,30 @@ const SEVERITY_TONES: Record<string, Tone> = {
   critical: PURPLE,
 };
 
+/**
+ * One meaning per colour, everywhere: amber waits for somebody, red is failing now, blue is being
+ * handled, green is fine or done, grey is set aside.
+ */
 const STATE_TONES: Record<string, Tone> = {
-  open: NEUTRAL,
-  acknowledged: AMBER,
-  resolved: GREEN,
-  false_positive: GRAY,
+  open: AMBER,
+  warning: AMBER,
   firing: RED,
+  down: RED,
+  failed: RED,
+  acknowledged: BLUE,
+  in_progress: BLUE,
+  resolved: GREEN,
   ok: GREEN,
   up: GREEN,
-  down: RED,
   active: GREEN,
+  false_positive: GRAY,
+  ignored: GRAY,
+  muted: GRAY,
   snoozed: GRAY,
+  paused: GRAY,
   disabled: GRAY,
+  unknown: GRAY,
   pending: NEUTRAL,
-  failed: RED,
 };
 
 const ALIASES = {
@@ -112,6 +122,7 @@ type Kind = keyof typeof ALIASES;
 const LABEL_OVERRIDES: Record<string, string> = {
   acknowledged: 'Acknowledged',
   false_positive: 'False positive',
+  in_progress: 'In progress',
   warn: 'Warning',
   ok: 'OK',
 };

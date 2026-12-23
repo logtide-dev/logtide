@@ -34,7 +34,7 @@ import type { RepartitionRunner } from './repartition.js';
 import { TraceTotals, type AfterCheck, type TotalsPlan, type TraceTotalsOptions } from './trace-totals.js';
 import {
   HASH_SQL, HOUR_MS, HOUR_SQL, HOURLY, HOURLY_KEYS, HOURLY_LOCK, HOURLY_NEW, HOURLY_SPLIT, HOURLY_STATE, HOURLY_TOTALS, HOURLY_TOUCHED, inHoursSql, OBSOLETE,
-  floorParams, recordSplitsSql, TABLES, touchArrivedSql, touchCutSql, traceHour, tracesOfRangeSql, VIEWS, type HourSpan,
+  floorParams, recordSplitsSql, TABLES, touchArrivedSql, touchCutSql, touchStoredSql, traceHour, tracesOfRangeSql, VIEWS, type HourSpan,
 } from './traces-by-hour-sql.js';
 
 export {
@@ -54,6 +54,9 @@ export interface TracesByHourOptions {
   staleMs?: number;
   /** Pause after a failed build, doubled each time up to an hour. */
   retryMs?: number;
+  /** A nightly check that the new traces did not hold still for is tried again this much later, this many times. */
+  verifyAgainMs?: number;
+  verifyAgain?: number;
   /** The tables of one insert are committed one after the other: wait this long before trusting a part to be everywhere. */
   graceMs?: number;
   /**
@@ -83,6 +86,7 @@ export interface TracesByHourOptions {
 const DEFAULTS = {
   build: true, totals: {}, passMs: 5_000, auditMs: 60_000, settleMs: 30_000, staleMs: 15 * 60_000, retryMs: 60_000, graceMs: 2_000,
   readWaitMs: 5_000, rowShare: 0.5, totalsFrom: 1_000_000, windowTraces: 2_000, maxBacklog: 20_000_000, deleteWaitMs: 2 * 60_000, verifyMs: 10 * 60_000,
+  verifyAgainMs: 20 * 60_000, verifyAgain: 3,
 };
 /** For tests on a new database: ready at once, for any range, however little it holds. */
 export const TRACES_ALWAYS_BY_HOUR: TracesByHourOptions = { settleMs: 0, firstHour: -(2 ** 31), rowShare: Infinity, readWaitMs: 10_000, passMs: 200, totals: { minHours: 1, closeMs: 0, quietMs: 500, keepMs: 1_000, rest: 1 } };
@@ -129,6 +133,7 @@ export class TracesByHour {
   private next: Promise<void> | null = null;
   private failures = 0;
   private buildNotBefore = 0;
+  private checkAgain: ReturnType<typeof setTimeout> | undefined;
   private lastMessage = '';
   /** The floors as the last parts() saw them (floorParams). A later delete only makes a touch reach hours nobody reads. */
   private floors: Record<string, unknown> = floorParams([]);
@@ -143,6 +148,7 @@ export class TracesByHour {
 
   stop(): void {
     this.stopped = true;
+    clearTimeout(this.checkAgain);
   }
 
   private log(message: string): void {
@@ -349,11 +355,15 @@ export class TracesByHour {
   private async settleNew(): Promise<void> {
     let todo = await this.parts(HOURLY_NEW);
     const handled = new Set<string>();
+    let missed = false;
     for (let round = 0; todo.length > 0; round++) {
-      if (round === 10) throw new Error('the new traces keep being merged');
+      if (round === 10) throw new MergingError('the new traces keep being merged');
       if (todo.reduce((sum, p) => sum + p.rows, 0) > this.o.maxBacklog) throw new BacklogError('too many traces were not looked at');
-      await this.recordSplits(HOURLY_NEW, todo);
-      const active = new Set((await this.parts(HOURLY_NEW)).map((p) => p.name));
+      const again = await this.recordSplits(HOURLY_NEW, todo, '1', missed);
+      const now = await this.parts(HOURLY_NEW);
+      const active = new Set(now.map((p) => p.name));
+      // A second touch is blind to a part merged away meanwhile: the merged one is then taken with every hour of its traces.
+      missed = again && todo.some((o) => !active.has(o.name) && now.some((n) => n.lo <= o.lo && n.hi >= o.hi));
       for (const p of todo.filter((t) => active.has(t.name))) {
         handled.add(p.name);
         if (p.ageMs > this.o.graceMs) await this.long.command(`ALTER TABLE ${HOURLY_NEW} DROP PART '${p.name}'`).catch(() => undefined);
@@ -363,8 +373,12 @@ export class TracesByHour {
     }
   }
 
-  /** `touch` selects among the rows those whose hours need a new total. */
-  private async recordSplits(table: string, parts: Part[], touch = '1'): Promise<void> {
+  /**
+   * `touch` selects among the rows those whose hours need a new total, `every`
+   * touches all hours of their traces. True when a second touch was called for.
+   */
+  private async recordSplits(table: string, parts: Part[], touch = '1', every = false): Promise<boolean> {
+    let again = false;
     for (let i = 0; i < parts.length;) {
       const names = [parts[i].name];
       for (let rows = parts[i++].rows; i < parts.length && rows + parts[i].rows <= BATCH_ROWS; i++) {
@@ -372,15 +386,30 @@ export class TracesByHour {
         names.push(parts[i].name);
       }
       const source = `SELECT project_id, trace_id FROM ${table} WHERE _part IN {names:Array(String)}`;
-      const started = Date.now();
       const touches = await this.totals.exist();
       // The touch first: were the process to die in between, the next one would not see any more which splits are new.
       const floors = this.floors;
-      if (touches) await this.long.command(touchArrivedSql(`${source} AND ${touch}`), { names, ...floors });
+      const keys = touches ? new Set((await this.parts(HOURLY_KEYS)).map((p) => p.name)) : null;
+      const started = Date.now();
+      if (touches) await this.long.command(touchArrivedSql(`${source} AND ${touch}`, every), { names, ...floors });
       await this.long.command(recordSplitsSql(source), { names });
+      if (!keys) continue;
       // An hour may be counted quietMs after its last touch, and the splits must be there by then; this measures from before the touch.
-      if (touches && Date.now() - started > this.totals.quietMs * 0.8) await this.long.command(touchArrivedSql(`${source} AND ${touch}`, true), { names, ...floors });
+      if (Date.now() - started > this.totals.quietMs * 0.8) {
+        again = true;
+        await this.long.command(touchArrivedSql(`${source} AND ${touch}`, true), { names, ...floors });
+        continue;
+      }
+      // The record reads the keys again. A partial stored since the touch read them
+      // is recorded as split now and no later touch takes its hour, so a count made
+      // meanwhile would keep the trace there. Its key is in a part that was not
+      // there before the touch: nothing stored meanwhile, nothing to read.
+      const fresh = (await this.parts(HOURLY_KEYS)).map((p) => p.name).filter((name) => !keys.has(name));
+      if (fresh.length === 0) continue;
+      again = true;
+      await this.long.command(touchStoredSql(source), { names, fresh });
     }
+    return again;
   }
 
   // --------------------------------------------------------------------------
@@ -579,6 +608,29 @@ export class TracesByHour {
     await within(this.o.verifyMs, 'it took too long', (signal) => this.check(signal));
   }
 
+  /**
+   * verify() for the nightly retention. When the new traces do not hold still
+   * for it, it is tried again later: it is what corrects whatever else went
+   * wrong, and the next retention is a day away.
+   */
+  async verifyTonight(again = this.o.verifyAgain): Promise<void> {
+    clearTimeout(this.checkAgain);
+    try {
+      await this.verify();
+    } catch (err) {
+      if (!(err instanceof MergingError)) throw err;
+      if (again <= 0) {
+        // Not through log(), which leaves out a line that repeats the last one: tomorrow's counts as well.
+        (this.o.log ?? ((m: string) => console.warn(m)))(`[ClickHouse] The trace summaries by hour were not checked tonight: ${err.message}`);
+        return;
+      }
+      this.checkAgain = setTimeout(() => {
+        if (this.stopped) return;
+        this.verifyTonight(again - 1).catch((e) => this.log(`Checking the trace summaries by hour failed: ${errorText(e)}`));
+      }, this.o.verifyAgainMs).unref();
+    }
+  }
+
   private async check(signal: AbortSignal): Promise<void> {
     if (!(await this.exists(HOURLY_STATE))) return;
     const state = await this.long.rows<{ step: string; name: string; value: string }>(`SELECT step, name, value FROM ${HOURLY_STATE} FINAL WHERE step IN ('ready', 'floor')`, {}, signal);
@@ -686,3 +738,4 @@ export class TracesByHour {
 }
 
 class BacklogError extends Error {}
+class MergingError extends Error {}

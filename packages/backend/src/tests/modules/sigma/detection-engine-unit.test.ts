@@ -13,7 +13,7 @@ const dbState = vi.hoisted(() => ({
 
 vi.mock('../../../database/connection.js', () => {
     const builder: any = {
-        selectAll: () => builder,
+        select: () => builder,
         where: (...args: any[]) => {
             if (typeof args[0] === 'function') {
                 const eb: any = (...cmp: any[]) => ({ cmp });
@@ -29,7 +29,9 @@ vi.mock('../../../database/connection.js', () => {
         },
         execute: async () => dbState.rows,
     };
-    return { db: { selectFrom: () => builder } };
+    // Tables other than the rules (mappings, overrides) are empty.
+    const empty: any = { select: () => empty, selectAll: () => empty, where: () => empty, execute: async () => [] };
+    return { db: { selectFrom: (table: string) => (table === 'sigma_rules' ? builder : empty) } };
 });
 
 import { SigmaDetectionEngine } from '../../../modules/sigma/detection-engine.js';
@@ -105,8 +107,8 @@ describe('SigmaDetectionEngine (unit)', () => {
             expect(m.ruleLevel).toBe('high');
             expect(m.ruleTags).toEqual(['attack.t1059']);
             expect(m.matchedAt).toBeInstanceOf(Date);
-            // The field key carries the modifier, which is not a log field
-            expect(m.matchedFields).toEqual({});
+            // The modifier on the key does not hide the field
+            expect(m.matchedFields).toEqual({ message: 'an ATTACK happened' });
         });
 
         it('does not match when the detection does not match', async () => {
@@ -224,10 +226,12 @@ describe('SigmaDetectionEngine (unit)', () => {
 
         it('keeps arrays and nulls as leaf values when flattening metadata', async () => {
             dbState.rows = [row({
+                // a rule checked by this version, so it reads as the specification says
+                support_version: 1,
                 detection: {
                     selection: { 'metadata.tags': '*admin*' },
                     filter: { 'metadata.extra|exists': true },
-                    condition: 'selection and not filter',
+                    condition: 'selection and filter',
                 },
             })];
             const result = await SigmaDetectionEngine.evaluateLog(
@@ -235,7 +239,7 @@ describe('SigmaDetectionEngine (unit)', () => {
                 ORG,
             );
             expect(result.matched).toBe(true);
-            expect(result.matchedRules[0].matchedFields).toEqual({ 'metadata.tags': ['admin'] });
+            expect(result.matchedRules[0].matchedFields).toEqual({ 'metadata.tags': ['admin'], 'metadata.extra': null });
         });
 
         it('ignores keyword-list and non-object patterns when extracting fields', async () => {

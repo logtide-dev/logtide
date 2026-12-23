@@ -89,6 +89,16 @@ export function wordRegex(token: string): string {
  * Empty terms are ignored; a group with no usable term adds nothing.
  */
 export function compileTextQuery(text: TextQuery, queryParams: Record<string, unknown>): string[] {
+  return joinTerms(text, termCompiler(queryParams).term);
+}
+
+/** One term of a boolean expression, where a blank phrase is matched as written, like the in-memory matcher. */
+export function compileTerm(t: TextTerm, queryParams: Record<string, unknown>): string {
+  const { phrase, term } = termCompiler(queryParams);
+  return term(t) ?? phrase(t.value);
+}
+
+function termCompiler(queryParams: Record<string, unknown>) {
   let next = 0;
   const param = (value: string): string => {
     let name = `p_tq${next++}`;
@@ -110,6 +120,10 @@ export function compileTextQuery(text: TextQuery, queryParams: Record<string, un
     return parts.length === 1 ? parts[0] : `(${parts.join(' AND ')})`;
   };
 
+  return { phrase, term };
+}
+
+function joinTerms(text: TextQuery, term: (t: TextTerm) => string | null): string[] {
   const conditions: string[] = [];
   for (const t of text.all) {
     const sql = term(t);

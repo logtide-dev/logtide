@@ -41,7 +41,7 @@ it.each([
   ['a OR OR b', 'OR needs a term on both sides', 2],
   ['AND a', 'AND needs a term on both sides', 0],
   ['-a OR b', 'OR cannot join excluded terms', 3],
-  ['a OR env:x', 'OR can only join free-text terms, or values of the same field; use key:(a OR b)', 2],
+  ['a OR env:x', 'OR between different conditions needs parentheses: (a) OR (env:x)', 2],
 ])('rejects %j', (q, message, position) => expectError(q, message, position));
 
 it.each(TOKEN_INPUTS)('tokens cover every non-whitespace char of %j', (q) =>
@@ -83,7 +83,7 @@ it('an empty phrase in an OR chain leaves the other side as a required term', ()
 });
 
 it('reports the first error by position', () => {
-  expectError('a OR foo(bar)', 'Parentheses are only supported in field lists like key:(a OR b); put text in quotes to search for it', 8);
+  expectError('a OR foo(bar)', 'Parentheses group whole terms, like (a OR b); put text in quotes to search for them', 8);
   expectError('OR a "open', 'OR needs a term on both sides', 0);
 });
 

@@ -24,8 +24,11 @@ import type {
 } from '@logtide/shared';
 import { dashboardVariablesSchema, collectVariableRefs } from './variables.js';
 import { metricExplorerQuerySchema } from '../metrics/query/schema.js';
+import { PANEL_IDS_CEILING, PANELS_CEILING } from './limits.js';
 
 const levelEnum = z.enum(['debug', 'info', 'warn', 'error', 'critical']);
+// A list of choices never needs more entries than there are choices.
+const levelList = z.array(levelEnum).max(levelEnum.options.length);
 
 // One shared preset list for every window-scoped panel (#305). The catalog
 // lives in @logtide/shared so the config forms and this validator can never
@@ -38,7 +41,7 @@ const timeSeriesSchema = z.object({
   source: z.literal('logs'),
   projectId: z.string().guid().nullable(),
   interval: timeRangeEnum,
-  levels: z.array(levelEnum).min(1),
+  levels: levelList.min(1),
   service: z.string().max(200).nullable(),
   // Optional per-level legend/tooltip labels. Absent on every dashboard saved
   // before this field existed, so it must stay optional. .strict() rejects
@@ -82,7 +85,7 @@ const topNTableBaseSchema = z.object({
   projectId: z.string().guid().nullable(),
   interval: timeRangeEnum,
   showLastSeen: z.boolean().optional(),
-  levels: z.array(levelEnum).optional(),
+  levels: levelList.optional(),
   service: z.string().max(200).nullable().optional(),
 });
 
@@ -106,7 +109,7 @@ const liveLogStreamSchema = z.object({
   source: z.literal('logs'),
   projectId: z.string().guid().nullable(),
   service: z.string().max(200).nullable(),
-  levels: z.array(levelEnum).min(1),
+  levels: levelList.min(1),
   maxRows: z.number().int().min(10).max(100),
 });
 
@@ -115,7 +118,7 @@ const alertStatusSchema = z.object({
   title: z.string().min(1).max(100),
   source: z.literal('alerts'),
   projectId: z.string().guid().nullable(),
-  ruleIds: z.array(z.string().guid()),
+  ruleIds: z.array(z.string().guid()).max(PANEL_IDS_CEILING),
   showHistory: z.boolean(),
   limit: z.number().int().min(3).max(20),
 });
@@ -138,7 +141,7 @@ const traceLatencySchema = z.object({
   projectId: z.string().guid().nullable(),
   serviceName: z.string().max(200).nullable(),
   timeRange: timeRangeEnum,
-  showPercentiles: z.array(z.enum(['p50', 'p95', 'p99'])).min(1),
+  showPercentiles: z.array(z.enum(['p50', 'p95', 'p99'])).min(1).max(3),
 });
 
 const traceVolumeSchema = z.object({
@@ -159,7 +162,8 @@ const detectionEventsSchema = z.object({
   timeRange: timeRangeEnum,
   severities: z
     .array(z.enum(['critical', 'high', 'medium', 'low', 'informational']))
-    .min(1),
+    .min(1)
+    .max(5),
 });
 
 const monitorStatusSchema = z.object({
@@ -167,7 +171,7 @@ const monitorStatusSchema = z.object({
   title: z.string().min(1).max(100),
   source: z.literal('monitors'),
   projectId: z.string().guid().nullable(),
-  monitorIds: z.array(z.string().guid()),
+  monitorIds: z.array(z.string().guid()).max(PANEL_IDS_CEILING),
   limit: z.number().int().min(3).max(20),
 });
 
@@ -194,7 +198,7 @@ const activityOverviewSchema = z.object({
   source: z.literal('mixed'),
   projectId: z.string().guid().nullable(),
   timeRange: timeRangeEnum,
-  series: z.array(activityOverviewSeriesEnum).min(1),
+  series: z.array(activityOverviewSeriesEnum).min(1).max(activityOverviewSeriesEnum.options.length),
 });
 
 // fieldPrefix is interpolated into the metadata JSON key of the topValues SQL
@@ -214,7 +218,7 @@ const geoMapSchema = z.object({
   // fields are missing. Absent or null = try the usual names. Same charset as
   // reservoir's metadata key check (a second barrier).
   ipField: z.string().regex(/^[a-zA-Z_][a-zA-Z0-9_.]{0,63}$/).nullable().optional(),
-  levels: z.array(levelEnum),
+  levels: levelList,
   service: z.string().max(200).nullable(),
   hostname: z.string().max(200).nullable(),
 });
@@ -231,11 +235,11 @@ const logTableBaseSchema = z.object({
   projectId: z.string().guid().nullable(),
   mode: z.enum(['snapshot', 'live']),
   timeRange: timeRangeEnum,
-  levels: z.array(levelEnum),
+  levels: levelList,
   service: z.string().max(200).nullable(),
   maxRows: z.number().int().min(10).max(100),
   columns: z.array(z.string().min(1).max(200)).max(10),
-  builtinColumns: z.array(builtinLogColumnEnum),
+  builtinColumns: z.array(builtinLogColumnEnum).max(builtinLogColumnEnum.options.length),
   wrapCells: z.boolean(),
 });
 
@@ -386,7 +390,7 @@ export const panelRegistry: Record<RegisteredPanelType, BackendPanelDefinition> 
 
 const panelLayoutSchema = z.object({
   x: z.number().int().min(0).max(11),
-  y: z.number().int().min(0),
+  y: z.number().int().min(0).max(1_000_000),
   w: z.number().int().min(1).max(12),
   h: z.number().int().min(1).max(20),
 });
@@ -400,7 +404,7 @@ export const panelInstanceSchema = z.object({
 export const dashboardDocumentSchema = z
   .object({
     schema_version: z.number().int().min(1),
-    panels: z.array(panelInstanceSchema),
+    panels: z.array(panelInstanceSchema).max(PANELS_CEILING),
     variables: dashboardVariablesSchema.optional(),
   })
   .superRefine((doc, ctx) => {

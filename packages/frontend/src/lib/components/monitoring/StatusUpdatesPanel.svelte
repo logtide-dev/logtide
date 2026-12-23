@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ListKeys from '$lib/components/app/ListKeys.svelte';
   import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import { goto } from '$app/navigation';
@@ -21,10 +22,12 @@
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import { projectLabel } from '$lib/utils/scope-projects';
-  import { severityTone, stateTone } from '$lib/utils/severity';
+  import { severityTone } from '$lib/utils/severity';
   import AlertTriangle from '@lucide/svelte/icons/triangle-alert';
   import MessageSquarePlus from '@lucide/svelte/icons/message-square-plus';
   import Plus from '@lucide/svelte/icons/plus';
+  import MoreActions from '$lib/components/app/MoreActions.svelte';
+  import StateBadge from '$lib/components/app/StateBadge.svelte';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import StatusUpdateForm from './StatusUpdateForm.svelte';
   import {
@@ -217,6 +220,8 @@
     toastStore.success('Status update deleted');
     await load();
   }
+
+  let list = $state<HTMLElement | null>(null);
 </script>
 
 <div class="space-y-4">
@@ -245,11 +250,11 @@
       description="Publish an update to tell visitors about an incident or a degraded service."
     />
   {:else}
-    <ul class="space-y-2">
+    <ListKeys {list} />
+    <ul bind:this={list} class="space-y-2">
       {#each items as item (item.id)}
         {@const sevTone = severityTone(statusUpdateSeverityTone(item.severity))}
-        {@const statusTone = stateTone(item.status)}
-        <li class="rounded-lg border bg-card px-4 py-3" data-testid="status-update-row">
+        <li data-list-row class="rounded-lg border bg-card px-4 py-3" data-testid="status-update-row">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex min-w-0 flex-wrap items-center gap-2">
               <span
@@ -258,30 +263,16 @@
                 {statusUpdateSeverityLabel(item.severity)}
               </span>
               <span class="text-sm font-medium">{item.title}</span>
-              <span
-                class="inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium {statusTone.badge}"
-              >
-                {statusUpdateStatusLabel(item.status)}
-              </span>
+              <StateBadge state={item.status} label={statusUpdateStatusLabel(item.status)} />
             </div>
-            <div class="flex items-center gap-1">
-              <Button
-                variant="ghost"
-                size="sm"
-                onclick={() => openPostUpdate(item)}
-                aria-label="Post an update to {item.title}"
-              >
-                <MessageSquarePlus class="h-4 w-4" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onclick={() => askDelete(item)}
-                aria-label="Delete {item.title}"
-              >
-                <Trash2 class="h-4 w-4 text-destructive-text" />
-              </Button>
-            </div>
+            <MoreActions
+              row
+              label="Actions for {item.title}"
+              actions={[
+                { label: 'Post an update', icon: MessageSquarePlus, onSelect: () => openPostUpdate(item) },
+                { label: 'Delete', icon: Trash2, destructive: true, onSelect: () => askDelete(item) },
+              ]}
+            />
           </div>
           {#if item.monitorIds.length > 0}
             <div class="mt-2 flex flex-wrap gap-1.5">

@@ -7,11 +7,15 @@
   import { createBoundaryHandler } from "@logtide/sveltekit";
   import ResetOnNavigate from "$lib/components/shell/ResetOnNavigate.svelte";
   import { installAuthFetchInterceptor } from "$lib/api/fetch-interceptor";
+  import { startPreferenceSync } from "$lib/stores/account-preferences";
 
   const onerror = createBoundaryHandler('RootLayout');
 
   // Install the global 401 handler once, before any API request fires.
   installAuthFetchInterceptor();
+
+  // Time zone, clock and theme follow the signed-in account.
+  startPreferenceSync();
 
   // Track client-side navigations as page views
   afterNavigate(({ to, type }) => {
@@ -34,7 +38,7 @@
     <ResetOnNavigate {reset} />
     <div class="min-h-screen flex items-center justify-center p-4 bg-background">
       <div class="text-center space-y-4">
-        <h1 class="text-4xl font-bold text-destructive">Something went wrong</h1>
+        <h1 class="text-4xl font-bold text-destructive-text">Something went wrong</h1>
         <p class="text-muted-foreground">An unexpected error occurred.</p>
         <button class="px-4 py-2 bg-primary text-primary-foreground rounded-md" onclick={reset}>
           Try again

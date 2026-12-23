@@ -16,6 +16,9 @@ import { authenticationService } from './authentication-service.js';
 import { providerService, MASKED_SECRET } from './provider-service.js';
 import { usersService } from '../users/service.js';
 import { config } from '../../config/index.js';
+import { keyByIp } from '../../utils/rate-limit-key.js';
+import { limitSignIn, TooManySignInsError } from './login-throttle.js';
+import { isWrongSignIn } from './wrong-sign-in.js';
 import { settingsService } from '../settings/service.js';
 import { bootstrapService } from '../bootstrap/service.js';
 import { auditLogService } from '../audit-log/service.js';
@@ -23,8 +26,8 @@ import { isLoginDenied, loginDeniedBody } from '../../extensions/login-guard.js'
 
 // Validation schemas
 const ldapLoginSchema = z.object({
-  username: z.string().min(1, 'Username is required'),
-  password: z.string().min(1, 'Password is required'),
+  username: z.string().min(1, 'Username is required').max(320),
+  password: z.string().min(1, 'Password is required').max(1024),
 });
 
 const createProviderSchema = z.object({
@@ -48,8 +51,8 @@ const updateProviderSchema = z.object({
 });
 
 const linkIdentitySchema = z.object({
-  username: z.string().optional(),
-  password: z.string().optional(),
+  username: z.string().max(320).optional(),
+  password: z.string().max(1024).optional(),
 });
 
 /**
@@ -71,6 +74,7 @@ export async function publicAuthRoutes(fastify: FastifyInstance) {
       rateLimit: {
         max: config.AUTH_RATE_LIMIT_LOGIN, // Same limit as login attempts
         timeWindow: config.AUTH_RATE_LIMIT_WINDOW,
+        keyGenerator: keyByIp,
       },
     },
     handler: async (request, reply) => {
@@ -127,7 +131,7 @@ export async function publicAuthRoutes(fastify: FastifyInstance) {
       error_description?: string;
       [key: string]: string | string[] | undefined;
     };
-  }>('/providers/:slug/callback', async (request, reply) => {
+  }>('/providers/:slug/callback', { config: { rateLimit: { keyGenerator: keyByIp } } }, async (request, reply) => {
     // Frontend URL for redirects (defaults to localhost:3000 in development)
     const frontendUrl = config.FRONTEND_URL || (config.NODE_ENV === 'production' ? '' : 'http://localhost:3000');
 
@@ -156,7 +160,7 @@ export async function publicAuthRoutes(fastify: FastifyInstance) {
 
       // Redirect to frontend with session token
       // The frontend will store the token and redirect to dashboard
-      const redirectUrl = `${frontendUrl}/auth/callback?token=${result.session.token}&expires=${result.session.expiresAt.toISOString()}&new_user=${result.isNewUser}`;
+      const redirectUrl = `${frontendUrl}/auth/callback?token=${result.session.token}&expires=${result.session.expiresAt.toISOString()}&new_user=${result.isNewUser}&state=${encodeURIComponent(state)}`;
       return reply.redirect(redirectUrl);
     } catch (error) {
       // Extension login guard denial: send the user where the guard said.
@@ -179,6 +183,7 @@ export async function publicAuthRoutes(fastify: FastifyInstance) {
       rateLimit: {
         max: config.AUTH_RATE_LIMIT_LOGIN,
         timeWindow: config.AUTH_RATE_LIMIT_WINDOW,
+        keyGenerator: keyByIp,
       },
     },
     handler: async (request, reply) => {
@@ -193,7 +198,11 @@ export async function publicAuthRoutes(fastify: FastifyInstance) {
           return reply.status(401).send({ error: 'Email and password are required' });
         }
 
-        const result = await authenticationService.authenticateWithProvider(slug, body);
+        // An unknown name and a known one count alike, as at the local sign-in.
+        const result = await limitSignIn(
+          { account: `${slug}/${body.username}`, ip: keyByIp(request), isWrong: isWrongSignIn },
+          () => authenticationService.authenticateWithProvider(slug, body)
+        );
 
         await auditLogService.record({
           action: 'auth.login_succeeded',
@@ -221,6 +230,10 @@ export async function publicAuthRoutes(fastify: FastifyInstance) {
             error: 'Validation error',
             details: error.issues,
           });
+        }
+
+        if (error instanceof TooManySignInsError) {
+          return reply.status(429).header('Retry-After', String(error.retryAfterSeconds)).send({ error: error.message });
         }
 
         if (isLoginDenied(error)) {
@@ -257,6 +270,13 @@ async function getAuthenticatedUser(request: any): Promise<{ id: string; email: 
  */
 export async function authenticatedAuthRoutes(fastify: FastifyInstance) {
   // Get current user's linked identities
+  // Linking an identity can take a password of the provider: it counts like a sign-in.
+  const linkRateLimit = {
+    max: config.AUTH_RATE_LIMIT_LOGIN,
+    timeWindow: config.AUTH_RATE_LIMIT_WINDOW,
+    keyGenerator: keyByIp,
+  };
+
   fastify.get('/me/identities', async (request, reply) => {
     const user = await getAuthenticatedUser(request);
     if (!user) {
@@ -280,7 +300,7 @@ export async function authenticatedAuthRoutes(fastify: FastifyInstance) {
   fastify.post<{
     Params: { slug: string };
     Body: { username?: string; password?: string };
-  }>('/me/identities/:slug', async (request, reply) => {
+  }>('/me/identities/:slug', { config: { rateLimit: linkRateLimit } }, async (request, reply) => {
     try {
       const user = await getAuthenticatedUser(request);
       if (!user) {

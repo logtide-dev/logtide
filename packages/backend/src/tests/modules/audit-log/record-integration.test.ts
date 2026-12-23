@@ -180,7 +180,8 @@ vi.mock('../../../queue/jobs/invitation-email.js', () => ({
   },
 }));
 
-vi.mock('../../../modules/notifications/service.js', () => ({
+vi.mock('../../../modules/notifications/service.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../modules/notifications/service.js')>()),
   notificationsService: {
     createNotification: vi.fn(() => Promise.resolve({ id: 'test-notification-id' })),
   },

@@ -129,10 +129,10 @@ test.describe('Empty States', () => {
   test('Alert history shows empty state when no alerts triggered', async ({ page }) => {
     await page.goto(`${TEST_FRONTEND_URL}/dashboard/alerts`);
 
-    // History is the second tab on the alerts page; with no alerts fired it is an empty table
+    // History is the second tab on the alerts page; with no alerts fired it says so
     await page.getByRole('tab', { name: 'History' }).click();
     await expect(page.getByRole('tab', { name: 'History' })).toHaveAttribute('aria-selected', 'true');
-    await expect(page.getByRole('tabpanel', { name: 'History' }).getByText('No results')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('tabpanel', { name: 'History' }).getByText('No alerts yet')).toBeVisible({ timeout: 10000 });
   });
 
   test('Project settings shows the project and empty API key and receiver lists', async ({ page }) => {

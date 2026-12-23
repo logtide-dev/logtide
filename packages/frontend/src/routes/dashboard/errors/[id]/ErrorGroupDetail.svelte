@@ -22,8 +22,10 @@
 	} from '$lib/api/exceptions';
 	import { organizationsAPI } from '$lib/api/organizations';
 	import { apiKeysAPI, type ApiKey } from '$lib/api/api-keys';
+	import { formatTimestamp } from '$lib/utils/datetime';
 	import { toastStore } from '$lib/stores/toast';
 	import { layoutStore } from '$lib/stores/layout';
+	import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
 	import RefreshControl from '$lib/components/app/RefreshControl.svelte';
 	import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
@@ -35,6 +37,7 @@
 	import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '$lib/components/ui/card';
 	import * as Tabs from '$lib/components/ui/tabs';
 	import Spinner from '$lib/components/Spinner.svelte';
+	import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
 	import {
 		ErrorGroupHeader,
 		LatestEventPanel,
@@ -46,9 +49,13 @@
 		buildTraceHref,
 	} from '$lib/components/exceptions/error-group-links';
 	import { createRequestGuard } from '$lib/components/exceptions/request-guard';
+	import IssuePanel from '$lib/components/errors/IssuePanel.svelte';
+	import LoadError from '$lib/components/pipelines/LoadError.svelte';
 	import FileText from '@lucide/svelte/icons/file-text';
 	import Key from '@lucide/svelte/icons/key';
 	import GitMerge from '@lucide/svelte/icons/git-merge';
+	import Notice from '$lib/components/app/Notice.svelte';
+	import GoLink from '$lib/components/app/GoLink.svelte';
 
 	const TREND_BUCKETS = 48;
 	const MAX_TREND_RANGE_MS = 90 * 24 * 60 * 60 * 1000;
@@ -66,19 +73,23 @@
 	let error = $state('');
 	let updating = $state(false);
 	let merging = $state(false);
+	let mergeOpen = $state(false);
 
 	// Latest event navigation
 	let currentEvent = $state<ErrorGroupEvent | null>(null);
 	let hasOlder = $state(false);
 	let hasNewer = $state(false);
 	let eventLoading = $state(false);
+	let eventFailed = $state(false);
 
 	// Trend
 	let trend = $state<ErrorGroupTrendsResult | null>(null);
+	let trendFailed = $state(false);
 
 	// Associated logs
 	let logs = $state<ErrorGroupLog[]>([]);
 	let logsTotal = $state(0);
+	let logsFailed = $state(false);
 	let loadingMore = $state(false);
 	let logsPage = $state(1);
 	const logsPerPage = 10;
@@ -131,7 +142,10 @@
 		hasOlder = false;
 		hasNewer = false;
 		logs = [];
+		logsTotal = 0;
 		logsPage = 1;
+		eventFailed = false;
+		logsFailed = false;
 		duplicates = [];
 
 		try {
@@ -161,6 +175,8 @@
 				logs = logsResult.logs;
 				logsTotal = logsResult.total;
 			}
+			eventFailed = !eventsResult;
+			logsFailed = !logsResult;
 			apiKeys = keysResult?.apiKeys ?? [];
 			members = (membersResult?.members ?? []).map((m) => ({
 				id: m.user.id,
@@ -222,9 +238,45 @@
 				to,
 				buckets: TREND_BUCKETS,
 			});
-			if (trendGuard.isLatest(token)) trend = result;
+			if (trendGuard.isLatest(token)) {
+				trend = result;
+				trendFailed = false;
+			}
 		} catch {
-			if (!quiet && trendGuard.isLatest(token)) trend = null;
+			if (!quiet && trendGuard.isLatest(token)) {
+				trend = null;
+				trendFailed = true;
+			}
+		}
+	}
+
+	async function retryEvent() {
+		const id = groupId;
+		eventFailed = false;
+		eventLoading = true;
+		try {
+			const result = await getErrorGroupEvents({ groupId: id, organizationId, limit: 1 });
+			if (id !== groupId) return;
+			currentEvent = result.events[0] ?? null;
+			hasOlder = result.hasOlder;
+			hasNewer = result.hasNewer;
+		} catch {
+			if (id === groupId) eventFailed = true;
+		} finally {
+			eventLoading = false;
+		}
+	}
+
+	async function retryLogs() {
+		const id = groupId;
+		logsFailed = false;
+		try {
+			const result = await getErrorGroupLogs({ groupId: id, organizationId, limit: logsPerPage, offset: 0 });
+			if (id !== groupId) return;
+			logs = result.logs;
+			logsTotal = result.total;
+		} catch {
+			if (id === groupId) logsFailed = true;
 		}
 	}
 
@@ -291,10 +343,23 @@
 			await loadAll(groupId, organizationId);
 		} catch (e) {
 			toastStore.error(e instanceof Error ? e.message : 'Failed to merge duplicates');
+			// The dialog stays open.
+			throw e;
 		} finally {
 			merging = false;
 		}
 	}
+
+	/** Says what a merge does before it is done: the other groups are deleted. */
+	const mergeText = $derived.by(() => {
+		if (!group) return '';
+		const n = duplicates.length;
+		const message = group.exceptionMessage ?? '';
+		const name = message
+			? `${group.exceptionType}: ${message.length > 120 ? `${message.slice(0, 120)}...` : message}`
+			: group.exceptionType;
+		return `${n.toLocaleString('en-US')} other ${n === 1 ? 'group is' : 'groups are'} joined into this one, ${name}, first seen ${formatTimestamp(group.firstSeen)}. Their events and counts move here and they are deleted; their status and assignee are not kept. This cannot be undone.`;
+	});
 
 	function getApiKeyName(log: ErrorGroupLog): string | null {
 		const apiKeyId = log.metadata?.api_key_id;
@@ -339,10 +404,7 @@
 	</PageHeader>
 
 	{#if loading}
-		<div class="flex items-center justify-center py-24">
-			<Spinner />
-			<span class="ml-3 text-muted-foreground">Loading error</span>
-		</div>
+		<PageSkeleton label="Loading error" rows={5} rowClass="h-44" />
 	{:else if error}
 		<EmptyState variant="error" title="Could not load this error" description={error}>
 			{#snippet actions()}
@@ -360,25 +422,26 @@
 			onAssign={(userId) => applyPatch({ assignedTo: userId }, 'Assignee updated')}
 		/>
 
+		{#key group.id}
+			<IssuePanel groupId={group.id} {organizationId} />
+		{/key}
+
 		{#if duplicates.length > 0}
-			<div class="mb-4 flex flex-col gap-3 rounded-lg border border-warning/40 bg-warning/10 p-4 sm:flex-row sm:items-center sm:justify-between">
-				<div class="flex items-start gap-2">
-					<GitMerge class="mt-0.5 h-5 w-5 shrink-0 text-warning-text" aria-hidden="true" />
-					<div>
-						<p class="text-sm font-medium">
-							{duplicates.length.toLocaleString('en-US')} duplicate {duplicates.length === 1 ? 'error' : 'errors'} found
-						</p>
-						<p class="text-xs text-muted-foreground">
-							Same exception type and message, split by stack fingerprint. Merge them into this error
-							({duplicates.reduce((n, d) => n + d.occurrenceCount, 0).toLocaleString('en-US')} extra occurrences).
-						</p>
-					</div>
-				</div>
-				<Button size="sm" onclick={mergeDuplicates} disabled={merging}>
-					<GitMerge class="mr-1.5 h-4 w-4" aria-hidden="true" />
-					{merging ? 'Merging' : `Merge ${duplicates.length.toLocaleString('en-US')}`}
-				</Button>
-			</div>
+			<Notice
+				tone="warning"
+				class="mb-4"
+				icon={GitMerge}
+				title="{duplicates.length.toLocaleString('en-US')} duplicate {duplicates.length === 1 ? 'error' : 'errors'} found"
+			>
+				Same exception type and message, split by stack fingerprint. Merge them into this error
+				({duplicates.reduce((n, d) => n + d.occurrenceCount, 0).toLocaleString('en-US')} extra occurrences).
+				{#snippet actions()}
+					<Button size="sm" variant="outline" class="h-8 max-md:h-11" onclick={() => (mergeOpen = true)} disabled={merging}>
+						<GitMerge aria-hidden="true" />
+						{merging ? 'Merging' : `Merge ${duplicates.length.toLocaleString('en-US')}`}
+					</Button>
+				{/snippet}
+			</Notice>
 		{/if}
 
 		<Card class="mb-4">
@@ -386,7 +449,9 @@
 				<CardTitle>Events over time</CardTitle>
 			</CardHeader>
 			<CardContent>
-				{#if trend && trend.trends[groupId]}
+				{#if trendFailed}
+					<LoadError message="Could not load the trend" onRetry={() => void loadTrend(groupId, organizationId, $scopeStore.range)} />
+				{:else if trend && trend.trends[groupId]}
 					<ErrorTrendChart counts={trend.trends[groupId]} from={trend.from} bucketMs={trend.bucketMs} />
 				{:else}
 					<p class="py-8 text-center text-sm text-muted-foreground">No trend data available</p>
@@ -397,19 +462,23 @@
 		<Tabs.Root value="event" class="w-full">
 			<Tabs.List>
 				<Tabs.Trigger value="event">Latest event</Tabs.Trigger>
-				<Tabs.Trigger value="logs">Associated logs ({logsTotal.toLocaleString('en-US')})</Tabs.Trigger>
+				<Tabs.Trigger value="logs">Associated logs{logsFailed ? '' : ` (${logsTotal.toLocaleString('en-US')})`}</Tabs.Trigger>
 			</Tabs.List>
 
 			<Tabs.Content value="event" class="mt-4">
-				<LatestEventPanel
-					event={currentEvent}
-					loading={eventLoading}
-					{hasOlder}
-					{hasNewer}
-					projectId={group.projectId}
-					onOlder={() => stepEvent('older')}
-					onNewer={() => stepEvent('newer')}
-				/>
+				{#if eventFailed}
+					<LoadError message="Could not load the latest event" onRetry={retryEvent} />
+				{:else}
+					<LatestEventPanel
+						event={currentEvent}
+						loading={eventLoading}
+						{hasOlder}
+						{hasNewer}
+						projectId={group.projectId}
+						onOlder={() => stepEvent('older')}
+						onNewer={() => stepEvent('newer')}
+					/>
+				{/if}
 			</Tabs.Content>
 
 			<Tabs.Content value="logs" class="mt-4">
@@ -422,7 +491,9 @@
 						<CardDescription>Log entries that triggered this error</CardDescription>
 					</CardHeader>
 					<CardContent>
-						{#if logs.length > 0}
+						{#if logsFailed}
+							<LoadError message="Could not load the associated logs" onRetry={retryLogs} />
+						{:else if logs.length > 0}
 							<div class="space-y-2">
 								{#each logs as log (log.id)}
 									<div class="rounded-lg border p-3 transition-colors hover:bg-accent/50">
@@ -441,19 +512,13 @@
 											</div>
 											<div class="flex flex-shrink-0 items-center gap-1">
 												{#if log.traceId}
-													<a
-														href={buildTraceHref(log.traceId, group.projectId)}
-														class="rounded-sm px-2 py-1 text-sm text-primary-text hover:underline"
-													>
+													<GoLink class="px-2" href={buildTraceHref(log.traceId, group.projectId)}>
 														View trace
-													</a>
+													</GoLink>
 												{/if}
-												<a
-													href={buildLogsWindowHref({ projectId: group.projectId, time: log.time, logId: log.id })}
-													class="rounded-sm px-2 py-1 text-sm text-primary-text hover:underline"
-												>
+												<GoLink class="px-2" href={buildLogsWindowHref({ projectId: group.projectId, time: log.time, logId: log.id })}>
 													View log
-												</a>
+												</GoLink>
 											</div>
 										</div>
 										<p class="mt-2 line-clamp-2 font-mono text-sm">{log.message}</p>
@@ -485,3 +550,11 @@
 		</Tabs.Root>
 	{/if}
 </div>
+
+<ConfirmDialog
+	bind:open={mergeOpen}
+	title="Merge duplicate errors?"
+	description={mergeText}
+	confirmLabel="Merge"
+	onConfirm={mergeDuplicates}
+/>

@@ -2,6 +2,8 @@
   import { SelectField } from '$lib/components/ui/select';
   import type { ExceptionCondition, ExceptionOperator, SigmaException } from '@logtide/shared';
   import { sigmaAPI } from '$lib/api/sigma';
+  import ExceptionExpiry from './ExceptionExpiry.svelte';
+  import { DEFAULT_EXPIRY, expiresAtOf, expiryIsValid, type ExpiryChoice } from './exception-expiry';
   import { toastStore } from '$lib/stores/toast';
   import * as Dialog from '$lib/components/ui/dialog';
   import { Button } from '$lib/components/ui/button';
@@ -39,7 +41,8 @@
 
   let rows = $state<Row[]>([{ field: '', operator: 'equals', value: '' }]);
   let reason = $state('');
-  let expiresAt = $state('');
+  let expiry = $state<ExpiryChoice>(DEFAULT_EXPIRY);
+  let expiryDate = $state('');
   let submitting = $state(false);
   let errorText = $state('');
 
@@ -55,12 +58,13 @@
         ? prefill.conditions.slice(0, MAX_CONDITIONS).map(toRow)
         : [{ field: '', operator: 'equals', value: '' }];
     reason = prefill?.reason ?? '';
-    expiresAt = '';
+    expiry = DEFAULT_EXPIRY;
+    expiryDate = '';
     errorText = '';
   });
 
   function valuesOf(row: Row): string[] {
-    if (row.operator === 'in') {
+    if (row.operator === 'in' || row.operator === 'cidr') {
       return row.value
         .split(',')
         .map((v) => v.trim())
@@ -90,30 +94,16 @@
     rows = rows.filter((_, i) => i !== index);
   }
 
-  function pad(n: number): string {
-    return String(n).padStart(2, '0');
-  }
-
-  function preset(days: number | null) {
-    if (days === null) {
-      expiresAt = '';
-      return;
-    }
-    const d = new Date(Date.now() + days * 86_400_000);
-    // datetime-local wants local wall time without a zone.
-    expiresAt = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  }
-
   async function submit() {
     if (!valid || submitting) return;
     submitting = true;
     errorText = '';
     try {
-      const body: { conditions: ExceptionCondition[]; reason?: string; expiresAt?: string } = {
+      const body: { conditions: ExceptionCondition[]; reason?: string; expiresAt: string | null } = {
         conditions,
+        expiresAt: expiresAtOf(expiry, expiryDate),
       };
       if (reason.trim()) body.reason = reason.trim();
-      if (expiresAt) body.expiresAt = new Date(expiresAt).toISOString();
       const res = await sigmaAPI.createException(ruleId, organizationId, body);
       toastStore.success('Exception added');
       open = false;
@@ -171,6 +161,7 @@
                   { value: 'equals', label: 'equals' },
                   { value: 'contains', label: 'contains' },
                   { value: 'in', label: 'is one of' },
+                  { value: 'cidr', label: 'is in range' },
                 ]}
               />
             </div>
@@ -179,7 +170,7 @@
               <Input
                 id="{uid}-value-{i}"
                 aria-label="Value {i + 1}"
-                placeholder={row.operator === 'in' ? 'a, b, c' : 'value'}
+                placeholder={row.operator === 'cidr' ? '10.0.0.0/8, 192.0.2.7' : row.operator === 'in' ? 'a, b, c' : 'value'}
                 bind:value={row.value}
               />
             </div>
@@ -202,20 +193,18 @@
         {/if}
       </div>
 
+      {#if conditions.every((c) => ['service', 'entity.host', 'hostname', 'level'].includes(c.field) && c.values.length > 0)}
+        <p role="status" class="text-sm text-destructive-text">
+          This silences the rule for everybody on that service or host. Add an address or a user to narrow it.
+        </p>
+      {/if}
+
       <div class="space-y-1">
         <Label for="{uid}-reason">Reason</Label>
         <Textarea id="{uid}-reason" rows={2} maxlength={500} bind:value={reason} placeholder="Why is this safe to ignore?" />
       </div>
 
-      <div class="space-y-2">
-        <Label for="{uid}-expires">Expires</Label>
-        <div class="flex flex-wrap items-center gap-2">
-          <Input id="{uid}-expires" type="datetime-local" class="w-auto" bind:value={expiresAt} />
-          <Button variant="outline" size="sm" onclick={() => preset(null)}>None</Button>
-          <Button variant="outline" size="sm" onclick={() => preset(7)}>7 days</Button>
-          <Button variant="outline" size="sm" onclick={() => preset(30)}>30 days</Button>
-        </div>
-      </div>
+      <ExceptionExpiry bind:choice={expiry} bind:date={expiryDate} />
 
       {#if errorText}
         <p role="alert" class="text-sm text-destructive-text">{errorText}</p>
@@ -224,7 +213,7 @@
 
     <Dialog.Footer>
       <Button variant="outline" onclick={() => (open = false)} disabled={submitting}>Cancel</Button>
-      <Button onclick={submit} disabled={!valid || submitting}>
+      <Button onclick={submit} disabled={!valid || !expiryIsValid(expiry, expiryDate) || submitting}>
         {#if submitting}<Spinner size="sm" class="mr-2" />{/if}
         Add exception
       </Button>

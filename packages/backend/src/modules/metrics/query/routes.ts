@@ -9,6 +9,7 @@ import { metricQueryService } from './service.js';
 import { isOrgMember, resolveProjectScopeDetailed } from './scope.js';
 import { fetchTemplatePanelData } from './panel.js';
 import { MetricQueryValidationError, MetricScopeError } from './errors.js';
+import { settlePanels } from '../../custom-dashboards/panel-slots.js';
 
 function sessionUserId(request: FastifyRequest, reply: FastifyReply): string | null {
   const user = (request as { user?: { id: string } }).user;
@@ -58,9 +59,10 @@ const metricQueryRoutes: FastifyPluginAsync = async (fastify) => {
         to: new Date(body.to),
         // Declared variables the body leaves out take their default.
         variables: effectiveVariables(body.variables, body.declaredVariables),
+        timeZone: body.timezone,
       };
-      const settled = await Promise.allSettled(
-        body.panels.map((p) => fetchTemplatePanelData(p.config as unknown as PanelConfig, ctx)),
+      const settled = await settlePanels(body.organizationId, body.panels, (p) =>
+        fetchTemplatePanelData(p.config as unknown as PanelConfig, ctx),
       );
       const panels: Record<string, { data?: unknown; error?: string }> = {};
       body.panels.forEach((p, i) => {

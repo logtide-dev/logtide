@@ -15,17 +15,26 @@ export class NodeJSExceptionParser extends BaseExceptionParser {
 
   private readonly EXCEPTION_PATTERN = /^([A-Z][a-zA-Z]*(?:Error|Exception)|Error|Exception):\s*(.+?)$/m;
 
-  private readonly STACK_FRAME_WITH_PARENS =
-    /^\s*at\s+(.+?)\s+\((.+):(\d+):(\d+)\)$/;
+  // The expressions below take time in proportion to the line: white space is
+  // read from where it starts only, and the position at the end of a frame first.
+  private readonly HAS_FRAME = /^[^\S\n\r\u2028\u2029]*at\s/m;
 
-  private readonly STACK_FRAME_WITHOUT_PARENS = /^\s*at\s+(.+):(\d+):(\d+)$/;
+  private readonly POSITION_IN_PARENS = /:(\d+):(\d+)\)$/;
+
+  /** `at name (file`, what comes before the position. */
+  private readonly NAME_AND_FILE = /^\s*at\s+(\S.*?)(?<!\s)\s+\((.+)$/;
+
+  /** The same with only white space for a name. */
+  private readonly NO_NAME_AND_FILE = /^\s*at\s+(.)\s\((.+)$/;
+
+  private readonly STACK_FRAME_WITHOUT_PARENS = /^\s*at\s+(\S.*|.):(\d+):(\d+)$/;
 
   private readonly ANONYMOUS_FRAME = /^\s*at\s+<anonymous>$/;
 
   canParse(message: string): boolean {
     if (!message) return false;
     const hasException = this.EXCEPTION_PATTERN.test(message);
-    const hasStackFrame = /^\s*at\s+/m.test(message);
+    const hasStackFrame = this.HAS_FRAME.test(message);
     return hasException && hasStackFrame;
   }
 
@@ -60,9 +69,13 @@ export class NodeJSExceptionParser extends BaseExceptionParser {
   }
 
   private parseFrame(line: string, frameIndex: number): StackFrame | null {
-    let match = line.match(this.STACK_FRAME_WITH_PARENS);
-    if (match) {
-      const [, functionName, filePath, lineNum, colNum] = match;
+    if (this.isBroken(line)) return null;
+    const position = this.POSITION_IN_PARENS.exec(line);
+    const named = position && line.slice(0, position.index);
+    const parts = named && (this.NAME_AND_FILE.exec(named) ?? this.NO_NAME_AND_FILE.exec(named));
+    if (parts) {
+      const [, functionName, filePath] = parts;
+      const [, lineNum, colNum] = position;
       return {
         frameIndex,
         filePath: filePath.trim(),
@@ -73,7 +86,7 @@ export class NodeJSExceptionParser extends BaseExceptionParser {
       };
     }
 
-    match = line.match(this.STACK_FRAME_WITHOUT_PARENS);
+    const match = line.match(this.STACK_FRAME_WITHOUT_PARENS);
     if (match) {
       const [, filePath, lineNum, colNum] = match;
       return {

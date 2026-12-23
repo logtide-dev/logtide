@@ -19,7 +19,7 @@ const ERROR_TOOLS = ['list_error_groups', 'get_error_group', 'get_error_group_lo
 
 const GROUP_FIELDS = [
   'affectedServices', 'assignee', 'exceptionMessage', 'exceptionType', 'firstSeen', 'id', 'ignoreUntilCount',
-  'ignoredUntil', 'language', 'lastSeen', 'occurrenceCount', 'projectId', 'projectName', 'regressedAt',
+  'ignoredUntil', 'issue', 'language', 'lastSeen', 'occurrenceCount', 'projectId', 'projectName', 'regressedAt',
   'resolvedAt', 'resolvedBy', 'sampleLogId', 'status',
 ];
 

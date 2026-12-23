@@ -606,6 +606,12 @@ describe('OTLP Transformer', () => {
   });
 
   describe('extractMessage', () => {
+    it('a list nested deep does not escape itself into a gigabyte', () => {
+      let body: any = { stringValue: 'x' };
+      for (let i = 0; i < 60; i++) body = { arrayValue: { values: [body] } };
+      expect(extractMessage(body)).toBe('['.repeat(60) + '"x"' + ']'.repeat(60));
+    });
+
     it('should extract string value', () => {
       expect(extractMessage({ stringValue: 'Hello world' })).toBe('Hello world');
     });

@@ -2,14 +2,28 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { context } from '@logtide/shared/context';
-import { createWorker, startQueueWorkers, shutdownQueueSystem, getQueueBackend } from './queue/connection.js';
+import { createWorker, startQueueWorkers, shutdownQueueSystem, getQueueBackend, queueWorks } from './queue/connection.js';
+import { startSignOfLife } from './queue/sign-of-life.js';
 import { loadExternalHooks } from './hooks/index.js';
 import { loadExtensionModules, startExtensionJobs, initExtensions } from './extensions/index.js';
-import { processAlertNotification, type AlertNotificationJobData } from './queue/jobs/alert-notification.js';
+import { processAlertChecks } from './queue/jobs/alert-checks.js';
+import { ALERT_CHECKS_QUEUE } from './queue/jobs/alert-evaluation.js';
+import { processAlertNotification, sendAlertMail } from './queue/jobs/alert-notification.js';
 import { logAlertCheckFailure, queueAlertResults, singleFlight } from './queue/jobs/alert-pass.js';
+import { createSignInWorker } from './queue/jobs/signin-detection.js';
+import { sweepSignIns } from './modules/siem/detectors/travel/service.js';
+import { cleanTravelData } from './modules/siem/detectors/travel/retention.js';
+import { cleanRiskData } from './modules/siem/risk/retention.js';
+import { runVolumePass } from './modules/siem/detectors/volume/job.js';
+import {
+  deliverVolumeNotice,
+  VOLUME_NOTICE_QUEUE,
+  type VolumeNotice,
+} from './modules/siem/detectors/volume/notify.js';
 import { processSigmaDetection, type SigmaDetectionData } from './queue/jobs/sigma-detection.js';
 import { processIncidentAutoGrouping } from './queue/jobs/incident-autogrouping.js';
 import { processInvitationEmail, type InvitationEmailData } from './queue/jobs/invitation-email.js';
+import { processSigmaNoticeEmail, SIGMA_NOTICE_QUEUE, type SigmaNoticeEmailData } from './queue/jobs/sigma-notice-email.js';
 import { processIncidentNotification, type IncidentNotificationJob } from './queue/jobs/incident-notification.js';
 import { processExceptionParsing, type ExceptionParsingJobData } from './queue/jobs/exception-parsing.js';
 import { processErrorNotification, type ErrorNotificationJobData } from './queue/jobs/error-notification.js';
@@ -19,21 +33,35 @@ import { processLogPipeline, type LogPipelineJobData } from './queue/jobs/log-pi
 import { processDigestGeneration } from './queue/jobs/digest-generation.js';
 import type { DigestJobPayload } from './modules/digests/scheduler.js';
 import { processWebhookDelivery } from './queue/jobs/webhook-delivery.js';
+import { WEBHOOK_DELIVERY_QUEUE, WEBHOOK_RENDERED_QUEUE } from './modules/webhooks/queues.js';
 import type { WebhookDeliveryJobData } from './modules/webhooks/types.js';
-import { processReceiverEvent, type ReceiverEventJobData } from './queue/jobs/receiver-event.js';
+import { processReceiverEvent, sweepReceiverEvents, type ReceiverEventJobData } from './queue/jobs/receiver-event.js';
 import { alertsService } from './modules/alerts/index.js';
+import { stopEvaluations } from './modules/alerts/query-limit.js';
+import type {
+  AlertChecksNotificationData,
+  AlertNotificationData,
+  AlertResolvedNotificationData,
+} from './modules/alerts/types.js';
 import { monitorService } from './modules/monitoring/index.js';
 import { maintenanceService } from './modules/maintenances/service.js';
 import { enrichmentService } from './modules/siem/enrichment-service.js';
 import { retentionService } from './modules/retention/index.js';
 import { auditLogService } from './modules/audit-log/index.js';
-import { sigmaSyncService } from './modules/sigma/sync-service.js';
+import { addMissingSigmaHQRows } from './modules/sigma/sources/sigmahq-source.js';
+import { letGoOfSources, runDueSources } from './modules/sigma/sources/sync.js';
+import { tryLeftSamples } from './modules/sigma/rule-samples.js';
+import { runSupportRecheck } from './modules/sigma/support-recheck.js';
+import { runDueReadiness } from './modules/sigma/logsource/readiness.js';
 import { digestScheduler } from './modules/digests/scheduler.js';
+import { downloadPrices } from './modules/ai-prices/download.js';
+import { recordShippedPrices } from './modules/ai-prices/history.js';
 import { processDigestDispatch } from './queue/jobs/digest-dispatch.js';
 import { initializeWorkerLogging, shutdownInternalLogging, isInternalLoggingEnabled } from './utils/internal-logger.js';
 import { hub } from '@logtide/core';
 import { reservoir, reservoirReady } from './database/reservoir.js';
 import { db } from './database/connection.js';
+import { meteringRecorder } from './modules/metering/index.js';
 import { runProjectHealthPass } from './modules/project-health/index.js';
 import { runHardwarePass } from './modules/hardware/evaluation.js';
 import { hardDeleteProject, purgeDeletedOrganizations } from './modules/organizations/purge.js';
@@ -53,14 +81,34 @@ const extensions = await initExtensions(await loadExtensionModules(), 'worker');
 await enrichmentService.initialize();
 
 // Create worker for alert notifications
-const alertWorker = createWorker<AlertNotificationJobData>('alert-notifications', async (job) => {
+const alertWorker = createWorker<AlertNotificationData | AlertResolvedNotificationData>('alert-notifications', async (job) => {
   await processAlertNotification(job);
 });
+
+// Create worker for messages about alert rules that cannot be checked
+const alertChecksWorker = createWorker<AlertChecksNotificationData>(ALERT_CHECKS_QUEUE, async (job) => {
+  await processAlertChecks(job.data, sendAlertMail);
+});
+alertChecksWorker.on('failed', (job, err) => console.error(`Alert checks job ${job?.id} failed:`, err));
 
 // Create worker for Sigma detection
 const sigmaWorker = createWorker<SigmaDetectionData>('sigma-detection', async (job) => {
   await processSigmaDetection(job);
 });
+
+// Sign-ins for the impossible travel detectors, apart from the Sigma job
+const signInWorker = createSignInWorker();
+
+// Notices of the log volume detectors
+const volumeNoticeWorker = createWorker<VolumeNotice>(VOLUME_NOTICE_QUEUE, async (job) => {
+  await deliverVolumeNotice(job.data);
+});
+
+// Sign-ins stored and not judged yet: a restart, or a run that failed, left them.
+const sweepWaitingSignIns = singleFlight('Sign-in sweep', () =>
+  context.runAsSystem('cron:signin-sweep', sweepSignIns)
+);
+setInterval(sweepWaitingSignIns, 60 * 1000);
 
 // Create worker for incident auto-grouping
 const autoGroupWorker = createWorker('incident-autogrouping', async (job) => {
@@ -70,6 +118,11 @@ const autoGroupWorker = createWorker('incident-autogrouping', async (job) => {
 // Create worker for invitation emails
 const invitationWorker = createWorker<InvitationEmailData>('invitation-email', async (job) => {
   await processInvitationEmail(job);
+});
+
+// Emails about detection rules an upgrade changed
+createWorker<SigmaNoticeEmailData>(SIGMA_NOTICE_QUEUE, async (job) => {
+  await processSigmaNoticeEmail(job);
 });
 
 // Create worker for incident notifications
@@ -115,7 +168,10 @@ const digestDispatchWorker = createWorker<Record<string, never>>('digest-dispatc
 await digestScheduler.registerDispatchCron();
 
 // Create worker for outbound webhook delivery (#218)
-const webhookDeliveryWorker = createWorker<WebhookDeliveryJobData>('webhook-delivery', async (job) => {
+const webhookDeliveryWorker = createWorker<WebhookDeliveryJobData>(WEBHOOK_DELIVERY_QUEUE, async (job) => {
+  await processWebhookDelivery(job);
+});
+const renderedDeliveryWorker = createWorker<WebhookDeliveryJobData>(WEBHOOK_RENDERED_QUEUE, async (job) => {
   await processWebhookDelivery(job);
 });
 
@@ -124,11 +180,15 @@ const receiverEventsWorker = createWorker<ReceiverEventJobData>('receiver-events
   await processReceiverEvent(job);
 });
 
+// Receiver events are ingested here, and the buffer is flushed here too: what they count has to be written.
+meteringRecorder.start();
+
 // Extension jobs and crons, registered before the runner starts.
 const extensionWorkers = await startExtensionJobs(extensions);
 
 // Start workers (required for graphile-worker backend, no-op for BullMQ)
 console.log(`[Worker] Using queue backend: ${getQueueBackend()}`);
+startSignOfLife(queueWorks);
 await startQueueWorkers();
 
 // Print startup banner
@@ -395,6 +455,17 @@ webhookDeliveryWorker.on('failed', (job, err) => {
   }
 });
 
+renderedDeliveryWorker.on('failed', (job, err) => {
+  console.error(`Webhook delivery job ${job?.id} failed:`, err);
+  if (isInternalLoggingEnabled()) {
+    hub.captureLog('error', `Webhook delivery job failed: ${err.message}`, {
+      error: { name: err.name, message: err.message, stack: err.stack },
+      jobId: job?.id,
+      deliveryId: job?.data?.deliveryId,
+    });
+  }
+});
+
 receiverEventsWorker.on('failed', (job, err) => {
   console.error(`Receiver event job ${job?.id} failed:`, err);
   if (isInternalLoggingEnabled()) {
@@ -406,18 +477,33 @@ receiverEventsWorker.on('failed', (job, err) => {
   }
 });
 
-// Log and metric alert rules, every minute. singleFlight skips a run while the
-// previous one is still going (race condition protection).
-const checkAlerts = singleFlight('Alert check', () =>
-  context.runAsSystem('cron:check-alerts', async () => {
-    const startedAt = Date.now();
+// Receiver events whose job was lost or found the storage not available.
+const sweepReceivers = singleFlight('Receiver event sweep', () =>
+  context.runAsSystem('cron:receiver-events', async () => {
     try {
-      await queueAlertResults(await alertsService.checkAlertRules(), Date.now() - startedAt);
+      await sweepReceiverEvents();
     } catch (error) {
-      logAlertCheckFailure(error);
+      console.error('[Worker] Receiver event sweep failed:', error);
     }
   })
 );
+setInterval(sweepReceivers, 30 * 1000);
+
+// Log and metric alert rules, every minute. A run starts also while an earlier one is
+// still on a slow query: it leaves out the organizations that one is working on
+// (log-pass.ts). Notifications are queued rule by rule.
+const checkAlerts = () =>
+  context.runAsSystem('cron:check-alerts', async () => {
+    const startedAt = Date.now();
+    try {
+      const results = await alertsService.checkAlertRules({
+        deliver: (found) => queueAlertResults(found, Date.now() - startedAt),
+      });
+      if (results.length === 0) await queueAlertResults([], Date.now() - startedAt);
+    } catch (error) {
+      logAlertCheckFailure(error);
+    }
+  });
 
 setInterval(checkAlerts, 60000);
 
@@ -530,6 +616,28 @@ setInterval(updateEnrichmentDatabases, 60 * 60 * 1000);
 setTimeout(updateEnrichmentDatabases, 30000);
 
 // ============================================================================
+// AI model prices (daily)
+// ============================================================================
+
+async function updateAiPrices() {
+  await context.runAsSystem('cron:ai-prices', async () => {
+    const result = await downloadPrices();
+    if (result.status === 'failed') {
+      console.warn('[Worker] AI prices not updated, the previous ones stay:', result.reason);
+    } else if (result.status === 'ok' && result.changed > 0) {
+      console.log(`[Worker] AI prices updated: ${result.changed} changed`);
+    }
+  });
+}
+
+// The prices of this release join the history, download or not.
+context
+  .runAsSystem('cron:ai-prices', () => recordShippedPrices())
+  .catch((error) => console.warn('[Worker] AI prices not recorded:', (error as Error).message));
+setInterval(updateAiPrices, 24 * 60 * 60 * 1000);
+setTimeout(updateAiPrices, 60000);
+
+// ============================================================================
 // Log Retention Cleanup (Daily at 2 AM)
 // ============================================================================
 
@@ -561,6 +669,18 @@ async function runRetentionCleanup() {
           totalLogsDeleted: summary.totalLogsDeleted,
           duration_ms: duration,
         });
+      }
+
+      try {
+        await cleanTravelData();
+      } catch (error) {
+        console.error('[Worker] Retention of sign-in data failed:', error);
+      }
+
+      try {
+        await cleanRiskData();
+      } catch (error) {
+        console.error('[Worker] Retention of risk resets failed:', error);
       }
 
       // Log any failures
@@ -640,118 +760,72 @@ scheduleNextRetentionCleanup();
 setTimeout(runRetentionCleanup, 2 * 60 * 1000);
 
 // ============================================================================
-// SigmaHQ Daily Sync (Daily at 2:30 AM - 30 min after retention cleanup)
+// Sources of rules: SigmaHQ and git repositories. Each has a time of its own at
+// night, and is due at once when someone asks for it or accepts its changes.
 // ============================================================================
 
-let isSyncingSigmaRules = false;
+for (const [kind, name] of [['git', 'cron:sigma-repositories'], ['sigmahq', 'cron:sigma-sync']] as const) {
+  setInterval(() => {
+    void context.runAsSystem(name, () =>
+      runDueSources(kind).catch((error) => console.error('[Worker] Rule sources failed, they go on at the next run:', error))
+    );
+  }, 10_000);
+}
+// Organizations that imported SigmaHQ rules before this version.
+setTimeout(() => {
+  void context.runAsSystem('cron:sigma-sync', () =>
+    addMissingSigmaHQRows().catch((error) => console.error('[Worker] SigmaHQ settings could not be prepared:', error))
+  );
+}, 20_000);
 
-async function syncSigmaRules() {
-  await context.runAsSystem('cron:sigma-sync', async () => {
-    if (isSyncingSigmaRules) {
-      console.warn('[Worker] SigmaHQ sync already in progress, skipping...');
-      return;
-    }
+// ============================================================================
+// Sigma support check: rules stored before the check, or before its last change
+// ============================================================================
 
-    isSyncingSigmaRules = true;
-
+const runSigmaSupportRecheck = singleFlight('Sigma support check', () =>
+  context.runAsSystem('cron:sigma-support-check', async () => {
     try {
-      const orgs = await db
-        .selectFrom('sigma_rules')
-        .innerJoin('organizations', 'organizations.id', 'sigma_rules.organization_id')
-        .select('sigma_rules.organization_id')
-        .distinct()
-        .where('sigma_rules.sigmahq_path', 'is not', null)
-        // A deleted organization waits for its purge; nothing is added to it.
-        .where('organizations.deleted_at', 'is', null)
-        .execute();
-
-      if (orgs.length === 0) {
-        console.log('[Worker] No organizations with SigmaHQ rules, skipping sync');
-        return;
-      }
-
-      console.log(`[Worker] Starting SigmaHQ sync for ${orgs.length} organization(s)`);
-
-      for (const org of orgs) {
-        try {
-          // Only re-sync the rules this org already imported, to refresh their
-          // detection content/commit from upstream. Do NOT fetch the whole
-          // SigmaHQ catalog (that path imports and enables thousands of new
-          // rules), and do NOT auto-create alert rules: Sigma rules are
-          // independent from alert rules.
-          const existingRules = await db
-            .selectFrom('sigma_rules')
-            .select('sigmahq_path')
-            .where('organization_id', '=', org.organization_id)
-            .where('sigmahq_path', 'is not', null)
-            .execute();
-          const rulePaths = existingRules
-            .map((r) => r.sigmahq_path)
-            .filter((p): p is string => Boolean(p));
-
-          if (rulePaths.length === 0) {
-            continue;
-          }
-
-          const result = await sigmaSyncService.syncFromSigmaHQ({
-            organizationId: org.organization_id,
-            selection: { rules: rulePaths },
-            autoCreateAlerts: false,
-            onLimitExceeded: 'skip-new',
-          });
-
-          console.log(`[Worker] SigmaHQ sync for org ${org.organization_id}: ${result.imported} imported, ${result.skipped} skipped, ${result.failed} failed`);
-
-          if (isInternalLoggingEnabled()) {
-            hub.captureLog('info', `SigmaHQ sync completed for org ${org.organization_id}`, {
-              organizationId: org.organization_id,
-              imported: result.imported,
-              skipped: result.skipped,
-              failed: result.failed,
-            });
-          }
-        } catch (orgError) {
-          console.error(`[Worker] SigmaHQ sync failed for org ${org.organization_id}:`, orgError);
-
-          if (isInternalLoggingEnabled()) {
-            hub.captureLog('error', `SigmaHQ sync failed for org ${org.organization_id}: ${(orgError as Error).message}`, {
-              organizationId: org.organization_id,
-              error: orgError instanceof Error ? { name: orgError.name, message: orgError.message, stack: orgError.stack } : { message: String(orgError) },
-            });
-          }
-        }
+      const { checked, notices } = await runSupportRecheck();
+      if (checked > 0 || notices > 0) {
+        console.log(`[Worker] Sigma support check: ${checked} rules checked, ${notices} notices sent`);
       }
     } catch (error) {
-      console.error('[Worker] SigmaHQ sync aborted:', error);
-
-      if (isInternalLoggingEnabled()) {
-        hub.captureLog('error', `SigmaHQ sync aborted: ${(error as Error).message}`, {
-          error: error instanceof Error ? { name: error.name, message: error.message, stack: error.stack } : { message: String(error) },
-        });
-      }
-    } finally {
-      isSyncingSigmaRules = false;
+      console.error('[Worker] Sigma support check failed, it goes on at the next run:', error);
     }
-  });
-}
+  })
+);
 
-function scheduleNextSigmaSync() {
-  const msUntilNext2AM = getMillisecondsUntil2AM();
-  const offsetMs = 30 * 60 * 1000; // +30 minutes → 2:30 AM
-  const nextRun = new Date(Date.now() + msUntilNext2AM + offsetMs);
+setTimeout(() => void runSigmaSupportRecheck(), 15_000);
+setInterval(() => void runSigmaSupportRecheck(), 60 * 60_000);
 
-  console.log(`[Worker] Next SigmaHQ sync scheduled for ${nextRun.toLocaleString()}`);
+// Sample logs of rules that a change or a synchronization had no time to try.
+const runLeftSamples = singleFlight('Sigma sample logs', () =>
+  context.runAsSystem('cron:sigma-samples', async () => {
+    try {
+      await tryLeftSamples();
+    } catch (error) {
+      console.error('[Worker] Sigma sample logs failed, they go on at the next run:', error);
+    }
+  })
+);
+setInterval(() => void runLeftSamples(), 60_000);
 
-  setTimeout(() => {
-    syncSigmaRules();
-    scheduleNextSigmaSync();
-  }, msUntilNext2AM + offsetMs);
-}
-
-scheduleNextSigmaSync();
+// "Can it match": projects never computed, a day old, or whose rules or
+// mappings changed, one at a time.
+const runSigmaReadiness = singleFlight('Sigma readiness', () =>
+  context.runAsSystem('cron:sigma-readiness', async () => {
+    try {
+      await runDueReadiness();
+    } catch (error) {
+      console.error('[Worker] Sigma readiness failed, it goes on at the next run:', error);
+    }
+  })
+);
+setTimeout(() => void runSigmaReadiness(), 60_000);
+setInterval(() => void runSigmaReadiness(), 30_000);
 
 // ============================================================================
-// Soft-Delete Purge Worker (Daily at 3 AM - 30 min after SigmaHQ sync)
+// Soft-Delete Purge Worker (Daily at 3 AM)
 // Hard-deletes projects whose deleted_at is older than the grace window
 // (default 30 days). Calls reservoir.purgeProject() to remove logs/spans/metrics
 // from every storage backend before removing the projects row from Postgres.
@@ -841,7 +915,7 @@ async function runProjectHardDeletePurge() {
   });
 }
 
-// Schedule daily at 3 AM (1h after retention cleanup, 30 min after SigmaHQ sync)
+// Schedule daily at 3 AM (1h after retention cleanup)
 function scheduleNextProjectPurge() {
   const now = new Date();
   const next3AM = new Date(now);
@@ -932,6 +1006,24 @@ async function runMonitorChecks() {
 setInterval(runMonitorChecks, 30000);
 // Run immediately on start
 runMonitorChecks();
+
+// Domain expiry lookups on their own: a slow registry must not hold the probes.
+// The service skips a run while the previous one is still going.
+async function runDomainChecks() {
+  await context.runAsSystem('cron:domain-checks', async () => {
+    try {
+      await monitorService.runDueDomainChecks();
+    } catch (error) {
+      console.error('[Worker] Domain check error:', error);
+      if (isInternalLoggingEnabled()) {
+        hub.captureLog('error', `Domain check failed: ${(error as Error).message}`);
+      }
+    }
+  });
+}
+
+setInterval(runDomainChecks, 30000);
+runDomainChecks();
 
 // ============================================================================
 // Scheduled Maintenance Transitions (every 60 seconds)
@@ -1031,6 +1123,22 @@ setInterval(runHardware, HARDWARE_EVALUATION_INTERVAL_MS);
 setTimeout(runHardware, 45 * 1000);
 
 // ============================================================================
+// Log volume detectors (every minute; a pass works once per 15 minute window)
+// ============================================================================
+
+const runVolumeDetectors = singleFlight('Volume detector pass', () =>
+  context.runAsSystem('cron:volume-detectors', async () => {
+    try {
+      await runVolumePass();
+    } catch (error) {
+      console.error('[Worker] Volume detector pass failed:', error);
+    }
+  })
+);
+setInterval(runVolumeDetectors, 60 * 1000);
+setTimeout(runVolumeDetectors, 75 * 1000);
+
+// ============================================================================
 // Log volume aggregate refresh (every minute)
 // ============================================================================
 // MongoDB keeps the per-minute log counts behind the explorer histogram and
@@ -1125,10 +1233,16 @@ async function gracefulShutdown(signal: string) {
   console.log(`Received ${signal}, shutting down gracefully...`);
 
   try {
+    // First: what the alert passes already decided must reach the queue.
+    await stopEvaluations();
+    await letGoOfSources();
     // Stop accepting new jobs
     await alertWorker.close();
+    await alertChecksWorker.close();
     await Promise.all(extensionWorkers.map((w) => w.close()));
     await sigmaWorker.close();
+    await signInWorker.close();
+    await volumeNoticeWorker.close();
     await autoGroupWorker.close();
     await invitationWorker.close();
     await incidentNotificationWorker.close();
@@ -1140,8 +1254,11 @@ async function gracefulShutdown(signal: string) {
     await digestWorker.close();
     await digestDispatchWorker.close();
     await webhookDeliveryWorker.close();
+    await renderedDeliveryWorker.close();
     await receiverEventsWorker.close();
     console.log('[Worker] Workers closed');
+
+    await meteringRecorder.stop();
 
     // Close queue system (Redis/PostgreSQL connections)
     await shutdownQueueSystem();

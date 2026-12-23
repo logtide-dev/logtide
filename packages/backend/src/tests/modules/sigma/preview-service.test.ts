@@ -3,11 +3,13 @@ import type { QueryParams, QueryResult, StoredLogRecord } from '@logtide/reservo
 import {
   previewRule,
   PREVIEW_MAX_LOGS,
+  PREVIEW_MAX_LOGS_30D,
   PREVIEW_PAGE_SIZE,
   PREVIEW_DEADLINE_CHECK_EVERY,
   PREVIEW_TIMEOUT_MS,
   PREVIEW_MAX_SAMPLES,
 } from '../../../modules/sigma/preview-service.js';
+import { createResolver } from '../../../modules/sigma/logsource/resolver.js';
 import { SigmaDetectionEngine } from '../../../modules/sigma/detection-engine.js';
 import type { ParsedSigmaRule } from '../../../modules/sigma/types.js';
 
@@ -227,5 +229,86 @@ describe('previewRule', () => {
     const expected = logs.filter((l) => SigmaDetectionEngine.matchRule(rule, SigmaDetectionEngine.toLogEntry(l)) !== null);
     expect(out.matches).toBe(expected.length);
     expect(out.samples.map((s) => s.id)).toEqual(expected.map((l) => l.id));
+  });
+
+  describe('30 days', () => {
+    const NOW = Date.UTC(2026, 0, 31);
+    const DAY = 86_400_000;
+    /** Logs at given ages in days, answered by window and cursor like an engine. */
+    const store = (ages: number[], calls: QueryParams[] = []) => {
+      // Ages grow, so this is newest first.
+      const all = ages.map((age, i) => record(i, 'needle', { time: new Date(NOW - age * DAY) }));
+      return async (p: QueryParams) => {
+        calls.push(p);
+        const inside = all.filter((r) => r.time >= p.from && (p.toExclusive ? r.time < p.to : r.time <= p.to));
+        const start = p.cursor ? Number(p.cursor) : 0;
+        const end = start + (p.limit ?? 0);
+        const hasMore = end < inside.length;
+        return {
+          logs: inside.slice(start, end), total: inside.length, hasMore, limit: p.limit ?? 0, offset: 0,
+          nextCursor: hasMore ? String(end) : undefined,
+        } as QueryResult<StoredLogRecord>;
+      };
+    };
+    const month = { ...base, range: '30d' as const };
+    const deps = { now: () => new Date(NOW), pause: async () => {} };
+
+    it('reads a day at a time, newest first, and no log twice or never', async () => {
+      const calls: QueryParams[] = [];
+      // On the edges between days too.
+      const ages = [0, 0.5, 1, 1.5, 2, 15, 29.9, 30];
+      const out = await previewRule(month, { ...deps, query: store(ages, calls) });
+      expect(out).toMatchObject({ scanned: ages.length, matches: ages.length, truncated: false });
+      expect(calls).toHaveLength(30);
+      expect(out.scannedFrom).toBe(out.from);
+      const times = out.samples.map((x) => x.time);
+      expect(times).toEqual([...times].sort().reverse());
+      expect(new Set(out.samples.map((x) => x.id)).size).toBe(ages.length);
+    });
+
+    it('says how far back it got when it stops early', async () => {
+      const ages = Array.from({ length: PREVIEW_MAX_LOGS_30D + 10 }, (_, i) => (i / PREVIEW_MAX_LOGS_30D) * 10);
+      const out = await previewRule(month, { ...deps, query: store(ages) });
+      expect(out).toMatchObject({ scanned: PREVIEW_MAX_LOGS_30D, truncated: true, truncatedReason: 'max_logs' });
+      expect((NOW - new Date(out.scannedFrom).getTime()) / DAY).toBeCloseTo(10, 1);
+      expect(out.samples).toHaveLength(PREVIEW_MAX_SAMPLES);
+    });
+  });
+
+  it('rests between pages, no longer than a page took and never long', async () => {
+    const pauses: number[] = [];
+    const query = fakeQuery(3000, () => 'noise');
+    await previewRule(base, {
+      pause: async (ms) => void pauses.push(ms),
+      query: async (p) => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return query(p);
+      },
+    });
+    expect(pauses).toHaveLength(2);
+    expect(Math.max(...pauses)).toBeLessThanOrEqual(250);
+    expect(Math.min(...pauses)).toBeGreaterThan(0);
+  });
+
+  it('reads only the services a logsource that names one can match', async () => {
+    const calls: QueryParams[] = [];
+    const named = { ...base, rule: { ...rule, logsource: { service: 'nginx' } } };
+    const services = async () => ['api', 'nginx', 'unknown', 'proxy'];
+    const mapped = createResolver(
+      [{ servicePattern: 'proxy', product: null, category: null, service: 'nginx', quietUntil: null }], []
+    );
+    await previewRule({ ...named, resolvers: new Map([['p1', mapped]]) }, { query: fakeQuery(10, () => 'x', calls), services });
+    expect(calls[0].service).toEqual(['nginx', 'unknown', 'proxy']);
+
+    calls.length = 0;
+    const none = await previewRule(named, { query: fakeQuery(10, () => 'x', calls), services: async () => ['api'] });
+    expect(none).toMatchObject({ scanned: 0, truncated: false });
+    expect(calls).toEqual([]);
+
+    await previewRule(
+      { ...base, rule: { ...rule, logsource: { category: 'webserver' } } },
+      { query: fakeQuery(10, () => 'x', calls), services: async () => { throw new Error('not asked'); } }
+    );
+    expect(calls[0].service).toBeUndefined();
   });
 });

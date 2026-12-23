@@ -1,0 +1,593 @@
+{
+  "rdapConformance": [
+    "rdap_level_0",
+    "icann_rdap_technical_implementation_guide_1",
+    "icann_rdap_response_profile_1"
+  ],
+  "objectClassName": "domain",
+  "handle": "DOM000000113746-FRNIC",
+  "ldhName": "google.fr",
+  "status": [
+    "server update prohibited",
+    "server transfer prohibited",
+    "server delete prohibited",
+    "server recover prohibited"
+  ],
+  "whoisStatus": "ACTIVE",
+  "events": [
+    {
+      "eventAction": "registration",
+      "eventDate": "2000-07-26T22:00:00Z"
+    },
+    {
+      "eventAction": "expiration",
+      "eventDate": "2027-12-30T17:16:48Z"
+    },
+    {
+      "eventAction": "last changed",
+      "eventDate": "2026-12-03T10:12:01.297506Z"
+    },
+    {
+      "eventAction": "last update of RDAP database",
+      "eventDate": "2026-12-21T22:08:54.0247259Z"
+    }
+  ],
+  "nameservers": [
+    {
+      "objectClassName": "nameserver",
+      "handle": "HOST3953-FRNIC",
+      "ldhName": "ns1.google.com",
+      "status": [
+        "associated",
+        "active"
+      ],
+      "ipAddresses": {},
+      "entities": [
+        {
+          "objectClassName": "entity",
+          "handle": "RAR939-FRNIC",
+          "publicIds": [
+            {
+              "type": "IANA Registrar ID",
+              "identifier": "9999"
+            }
+          ],
+          "status": [
+            "active"
+          ],
+          "port43": "whois.nic.fr",
+          "events": [
+            {
+              "eventAction": "registration",
+              "eventDate": "2014-07-29T15:35:33Z"
+            },
+            {
+              "eventAction": "last changed",
+              "eventDate": "2022-10-12T18:54:01.785057Z"
+            }
+          ],
+          "links": [
+            {
+              "href": "https://rdap.nic.fr/entity/RAR939-FRNIC",
+              "value": "https://rdap.nic.fr/entity/RAR939-FRNIC",
+              "rel": "self"
+            }
+          ],
+          "vcardArray": [
+            "vcard",
+            [
+              [
+                "version",
+                {},
+                "text",
+                "4.0"
+              ],
+              [
+                "fn",
+                {},
+                "text",
+                "Registry Operations"
+              ],
+              [
+                "tel",
+                {
+                  "type": "voice"
+                },
+                "uri",
+                "tel:+33.139308300"
+              ],
+              [
+                "tel",
+                {
+                  "type": "fax"
+                },
+                "uri",
+                "tel:+33.139308301"
+              ],
+              [
+                "email",
+                {},
+                "text",
+                "support@afnic.fr"
+              ],
+              [
+                "url",
+                {},
+                "uri",
+                "https://www.afnic.fr"
+              ],
+              [
+                "adr",
+                {
+                  "cc": "FR"
+                },
+                "text",
+                [
+                  "",
+                  "",
+                  [
+                    "AFNIC",
+                    "immeuble le Stephenson",
+                    "1, rue Stephenson"
+                  ],
+                  "Montigny-Le-Bretonneux",
+                  "",
+                  "78180",
+                  ""
+                ]
+              ]
+            ]
+          ],
+          "roles": [
+            "sponsor",
+            "registrar"
+          ],
+          "remarks": [
+            {
+              "type": "registrar restricted publication",
+              "description": [
+                "No"
+              ]
+            }
+          ]
+        }
+      ],
+      "links": [
+        {
+          "href": "https://rdap.nic.fr/nameserver/ns1.google.com",
+          "value": "https://rdap.nic.fr/nameserver/ns1.google.com",
+          "rel": "self"
+        }
+      ],
+      "remarks": [
+        {
+          "title": "result set truncated due to authorization",
+          "description": [
+            "The list of results does not contain all results due to lack of authorization.",
+            "This may indicate to some clients that proper authorization will yield a longer result set."
+          ]
+        }
+      ]
+    },
+    {
+      "objectClassName": "nameserver",
+      "handle": "HOST3954-FRNIC",
+      "ldhName": "ns2.google.com",
+      "status": [
+        "associated",
+        "active"
+      ],
+      "ipAddresses": {},
+      "entities": [
+        {
+          "objectClassName": "entity",
+          "handle": "RAR939-FRNIC",
+          "publicIds": [
+            {
+              "type": "IANA Registrar ID",
+              "identifier": "9999"
+            }
+          ],
+          "status": [
+            "active"
+          ],
+          "port43": "whois.nic.fr",
+          "events": [
+            {
+              "eventAction": "registration",
+              "eventDate": "2014-07-29T15:35:33Z"
+            },
+            {
+              "eventAction": "last changed",
+              "eventDate": "2022-10-12T18:54:01.785057Z"
+            }
+          ],
+          "links": [
+            {
+              "href": "https://rdap.nic.fr/entity/RAR939-FRNIC",
+              "value": "https://rdap.nic.fr/entity/RAR939-FRNIC",
+              "rel": "self"
+            }
+          ],
+          "vcardArray": [
+            "vcard",
+            [
+              [
+                "version",
+                {},
+                "text",
+                "4.0"
+              ],
+              [
+                "fn",
+                {},
+                "text",
+                "Registry Operations"
+              ],
+              [
+                "tel",
+                {
+                  "type": "voice"
+                },
+                "uri",
+                "tel:+33.139308300"
+              ],
+              [
+                "tel",
+                {
+                  "type": "fax"
+                },
+                "uri",
+                "tel:+33.139308301"
+              ],
+              [
+                "email",
+                {},
+                "text",
+                "support@afnic.fr"
+              ],
+              [
+                "url",
+                {},
+                "uri",
+                "https://www.afnic.fr"
+              ],
+              [
+                "adr",
+                {
+                  "cc": "FR"
+                },
+                "text",
+                [
+                  "",
+                  "",
+                  [
+                    "AFNIC",
+                    "immeuble le Stephenson",
+                    "1, rue Stephenson"
+                  ],
+                  "Montigny-Le-Bretonneux",
+                  "",
+                  "78180",
+                  ""
+                ]
+              ]
+            ]
+          ],
+          "roles": [
+            "sponsor",
+            "registrar"
+          ],
+          "remarks": [
+            {
+              "type": "registrar restricted publication",
+              "description": [
+                "No"
+              ]
+            }
+          ]
+        }
+      ],
+      "links": [
+        {
+          "href": "https://rdap.nic.fr/nameserver/ns2.google.com",
+          "value": "https://rdap.nic.fr/nameserver/ns2.google.com",
+          "rel": "self"
+        }
+      ],
+      "remarks": [
+        {
+          "title": "result set truncated due to authorization",
+          "description": [
+            "The list of results does not contain all results due to lack of authorization.",
+            "This may indicate to some clients that proper authorization will yield a longer result set."
+          ]
+        }
+      ]
+    },
+    {
+      "objectClassName": "nameserver",
+      "handle": "HOST3955-FRNIC",
+      "ldhName": "ns3.google.com",
+      "status": [
+        "associated",
+        "active"
+      ],
+      "ipAddresses": {},
+      "entities": [
+        {
+          "objectClassName": "entity",
+          "handle": "RAR939-FRNIC",
+          "publicIds": [
+            {
+              "type": "IANA Registrar ID",
+              "identifier": "9999"
+            }
+          ],
+          "status": [
+            "active"
+          ],
+          "port43": "whois.nic.fr",
+          "events": [
+            {
+              "eventAction": "registration",
+              "eventDate": "2014-07-29T15:35:33Z"
+            },
+            {
+              "eventAction": "last changed",
+              "eventDate": "2022-10-12T18:54:01.785057Z"
+            }
+          ],
+          "links": [
+            {
+              "href": "https://rdap.nic.fr/entity/RAR939-FRNIC",
+              "value": "https://rdap.nic.fr/entity/RAR939-FRNIC",
+              "rel": "self"
+            }
+          ],
+          "vcardArray": [
+            "vcard",
+            [
+              [
+                "version",
+                {},
+                "text",
+                "4.0"
+              ],
+              [
+                "fn",
+                {},
+                "text",
+                "Registry Operations"
+              ],
+              [
+                "tel",
+                {
+                  "type": "voice"
+                },
+                "uri",
+                "tel:+33.139308300"
+              ],
+              [
+                "tel",
+                {
+                  "type": "fax"
+                },
+                "uri",
+                "tel:+33.139308301"
+              ],
+              [
+                "email",
+                {},
+                "text",
+                "support@afnic.fr"
+              ],
+              [
+                "url",
+                {},
+                "uri",
+                "https://www.afnic.fr"
+              ],
+              [
+                "adr",
+                {
+                  "cc": "FR"
+                },
+                "text",
+                [
+                  "",
+                  "",
+                  [
+                    "AFNIC",
+                    "immeuble le Stephenson",
+                    "1, rue Stephenson"
+                  ],
+                  "Montigny-Le-Bretonneux",
+                  "",
+                  "78180",
+                  ""
+                ]
+              ]
+            ]
+          ],
+          "roles": [
+            "sponsor",
+            "registrar"
+          ],
+          "remarks": [
+            {
+              "type": "registrar restricted publication",
+              "description": [
+                "No"
+              ]
+            }
+          ]
+        }
+      ],
+      "links": [
+        {
+          "href": "https://rdap.nic.fr/nameserver/ns3.google.com",
+          "value": "https://rdap.nic.fr/nameserver/ns3.google.com",
+          "rel": "self"
+        }
+      ],
+      "remarks": [
+        {
+          "title": "result set truncated due to authorization",
+          "description": [
+            "The list of results does not contain all results due to lack of authorization.",
+            "This may indicate to some clients that proper authorization will yield a longer result set."
+          ]
+        }
+      ]
+    },
+    {
+      "objectClassName": "nameserver",
+      "handle": "HOST3956-FRNIC",
+      "ldhName": "ns4.google.com",
+      "status": [
+        "associated",
+        "active"
+      ],
+      "ipAddresses": {},
+      "entities": [
+        {
+          "objectClassName": "entity",
+          "handle": "RAR939-FRNIC",
+          "publicIds": [
+            {
+              "type": "IANA Registrar ID",
+              "identifier": "9999"
+            }
+          ],
+          "status": [
+            "active"
+          ],
+          "port43": "whois.nic.fr",
+          "events": [
+            {
+              "eventAction": "registration",
+              "eventDate": "2014-07-29T15:35:33Z"
+            },
+            {
+              "eventAction": "last changed",
+              "eventDate": "2022-10-12T18:54:01.785057Z"
+            }
+          ],
+          "links": [
+            {
+              "href": "https://rdap.nic.fr/entity/RAR939-FRNIC",
+              "value": "https://rdap.nic.fr/entity/RAR939-FRNIC",
+              "rel": "self"
+            }
+          ],
+          "vcardArray": [
+            "vcard",
+            [
+              [
+                "version",
+                {},
+                "text",
+                "4.0"
+              ],
+              [
+                "fn",
+                {},
+                "text",
+                "Registry Operations"
+              ],
+              [
+                "tel",
+                {
+                  "type": "voice"
+                },
+                "uri",
+                "tel:+33.139308300"
+              ],
+              [
+                "tel",
+                {
+                  "type": "fax"
+                },
+                "uri",
+                "tel:+33.139308301"
+              ],
+              [
+                "email",
+                {},
+                "text",
+                "support@afnic.fr"
+              ],
+              [
+                "url",
+                {},
+                "uri",
+                "https://www.afnic.fr"
+              ],
+              [
+                "adr",
+                {
+                  "cc": "FR"
+                },
+                "text",
+                [
+                  "",
+                  "",
+                  [
+                    "AFNIC",
+                    "immeuble le Stephenson",
+                    "1, rue Stephenson"
+                  ],
+                  "Montigny-Le-Bretonneux",
+                  "",
+                  "78180",
+                  ""
+                ]
+              ]
+            ]
+          ],
+          "roles": [
+            "sponsor",
+            "registrar"
+          ],
+          "remarks": [
+            {
+              "type": "registrar restricted publication",
+              "description": [
+                "No"
+              ]
+            }
+          ]
+        }
+      ],
+      "links": [
+        {
+          "href": "https://rdap.nic.fr/nameserver/ns4.google.com",
+          "value": "https://rdap.nic.fr/nameserver/ns4.google.com",
+          "rel": "self"
+        }
+      ],
+      "remarks": [
+        {
+          "title": "result set truncated due to authorization",
+          "description": [
+            "The list of results does not contain all results due to lack of authorization.",
+            "This may indicate to some clients that proper authorization will yield a longer result set."
+          ]
+        }
+      ]
+    }
+  ],
+  "links": [
+    {
+      "href": "https://rdap.nic.fr/domain/google.fr",
+      "value": "https://rdap.nic.fr/domain/google.fr",
+      "rel": "self"
+    },
+    {
+      "href": "https://rdap.markmonitor.com/rdap/domain/google.fr",
+      "value": "https://rdap.nic.fr/domain/google.fr",
+      "rel": "related"
+    }
+  ]
+}

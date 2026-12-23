@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import { page } from '$app/state';
   import { afterNavigate, goto } from '$app/navigation';
@@ -18,11 +19,11 @@
   import Label from '$lib/components/ui/label/label.svelte';
   import Skeleton from '$lib/components/ui/skeleton/skeleton.svelte';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
-  import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import CompareHeader from './CompareHeader.svelte';
   import CompareServices from './CompareServices.svelte';
   import CompareTree from './CompareTree.svelte';
   import { parseCompareParams, withCompareFilters } from './compare-url';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   const maxWidthClass = layoutStore.maxWidthClass;
   const containerPadding = layoutStore.containerPadding;
@@ -165,7 +166,7 @@
   <PageHeader title="Compare traces" description="Two traces side by side, span by span">
     {#snippet actions()}
       <RefreshControl refresh={autoRefresh} busy={loading} disabled={!ready} />
-      <Button variant="outline" size="sm" class="gap-2 max-md:h-11" href={listHref} aria-label="Back" onclick={onBack}>
+      <Button {@attach shortcutKey(PAGE_KEYS.up, 'Back to the traces')} variant="outline" size="sm" class="gap-2 max-md:h-11" href={listHref} aria-label="Back" onclick={onBack}>
         <ArrowLeft class="size-4" aria-hidden="true" />
         Back
       </Button>
@@ -203,13 +204,12 @@
   {:else}
     <div class="space-y-3">
       {#if same}
-        <p class="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs" role="status">These are the same trace</p>
+        <Notice compact text="These are the same trace" />
       {/if}
       {#each truncated as t (t.label)}
-        <p class="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-text" role="status">
-          <TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          <span><strong class="font-semibold">Trace {t.label}.</strong> <span>Showing the first {t.side.spans.length.toLocaleString('en-US')} of {t.side.total.toLocaleString('en-US')} spans. Compared on the loaded spans.</span></span>
-        </p>
+        <Notice tone="warning" compact title="Trace {t.label}.">
+          <span>Showing the first {t.side.spans.length.toLocaleString('en-US')} of {t.side.total.toLocaleString('en-US')} spans. Compared on the loaded spans.</span>
+        </Notice>
       {/each}
 
       <CompareHeader a={sideA.trace} b={sideB.trace} {comparison} projectId={params.project} />

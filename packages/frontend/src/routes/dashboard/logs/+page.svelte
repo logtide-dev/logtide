@@ -43,6 +43,9 @@
     type LogFieldInfo,
     type LogHistogramBucket,
   } from "$lib/api/logs";
+  import type { TotalAccuracy } from "$lib/api/logs";
+  import { totalPrefix } from "$lib/utils/total-prefix";
+  import TotalText from "$lib/components/app/TotalText.svelte";
   import { correlationAPI, type IdentifierMatch } from "$lib/api/correlation";
   import type { SavedSearch, SavedSearchState } from "$lib/api/saved-searches";
   import PageHeader from "$lib/components/app/PageHeader.svelte";
@@ -65,6 +68,8 @@
   import { isMobile } from "$lib/stores/media-query";
   import SavedSearchesMenu from "$lib/components/search/SavedSearchesMenu.svelte";
   import LiveTailControls from "$lib/components/search/LiveTailControls.svelte";
+  import PatternsView from "$lib/components/patterns/PatternsView.svelte";
+  import { addCondition } from "$lib/components/patterns/patterns-model";
   import ColumnConfigMenu from "$lib/components/search/ColumnConfigMenu.svelte";
   import {
     LIVE_TAIL_LIMITS,
@@ -112,6 +117,7 @@
   import BellPlus from "@lucide/svelte/icons/bell-plus";
   import Download from "@lucide/svelte/icons/download";
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
+  import Group from "@lucide/svelte/icons/group";
   import Link from "@lucide/svelte/icons/link";
   import ListFilter from "@lucide/svelte/icons/list-filter";
   import Rows3 from "@lucide/svelte/icons/rows-3";
@@ -158,6 +164,8 @@
   let view = $state<ExplorerView>("table");
   let rows = $state.raw<LogEntry[]>([]);
   let total = $state<number | null>(null);
+  /** Null when `total` is exact. */
+  let totalAccuracy = $state<TotalAccuracy | null>(null);
   let nextCursor = $state<string | null>(null);
   let run = $state.raw<Run | null>(null);
   let hasRun = $state(false);
@@ -223,6 +231,8 @@
   let projectsSeq = 0;
   let runSeq = 0;
   let tail: LiveTail | null = null;
+  /** Projects the one-project notice of the live tail was already shown for. */
+  let liveNoticeFor = "";
   let liveTried = false;
   /** The results are scrolled to their newest row. */
   let listAtTop = true;
@@ -239,6 +249,10 @@
   const projectKey = $derived(keyFor(resolvedIds));
   const selectedIndex = $derived(
     selectedId === null ? -1 : rows.findIndex((log, i) => rowKey(log, i) === selectedId),
+  );
+  /** The project the live tail follows when the selection has several. */
+  const liveOnlyName = $derived(
+    live && resolvedIds.length > 1 ? (projects.find((p) => p.id === resolvedIds[0])?.name ?? resolvedIds[0]) : null,
   );
   const highlightQuery = $derived(run ? run.query : null);
   const everReceivedLogs = $derived.by(() => {
@@ -257,9 +271,12 @@
     }),
   );
   const shownTotal = $derived(histogramTotal ?? total);
+  /** The chart counts to the end or not at all: its total is exact. */
+  const shownAccuracy = $derived(!live && histogramTotal === null && total !== null ? totalAccuracy : null);
+  const inexactTotal = $derived(Math.max(total ?? 0, rows.length));
   const countText = $derived.by(() => {
-    const n = live ? rows.length : (shownTotal ?? rows.length);
-    return `${n.toLocaleString("en-US")} ${n === 1 ? "log" : "logs"}`;
+    const n = live ? rows.length : shownAccuracy ? inexactTotal : (shownTotal ?? rows.length);
+    return `${totalPrefix(shownAccuracy)}${n.toLocaleString("en-US")} ${n === 1 ? "log" : "logs"}`;
   });
   const pendingText = $derived.by(() => {
     const n = liveSnap?.pendingCount ?? 0;
@@ -464,6 +481,7 @@
     if (!logsGuard.isCurrent(token) || run !== before || loadingMore) return;
     const fresh = Array.isArray(res.logs) ? res.logs : [];
     total = typeof res.total === "number" ? res.total : null;
+    totalAccuracy = res.totalAccuracy ?? null;
     // After a failure the rows on screen, if any, are not this query's.
     const failed = error !== null || queryError !== null;
     if (!failed && !listAtTop) return;
@@ -516,6 +534,7 @@
       stopSideRequests();
       rows = [];
       total = 0;
+      totalAccuracy = null;
       loading = false;
       return true;
     }
@@ -535,6 +554,7 @@
       if (!logsGuard.isCurrent(token)) return false;
       rows = Array.isArray(res.logs) ? res.logs : [];
       total = typeof res.total === "number" ? res.total : null;
+      totalAccuracy = res.totalAccuracy ?? null;
       nextCursor = cursorOf(res);
       if (!opts.submitted) recorder.loaded(toSavedState(currentState(), customColumns));
       return true;
@@ -677,15 +697,16 @@
     }
   }
 
-  /** Live tail follows one project: several scoped projects narrow to the first one, with a notice. */
+  /**
+   * Live tail follows one project: the first of several scoped ones, with a notice. The
+   * selection itself is left alone, for this page and the others.
+   */
   function liveProjectId(): string | null {
     const ids = resolveIds(scope.projectIds, projects);
-    if (ids.length > 1) {
-      const first = ids[0];
-      setScope({ projectIds: [first], range: scope.range });
-      const name = projects.find((p) => p.id === first)?.name ?? first;
+    if (ids.length > 1 && liveNoticeFor !== ids.join()) {
+      liveNoticeFor = ids.join();
+      const name = projects.find((p) => p.id === ids[0])?.name ?? ids[0];
       toastStore.info(`Live tail works with one project at a time. Showing ${name}.`);
-      return first;
     }
     return ids[0] ?? null;
   }
@@ -737,8 +758,11 @@
 
   function setLive(next: boolean) {
     if (next === live) return;
+    // Patterns are of a fixed window.
+    if (next && view === "patterns") view = "table";
     if (next) {
       live = true;
+      liveNoticeFor = "";
       if (!liveTried) {
         liveTried = true;
         void checklistStore.completeItem("try-live-tail");
@@ -804,6 +828,8 @@
 
   function handleSubmit(next: string) {
     q = next.trim();
+    // Server error positions count in the text sent: show that one.
+    draftQ = q;
     const parsed = parseLogQuery(q);
     if (parsed.ok) recorder.submit(toSavedState(currentState(), customColumns));
     if (live) startLive([]);
@@ -859,6 +885,7 @@
 
   function setView(next: ExplorerView) {
     if (view === next) return;
+    if (next === "patterns" && live) setLive(false);
     view = next;
     try {
       sessionStorage.setItem(VIEW_KEY, next);
@@ -932,7 +959,7 @@
   }
 
   async function moveSelection(delta: 1 | -1) {
-    if (rows.length === 0) return;
+    if (rows.length === 0 || view === "patterns") return;
     const current = selectedIndex;
     const next = current < 0 ? 0 : Math.min(Math.max(current + delta, 0), rows.length - 1);
     const key = rowKey(rows[next], next);
@@ -1065,7 +1092,7 @@
       projectIds: Array.isArray(state.projectIds) ? state.projectIds : [],
       range: rangeOfState(state),
     });
-    if (state.view === "table" || state.view === "terminal") view = state.view;
+    if (state.view) view = state.view;
     detailsLog = null;
     logId = null;
     logProjectId = null;
@@ -1104,6 +1131,43 @@
     goto(alertPrefillUrl({ q, scopeProjectIds: scope.projectIds }));
   }
 
+  /** A pattern's condition added to the query, and its logs shown in the table. */
+  function searchPattern(clause: string, window?: { from: string; to: string }) {
+    const next = addCondition(q, clause);
+    if (next === null) {
+      toastStore.error("This filter cannot be combined with the current query");
+      return;
+    }
+    setView("table");
+    q = next;
+    draftQ = next;
+    // Changing the range runs the search; otherwise it is run here.
+    if (window) scopeStore.setRange({ kind: "custom", from: window.from, to: window.to });
+    else rerun();
+    writeUrl();
+  }
+
+  function excludePattern(clause: string) {
+    const next = addCondition(q, clause);
+    if (next === null) {
+      toastStore.error("This filter cannot be combined with the current query");
+      return;
+    }
+    q = next;
+    draftQ = next;
+    rerun();
+    writeUrl();
+  }
+
+  function alertOnPattern(clause: string) {
+    const next = addCondition(q, clause);
+    if (next === null) {
+      toastStore.error("This filter cannot be combined with the current query");
+      return;
+    }
+    goto(alertPrefillUrl({ q: next, scopeProjectIds: scope.projectIds }));
+  }
+
   function openExport() {
     moreOpen = false;
     exportOpen = true;
@@ -1120,6 +1184,7 @@
     q = parsed.q;
     draftQ = parsed.q;
     if (parsed.view) view = parsed.view;
+    if (parsed.live && view === "patterns") view = "table";
     savedId = parsed.savedId;
     logId = parsed.logId;
     logProjectId = parsed.logProjectId;
@@ -1298,7 +1363,7 @@
   function restorePreferences() {
     try {
       const savedView = sessionStorage.getItem(VIEW_KEY);
-      if (savedView === "table" || savedView === "terminal") view = savedView;
+      if (savedView === "table" || savedView === "terminal" || savedView === "patterns") view = savedView;
     } catch {
       // storage blocked
     }
@@ -1462,6 +1527,9 @@
     {#if live && liveSnap?.error && liveSnap.state === "disconnected"}
       <p role="alert" class="text-xs text-destructive-text">Live tail stopped: {liveSnap.error}</p>
     {/if}
+    {#if live && liveSnap?.warning}
+      <p role="status" aria-label="Live tail warning" class="text-xs text-warning-text">{liveSnap.warning}</p>
+    {/if}
 
     {#if recent.length > 0 && draftQ.trim() === ""}
       <div class="flex flex-wrap items-center gap-1.5 max-md:hidden">
@@ -1476,14 +1544,9 @@
             <span class="min-w-0 truncate">{recentLabel(entry)}</span>
           </button>
         {/each}
-        <button
-          type="button"
-          class="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
-          aria-label="Clear recent searches"
-          onclick={clearRecent}
-        >
+        <Button size="sm" variant="ghost" class="h-6 px-2 text-xs" aria-label="Clear recent searches" onclick={clearRecent}>
           Clear
-        </button>
+        </Button>
       </div>
     {/if}
   </div>
@@ -1536,13 +1599,17 @@
     {/if}
 
     <section aria-label="Results" class="min-w-0 bg-card text-card-foreground max-md:overflow-hidden rounded-lg border">
-      <div class="flex items-center justify-between gap-2 border-b px-3 py-2 md:flex-wrap">
+      <!-- A query container: on a narrow card some buttons of the bar keep their icon alone. -->
+      <div class="flex items-center justify-between gap-2 border-b px-3 py-2 [container-type:inline-size] md:flex-wrap">
         <div class="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           {#if resultsState === "results" || (live && rows.length > 0)}
-            <span class="font-medium">{countText}</span>
+            <span class="font-medium"><TotalText text={countText} accuracy={shownAccuracy} /></span>
           {/if}
           {#if live}
             <span class="text-muted-foreground">Newest first, up to {liveLimit.toLocaleString("en-US")} kept</span>
+            {#if liveOnlyName}
+              <span class="text-warning-text">Showing {liveOnlyName} only, live tail follows one project</span>
+            {/if}
           {:else if run && run.preset && hasRun}
             <span class="hidden text-muted-foreground md:inline" title={asOfTitle}>Results as of {asOfText}</span>
           {/if}
@@ -1562,12 +1629,22 @@
             <Button
               variant={view === "terminal" ? "secondary" : "ghost"}
               size="sm"
-              class="gap-1.5 rounded-l-none max-md:h-8 max-md:px-3"
+              class="gap-1.5 rounded-none border-r max-md:h-8 max-md:px-3"
               aria-pressed={view === "terminal"}
               onclick={() => setView("terminal")}
             >
               <SquareTerminal class="size-4" />
               <span class="max-md:sr-only">Terminal</span>
+            </Button>
+            <Button
+              variant={view === "patterns" ? "secondary" : "ghost"}
+              size="sm"
+              class="gap-1.5 rounded-l-none max-md:h-8 max-md:px-3"
+              aria-pressed={view === "patterns"}
+              onclick={() => setView("patterns")}
+            >
+              <Group class="size-4" />
+              <span class="max-md:sr-only">Patterns</span>
             </Button>
           </div>
           {#if view === "terminal"}
@@ -1582,7 +1659,7 @@
               <WrapText class="size-4 {terminalWrap ? 'text-primary' : 'text-muted-foreground'}" />
               <span class="max-md:sr-only">Wrap lines</span>
             </Button>
-          {:else if !$isMobile}
+          {:else if view === "table" && !$isMobile}
             <Button
               variant="outline"
               size="sm"
@@ -1592,7 +1669,7 @@
               onclick={toggleDensity}
             >
               <Rows3 class="size-4" />
-              <span>Compact rows</span>
+              <span class="[@container(max-width:36rem)]:sr-only">Compact rows</span>
             </Button>
             <ColumnConfigMenu
               columns={customColumns}
@@ -1610,14 +1687,30 @@
             <Button size="sm" class="h-7 rounded-full px-3 text-xs" onclick={showPending}>{pendingText}</Button>
           </div>
         {/if}
-        {#if live && rows.length === 0}
+        {#if view === "patterns" && run && resultsState !== "onboarding"}
+          <div class="max-md:p-3">
+            <PatternsView
+              q={run.q}
+              projectIds={run.projectIds}
+              from={run.from}
+              to={run.to}
+              onShowLogs={searchPattern}
+              onExclude={excludePattern}
+              onCreateAlert={alertOnPattern}
+            />
+          </div>
+        {:else if live && rows.length === 0}
           <EmptyState
             variant="no-data"
             title="Waiting for new logs"
             description="Logs that match the query appear here as they arrive."
           />
+        {:else if queryError && rows.length === 0 && !loading}
+          <EmptyState variant="no-results" title="Could not run this query" description="Fix the query above and search again." />
         {:else if resultsState === "loading"}
-          <SkeletonTable rows={8} columns={6} />
+          <div style="min-height: {RESULTS_HEIGHT}">
+            <SkeletonTable rows={8} columns={6} />
+          </div>
         {:else if resultsState === "error"}
           <EmptyState variant="error" title="Could not load logs" description={error ?? undefined}>
             {#snippet actions()}
@@ -1655,6 +1748,9 @@
                 {selectedId}
                 onSelect={(log) => openDetails(log)}
                 onScrollTopChange={handleScrollTop}
+                {hasMore}
+                {loadingMore}
+                onLoadMore={() => void loadMore()}
               />
             {:else}
               <KeyLegend items={[{ keys: ["J", "K"], text: "move" }, { keys: ["Enter"], text: "details" }]} />
@@ -1742,7 +1838,8 @@
 
 <ExportLogsDialog
   bind:open={exportOpen}
-  totalLogs={shownTotal ?? rows.length}
+  totalLogs={shownAccuracy ? inexactTotal : (shownTotal ?? rows.length)}
+  totalAccuracy={shownAccuracy}
   scope={exportScope}
   projects={scopeProjects}
   {customColumns}

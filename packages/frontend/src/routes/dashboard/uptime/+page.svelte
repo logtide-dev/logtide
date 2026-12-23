@@ -9,13 +9,11 @@
   import { scopeStore } from '$lib/stores/scope';
   import { layoutStore } from '$lib/stores/layout';
   import { monitoringStore, monitors, monitorsLoading, monitorsError } from '$lib/stores/monitoring';
-  import { toastStore } from '$lib/stores/toast';
   import { capabilitiesStore } from '$lib/stores/capabilities';
   import { isAtLimit, monitorLimitMessage, monitorUsagePlan } from '$lib/utils/limits';
   import { instanceUpgradeEnabled, loadUpgradeAvailability } from '$lib/utils/upgrade-availability';
   import UpgradeButton from '$lib/components/UpgradeButton.svelte';
   import { getCapabilityUsage } from '$lib/api/usage';
-  import { Alert, AlertDescription } from '$lib/components/ui/alert';
   import Gauge from '@lucide/svelte/icons/gauge';
   import type { Monitor } from '$lib/api/monitoring';
   import { ProjectsAPI } from '$lib/api/projects';
@@ -28,6 +26,7 @@
   import * as Tabs from '$lib/components/ui/tabs';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
   import ScopeBar from '$lib/components/app/ScopeBar.svelte';
   import MonitorList from '$lib/components/monitoring/MonitorList.svelte';
   import MonitorForm from '$lib/components/monitoring/MonitorForm.svelte';
@@ -40,6 +39,7 @@
   import CalendarClock from '@lucide/svelte/icons/calendar-clock';
   import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
   import Settings from '@lucide/svelte/icons/settings';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   const org = $derived($currentOrganization);
   const monitorList = $derived($monitors);
@@ -89,6 +89,8 @@
 
   let projects = $state<Project[]>([]);
   let projectsLoaded = $state(false);
+  let projectsError = $state<string | null>(null);
+  let projectsAttempt = $state(0);
   const projectsAPI = new ProjectsAPI(getAuthToken);
 
   // The projects come from the shared scope, empty = every project. Until the
@@ -137,8 +139,11 @@
   let formMode = $state<'create' | 'edit' | 'duplicate'>('create');
   let formMonitor = $state<Monitor | null>(null);
 
-  function openCreate() {
+  let formHeartbeat = $state<{ service: string } | null>(null);
+
+  function openCreate(heartbeat: { service: string } | null = null) {
     if (atMonitorLimit) return;
+    formHeartbeat = heartbeat;
     formMode = 'create';
     formMonitor = null;
     formOpen = true;
@@ -160,8 +165,10 @@
   $effect(() => {
     const orgId = org?.id;
     if (!orgId) return;
+    void projectsAttempt;
     let cancelled = false;
     projectsLoaded = false;
+    projectsError = null;
     projectsAPI
       .getProjects(orgId)
       .then((res) => {
@@ -171,8 +178,9 @@
       })
       .catch((err) => {
         if (cancelled) return;
+        projects = [];
+        projectsError = err instanceof Error ? err.message : 'Could not load projects';
         projectsLoaded = true;
-        toastStore.error(err instanceof Error ? err.message : 'Could not load projects');
       });
     return () => {
       cancelled = true;
@@ -192,7 +200,7 @@
   // create=1 on the monitors tab opens the create dialog once, then leaves the URL clean.
   $effect(() => {
     if (urlState.create && urlState.tab === 'monitors' && hasScope) {
-      untrack(() => openCreate());
+      untrack(() => openCreate(urlState.heartbeat));
       navigate(writeUptimeUrl(page.url, { create: false }), true);
     }
   });
@@ -221,19 +229,30 @@
 </svelte:head>
 
 {#snippet noProject()}
-  <EmptyState
-    variant="setup"
-    title={projectsLoaded && projects.length === 0 ? 'Create a project first' : 'No projects in view'}
-    description={projectsLoaded && projects.length === 0
-      ? 'Monitors, status updates and the status page belong to a project.'
-      : 'Choose projects in the scope bar to see their monitors and status page.'}
-  >
-    {#snippet actions()}
-      {#if projectsLoaded && projects.length === 0}
-        <Button size="sm" href="/dashboard/projects">Go to projects</Button>
-      {/if}
-    {/snippet}
-  </EmptyState>
+  {#if projectsError}
+    <EmptyState variant="error" title="Could not load projects" description={projectsError}>
+      {#snippet actions()}
+        <Button variant="outline" size="sm" onclick={() => projectsAttempt++}>Retry</Button>
+      {/snippet}
+    </EmptyState>
+  {:else}
+    <!-- As tall as what it replaces, so the footer does not come up into view. -->
+    <div class="min-h-[70vh]">
+    <EmptyState
+      variant="setup"
+      title={projectsLoaded && projects.length === 0 ? 'Create a project first' : 'No projects in view'}
+      description={projectsLoaded && projects.length === 0
+        ? 'Monitors, status updates and the status page belong to a project.'
+        : 'Choose projects in the scope bar to see their monitors and status page.'}
+    >
+      {#snippet actions()}
+        {#if projectsLoaded && projects.length === 0}
+          <Button size="sm" href="/dashboard/projects">Go to projects</Button>
+        {/if}
+      {/snippet}
+    </EmptyState>
+    </div>
+  {/if}
 {/snippet}
 
 <div class="container mx-auto flex flex-col gap-2 {containerPadding} {maxWidthClass}">
@@ -247,14 +266,6 @@
       <RefreshControl refresh={autoRefresh} busy={loading} disabled={!org || !hasScope} />
     {/snippet}
   </PageHeader>
-
-  {#if error}
-    <EmptyState variant="error" title="Could not load monitors" description={error}>
-      {#snippet actions()}
-        <Button variant="outline" size="sm" onclick={() => void reloadMonitors()}>Try again</Button>
-      {/snippet}
-    </EmptyState>
-  {/if}
 
   <Tabs.Root value={activeTab} onValueChange={(v) => { if (v) setTab(v as UptimeTab); }}>
     <div class="flex items-center justify-between gap-2 flex-wrap">
@@ -281,8 +292,8 @@
       </Tabs.List>
 
       <div class="flex items-center gap-2">
-        {#if activeTab === 'monitors' && hasScope && canManageOrg}
-          <Button {@attach shortcutKey(PAGE_KEYS.create, 'New monitor')} size="sm" onclick={openCreate} disabled={atMonitorLimit}>
+        {#if activeTab === 'monitors' && (hasScope || !projectsLoaded) && canManageOrg}
+          <Button {@attach shortcutKey(PAGE_KEYS.create, 'New monitor')} size="sm" onclick={() => openCreate()} disabled={atMonitorLimit || !hasScope}>
             <Plus class="mr-2 h-4 w-4" />
             New monitor
           </Button>
@@ -292,28 +303,27 @@
 
     <Tabs.Content value="monitors" class="mt-4 space-y-4">
       {#if atMonitorLimit}
-        <Alert data-testid="monitor-limit-reached" class="border-warning/40 bg-warning/10">
-          <Gauge class="size-4 text-warning-text" />
-          <AlertDescription>
-            <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-              <span>{monitorLimitNotice}</span>
-              {#if canManageOrg}
-                <span class="flex items-center gap-3">
-                  <UpgradeButton canManage={canManageOrg} />
-                  <a
-                    href="/dashboard/settings/usage"
-                    class="text-sm font-medium underline underline-offset-4 hover:text-foreground"
-                  >
-                    View plan and usage
-                  </a>
-                </span>
-              {/if}
-            </div>
-          </AlertDescription>
-        </Alert>
+        <Notice tone="warning" icon={Gauge} text={monitorLimitNotice} data-testid="monitor-limit-reached">
+          {#snippet actions()}
+            {#if canManageOrg}
+              <UpgradeButton canManage={canManageOrg} />
+              <Button size="sm" variant="outline" class="h-8 max-md:h-11" href="/dashboard/settings/usage">View plan and usage</Button>
+            {/if}
+          {/snippet}
+        </Notice>
       {/if}
-      {#if !hasScope}
+      {#if !projectsLoaded}
+        <PageSkeleton label="Loading monitors" rowClass="h-32" />
+      {:else if !hasScope}
         {@render noProject()}
+      {:else if error}
+        <div class="min-h-[70vh]">
+          <EmptyState variant="error" title="Could not load monitors" description={error}>
+            {#snippet actions()}
+              <Button variant="outline" size="sm" onclick={() => void reloadMonitors()}>Try again</Button>
+            {/snippet}
+          </EmptyState>
+        </div>
       {:else}
         <MonitorList
           monitors={monitorList}
@@ -327,7 +337,7 @@
           onChanged={() => {
             if (usagePlan.reloadOnChanged) void reloadMonitors();
           }}
-          onCreate={openCreate}
+          onCreate={() => openCreate()}
           canManage={canManageOrg}
         />
       {/if}
@@ -337,6 +347,7 @@
         bind:open={formOpen}
         mode={formMode}
         monitor={formMonitor}
+        heartbeat={formHeartbeat}
         orgId={org?.id ?? ''}
         projectId={scopeIds[0] ?? ''}
         {projects}

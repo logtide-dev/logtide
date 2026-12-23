@@ -6,7 +6,12 @@
  * security detections and monitor uptime.
  */
 
+import { markPartialDay } from '../../utils/date-range.js';
+import { UTC_ZONE, dayIndex, zonedDayKey, zonedDayStarts, zonedTimeToInstant, type ZonedDays } from '@logtide/shared';
+import { planDays } from '../../utils/day-plan.js';
+import { readLogBuckets } from '../query/log-buckets.js';
 import nodemailer, { type Transporter, type TransportOptions } from 'nodemailer';
+import { instrumentTransport } from '../../lib/email-status.js';
 import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
 import { reservoir } from '../../database/reservoir.js';
@@ -17,11 +22,13 @@ import { QueryTimeoutError } from '@logtide/reservoir';
 // and costs nothing while the usage section is disabled (the default).
 import { getUsageBreakdown } from '../metering/breakdown.js';
 import { hub } from '@logtide/core';
-import { DIGEST_SECTION_DEFAULTS, LOG_LEVELS } from '@logtide/shared';
+import { DIGEST_SECTION_DEFAULTS, LOG_LEVELS, withoutNames } from '@logtide/shared';
 import type { DigestSections } from '@logtide/shared';
 import { config } from '../../config/index.js';
 import { capabilities } from '../../capabilities/index.js';
 import { generateDigestEmail } from '../../lib/email-templates.js';
+import { hiddenNames } from '../incidents/hidden-names.js';
+import { restrictedNotice } from '../incidents/outgoing.js';
 import { estimatedFlag, isEstimated } from '../traces/estimated.js';
 import type { DigestJobPayload } from './scheduler.js';
 
@@ -66,7 +73,9 @@ export interface DigestReportData {
     errorRatePct: number;
     previousErrorRatePct: number;
     /** Weekly digests only */
-    daily?: Array<{ date: string; count: number }>;
+    daily?: Array<{ date: string; count: number; partial?: true }>;
+    /** Zone whose days `daily` uses. */
+    timeZone?: string;
   };
   topErrorMessages?: Array<{ message: string; count: number }>;
   alerts?: {
@@ -99,6 +108,11 @@ export interface DigestReportData {
     resolvedCount: number;
     /** Top 5 MITRE techniques seen in the period */
     topTechniques: Array<{ technique: string; count: number }>;
+    /**
+     * Links of the TLP:RED incidents opened or resolved in the period. They are
+     * left out of every other figure of this section.
+     */
+    restrictedLinks?: string[];
   };
   /** Top 5 monitors by p95 response time, worst first */
   monitorPerformance?: Array<{
@@ -151,6 +165,22 @@ const QUOTA_WARNING_THRESHOLD = 0.8;
 
 /** Incident sources that count as security incidents in the digest. */
 const SECURITY_INCIDENT_SOURCES = ['sigma', 'manual'];
+const MAX_RESTRICTED_LINKS = 10;
+
+/** Not TLP:RED: nothing of those incidents is named or broken down in a digest. */
+const UNRESTRICTED = sql<boolean>`incidents.tlp IS DISTINCT FROM 'RED'`;
+/** Detections outside every TLP:RED incident. */
+const DETECTION_UNRESTRICTED = sql<boolean>`NOT EXISTS (
+  SELECT 1 FROM incidents i
+  WHERE i.id = detection_events.incident_id
+    AND i.organization_id = detection_events.organization_id AND i.tlp = 'RED')`;
+
+/** A rule or monitor without a TLP:RED incident active in the period, so it may be named. */
+function sourceUnrestricted(column: 'alert_rule_id' | 'monitor_id', id: string, period: Period) {
+  return sql<boolean>`NOT EXISTS (
+    SELECT 1 FROM incidents i
+    WHERE i.${sql.ref(column)} = ${sql.ref(id)} AND i.tlp = 'RED' AND i.last_event_at >= ${period.from})`;
+}
 
 let emailTransporter: Transporter | null = null;
 
@@ -174,7 +204,7 @@ function getEmailTransporter(): Transporter | null {
       };
     }
 
-    emailTransporter = nodemailer.createTransport(transportOpts as TransportOptions);
+    emailTransporter = instrumentTransport(nodemailer.createTransport(transportOpts as TransportOptions));
     hub.captureLog('info', `[DigestGenerator] Email transporter configured: ${config.SMTP_HOST}:${config.SMTP_PORT}`);
   }
 
@@ -212,7 +242,8 @@ export class DigestGeneratorService {
         organizationId,
         organization.name,
         frequency,
-        payload.sections ?? DIGEST_SECTION_DEFAULTS
+        payload.sections ?? DIGEST_SECTION_DEFAULTS,
+        payload.timeZone
       );
 
       await this.sendDigestEmails(recipients, report);
@@ -239,7 +270,8 @@ export class DigestGeneratorService {
     organizationId: string,
     organizationName: string,
     frequency: 'daily' | 'weekly',
-    sections: DigestSections = DIGEST_SECTION_DEFAULTS
+    sections: DigestSections = DIGEST_SECTION_DEFAULTS,
+    timeZone: string = UTC_ZONE
   ): Promise<DigestReportData> {
     const period = this.buildPeriod(frequency);
 
@@ -268,7 +300,7 @@ export class DigestGeneratorService {
       : undefined;
 
     const logBreakdown = sections.logBreakdown
-      ? await this.calculateLogBreakdown(projectIds, period, frequency)
+      ? await this.calculateLogBreakdown(projectIds, period, frequency, timeZone)
       : undefined;
     const topErrorMessages = sections.topErrorMessages
       ? await this.calculateTopErrorMessages(projectIds, period)
@@ -318,6 +350,24 @@ export class DigestGeneratorService {
       webhooks,
       teamActivity,
     };
+  }
+
+  /** The weekly volume by the days of the digest's zone. */
+  private async dailyByZone(days: ZonedDays, projectIds: string[], period: Period) {
+    const buckets = await readLogBuckets({
+      projectIds,
+      from: period.from,
+      to: period.to,
+      bucketSeconds: days.stepSeconds,
+    });
+    const counts = days.starts.map(() => 0);
+    for (const bucket of buckets) {
+      const day = dayIndex(days.starts, Math.max(bucket.time.getTime(), period.from.getTime()));
+      if (day >= 0) counts[day] += bucket.total;
+    }
+    return days.starts
+      .map((start, i) => ({ date: zonedDayKey(start, days.zone), count: counts[i] }))
+      .filter((d) => d.count > 0);
   }
 
   private buildPeriod(frequency: 'daily' | 'weekly'): Period {
@@ -459,6 +509,7 @@ export class DigestGeneratorService {
       .selectFrom('detection_events')
       .select((eb) => ['rule_title', 'severity', eb.fn.countAll<number>().as('count')] as const)
       .where('organization_id', '=', organizationId)
+      .where(DETECTION_UNRESTRICTED)
       .where('time', '>=', period.from)
       .where('time', '<', period.to)
       .groupBy(['rule_title', 'severity'])
@@ -475,10 +526,12 @@ export class DigestGeneratorService {
       .where('source', 'in', SECURITY_INCIDENT_SOURCES)
       .executeTakeFirst();
 
+    // The title of a rule of an external tool can spell whom a RED incident is about.
+    const names = await hiddenNames(organizationId, topRules.map((r) => r.rule_title));
     return {
       totalDetections: Number(totalRow?.count ?? 0),
       topRules: topRules.map((r) => ({
-        ruleTitle: r.rule_title,
+        ruleTitle: withoutNames(r.rule_title, names),
         severity: r.severity,
         count: Number(r.count),
       })),
@@ -501,6 +554,8 @@ export class DigestGeneratorService {
       .select(['id', 'name'])
       .where('organization_id', '=', organizationId)
       .where('enabled', '=', true)
+      // Domain expiry monitors have no uptime.
+      .where('type', '!=', 'domain')
       .execute();
 
     if (monitors.length === 0) {
@@ -523,6 +578,19 @@ export class DigestGeneratorService {
       .execute();
 
     const statsByMonitor = new Map(rows.map((r) => [r.monitor_id, r]));
+    // Counted in the totals, never named: monitors of a TLP:RED incident.
+    const restricted = new Set(
+      (
+        await db
+          .selectFrom('incidents')
+          .select('monitor_id')
+          .where('organization_id', '=', organizationId)
+          .where('tlp', '=', 'RED')
+          .where('monitor_id', 'is not', null)
+          .where('last_event_at', '>=', period.from)
+          .execute()
+      ).map((r) => r.monitor_id)
+    );
 
     let overallSuccessful = 0;
     let overallTotal = 0;
@@ -535,7 +603,7 @@ export class DigestGeneratorService {
       overallSuccessful += successful;
       overallTotal += total;
 
-      if (total > 0) {
+      if (total > 0 && !restricted.has(monitor.id)) {
         perMonitor.push({
           name: monitor.name,
           uptimePct: Math.round((successful / total) * 10000) / 100,
@@ -564,7 +632,8 @@ export class DigestGeneratorService {
   private async calculateLogBreakdown(
     projectIds: string[],
     period: Period,
-    frequency: 'daily' | 'weekly'
+    frequency: 'daily' | 'weekly',
+    timeZone: string
   ): Promise<DigestReportData['logBreakdown']> {
     if (projectIds.length === 0) {
       return undefined;
@@ -618,23 +687,32 @@ export class DigestGeneratorService {
       return { levels, errorRatePct, previousErrorRatePct };
     }
 
-    const aggregated = await reservoir.aggregate({
-      projectId: projectIds,
-      from: period.from,
-      to: period.to,
-      interval: '1d',
-    });
-
-    const daily = aggregated.timeseries.map((bucket) => ({
-      date: new Date(bucket.bucket).toISOString().slice(0, 10),
-      count: bucket.total,
-    }));
+    const days = planDays(period.from, period.to, timeZone, 'logs');
+    const perDay = days
+      ? await this.dailyByZone(days, projectIds, period)
+      : (await reservoir.aggregate({
+          projectId: projectIds,
+          from: period.from,
+          to: period.to,
+          interval: '1d',
+        })).timeseries.map((bucket) => ({
+          date: new Date(bucket.bucket).toISOString().slice(0, 10),
+          count: bucket.total,
+        }));
+    // The period starts inside its first day.
+    const zone = days?.zone ?? UTC_ZONE;
+    const daily = markPartialDay(
+      perDay,
+      period.from,
+      zonedDayStarts(period.from.getTime(), period.from.getTime(), zone)[0],
+      (d) => zonedTimeToInstant(d.date, 0, zone)
+    );
 
     return {
       levels,
       errorRatePct,
       previousErrorRatePct,
-      ...(daily.length > 0 ? { daily } : {}),
+      ...(daily.length > 0 ? { daily, timeZone: zone } : {}),
     };
   }
 
@@ -718,6 +796,7 @@ export class DigestGeneratorService {
       .innerJoin('alert_rules', 'alert_rules.id', 'alert_history.rule_id')
       .select((eb) => ['alert_rules.name', eb.fn.countAll<number>().as('count')] as const)
       .where('alert_rules.organization_id', '=', organizationId)
+      .where(sourceUnrestricted('alert_rule_id', 'alert_rules.id', period))
       .where('alert_history.triggered_at', '>=', period.from)
       .where('alert_history.triggered_at', '<', period.to)
       .groupBy('alert_rules.name')
@@ -905,6 +984,7 @@ export class DigestGeneratorService {
       .selectFrom('incidents')
       .select((eb) => ['severity', eb.fn.countAll<number>().as('count')] as const)
       .where('organization_id', '=', organizationId)
+      .where(UNRESTRICTED)
       .where('created_at', '>=', period.from)
       .where('created_at', '<', period.to)
       .where('source', 'in', SECURITY_INCIDENT_SOURCES)
@@ -918,6 +998,7 @@ export class DigestGeneratorService {
       .where('resolved_at', '>=', period.from)
       .where('resolved_at', '<', period.to)
       .where('source', 'in', SECURITY_INCIDENT_SOURCES)
+      .where(UNRESTRICTED)
       .executeTakeFirst();
 
     // Only mitre_techniques is unnested here. Unnesting mitre_techniques and
@@ -933,9 +1014,26 @@ export class DigestGeneratorService {
       .where('time', '>=', period.from)
       .where('time', '<', period.to)
       .where('mitre_techniques', 'is not', null)
+      .where(DETECTION_UNRESTRICTED)
       .groupBy('technique')
       .orderBy('count', 'desc')
       .limit(5)
+      .execute();
+
+    const restricted = await db
+      .selectFrom('incidents')
+      .select('id')
+      .where('organization_id', '=', organizationId)
+      .where('tlp', '=', 'RED')
+      .where('source', 'in', SECURITY_INCIDENT_SOURCES)
+      .where((eb) =>
+        eb.or([
+          eb.and([eb('created_at', '>=', period.from), eb('created_at', '<', period.to)]),
+          eb.and([eb('resolved_at', '>=', period.from), eb('resolved_at', '<', period.to)]),
+        ])
+      )
+      .orderBy('created_at', 'desc')
+      .limit(MAX_RESTRICTED_LINKS)
       .execute();
 
     const openedBySeverity = openedRows
@@ -950,11 +1048,12 @@ export class DigestGeneratorService {
     const resolvedCount = Number(resolvedRow?.count ?? 0);
     const openedTotal = openedBySeverity.reduce((sum, r) => sum + r.count, 0);
 
-    if (openedTotal === 0 && resolvedCount === 0 && topTechniques.length === 0) {
+    const restrictedLinks = restricted.map((r) => restrictedNotice(r.id).link);
+    if (openedTotal === 0 && resolvedCount === 0 && topTechniques.length === 0 && restrictedLinks.length === 0) {
       return undefined;
     }
 
-    return { openedBySeverity, resolvedCount, topTechniques };
+    return { openedBySeverity, resolvedCount, topTechniques, ...(restrictedLinks.length && { restrictedLinks }) };
   }
 
   /** Position in SEVERITY_ORDER; unknown severities sort last. */
@@ -991,6 +1090,7 @@ export class DigestGeneratorService {
       // monitor leaves its results behind, so the joined side is scoped
       // explicitly rather than trusted to be same-tenant.
       .where('monitors.organization_id', '=', organizationId)
+      .where(sourceUnrestricted('monitor_id', 'monitors.id', period))
       .where('monitor_results.time', '>=', period.from)
       .where('monitor_results.time', '<', period.to)
       .groupBy(['monitor_results.monitor_id', 'monitors.name'])

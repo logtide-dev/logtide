@@ -8,7 +8,9 @@
 import { db } from '../../database/index.js';
 import { reservoir } from '../../database/reservoir.js';
 import type { LogInput } from '@logtide/shared';
-import { patternRegistry, type PatternDefinition } from './pattern-registry.js';
+import { patternRegistry, startIdentifierRun, type PatternDefinition } from './pattern-registry.js';
+import type { RegexRun } from '../../utils/regex/match-run.js';
+import { MaskedText, containsMaskingLabel } from '../pii-masking/masked-text.js';
 
 export interface IdentifierMatch {
   type: string;
@@ -40,6 +42,21 @@ export interface CorrelationResult {
   };
 }
 
+/**
+ * The text of a log for filterMaskedIdentifiers: the message and every value
+ * of the metadata as they are. Not JSON, which would escape some values.
+ */
+export function identifierText(log: { message: string; metadata?: Record<string, unknown> | null }): string {
+  const parts: string[] = [log.message];
+  const add = (value: unknown): void => {
+    if (value === null || value === undefined) return;
+    if (typeof value === 'object') Object.values(value).forEach(add);
+    else parts.push(String(value));
+  };
+  add(log.metadata);
+  return parts.join('\n');
+}
+
 export class CorrelationService {
   /**
    * Extract identifiers from a single log entry (async - uses org patterns)
@@ -48,7 +65,8 @@ export class CorrelationService {
   async extractIdentifiersAsync(
     log: LogInput,
     organizationId: string,
-    projectId?: string
+    projectId?: string,
+    run: RegexRun = startIdentifierRun(organizationId)
   ): Promise<IdentifierMatch[]> {
     const patterns = await patternRegistry.getPatternsForOrg(organizationId);
     // Exclude org/project IDs from extraction - they appear in every log and are useless for correlation
@@ -56,7 +74,26 @@ export class CorrelationService {
     if (projectId) {
       excludeValues.add(projectId.toLowerCase());
     }
-    return this.extractIdentifiersWithPatterns(log, patterns, excludeValues);
+    if (!patterns.some((pattern) => pattern.user)) return this.extractIdentifiersWithPatterns(log, patterns, excludeValues);
+    return run.one(() => this.extractIdentifiersWithPatterns(log, patterns, excludeValues, run));
+  }
+
+  /**
+   * Finds what the custom patterns match in a whole batch, for the threads that
+   * some of them run on: one trip for all the logs instead of one for each.
+   */
+  async prepareIdentifiers(logs: LogInput[], organizationId: string, run: RegexRun): Promise<void> {
+    const custom = (await patternRegistry.getPatternsForOrg(organizationId)).flatMap(({ user }) => user ?? []);
+    if (custom.length === 0) return;
+    const visit = (value: unknown): void => {
+      if (typeof value === 'string') for (const user of custom) run.want(user, value);
+      else if (value && typeof value === 'object' && !Array.isArray(value)) Object.values(value).forEach(visit);
+    };
+    for (const log of logs) {
+      visit(log.message);
+      visit(log.metadata);
+    }
+    await run.resolve();
   }
 
   /**
@@ -75,7 +112,8 @@ export class CorrelationService {
   private extractIdentifiersWithPatterns(
     log: LogInput,
     patterns: PatternDefinition[],
-    excludeValues?: Set<string>
+    excludeValues?: Set<string>,
+    run?: RegexRun
   ): IdentifierMatch[] {
     const matches: IdentifierMatch[] = [];
     const seen = new Set<string>();
@@ -95,7 +133,7 @@ export class CorrelationService {
     };
 
     // Extract from message
-    const messageMatches = patternRegistry.extractWithPatterns(log.message, patterns);
+    const messageMatches = patternRegistry.extractWithPatterns(log.message, patterns, run);
     for (const m of messageMatches) {
       addMatch({
         type: m.type,
@@ -106,7 +144,7 @@ export class CorrelationService {
 
     // Extract from metadata (nested fields)
     if (log.metadata) {
-      const metadataMatches = this.extractFromMetadata(log.metadata, 'metadata', patterns);
+      const metadataMatches = this.extractFromMetadata(log.metadata, 'metadata', patterns, run);
       for (const m of metadataMatches) {
         addMatch(m);
       }
@@ -121,7 +159,8 @@ export class CorrelationService {
   private extractFromMetadata(
     obj: Record<string, unknown>,
     prefix = 'metadata',
-    patterns: PatternDefinition[]
+    patterns: PatternDefinition[],
+    run?: RegexRun
   ): IdentifierMatch[] {
     const matches: IdentifierMatch[] = [];
 
@@ -141,7 +180,7 @@ export class CorrelationService {
         }
 
         // Pattern matching on value text
-        const valueMatches = patternRegistry.extractWithPatterns(value, patterns);
+        const valueMatches = patternRegistry.extractWithPatterns(value, patterns, run);
         for (const m of valueMatches) {
           matches.push({
             type: m.type,
@@ -154,13 +193,75 @@ export class CorrelationService {
         const nestedMatches = this.extractFromMetadata(
           value as Record<string, unknown>,
           fieldPath,
-          patterns
+          patterns,
+          run
         );
         matches.push(...nestedMatches);
       }
     }
 
     return matches;
+  }
+
+  /**
+   * Identifiers are extracted from the log in clear; this keeps the ones that
+   * can be stored. A value still in sight stays, and so does one that is found
+   * again in the masked log; one replaced by its hash is
+   * stored as the hash token (so logs with the same value stay linked), any
+   * other is dropped. A masking label never becomes an identifier.
+   *
+   * @param raw identifierText of the complete log before masking
+   * @param masked identifierText of the same log after masking
+   * @param hashOf the hash token of a value, null when no rule hashes
+   * @param idsInMasked what the same extraction finds in the masked log
+   */
+  async filterMaskedIdentifiers(
+    ids: IdentifierMatch[],
+    raw: string,
+    masked: string,
+    hashOf: (value: string) => Promise<string | null>,
+    idsInMasked: IdentifierMatch[] = []
+  ): Promise<IdentifierMatch[]> {
+    const visible = new Set(idsInMasked.map((id) => `${id.type}:${id.value}`));
+    const text = new MaskedText(raw, masked);
+    const kept: IdentifierMatch[] = [];
+    const seen = new Set<string>();
+    for (const id of ids) {
+      if (containsMaskingLabel(id.value)) continue;
+      let value = id.value;
+      if (!visible.has(`${id.type}:${value}`) && !text.shows(value)) {
+        const token = await hashOf(value);
+        if (token === null || !text.includes(token)) continue;
+        value = token;
+      }
+      const key = `${id.type}:${value}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      kept.push({ ...id, value });
+    }
+    return kept;
+  }
+
+  /**
+   * The identifiers to store for a log, from its complete version (extracted
+   * fields included) before and after masking. When nothing was masked this is
+   * a plain extraction.
+   */
+  async extractStorableIdentifiers(
+    raw: LogInput,
+    masked: LogInput,
+    organizationId: string,
+    projectId: string,
+    hashOf: (value: string) => Promise<string | null>,
+    run?: RegexRun
+  ): Promise<IdentifierMatch[]> {
+    const ids = await this.extractIdentifiersAsync(raw, organizationId, projectId, run);
+    if (ids.length === 0) return [];
+    const rawText = identifierText(raw);
+    const maskedText = identifierText(masked);
+    const idsInMasked =
+      rawText === maskedText ? [] : await this.extractIdentifiersAsync(masked, organizationId, projectId, run);
+    return this.filterMaskedIdentifiers(ids, rawText, maskedText, hashOf, idsInMasked);
   }
 
   /**

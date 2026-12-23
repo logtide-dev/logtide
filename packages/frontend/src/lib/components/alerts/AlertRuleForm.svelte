@@ -153,7 +153,7 @@
 			next.deviation = 'Deviation multiplier must be between 1.5 and 20';
 		}
 		if (filterError) next.filters = filterError;
-		if (selectedChannelIds.length === 0) next.channels = 'Select at least one channel';
+		if (selectedChannelIds.length === 0) next.channels = 'Select at least one destination';
 		return next;
 	}
 
@@ -430,12 +430,12 @@
 	{/if}
 
 	<div class="space-y-2">
-		<Label>Notification channels</Label>
+		<Label>Notification destinations</Label>
 		<ChannelSelector
 			selectedIds={selectedChannelIds}
 			onSelectionChange={(ids) => (selectedChannelIds = ids)}
 			disabled={submitting}
-			placeholder="Select channels..."
+			placeholder="Select destinations..."
 		/>
 		{#if errors.channels}<p class="text-xs text-destructive-text" role="alert">{errors.channels}</p>{/if}
 		<WillNotify eventType="alert" projectId={effectiveProjectId} channelIds={selectedChannelIds} />

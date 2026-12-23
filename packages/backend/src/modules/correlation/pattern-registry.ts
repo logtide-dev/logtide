@@ -11,6 +11,8 @@
  */
 
 import { db } from '../../database/index.js';
+import { mainThreadLength, RegexRun, type UserRegex } from '../../utils/regex/match-run.js';
+import { notifySlowRules } from '../pii-masking/slow-rule-notice.js';
 
 export interface PatternDefinition {
   type: string;
@@ -19,6 +21,8 @@ export interface PatternDefinition {
   priority: number; // Lower = higher priority (checked first)
   fieldNames: string[];
   isBuiltIn: boolean;
+  /** A custom pattern, as a RegexRun takes it. */
+  user?: UserRegex;
 }
 
 export interface ExtractedIdentifier {
@@ -259,6 +263,13 @@ export class IdentifierPatternRegistry {
           priority: custom.priority,
           fieldNames: custom.fieldNames,
           isBuiltIn: false,
+          user: {
+            name: custom.displayName,
+            source: custom.pattern,
+            flags: 'gi',
+            find: 'texts',
+            mainUpTo: mainThreadLength(custom.pattern, 'gi'),
+          },
         });
       } catch (error) {
         console.error(`[PatternRegistry] Invalid regex for pattern ${custom.name}:`, error);
@@ -291,21 +302,34 @@ export class IdentifierPatternRegistry {
     text: string,
     organizationId?: string
   ): Promise<ExtractedIdentifier[]> {
-    const patterns = organizationId
-      ? await this.getPatternsForOrg(organizationId)
-      : this.getDefaultPatterns();
-
-    return this.extractWithPatterns(text, patterns);
+    if (!organizationId) return this.extractWithPatterns(text, this.getDefaultPatterns());
+    const patterns = await this.getPatternsForOrg(organizationId);
+    const run = startIdentifierRun(organizationId);
+    return run.one(() => this.extractWithPatterns(text, patterns, run));
   }
 
   /**
-   * Extract identifiers from text using provided patterns (sync version)
+   * Extract identifiers from text using provided patterns (sync version).
+   * Custom patterns need `run`: what it reports missing after the call has to be
+   * resolved, and the text read again. One that does not finish finds nothing.
    */
-  extractWithPatterns(text: string, patterns: PatternDefinition[]): ExtractedIdentifier[] {
+  extractWithPatterns(text: string, patterns: PatternDefinition[], run?: RegexRun): ExtractedIdentifier[] {
     const matches: ExtractedIdentifier[] = [];
     const seen = new Set<string>();
+    const add = (type: string, value: string): void => {
+      const key = `${type}:${value.toLowerCase()}`;
+      if (seen.has(key)) return;
+      matches.push({ type, value });
+      seen.add(key);
+    };
 
-    for (const { type, pattern } of patterns) {
+    for (const { type, pattern, user } of patterns) {
+      if (user && !run?.onMain(user, text)) {
+        if (!run) throw new Error('A custom identifier pattern needs a run');
+        const found = run.matches(user, text);
+        if (found !== 'missing' && found !== 'slow') for (const value of found as string[]) add(type, value);
+        continue;
+      }
       // Create new regex instance to reset lastIndex. Force the global flag so the
       // exec loop advances; without it a non-global regex re-matches from index 0
       // forever.
@@ -315,13 +339,7 @@ export class IdentifierPatternRegistry {
 
       while ((match = regex.exec(text)) !== null) {
         // Use first capture group if exists, otherwise full match
-        const value = match[1] || match[0];
-        const key = `${type}:${value.toLowerCase()}`;
-
-        if (!seen.has(key)) {
-          matches.push({ type, value });
-          seen.add(key);
-        }
+        add(type, match[1] || match[0]);
 
         // Guard against zero-width matches (patterns that can match the empty
         // string, e.g. `\d*`, `x?`). On an empty match lastIndex does not advance,
@@ -361,6 +379,11 @@ export class IdentifierPatternRegistry {
 
     return null;
   }
+}
+
+/** The matches of the custom patterns of an organization for one batch. */
+export function startIdentifierRun(organizationId: string): RegexRun {
+  return new RegexRun(organizationId, { onSlow: (slow) => notifySlowRules(organizationId, 'identifier', slow) });
 }
 
 // Singleton instance

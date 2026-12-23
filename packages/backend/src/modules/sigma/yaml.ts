@@ -19,12 +19,14 @@ export function packIdFor(sigmaId: string | null | undefined): string | null {
   return null;
 }
 
-/** pack = generated from code, sigmahq = synced from SigmaHQ, custom = the rest. */
+/** pack = generated from code, sigmahq and repository = synchronized, custom = the rest. */
 export function classifySource(row: {
   sigma_id?: string | null;
   sigmahq_path?: string | null;
+  repository_id?: string | null;
 }): SigmaRuleSource {
   if (packIdFor(row.sigma_id)) return 'pack';
+  if (row.repository_id) return 'repository';
   if (row.sigmahq_path) return 'sigmahq';
   return 'custom';
 }

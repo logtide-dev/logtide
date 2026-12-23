@@ -7,6 +7,7 @@
  * - POST /v1/patterns - Create a new custom pattern
  * - PUT /v1/patterns/:id - Update a pattern
  * - DELETE /v1/patterns/:id - Delete a pattern
+ * - POST /v1/patterns/test - Try a pattern on a text
  */
 
 import type { FastifyInstance } from 'fastify';
@@ -15,11 +16,19 @@ import { patternRegistry } from './pattern-registry.js';
 import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
 import isSafeRegex from 'safe-regex2';
+import { findInText } from '../../utils/regex/match-run.js';
 import { context } from '@logtide/shared/context';
 import { assertWithinLimit, withLimitLockWhenCapped } from '../../capabilities/index.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 
 const organizationsService = new OrganizationsService();
+
+const TEST_RATE_LIMIT = {
+  max: 60,
+  timeWindow: '1 minute',
+  // Per user, whatever session they use. Authentication runs before this.
+  keyGenerator: (request: { user?: { id: string }; ip: string }) => `pattern-test:${request.user?.id ?? request.ip}`,
+};
 
 interface PatternParams {
   id: string;
@@ -45,14 +54,16 @@ interface UpdatePatternBody {
 }
 
 /**
- * Validate regex pattern for syntax and ReDoS safety
+ * Validate regex pattern for syntax, and refuse the ones known to be slow.
+ * That a pattern passes does not prove it fast: whoever runs one bounds its cost
+ * (see utils/regex/match-run.ts).
  * Returns a pre-compiled RegExp if valid, preventing regex injection
  *
  * Security measures:
  * 1. Pattern length limit prevents memory exhaustion
  * 2. Flag sanitization only allows safe flags (g, i, m, u)
- * 3. Dangerous pattern detection blocks lookahead/lookbehind and large quantifiers
- * 4. safe-regex2 library checks for ReDoS-vulnerable patterns
+ * 3. Lookahead/lookbehind and large quantifiers are refused
+ * 4. safe-regex2 finds repeats inside repeats
  * 5. Compilation in try-catch catches malformed patterns
  */
 function validateAndCompileRegex(
@@ -596,10 +607,18 @@ export default async function patternRoutes(fastify: FastifyInstance) {
   // Test a pattern against sample text
   fastify.post<{
     Body: { pattern: string; text: string };
+    Querystring: { organizationId?: string };
   }>(
     '/v1/patterns/test',
     {
+      config: { rateLimit: TEST_RATE_LIMIT },
       schema: {
+        querystring: {
+          type: 'object',
+          properties: {
+            organizationId: { type: 'string' },
+          },
+        },
         body: {
           type: 'object',
           required: ['pattern', 'text'],
@@ -610,11 +629,17 @@ export default async function patternRoutes(fastify: FastifyInstance) {
         },
       },
     },
-    async (request, reply) => {
+    async (request: any, reply) => {
       const { pattern, text } = request.body;
+      const organizationId = await getUserOrganizationId(request.user.id, request.query.organizationId);
+      if (!organizationId) {
+        return reply.status(403).send({
+          success: false,
+          error: 'No organization access',
+        });
+      }
 
-      // Validate and compile regex pattern safely
-      // This prevents regex injection by ensuring the pattern is safe before use
+      // The same checks as for saving it. The search itself runs on a thread, with a time limit.
       const regexValidation = validateAndCompileRegex(pattern, 'gi');
       if (!regexValidation.valid) {
         return reply.status(400).send({
@@ -624,23 +649,15 @@ export default async function patternRoutes(fastify: FastifyInstance) {
       }
 
       try {
-        // Use the pre-validated, pre-compiled regex
-        const regex = regexValidation.regex;
-        const matches: string[] = [];
-        let match;
-
-        while ((match = regex.exec(text)) !== null) {
-          // Use first capture group if exists, otherwise full match
-          matches.push(match[1] || match[0]);
-
-          // Prevent infinite loops on zero-width matches
-          if (match.index === regex.lastIndex) {
-            regex.lastIndex++;
-          }
-
-          // Limit matches
-          if (matches.length >= 100) break;
+        const { source, flags } = regexValidation.regex;
+        const result = await findInText(organizationId, { source, flags }, text, 100);
+        if (result.outcome === 'busy') {
+          return reply.status(503).send({ success: false, error: 'The server is busy, try again in a moment' });
         }
+        if (result.outcome !== 'ok') {
+          return reply.status(400).send({ success: false, error: 'The pattern takes too long on this text' });
+        }
+        const matches = result.texts;
 
         return reply.send({
           success: true,

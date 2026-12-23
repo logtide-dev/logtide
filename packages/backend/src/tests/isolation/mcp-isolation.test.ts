@@ -1,12 +1,19 @@
-import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { randomUUID } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
+
+vi.mock('dns/promises', () => ({ lookup: vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]) }));
+
 import { build } from '../../server.js';
+import { config } from '../../config/index.js';
 import { db } from '../../database/index.js';
 import { hooks } from '../../hooks/index.js';
 import { accessTokensService } from '../../modules/access-tokens/service.js';
 import { notificationChannelsService } from '../../modules/notification-channels/service.js';
 import { alertsService } from '../../modules/alerts/service.js';
+import { integrationsService } from '../../modules/integrations/service.js';
+import { incidentNotificationQueue } from '../../queue/jobs/incident-notification.js';
+import { __setSafeFetchImpl } from '../../utils/ssrf-guard.js';
 import { ACCESS_TOKEN_SCOPES, ACCESS_TOKEN_WRITABLE_SCOPES } from '@logtide/shared';
 import {
   truncateAllTables,
@@ -19,6 +26,9 @@ import {
   createTestSpan,
   createTestAlertRule,
 } from '../helpers/index.js';
+import { createTestSigmaRule } from '../helpers/factories.js';
+import { fakeNetwork, json, type SentRequest } from '../modules/integrations/fake-tracker.js';
+import { batch, enable } from '../modules/siem/risk/helpers.js';
 
 const MCP_HEADERS = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
 const ALL_SCOPES = ['logs', 'traces', 'alerts'] as const;
@@ -28,10 +38,14 @@ const WRITABLE_SCOPES = [...ACCESS_TOKEN_WRITABLE_SCOPES];
 const SECRETS = [
   'ZZHOOK', 'ZZSECRETHOOK', 'ZZROUTINGKEY', 'ZZSIGMAHOOK', 'zzsigmasecret',
   'ZZMONUSER', 'ZZMONPASS', 'ZZMONTOKEN', 'ZZMONHEADER', 'zzmembersecret', 'owner-',
+  'zzdetectormail', 'zzexcludedaccount', 'ZZTRACKERTOKEN',
 ];
 const allOutputs: string[] = [];
 // Earliest start the tools accept: the 31 day cap applies to every window.
 const FROM = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+
+/** Article the seeded rules are tagged for. */
+const ARTICLE = 'Art. 21(2)(i)';
 
 type Headers = Record<string, string>;
 type Scope = (typeof ACCESS_TOKEN_SCOPES)[number];
@@ -53,6 +67,18 @@ interface ProjectSeed {
   dashboardId: string;
   incidentId: string;
   sessionId: string;
+  /** A Sigma rule of the project, with detections, an exception and a compliance tag. */
+  projectRuleId: string;
+  detectorId: string;
+  /** Address the detector asks about. */
+  questionIp: string;
+  /** Address and account with a risk score. */
+  entityIp: string;
+  entityUser: string;
+  /** Error group that has an issue; errorGroupId has none. */
+  linkedGroupId: string;
+  /** Repository the issues of the project go to. */
+  repo: string;
   /** Strings that must never reach a credential that cannot read this project. */
   markers: string[];
 }
@@ -62,6 +88,7 @@ interface OrgSeed {
   ownerId: string;
   orgWideRuleId: string;
   sigmaRuleId: string;
+  orgWideDetectorId: string;
   savedSearchId: string;
   memberId: string;
   /** Strings of the organization-wide rule. */
@@ -70,16 +97,36 @@ interface OrgSeed {
 
 describe('MCP isolation: no credential reads outside its grant', () => {
   let app: FastifyInstance;
+  /** What went to the trackers since the seeding. */
+  let sent: SentRequest[];
+  const mutable = config as { LOGTIDE_ENCRYPTION_KEY?: string };
+  const keyBefore = mutable.LOGTIDE_ENCRYPTION_KEY;
 
   beforeAll(async () => {
+    mutable.LOGTIDE_ENCRYPTION_KEY = randomBytes(32).toString('base64');
+    vi.spyOn(incidentNotificationQueue, 'add').mockResolvedValue({} as never);
     app = await build();
     await app.ready();
   });
   afterAll(async () => {
     await app.close();
+    __setSafeFetchImpl(null);
+    vi.restoreAllMocks();
+    mutable.LOGTIDE_ENCRYPTION_KEY = keyBefore;
   });
   beforeEach(async () => {
     await truncateAllTables();
+    // A GitHub where every repository exists and every issue can be read and created.
+    sent = fakeNetwork((r) => {
+      if (r.url.endsWith('/user')) return json(200, { login: 'zz' });
+      if (r.url.includes('/user/repos')) return json(200, [{ full_name: 'zz/any', private: true }]);
+      const repo = /\/repos\/([^/]+\/[^/]+)/.exec(r.url)?.[1];
+      if (r.method === 'POST') {
+        return isProbe(r) ? json(422, {}) : json(201, { number: 7, html_url: `https://github.com/${repo}/issues/7` });
+      }
+      if (/\/issues\/\d+$/.test(r.url)) return json(200, { state: 'open', title: 'an issue' });
+      return json(200, { full_name: repo, private: true });
+    });
   });
   afterEach(() => {
     hooks.clear();
@@ -90,6 +137,9 @@ describe('MCP isolation: no credential reads outside its grant', () => {
   });
 
   // ---------------------------------------------------------------- plumbing
+
+  const isProbe = (r: SentRequest) => JSON.stringify(r.body) === '{}';
+  const issuesCreated = () => sent.filter((r) => r.method === 'POST' && !isProbe(r));
 
   async function post(headers: Headers, payload: unknown) {
     return app.inject({
@@ -122,9 +172,56 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       name: `ZZORG${tag}`,
       slug: `zz-org-${tag}-${randomUUID().slice(0, 8)}`,
     });
+    const { id: integrationId } = await integrationsService.create(org.id, owner.id, {
+      name: `ZZTRACKER${tag}`,
+      credentials: { provider: 'github', token: 'github_pat_ZZTRACKERTOKEN0000000000' },
+    });
+    const detector = async (projectId: string | null, name: string) =>
+      (
+        await db
+          .insertInto('detectors')
+          .values({
+            organization_id: org.id,
+            project_id: projectId,
+            type: 'impossible_travel',
+            name,
+            state: 'production',
+            email_recipients: ['zzdetectormail@example.com'],
+            config: JSON.stringify({
+              signIns: [{ name: 'SSH', query: 'service:sshd', userFields: ['user'], ipFields: ['ip'], geoField: 'geo' }],
+              maxSpeedKmh: 900,
+              minDistanceKm: 500,
+              excludedUsers: ['zzexcludedaccount'],
+              vpnRanges: [],
+              officeRanges: [],
+            }),
+          } as never)
+          .returning('id')
+          .executeTakeFirstOrThrow()
+      ).id;
+    const exception = (ruleId: string, ip: string, reason: string) =>
+      db
+        .insertInto('sigma_rule_exceptions')
+        .values({
+          organization_id: org.id,
+          sigma_rule_id: ruleId,
+          conditions: JSON.stringify([{ field: 'entity.ip', operator: 'equals', values: [ip] }]),
+          reason,
+          expires_at: new Date(Date.now() + 86_400_000),
+          last_hit_at: null,
+          created_by: owner.id,
+        })
+        .execute();
+    const complianceTag = (ruleId: string) =>
+      db
+        .insertInto('sigma_rule_compliance_tags')
+        .values({ sigma_rule_id: ruleId, organization_id: org.id, framework: 'nis2', control: ARTICLE, status: 'confirmed', origin: 'manual' })
+        .execute();
     const projects: Record<string, ProjectSeed> = {};
     for (const p of projectTags) {
       const key = `${tag}${p}`;
+      // Three digits, so that no address is the beginning of another.
+      const lastByte = 100 + (tag.charCodeAt(0) - 65) * 10 + Number(p);
       const project = await createTestProject({ organizationId: org.id, userId: owner.id, name: `ZZPROJ${key}` });
       const apiKey = await createTestApiKey({ projectId: project.id });
       const logMarker = `ZZLOG${key}`;
@@ -239,6 +336,72 @@ describe('MCP isolation: no credential reads outside its grant', () => {
         } as never)
         .returning('id')
         .executeTakeFirstOrThrow();
+      const repo = `zz/ZZREPO${key}`;
+      await integrationsService.setProjectDestination(org.id, project.id, { integrationId, destinationId: repo, labels: [] });
+      const linkedGroup = await db
+        .insertInto('error_groups')
+        .values({
+          organization_id: org.id,
+          project_id: project.id,
+          fingerprint: randomUUID(),
+          exception_type: `ZZLINKED${key}`,
+          exception_message: `ZZLINKEDMSG${key}`,
+          language: 'nodejs',
+          occurrence_count: 1,
+          first_seen: new Date(),
+          last_seen: new Date(),
+          affected_services: ['svc-a'],
+        } as never)
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await db
+        .insertInto('error_group_issues')
+        .values({
+          organization_id: org.id,
+          error_group_id: linkedGroup.id,
+          integration_id: integrationId,
+          provider: 'github',
+          state: 'linked',
+          destination_name: repo,
+          issue_key: '#1',
+          issue_url: `https://github.com/${repo}/issues/1`,
+          issue_scope: repo,
+          issue_state: 'open',
+          state_checked_at: new Date(),
+          created_by: owner.id,
+        })
+        .execute();
+
+      const projectRule = await createTestSigmaRule({
+        organizationId: org.id, projectId: project.id, title: `ZZPRULE${key}`, level: 'low',
+      });
+      // T1021 is of the rules of projects only: the next steps name them for it.
+      await db.updateTable('sigma_rules').set({ mitre_techniques: ['T1110', 'T1021'] }).where('id', '=', projectRule.id).execute();
+      await db
+        .insertInto('sigma_rule_readiness')
+        .values({
+          sigma_rule_id: projectRule.id, project_id: project.id, organization_id: org.id, state: 'missing_fields', missing: ['src_ip'],
+        } as never)
+        .execute();
+      await complianceTag(projectRule.id);
+      const entityIp = `81.2.69.${lastByte}`;
+      const entityUser = `zzaccount${key.toLowerCase()}`;
+      const scored = { orgId: org.id, projectId: project.id } as Parameters<typeof batch>[0];
+      await enable(scored, { entities: true, users: true });
+      await batch(scored, [
+        { rule: projectRule, ip: entityIp, metadata: { user: entityUser } },
+        { rule: projectRule, ip: entityIp, metadata: { user: entityUser } },
+      ]);
+      await exception(projectRule.id, entityIp, `ZZEXC${key}`);
+      const detectorId = await detector(project.id, `ZZDET${key}`);
+      const questionIp = `203.0.113.${lastByte}`;
+      await db
+        .insertInto('detector_addresses')
+        .values({
+          organization_id: org.id, detector_id: detectorId, ip: questionIp, status: 'pending', users: 4,
+          incident_id: null, last_notice_at: null, decided_by: null, decided_at: null,
+        })
+        .execute();
       const sessionId = `zz-session-${key}`;
       await db
         .insertInto('logs')
@@ -267,7 +430,16 @@ describe('MCP isolation: no credential reads outside its grant', () => {
         dashboardId: dashboard.id,
         incidentId: incident.id,
         sessionId,
+        projectRuleId: projectRule.id,
+        detectorId,
+        questionIp,
+        entityIp,
+        entityUser,
+        linkedGroupId: linkedGroup.id,
+        repo,
         markers: [
+          `ZZPRULE${key}`, `ZZDET${key}`, `ZZEXC${key}`, `ZZLINKED${key}`, repo, entityIp, entityUser, questionIp,
+          projectRule.id, detectorId, linkedGroup.id,
           `ZZMON${key}`, `ZZSTATUS${key}`, `ZZMAINT${key}`, `ZZHOST${key}`, `ZZERR${key}`, `ZZDASH${key}`,
           `ZZINC${key}`, sessionId, monitor.id, statusIncident.id, maintenance.id, host.id, group.id, dashboard.id, incident.id,
           logMarker, svcMarker, traceSvcMarker, `ZZOP${key}`, `ZZTRACELOG${key}`, ruleMarker,
@@ -310,9 +482,14 @@ describe('MCP isolation: no credential reads outside its grant', () => {
         detection: JSON.stringify({ selection: { a: 'b' }, condition: 'selection' }),
         email_recipients: ['zzsigmasecret@example.com'],
         webhook_url: 'https://ZZSIGMAHOOK.example.com/s',
+        category: 'security',
+        mitre_techniques: ['T1110'],
       } as never)
       .returning('id')
       .executeTakeFirstOrThrow();
+    await complianceTag(sigma.id);
+    await exception(sigma.id, '192.0.2.1', `ZZWIDEEXC${tag}`);
+    const orgWideDetectorId = await detector(null, `ZZWIDEDET${tag}`);
     const member = await createTestUser({
       email: `zzmembersecret-${tag}-${randomUUID().slice(0, 8)}@example.com`,
       name: `ZZMemberName${tag}`,
@@ -338,10 +515,13 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       ownerId: owner.id,
       orgWideRuleId: wide.id,
       sigmaRuleId: sigma.id,
+      orgWideDetectorId,
       savedSearchId: search.id,
       memberId: member.id,
-      orgWideMarkers: [wideMarker, ...channelNames, `ZZSIGMA${tag}`, `ZZSEARCH${tag}`, `ZZMemberName${tag}`, sigma.id, search.id],
+      orgWideMarkers: [wideMarker, ...channelNames, `ZZSIGMA${tag}`, `ZZSEARCH${tag}`, `ZZMemberName${tag}`, sigma.id, search.id,
+        `ZZWIDEEXC${tag}`, `ZZWIDEDET${tag}`, orgWideDetectorId, `ZZTRACKER${tag}`, integrationId],
     };
+    sent.length = 0;
     return { org: orgSeed, projects };
   }
 
@@ -418,6 +598,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       await run('search_logs', selector, null, { from: FROM });
       await run('list_services', selector, null, {});
       await run('top_errors', selector, null, {});
+      await run('log_patterns', selector, null, { from: FROM });
       await run('search_traces', selector, null, { from: FROM });
       await run('search_spans', selector, null, { from: FROM });
       await run('aggregate_spans', selector, null, { from: FROM, groupBy: ['service'] });
@@ -455,6 +636,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
         search_logs: `ZZLOG${key}`,
         list_services: `ZZSVC${key}`,
         top_errors: `ZZLOG${key}`,
+        log_patterns: `ZZLOG${key}`,
         search_traces: `ZZOP${key}`,
         search_spans: `ZZTRCSVC${key}`,
         aggregate_spans: `ZZTRCSVC${key}`,
@@ -502,6 +684,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       ['search_logs', () => ({})],
       ['list_services', () => ({})],
       ['top_errors', () => ({})],
+      ['log_patterns', () => ({ from: FROM })],
       ['search_traces', () => ({ from: FROM })],
       ['search_spans', () => ({ from: FROM })],
       ['aggregate_spans', () => ({ from: FROM, groupBy: ['service'] })],
@@ -867,6 +1050,12 @@ describe('MCP isolation: no credential reads outside its grant', () => {
   const inTwoHours = () => new Date(Date.now() + 7_200_000).toISOString();
   const proj = (t: Target) => ({ projectId: t.p.id });
   const orgArg = (t: Target) => ({ organizationId: t.org.id });
+  const reachArgs = (t: Target) => ({ ...proj(t), ...orgArg(t) });
+  const exceptionFor = (p: ProjectSeed, ruleId: string) => ({
+    ruleId,
+    conditions: [{ field: 'entity.ip', operator: 'equals', values: [p.entityIp] }],
+    reason: 'ZZEXCCREATED',
+  });
   const TOOLS: Record<string, ToolSpec> = {
     list_projects: { scope: 'always', write: false, args: () => ({}) },
     search_logs: { scope: 'logs', write: false, args: proj },
@@ -874,6 +1063,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
     get_log_context: { scope: 'logs', write: false, args: (t) => ({ ...proj(t), logId: t.p.logId }) },
     list_services: { scope: 'logs', write: false, args: proj },
     top_errors: { scope: 'logs', write: false, args: proj },
+    log_patterns: { scope: 'logs', write: false, args: proj },
     wait_for_logs: { scope: 'logs', write: false, args: (t) => ({ ...proj(t), timeoutSeconds: 1 }) },
     find_correlated_logs: { scope: 'logs', write: false, args: (t) => ({ ...proj(t), identifier: t.p.traceId }) },
     search_traces: { scope: 'traces', write: false, args: proj },
@@ -908,6 +1098,12 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       scope: 'errors',
       write: true,
       args: (t) => ({ groupId: t.p.errorGroupId, action: 'resolve' }),
+    },
+    create_error_issue: { scope: 'errors', write: true, args: (t) => ({ groupId: t.p.errorGroupId }) },
+    link_error_issue: {
+      scope: 'errors',
+      write: true,
+      args: (t) => ({ groupId: t.p.errorGroupId, url: `https://github.com/${t.p.repo}/issues/3` }),
     },
     list_sessions: { scope: 'sessions', write: false, args: proj },
     get_session_events: { scope: 'sessions', write: false, args: (t) => ({ ...proj(t), sessionId: t.p.sessionId }) },
@@ -976,10 +1172,38 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       write: true,
       args: (t) => ({ ruleId: t.org.sigmaRuleId, ...orgArg(t), enabled: false }),
     },
+    set_sigma_rule_state: {
+      scope: 'security',
+      write: true,
+      args: (t) => ({ ruleId: t.org.sigmaRuleId, ...orgArg(t), state: 'off' }),
+    },
     enable_detection_pack: {
       scope: 'security',
       write: true,
       args: (t) => ({ ...orgArg(t), packId: 'startup-reliability' }),
+    },
+    list_detectors: { scope: 'security', write: false, args: orgArg },
+    get_detector: { scope: 'security', write: false, args: (t) => ({ ...orgArg(t), detectorId: t.p.detectorId }) },
+    list_entities: { scope: 'security', write: false, args: reachArgs },
+    get_entity: { scope: 'security', write: false, args: (t) => ({ ...reachArgs(t), type: 'ip', value: t.p.entityIp }) },
+    list_exceptions: { scope: 'security', write: false, args: (t) => ({ ...orgArg(t), ruleId: t.p.projectRuleId }) },
+    get_attack_coverage: { scope: 'security', write: false, args: reachArgs },
+    get_attack_technique: { scope: 'security', write: false, args: (t) => ({ ...reachArgs(t), technique: 'T1110' }) },
+    get_coverage_next_steps: { scope: 'security', write: false, args: reachArgs },
+    get_compliance_report: {
+      scope: 'security',
+      write: false,
+      args: (t) => ({ ...reachArgs(t), standard: 'nis2', article: ARTICLE }),
+    },
+    create_exception: {
+      scope: 'security',
+      write: true,
+      args: (t) => ({ ...orgArg(t), ...exceptionFor(t.p, t.p.projectRuleId) }),
+    },
+    answer_detector_question: {
+      scope: 'security',
+      write: true,
+      args: (t) => ({ ...orgArg(t), detectorId: t.p.detectorId, address: t.p.questionIp, answer: 'vpn' }),
     },
     list_members: { scope: 'any-write', write: false, args: orgArg },
   };
@@ -1000,12 +1224,24 @@ describe('MCP isolation: no credential reads outside its grant', () => {
     const out: Record<string, unknown> = {};
     for (const table of [
       'alert_rules', 'monitors', 'error_groups', 'incidents', 'sigma_rules', 'custom_dashboards',
-      'saved_searches', 'scheduled_maintenances', 'notification_channels',
+      'saved_searches', 'scheduled_maintenances', 'notification_channels', 'detectors', 'detector_addresses',
+      'detection_events', 'sigma_rule_exceptions', 'sigma_rule_compliance_tags', 'organization_detection_settings',
+      'issue_integrations', 'project_issue_destinations', 'error_group_issues',
     ]) {
       const rows = await (db as any).selectFrom(table).selectAll().where('organization_id', '=', orgId).execute();
       out[table] = rows.map((r: unknown) => JSON.stringify(r)).sort();
     }
     out.comments = (await db.selectFrom('incident_comments').selectAll().execute()).length;
+    // Confirm codes waiting for the owner: a refused call makes none and uses none up.
+    out.codes = (
+      await db
+        .selectFrom('stream_tickets')
+        .innerJoin('organizations', 'organizations.owner_id', 'stream_tickets.user_id')
+        .select('ticket')
+        .where('organizations.id', '=', orgId)
+        .orderBy('ticket')
+        .execute()
+    ).map((r) => r.ticket);
     out.audit = (await db.selectFrom('audit_log').selectAll().where('organization_id', '=', orgId).execute()).length;
     return JSON.stringify(out);
   }
@@ -1076,8 +1312,203 @@ describe('MCP isolation: no credential reads outside its grant', () => {
           }
         }
         expect(await snapshot(t.orgA.id)).toBe(before);
+        expect(sent).toEqual([]);
       });
     }
+  });
+
+  describe('detectors, scores, exceptions, coverage and issues', () => {
+    const everything = { scopes: EVERY_SCOPE, writeScopes: WRITABLE_SCOPES };
+    const tokenOf = (kind: 'organization' | 'personal', org: OrgSeed, projectIds?: string[]) => {
+      const over = { ...everything, allProjects: !projectIds, projectIds: projectIds ?? [] };
+      return kind === 'organization' ? orgToken(org.id, org.ownerId, over) : personalToken(org.ownerId, over);
+    };
+    /** Reads with something of the project in the answer, by the arguments that say where to look. */
+    const READS: Array<[string, Record<string, unknown>, (p: ProjectSeed) => string]> = [
+      ['list_detectors', {}, (p) => p.detectorId],
+      ['list_entities', {}, (p) => p.entityIp],
+      ['list_entities', { type: 'user' }, (p) => p.entityUser],
+      ['list_exceptions', {}, (p) => `ZZEXC${p.key}`],
+      ['get_attack_coverage', { tactic: 'credential-access' }, (p) => p.id],
+      ['get_attack_technique', { technique: 'T1110' }, (p) => `ZZPRULE${p.key}`],
+      ['get_coverage_next_steps', {}, (p) => `ZZPRULE${p.key}`],
+      ['get_compliance_report', { standard: 'nis2', article: ARTICLE }, (p) => `ZZPRULE${p.key}`],
+    ];
+    const BY_PROJECT = READS.filter(([name]) => name !== 'list_detectors' && name !== 'list_exceptions');
+
+    for (const kind of ['organization', 'personal'] as const) {
+      it(`${kind} token of B, in its own organization, finds nothing behind the ids of A`, async () => {
+        const t = await seedTenants();
+        const { headers } = await tokenOf(kind, t.orgB);
+        const before = await snapshot(t.orgA.id);
+        const beforeB = await snapshot(t.orgB.id);
+        const forbidden = [...t.A1.markers, ...t.A2.markers, ...t.orgA.orgWideMarkers, t.orgA.id, t.orgA.ownerId];
+        const inB = { organizationId: t.orgB.id };
+        const url = `https://github.com/${t.A1.repo}/issues/1`;
+
+        const attacks: Array<[string, (id: string) => Record<string, unknown>, string[]]> = [
+          ['get_detector', (id) => ({ ...inB, detectorId: id }), [t.A1.detectorId, t.orgA.orgWideDetectorId]],
+          [
+            'answer_detector_question',
+            (id) => ({ ...inB, detectorId: id, address: t.A1.questionIp, answer: 'office' }),
+            [t.A1.detectorId, t.orgA.orgWideDetectorId],
+          ],
+          ['list_exceptions', (id) => ({ ...inB, ruleId: id }), [t.A1.projectRuleId, t.A1.detectorId, t.orgA.sigmaRuleId]],
+          [
+            'create_exception',
+            (id) => ({ ...inB, ...exceptionFor(t.A1, id) }),
+            [t.A1.projectRuleId, t.A1.detectorId, t.orgA.sigmaRuleId, t.orgA.orgWideDetectorId],
+          ],
+          ['get_error_group', (id) => ({ groupId: id }), [t.A1.linkedGroupId]],
+          ['create_error_issue', (id) => ({ groupId: id }), [t.A1.errorGroupId, t.A1.linkedGroupId]],
+          ['link_error_issue', (id) => ({ groupId: id, url }), [t.A1.errorGroupId, t.A1.linkedGroupId]],
+        ];
+        for (const [name, args, targets] of attacks) {
+          const unknown = await call(headers, name, args(randomUUID()));
+          expect(unknown.isError, name).toBe(true);
+          for (const id of targets) {
+            const r = await call(headers, name, args(id));
+            expect(r.isError, name).toBe(true);
+            expect(r.text, name).toBe(unknown.text);
+          }
+        }
+
+        // Its own detector does not know the address the one of A asks about.
+        const ask = (address: string) =>
+          call(headers, 'answer_detector_question', { ...inB, detectorId: t.B1.detectorId, address, answer: 'attack' });
+        const asked = await ask(t.A1.questionIp);
+        expect(asked.isError).toBe(true);
+        expect(asked.text).toBe((await ask('203.0.113.250')).text);
+
+        // The score of A does not follow the address or the account.
+        for (const [type, value] of [['ip', t.A1.entityIp], ['user', t.A1.entityUser]]) {
+          const r = await call(headers, 'get_entity', { projectId: t.B1.id, type, value });
+          expect(r.isError, r.text).toBe(false);
+          expect(r.data).toMatchObject({ entity: { score: 0, why: [] }, incidents: [] });
+          expectNoMarkers(r.text, forbidden.filter((m) => m !== value));
+          expect((await call(headers, 'list_entities', { ...inB, search: value })).data).toMatchObject({ total: 0, entities: [] });
+        }
+
+        // The lists answer with what is of B, and one id of A among the arguments changes nothing.
+        for (const [name, extra, own] of READS) {
+          const r = await call(headers, name, { ...inB, projectId: undefined, ...extra });
+          expect(r.isError, `${name}: ${r.text.slice(0, 200)}`).toBe(false);
+          if (name !== 'get_attack_coverage') expect(r.text, name).toContain(own(t.B1));
+          expectNoMarkers(r.text, forbidden);
+        }
+        for (const [name, extra, own] of BY_PROJECT) {
+          const mixed = await call(headers, name, { ...extra, projectId: t.A1.id, organizationId: t.orgB.id });
+          expect(mixed.isError, name).toBe(true);
+          expectNoMarkers(mixed.text, forbidden);
+          const other = await call(headers, name, { ...extra, projectId: t.B1.id, organizationId: t.orgA.id });
+          if (!other.isError) expect(other.text, name).toContain(own(t.B1));
+          expectNoMarkers(other.text, forbidden);
+        }
+
+        expect(await snapshot(t.orgA.id)).toBe(before);
+        expect(await snapshot(t.orgB.id)).toBe(beforeB);
+        expect(sent).toEqual([]);
+      });
+
+      it(`${kind} token of A limited to A1 sees nothing of A2 or of the whole organization`, async () => {
+        const t = await seedTenants();
+        const { headers } = await tokenOf(kind, t.orgA, [t.A1.id]);
+        const before = await snapshot(t.orgA.id);
+        const forbidden = [...t.A2.markers, ...t.B1.markers, ...t.orgA.orgWideMarkers, ...t.orgB.orgWideMarkers];
+
+        for (const [name, extra, own] of READS) {
+          for (const where of [{}, { organizationId: t.orgA.id }]) {
+            const r = await call(headers, name, { ...where, ...extra });
+            expect(r.isError, `${name}: ${r.text.slice(0, 200)}`).toBe(false);
+            expect(r.text, name).toContain(own(t.A1));
+            expectNoMarkers(r.text, forbidden);
+          }
+        }
+        for (const [name, extra] of [...BY_PROJECT, ['get_entity', { type: 'ip', value: t.A2.entityIp }]] as const) {
+          const hidden = await call(headers, name, { ...extra, projectId: t.A2.id });
+          expect(hidden.isError, name).toBe(true);
+          expect(hidden.text, name).toBe((await call(headers, name, { ...extra, projectId: randomUUID() })).text);
+        }
+        const attacks: Array<[string, (id: string) => Record<string, unknown>, string[]]> = [
+          ['get_detector', (id) => ({ detectorId: id }), [t.A2.detectorId, t.orgA.orgWideDetectorId]],
+          [
+            'answer_detector_question',
+            (id) => ({ detectorId: id, address: t.A2.questionIp, answer: 'office' }),
+            [t.A2.detectorId, t.orgA.orgWideDetectorId],
+          ],
+          ['list_exceptions', (id) => ({ ruleId: id }), [t.A2.projectRuleId, t.orgA.sigmaRuleId]],
+          ['create_exception', (id) => exceptionFor(t.A1, id), [t.A2.projectRuleId, t.orgA.sigmaRuleId, t.orgA.orgWideDetectorId]],
+          ['create_error_issue', (id) => ({ groupId: id }), [t.A2.errorGroupId, t.A2.linkedGroupId]],
+        ];
+        for (const [name, args, targets] of attacks) {
+          const unknown = await call(headers, name, args(randomUUID()));
+          expect(unknown.isError, name).toBe(true);
+          for (const id of targets) expect(await call(headers, name, args(id)), name).toEqual(unknown);
+        }
+        expect(await snapshot(t.orgA.id)).toBe(before);
+        expect(sent).toEqual([]);
+      });
+    }
+
+    it('a confirm code shown to the owner of A is worth nothing to anybody else, and stays good for them', async () => {
+      const t = await seedTenants();
+      const owner = await tokenOf('personal', t.orgA);
+      const exceptionArgs = { organizationId: t.orgA.id, ...exceptionFor(t.A1, t.A1.projectRuleId) };
+      const shownException = await call(owner.headers, 'create_exception', exceptionArgs);
+      const shownIssue = await call(owner.headers, 'create_error_issue', { groupId: t.A1.errorGroupId });
+      expect(shownException.data).toMatchObject({ created: false, confirm: expect.any(String) });
+      expect(shownIssue.data).toMatchObject({ created: false, confirm: expect.any(String) });
+      const { title, body } = shownIssue.data.draft;
+      const confirmed = {
+        create_exception: { ...exceptionArgs, confirm: shownException.data.confirm },
+        create_error_issue: { groupId: t.A1.errorGroupId, title, body, confirm: shownIssue.data.confirm },
+      };
+      const before = await snapshot(t.orgA.id);
+      const beforeB = await snapshot(t.orgB.id);
+
+      const admin = await createTestUser({ email: `admin-${randomUUID()}@example.com` });
+      await db.insertInto('organization_members').values({ user_id: admin.id, organization_id: t.orgA.id, role: 'admin' }).execute();
+      const outside = {
+        'personal token of B': await tokenOf('personal', t.orgB),
+        'organization token of B': await tokenOf('organization', t.orgB),
+        'organization token of A': await tokenOf('organization', t.orgA),
+        'the owner, read only': await personalToken(t.orgA.ownerId, { scopes: EVERY_SCOPE }),
+        'the owner, limited to A2': await tokenOf('personal', t.orgA, [t.A2.id]),
+      };
+      for (const [who, { headers }] of Object.entries(outside)) {
+        for (const [name, args] of Object.entries(confirmed)) {
+          const r = await call(headers, name, args);
+          expect(r.isError, `${name} by ${who}`).toBe(true);
+          expectNoMarkers(r.text, t.A1.markers);
+        }
+      }
+      // On what is theirs, and by another admin of A, the code is not good: they get a draft of their own.
+      const foreign = outside['personal token of B'].headers;
+      const second = (await personalToken(admin.id, everything)).headers;
+      const drafts = [
+        await call(foreign, 'create_exception', {
+          ...confirmed.create_exception, organizationId: t.orgB.id, ruleId: t.B1.projectRuleId,
+        }),
+        await call(foreign, 'create_error_issue', { ...confirmed.create_error_issue, groupId: t.B1.errorGroupId }),
+        await call(second, 'create_exception', confirmed.create_exception),
+        await call(second, 'create_error_issue', confirmed.create_error_issue),
+      ];
+      for (const r of drafts) {
+        expect(r.data, r.text).toMatchObject({ created: false, reason: expect.any(String), confirm: expect.any(String) });
+        expect([shownException.data.confirm, shownIssue.data.confirm]).not.toContain(r.data.confirm);
+      }
+      expect(issuesCreated()).toEqual([]);
+      expect(await snapshot(t.orgA.id)).toBe(before);
+      const rowsOfB = (text: string) => ({ ...JSON.parse(text), codes: null });
+      expect(rowsOfB(await snapshot(t.orgB.id))).toEqual(rowsOfB(beforeB));
+
+      // Control: the codes were real, and nobody used them up.
+      for (const [name, args] of Object.entries(confirmed)) {
+        const r = await call(owner.headers, name, args);
+        expect(r.data, `${name}: ${r.text.slice(0, 200)}`).toMatchObject({ created: true });
+      }
+      expect(issuesCreated()).toHaveLength(1);
+    });
   });
 
   describe('item ids: a real id out of reach answers exactly like an unknown id', () => {
@@ -1096,6 +1527,10 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       hostId: string;
       dashboardId: string;
       ruleId: string;
+      detectorId: string;
+      questionIp: string;
+      projectRuleId: string;
+      linkedGroupId: string;
     }
     const idsOf = (p: ProjectSeed, sigmaRuleId: string): ItemIds => ({
       errorGroupId: p.errorGroupId,
@@ -1107,6 +1542,10 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       hostId: p.hostId,
       dashboardId: p.dashboardId,
       ruleId: p.ruleId,
+      detectorId: p.detectorId,
+      questionIp: p.questionIp,
+      projectRuleId: p.projectRuleId,
+      linkedGroupId: p.linkedGroupId,
     });
     const panelConfig = (projectId: string) => ({
       type: 'log_table', title: 'ZZPANEL', source: 'logs', projectId, mode: 'snapshot', timeRange: '24h',
@@ -1122,6 +1561,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       { tool: 'add_incident_comment', args: (i) => ({ incidentId: i.incidentId, comment: 'ZZCOMMENT' }) },
       { tool: 'get_sigma_rule', args: (i, _p, o) => ({ ruleId: i.sigmaRuleId, organizationId: o.id }) },
       { tool: 'set_sigma_rule_enabled', args: (i, _p, o) => ({ ruleId: i.sigmaRuleId, organizationId: o.id, enabled: false }) },
+      { tool: 'set_sigma_rule_state', args: (i, _p, o) => ({ ruleId: i.sigmaRuleId, organizationId: o.id, state: 'test' }) },
       { tool: 'get_monitor', args: (i, p) => ({ projectId: p.id, monitorId: i.monitorId }) },
       { tool: 'set_monitor_enabled', args: (i, p) => ({ projectId: p.id, monitorId: i.monitorId, enabled: false }) },
       { tool: 'get_status_incident', args: (i, p) => ({ projectId: p.id, incidentId: i.statusIncidentId }) },
@@ -1131,6 +1571,20 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       { tool: 'add_dashboard_panel', args: (i, p) => ({ dashboardId: i.dashboardId, config: panelConfig(p.id) }) },
       { tool: 'update_alert_rule', args: (i) => ({ ruleId: i.ruleId, name: 'ZZRENAMED' }) },
       { tool: 'snooze_alert_rule', args: (i) => ({ ruleId: i.ruleId, until: inAnHour() }) },
+      { tool: 'get_error_group', args: (i) => ({ groupId: i.linkedGroupId }) },
+      { tool: 'create_error_issue', args: (i) => ({ groupId: i.errorGroupId }) },
+      {
+        tool: 'link_error_issue',
+        args: (i, p) => ({ groupId: i.errorGroupId, url: `https://github.com/${p.repo}/issues/3` }),
+      },
+      { tool: 'get_detector', args: (i, _p, o) => ({ detectorId: i.detectorId, organizationId: o.id }) },
+      {
+        tool: 'answer_detector_question',
+        args: (i, _p, o) => ({ detectorId: i.detectorId, organizationId: o.id, address: i.questionIp, answer: 'office' }),
+      },
+      { tool: 'list_exceptions', args: (i, _p, o) => ({ ruleId: i.projectRuleId, organizationId: o.id }) },
+      { tool: 'create_exception', args: (i, p, o) => ({ ...exceptionFor(p, i.projectRuleId), organizationId: o.id }) },
+      { tool: 'create_exception', args: (i, p, o) => ({ ...exceptionFor(p, i.detectorId), organizationId: o.id }) },
     ];
 
     it('another organization, an unreachable project of the same organization and a random uuid read the same', async () => {
@@ -1148,7 +1602,8 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       const random = (): ItemIds => ({
         errorGroupId: randomUUID(), incidentId: randomUUID(), sigmaRuleId: randomUUID(), monitorId: randomUUID(),
         statusIncidentId: randomUUID(), maintenanceId: randomUUID(), hostId: randomUUID(), dashboardId: randomUUID(),
-        ruleId: randomUUID(),
+        ruleId: randomUUID(), detectorId: randomUUID(), questionIp: '203.0.113.250', projectRuleId: randomUUID(),
+        linkedGroupId: randomUUID(),
       });
       const before = await snapshot(t.orgA.id);
       const beforeB = await snapshot(t.orgB.id);
@@ -1375,6 +1830,8 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       for (const shown of [
         `ZZMON${t.A1.key}`, `ZZCHANAHOOK`, `ZZCHANAPD`, `ZZMemberNameA`, `ZZSIGMAA`, `ZZERR${t.A1.key}`,
         `ZZINC${t.A1.key}`, `ZZDASH${t.A1.key}`, `ZZSTATUS${t.A1.key}`, `ZZMAINT${t.A1.key}`, `ZZHOST${t.A1.key}`,
+        `ZZPRULE${t.A1.key}`, `ZZDET${t.A1.key}`, `ZZEXC${t.A1.key}`, t.A1.questionIp, t.A1.entityIp,
+        `https://github.com/${t.A1.repo}/issues/1`,
       ]) {
         expect(joined, `${shown} should be listed`).toContain(shown);
       }

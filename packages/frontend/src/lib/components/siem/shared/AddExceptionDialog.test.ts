@@ -18,6 +18,7 @@ function created(): SigmaException {
   return {
     id: 'ex-1',
     ruleId: 'rule-1',
+    sourceKind: 'sigma',
     conditions: [],
     reason: null,
     expiresAt: null,
@@ -76,7 +77,35 @@ describe('AddExceptionDialog', () => {
     await waitFor(() => expect(createException).toHaveBeenCalled());
     expect(createException).toHaveBeenCalledWith('rule-1', 'org-1', {
       conditions: [{ field: 'level', operator: 'in', values: ['debug', 'info', 'warn'] }],
+      expiresAt: expect.any(String),
     });
+    const { expiresAt } = createException.mock.calls[0][2];
+    expect(Math.round((Date.parse(expiresAt) - Date.now()) / 86_400_000)).toBe(30);
+  });
+
+  it('is in range takes several addresses or ranges', async () => {
+    createException.mockResolvedValue({ exception: created() });
+    render(AddExceptionDialog, base);
+    await fireEvent.input(screen.getByLabelText('Field 1'), { target: { value: 'entity.ip' } });
+    await chooseSelectOption(screen.getByLabelText('Operator 1'), 'is in range');
+    await fireEvent.input(screen.getByLabelText('Value 1'), { target: { value: '10.0.0.0/8, 192.0.2.7' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add exception' }));
+    await waitFor(() => expect(createException).toHaveBeenCalled());
+    expect(createException.mock.calls[0][2].conditions).toEqual([
+      { field: 'entity.ip', operator: 'cidr', values: ['10.0.0.0/8', '192.0.2.7'] },
+    ]);
+  });
+
+  it('never is a choice, and says what it means', async () => {
+    createException.mockResolvedValue({ exception: created() });
+    render(AddExceptionDialog, base);
+    await fireEvent.input(screen.getByLabelText('Field 1'), { target: { value: 'service' } });
+    await fireEvent.input(screen.getByLabelText('Value 1'), { target: { value: 'billing' } });
+    expect(screen.queryByText(/until somebody deletes the exception/)).toBeNull();
+    await chooseSelectOption(screen.getByLabelText('Expires'), 'Never');
+    expect(screen.getByText(/until somebody deletes the exception/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Add exception' }));
+    await waitFor(() => expect(createException.mock.calls[0]?.[2].expiresAt).toBeNull());
   });
 
   it('shows API capability error message', async () => {
@@ -101,6 +130,7 @@ describe('AddExceptionDialog', () => {
     expect(createException).toHaveBeenCalledWith('rule-1', 'org-1', {
       conditions: [{ field: 'service', operator: 'equals', values: ['billing'] }],
       reason: 'Batch job',
+      expiresAt: expect.any(String),
     });
   });
 

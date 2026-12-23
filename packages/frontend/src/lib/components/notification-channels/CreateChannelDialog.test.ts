@@ -8,8 +8,16 @@ const store = vi.hoisted(() => ({
 	test: vi.fn(),
 }));
 
+const state = vi.hoisted(() => ({ encryptionAvailable: true as boolean | null }));
+
 vi.mock('$lib/stores/notification-channels', () => ({
-	notificationChannelsStore: store,
+	notificationChannelsStore: {
+		...store,
+		subscribe: (run: (value: typeof state) => void) => {
+			run(state);
+			return () => {};
+		},
+	},
 }));
 
 import CreateChannelDialog from './CreateChannelDialog.svelte';
@@ -56,6 +64,7 @@ async function pick(label: RegExp) {
 
 beforeEach(() => {
 	localStorage.clear();
+	state.encryptionAvailable = true;
 	for (const fn of Object.values(store)) fn.mockReset();
 	store.create.mockImplementation(async (_org: string, input: unknown) => ({
 		id: 'new',
@@ -67,9 +76,9 @@ beforeEach(() => {
 });
 
 describe('CreateChannelDialog type picker', () => {
-	it('starts on the picker with the six destination types', async () => {
+	it('starts on the picker with every destination type', async () => {
 		render(CreateChannelDialog, { props: { open: true } });
-		for (const name of ['Email', 'Webhook', 'Slack', 'Microsoft Teams', 'Discord', 'PagerDuty']) {
+		for (const name of ['Email', 'Webhook', 'Slack', 'Microsoft Teams', 'Discord', 'PagerDuty', 'Telegram', 'Pushover', 'ntfy', 'Jira Service Management']) {
 			expect(await screen.findByRole('button', { name: new RegExp(`^${name}`) })).toBeTruthy();
 		}
 	});
@@ -218,5 +227,113 @@ describe('CreateChannelDialog webhook flavor badge', () => {
 		});
 		await screen.findByLabelText('URL *');
 		expect(screen.queryByText(/format$/)).toBeNull();
+	});
+});
+
+function messaging(type: string, config: unknown, secretState = 'encrypted'): NotificationChannel {
+	return { ...channel('webhook', config), type, secretState, displayType: type } as unknown as NotificationChannel;
+}
+
+async function createNew(picker: RegExp, fields: [string, string][]) {
+	render(CreateChannelDialog, { props: { open: true } });
+	await pick(picker);
+	await type('Name *', 'New one');
+	for (const [label, value] of fields) await type(label, value);
+	await fireEvent.click(screen.getByRole('button', { name: 'Create destination' }));
+	await waitFor(() => expect(store.create).toHaveBeenCalled());
+	return store.create.mock.calls[0][1] as { type: string; config: unknown };
+}
+
+describe('CreateChannelDialog messaging destinations', () => {
+	it('creates a Telegram destination with the optional topic left out', async () => {
+		const input = await createNew(/^Telegram/, [
+			['Bot token *', '123456:abcdefghijklmnop'],
+			['Chat ID *', '-1001'],
+		]);
+		expect(input).toMatchObject({ type: 'telegram', config: { botToken: '123456:abcdefghijklmnop', chatId: '-1001' } });
+		expect(input.config).not.toHaveProperty('topicId');
+	});
+
+	it('creates a Pushover destination', async () => {
+		const pushover = await createNew(/^Pushover/, [
+			['User key *', 'u'.repeat(30)],
+			['Application token *', 'a'.repeat(30)],
+		]);
+		expect(pushover.config).toEqual({ userKey: 'u'.repeat(30), appToken: 'a'.repeat(30) });
+	});
+
+	it('requires the secret of a new destination', async () => {
+		render(CreateChannelDialog, { props: { open: true } });
+		await pick(/^Jira Service Management/);
+		await type('Name *', 'On call');
+		await fireEvent.click(screen.getByRole('button', { name: 'Create destination' }));
+		expect(store.create).not.toHaveBeenCalled();
+	});
+
+	it('keeps saved secrets when editing without retyping them', async () => {
+		render(CreateChannelDialog, {
+			props: { open: true, channel: messaging('ntfy', { serverUrl: 'https://ntfy.example.test', topic: 'ops', token: '********' }) },
+		});
+		expect(((await screen.findByLabelText('Access token')) as HTMLInputElement).value).toBe('');
+		await type('Topic *', 'ops-2');
+		await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+		await waitFor(() => expect(store.update).toHaveBeenCalled());
+		expect(store.update.mock.calls[0][2].config).toEqual({ serverUrl: 'https://ntfy.example.test', topic: 'ops-2' });
+	});
+
+	it('removes the ntfy token when asked', async () => {
+		render(CreateChannelDialog, {
+			props: { open: true, channel: messaging('ntfy', { serverUrl: 'https://ntfy.example.test', topic: 'ops', token: '********' }) },
+		});
+		await fireEvent.click(await screen.findByRole('checkbox', { name: 'Remove the saved token' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+		await waitFor(() => expect(store.update).toHaveBeenCalled());
+		expect(store.update.mock.calls[0][2].config.token).toBeNull();
+	});
+
+	it('warns when the server has no encryption key', async () => {
+		state.encryptionAvailable = false;
+		render(CreateChannelDialog, { props: { open: true } });
+		await pick(/^Telegram/);
+		expect(await screen.findByText(/has no encryption key/)).toBeTruthy();
+	});
+
+	it('does not warn when secrets are encrypted', async () => {
+		render(CreateChannelDialog, { props: { open: true } });
+		await pick(/^Telegram/);
+		await screen.findByLabelText('Bot token *');
+		expect(screen.queryByText(/unencrypted/)).toBeNull();
+	});
+
+	it('asks to reconnect a destination whose key changed', async () => {
+		render(CreateChannelDialog, {
+			props: { open: true, channel: messaging('jsm', { apiKey: '********' }, 'reconnect') },
+		});
+		expect(await screen.findByText(/Enter the secrets again/)).toBeTruthy();
+	});
+
+	it('says that PagerDuty keys are stored unencrypted', async () => {
+		render(CreateChannelDialog, {
+			props: { open: true, channel: channel('pagerduty', { routingKey: '********' }) },
+		});
+		expect(await screen.findByText(/stored unencrypted/)).toBeTruthy();
+	});
+});
+
+describe('CreateChannelDialog validation', () => {
+	it('marks every missing field, says why and moves to the first', async () => {
+		render(CreateChannelDialog, { props: { open: true } });
+		await pick(/^Telegram/);
+		const name = await screen.findByLabelText('Name *');
+		expect(name).toHaveAttribute('aria-invalid', 'false');
+		await fireEvent.click(screen.getByRole('button', { name: 'Create destination' }));
+
+		await waitFor(() => expect(name).toHaveFocus());
+		expect(name).toHaveAttribute('aria-invalid', 'true');
+		expect(name).toHaveAccessibleDescription('Name is required');
+		expect(screen.getByLabelText('Bot token *')).toHaveAccessibleDescription('Bot token is required');
+		expect(screen.getByLabelText('Chat ID *')).toHaveAccessibleDescription('Chat ID is required');
+		expect(screen.getByLabelText('Topic ID')).toHaveAttribute('aria-invalid', 'false');
+		expect(store.create).not.toHaveBeenCalled();
 	});
 });

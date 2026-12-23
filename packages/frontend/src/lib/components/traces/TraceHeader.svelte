@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import TurnPosition from './conversations/TurnPosition.svelte';
   import { goto } from '$app/navigation';
   import type { TraceRecord } from '$lib/api/traces';
@@ -14,7 +15,6 @@
   import GitCompare from '@lucide/svelte/icons/git-compare';
   import BellPlus from '@lucide/svelte/icons/bell-plus';
   import FileText from '@lucide/svelte/icons/file-text';
-  import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import SpanBadge from './SpanBadge.svelte';
   import CompareDialog from './CompareDialog.svelte';
   import ServiceStrip from './ServiceStrip.svelte';
@@ -24,6 +24,7 @@
   import { createSpanRanks } from './span-rank.svelte';
   import { spanAlertFromTrace, type CreateAlertSeed } from '$lib/components/alerts/span/span-alert-model';
   import type { TraceViewState } from './trace-view-state.svelte';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     state: TraceViewState;
@@ -120,7 +121,7 @@
       {/snippet}
     </IconTip>
     <nav class="min-w-0 text-xs text-muted-foreground" aria-label="Breadcrumb">
-      <a href={listHref} class="hover:text-foreground hover:underline">Traces</a>
+      <a href={listHref} class="hover:text-foreground hover:underline" {@attach shortcutKey(PAGE_KEYS.up, 'Back to traces')}>Traces</a>
       <span aria-hidden="true">/</span>
       <span class="break-all font-mono">{trace.trace_id}</span>
     </nav>
@@ -207,15 +208,9 @@
   {/if}
 
   {#if view.truncated}
-    <p class="mt-3 flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-text" role="status">
-      <TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-      <span>Showing the first {loaded.toLocaleString('en-US')} of {view.total.toLocaleString('en-US')} spans. Critical path, self time, the service strip and stats cover the loaded spans only.</span>
-    </p>
+    <Notice tone="warning" compact class="mt-3" text="Showing the first {loaded.toLocaleString('en-US')} of {view.total.toLocaleString('en-US')} spans. Critical path, self time, the service strip and stats cover the loaded spans only." />
   {:else if missingParents}
-    <p class="mt-3 flex items-start gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground" role="status">
-      <TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-      <span>Some spans refer to a parent that is not in this trace.</span>
-    </p>
+    <Notice compact class="mt-3" text="Some spans refer to a parent that is not in this trace." />
   {/if}
 
   <ServiceStrip state={view} />

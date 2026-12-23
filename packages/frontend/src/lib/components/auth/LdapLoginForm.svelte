@@ -3,9 +3,9 @@
   import Button from '$lib/components/ui/button/button.svelte';
   import Input from '$lib/components/ui/input/input.svelte';
   import Label from '$lib/components/ui/label/label.svelte';
-  import { Alert, AlertDescription } from '$lib/components/ui/alert';
   import Spinner from '$lib/components/Spinner.svelte';
   import { ArrowLeft } from '@lucide/svelte';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     provider: AuthProvider;
@@ -85,9 +85,7 @@
   <form onsubmit={(e: SubmitEvent) => { e.preventDefault(); handleSubmit(); }}>
     <div class="space-y-4">
       {#if error}
-        <Alert variant="destructive">
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
+        <Notice tone="danger" compact text={error} />
       {/if}
 
       <div class="space-y-2">
@@ -102,7 +100,7 @@
           class={usernameError ? 'border-destructive' : ''}
         />
         {#if usernameError}
-          <p class="text-sm text-destructive">{usernameError}</p>
+          <p class="text-sm text-destructive-text">{usernameError}</p>
         {/if}
       </div>
 
@@ -118,7 +116,7 @@
           class={passwordError ? 'border-destructive' : ''}
         />
         {#if passwordError}
-          <p class="text-sm text-destructive">{passwordError}</p>
+          <p class="text-sm text-destructive-text">{passwordError}</p>
         {/if}
       </div>
 

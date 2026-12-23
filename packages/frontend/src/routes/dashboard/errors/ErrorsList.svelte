@@ -1,7 +1,6 @@
 <script lang="ts">
 	import RefreshControl from '$lib/components/app/RefreshControl.svelte';
 	import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
-	import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
 	import { browser } from '$app/environment';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -24,10 +23,11 @@
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
 	import ScopeBar from '$lib/components/app/ScopeBar.svelte';
 	import Pagination from '$lib/components/app/Pagination.svelte';
-	import { rangeLabel as formatRangeLabel } from '$lib/components/time-range/labels';
+	import { rangePhrase } from '$lib/components/time-range/labels';
 	import Button from '$lib/components/ui/button/button.svelte';
 	import { Badge } from '$lib/components/ui/badge';
-	import Input from '$lib/components/ui/input/input.svelte';
+	import ListFilters from '$lib/components/app/ListFilters.svelte';
+	import ListSearch from '$lib/components/app/ListSearch.svelte';
 	import * as Select from '$lib/components/ui/select';
 	import { ErrorsTable, BulkActionBar } from '$lib/components/exceptions';
 	import { BrandIcon, languageBrand } from '$lib/components/brand';
@@ -40,7 +40,6 @@
 	} from '$lib/components/exceptions/errors-url-state';
 	import { createRequestGuard } from '$lib/components/exceptions/request-guard';
 	import ListFilter from '@lucide/svelte/icons/list-filter';
-	import Search from '@lucide/svelte/icons/search';
 	import X from '@lucide/svelte/icons/x';
 
 	const PAGE_SIZE = 20;
@@ -109,7 +108,7 @@
 
 	// The URL is the single source of list state; scope lives in the scope store.
 	const listState = $derived(parseErrorsListState(page.url));
-	const rangeText = $derived(formatRangeLabel($scopeStore.range));
+	const rangeText = $derived(rangePhrase($scopeStore.range));
 	const scopeSearch = $derived.by(() => {
 		const url = writeScopeToUrl(new URL(page.url.origin + page.url.pathname), $scopeStore);
 		return url.search;
@@ -277,10 +276,6 @@
 		updateState({ status: DEFAULT_ERRORS_LIST_STATE.status, language: '', search: '', assignee: '', service: '' });
 	}
 
-	function openGroup(group: ErrorGroup) {
-		goto(`/dashboard/errors/${encodeURIComponent(group.id)}${scopeSearch}`);
-	}
-
 	async function runBulk(
 		action: 'resolve' | 'reopen' | 'ignore' | 'assign',
 		doneText: string,
@@ -329,19 +324,15 @@
 		{/snippet}
 	</PageHeader>
 
-	<div class="mb-4 flex flex-wrap items-center gap-2">
-		<div class="relative min-w-[14rem] flex-1 max-md:w-full max-md:min-w-0 max-md:basis-full">
-			<Search class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-			<Input
-				{@attach shortcutKey(PAGE_KEYS.search, 'Search errors')} type="search"
-				placeholder="Search by exception type or message"
-				aria-label="Search errors"
-				class="pl-9 max-md:h-11"
-				bind:value={searchInput}
-				onkeydown={(e) => e.key === 'Enter' && updateState({ search: searchInput.trim() })}
-				onblur={() => searchInput.trim() !== listState.search && updateState({ search: searchInput.trim() })}
-			/>
-		</div>
+	<div class="mb-4">
+	<ListFilters>
+		<ListSearch
+			label="Search errors"
+			placeholder="Search by exception type or message"
+			bind:value={searchInput}
+			onkeydown={(e) => e.key === 'Enter' && updateState({ search: searchInput.trim() })}
+			onblur={() => searchInput.trim() !== listState.search && updateState({ search: searchInput.trim() })}
+		/>
 
 		{#if $isMobile}
 			<Button
@@ -365,7 +356,7 @@
 		{#if !$isMobile || filtersOpen || filterCount > 0}
 		<div class="grid w-full grid-cols-1 gap-2 min-[480px]:grid-cols-3 md:contents">
 		<Select.Root type="single" value={listState.status} onValueChange={(v) => updateState({ status: (v || 'open') as ErrorsListState['status'] })}>
-			<Select.Trigger class="w-36 max-md:h-11 max-md:w-full" aria-label="Status">{statusLabel(listState.status)}</Select.Trigger>
+			<Select.Trigger class="h-9 w-36 max-md:h-11 max-md:w-full" aria-label="Status">{statusLabel(listState.status)}</Select.Trigger>
 			<Select.Content>
 				{#each STATUS_OPTIONS as option (option.value)}
 					<Select.Item value={option.value} label={option.label}>{option.label}</Select.Item>
@@ -374,7 +365,7 @@
 		</Select.Root>
 
 		<Select.Root type="single" value={listState.language} onValueChange={(v) => updateState({ language: (v || '') as ErrorsListState['language'] })}>
-			<Select.Trigger class="w-40 max-md:h-11 max-md:w-full" aria-label="Language">
+			<Select.Trigger class="h-9 w-40 max-md:h-11 max-md:w-full" aria-label="Language">
 				{@const selectedBrand = languageBrand(listState.language)}
 				<span class="flex min-w-0 items-center gap-2">
 					{#if selectedBrand}<BrandIcon brand={selectedBrand} />{/if}
@@ -395,7 +386,7 @@
 		</Select.Root>
 
 		<Select.Root type="single" value={listState.assignee} onValueChange={(v) => updateState({ assignee: (v || '') as ErrorsListState['assignee'] })}>
-			<Select.Trigger class="w-44 max-md:h-11 max-md:w-full" aria-label="Assignee">
+			<Select.Trigger class="h-9 w-44 max-md:h-11 max-md:w-full" aria-label="Assignee">
 				{ASSIGNEE_OPTIONS.find((o) => o.value === listState.assignee)?.label ?? 'Anyone'}
 			</Select.Trigger>
 			<Select.Content>
@@ -412,7 +403,7 @@
 				Service: {serviceFilter}
 				<button
 					type="button"
-					class="ml-1 rounded-sm hover:text-destructive"
+					class="ml-1 rounded-sm hover:text-destructive-text"
 					aria-label="Remove service filter"
 					onclick={() => updateState({ service: '' })}
 				>
@@ -420,9 +411,8 @@
 				</button>
 			</Badge>
 		{/if}
+	</ListFilters>
 	</div>
-
-	<p class="mb-3 text-sm text-muted-foreground">Last seen in {rangeText}</p>
 
 	{#if selected.length > 0}
 		<div class="mb-3">
@@ -447,24 +437,22 @@
 		bind:selected
 		sort={{ key: listState.sort, dir: 'desc' }}
 		state={listState}
-		rangeLabel={rangeText}
+		rangePhrase={rangeText}
 		{scopeSearch}
 		onRetry={() => (reloadTick += 1)}
 		onWidenRange={handleWiden}
 		onShowAllStatuses={() => updateState({ status: 'all' })}
 		onClearFilters={clearFilters}
-		onOpen={openGroup}
 		onSort={handleSort}
-	/>
-
-	{#if total > 0 && !error}
-		<div class="mt-4">
+		{total}
+	>
+		{#snippet footer()}
 			<Pagination
 				page={listState.page}
 				pageSize={PAGE_SIZE}
 				{total}
 				onPageChange={(p) => updateState({ page: p }, false)}
 			/>
-		</div>
-	{/if}
+		{/snippet}
+	</ErrorsTable>
 </div>

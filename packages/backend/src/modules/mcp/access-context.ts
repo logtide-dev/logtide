@@ -194,6 +194,21 @@ export function pickOrganization(ctx: McpAccessContext, organizationId: string |
   return organizationId;
 }
 
+/** The project asked for, or the whole organization when the credential reaches all of it. */
+export function pickReach(
+  ctx: McpAccessContext,
+  args: { projectId?: string; organizationId?: string },
+): { organizationId: string; projectId?: string } {
+  if (args.projectId === undefined) {
+    const organizationId = pickOrganization(ctx, args.organizationId);
+    if (ctx.fullOrganizations.has(organizationId)) return { organizationId };
+    const own = ctx.projects.filter((p) => p.organizationId === organizationId);
+    if (own.length === 1) return { organizationId, projectId: own[0].id };
+  }
+  const project = pickProject(ctx, args.projectId);
+  return { organizationId: project.organizationId, projectId: project.id };
+}
+
 export function requireFullOrganization(ctx: McpAccessContext, organizationId: string, what: string): void {
   if (!ctx.fullOrganizations.has(organizationId)) {
     throw new McpToolError(`${what} needs a credential that reaches every project of the organization`);

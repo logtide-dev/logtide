@@ -69,6 +69,7 @@ export function createTraceListState(input: TraceListStateInput) {
     patch({
       viewId: undefined,
       services: [],
+      touches: [],
       operation: undefined,
       rootOperation: undefined,
       status: undefined,

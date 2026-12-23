@@ -19,7 +19,8 @@ import { reservoir } from '../../database/reservoir.js';
 import { parseAttrFilters } from '../traces/attr-filters.js';
 import { parseGroupByParams } from '../traces/span-params.js';
 import { breachingGroupsLeftOut, evaluateInstances, loadInstances, metricInstancePayload } from './metric-evaluator.js';
-import type { AlertEvaluationResult } from './types.js';
+import { withinReadLimit } from './query-limit.js';
+import type { AlertNotice } from './pending-notices.js';
 
 /**
  * Span alert rules (alert_type 'span', 1.9): the value source. The per-group
@@ -396,13 +397,13 @@ export async function lockLiveProject(
 export async function evaluateSpanRule(
   rule: Selectable<AlertRulesTable>,
   now: Date
-): Promise<AlertEvaluationResult[]> {
+): Promise<AlertNotice[]> {
   const config = rule.span_config as SpanAlertConfig | null;
   const projectId = rule.project_id;
   if (!config || !projectId) throw new Error('Span rule without span_config or project');
 
   const instances = await loadInstances(db, rule);
-  const window = await computeSpanWindow({ ...rule, project_id: projectId }, config, instances, now);
+  const window = await withinReadLimit(() => computeSpanWindow({ ...rule, project_id: projectId }, config, instances, now));
   const byKey = new Map(window.groups.map((g) => [g.groupKey, g]));
   const source = spanAlertSource(config);
   const groupsCapped = window.groupsCapped || breachingGroupsLeftOut(config, window.groups, instances);

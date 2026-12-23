@@ -325,11 +325,11 @@
 				<span class="ml-3 text-muted-foreground">Loading context</span>
 			</div>
 		{:else if error && !context}
-			<div class="py-12 text-center text-destructive">{error}</div>
+			<div class="py-12 text-center text-destructive-text">{error}</div>
 		{:else if context}
 			<div class="min-w-0 space-y-2 py-2">
 				{#if error}
-					<p class="text-sm text-destructive">{error}</p>
+					<p class="text-sm text-destructive-text">{error}</p>
 				{/if}
 				{#if canLoadEarlier}
 					<Button variant="outline" size="sm" class="w-full gap-1.5" disabled={loading} onclick={loadEarlier}>
@@ -355,7 +355,7 @@
 						aria-label="Selected log"
 					>
 						<div class="mb-2 flex items-center justify-between gap-2">
-							<h3 class="text-xs font-semibold text-primary">Selected log</h3>
+							<h3 class="text-xs font-semibold text-primary-text">Selected log</h3>
 							<CopyButton value={prettyJson(selectedLog)} ariaLabel="Copy log as JSON" class="size-7" />
 						</div>
 						<div class="mb-2 flex flex-wrap items-center gap-3">

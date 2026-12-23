@@ -10,6 +10,7 @@
   import { formatRange, formatTimestamp } from '$lib/utils/datetime';
   import { displayPreferences } from '$lib/stores/display-preferences';
   import { levelTone } from '$lib/utils/severity';
+  import GoLink from '$lib/components/app/GoLink.svelte';
 
   interface Props {
     open: boolean;
@@ -162,7 +163,7 @@
           <span class="ml-3 text-muted-foreground">Loading correlated events</span>
         </div>
       {:else if error}
-        <div class="py-12 text-center text-destructive">
+        <div class="py-12 text-center text-destructive-text">
           {error}
         </div>
       {:else if correlatedLogs.length === 0}
@@ -223,9 +224,9 @@
 
     <Dialog.Footer class="border-t pt-4">
       <div class="flex w-full items-center justify-between">
-        <a href="/dashboard/settings/patterns" class="text-sm text-primary hover:underline">
+        <GoLink href="/dashboard/settings/identifiers">
           Configure custom patterns
-        </a>
+        </GoLink>
         <Button variant="outline" onclick={onClose}>Close</Button>
       </div>
     </Dialog.Footer>

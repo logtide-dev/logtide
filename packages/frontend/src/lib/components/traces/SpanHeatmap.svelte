@@ -7,7 +7,8 @@
   import AnalyzeError from './AnalyzeError.svelte';
   import EstimatedHint from './EstimatedHint.svelte';
   import { armBrush } from './chart-brush';
-  import { bucketStarts, heatmapOption, selectionToFilters, type HeatmapSelection } from './heatmap-model';
+  import { heatmapOption, heatmapStarts, selectionToFilters, type HeatmapSelection } from './heatmap-model';
+  import DayZoneNote from '$lib/components/app/DayZoneNote.svelte';
 
   interface Props {
     data: SpanHeatmapResponse | null;
@@ -43,7 +44,7 @@
       return;
     }
     if (!data || !Array.isArray(range) || !Array.isArray(range[0]) || !Array.isArray(range[1])) return;
-    const starts = bucketStarts(from, to, data.bucketSeconds);
+    const starts = heatmapStarts(data, from, to);
     if (starts.length === 0) return;
     const [rx, ry] = range as [number[], number[]];
     const lastX = starts.length - 1;
@@ -115,6 +116,7 @@
       data-testid="span-heatmap"
     ></div>
     <p class="text-xs text-muted-foreground">Drag a rectangle to filter by time and duration</p>
+    <DayZoneNote zone={data.dayZone} />
     {#if data.estimated}
       <EstimatedHint />
     {/if}

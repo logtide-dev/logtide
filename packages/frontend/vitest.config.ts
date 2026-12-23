@@ -31,6 +31,8 @@ export default defineConfig({
       '$app/environment': path.resolve(__dirname, 'src/test-stubs/app-environment.ts'),
       '$app/navigation': path.resolve(__dirname, 'src/test-stubs/app-navigation.ts'),
       '$app/state': path.resolve(__dirname, 'src/test-stubs/app-state.ts'),
+      '$env/dynamic/public': path.resolve(__dirname, 'src/test-stubs/app-env.ts'),
+      '$env/dynamic/private': path.resolve(__dirname, 'src/test-stubs/app-env.ts'),
     },
   },
 });

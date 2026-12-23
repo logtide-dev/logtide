@@ -181,10 +181,19 @@ describe('MCP security tools', () => {
     const w = await world();
     const tools = (b: { result: { tools: { name: string }[] } }) => b.result.tools.map((t) => t.name).sort();
     expect(tools(await rpc(await token(w, [w.p1.id]), 'tools/list'))).toEqual([
+      'get_attack_coverage',
+      'get_attack_technique',
+      'get_compliance_report',
+      'get_coverage_next_steps',
+      'get_detector',
+      'get_entity',
       'get_incident',
       'get_sigma_rule',
       'list_detection_packs',
       'list_detections',
+      'list_detectors',
+      'list_entities',
+      'list_exceptions',
       'list_incidents',
       'list_projects',
       'list_sigma_rules',
@@ -331,6 +340,34 @@ describe('MCP security tools', () => {
       expect(cleanGet.data.incident.crossProject).toBe(false);
       expect(cleanGet.data.incident.ipReputation['198.51.100.77'].reputation).toBe('malicious');
       expect(cleanGet.data.incident.mitreTechniques).toEqual(['T9999.9']);
+    });
+
+    it('keeps the text of an edited description out of the history when another project is in it', async () => {
+      const w = await world();
+      await seedCross(w);
+      const clean = await addIncident(w, 'clean one', { project_id: w.p1.id });
+      for (const id of [w.ids.incP1, clean]) {
+        await db
+          .insertInto('incident_history')
+          .values({
+            incident_id: id,
+            action: 'description_change',
+            field_name: 'description',
+            old_value: 'EDITEDBEFORE',
+            new_value: 'EDITEDAFTER',
+          })
+          .execute();
+      }
+      const h = await token(w, [w.p1.id]);
+
+      const cross = await call(h, 'get_incident', { incidentId: w.ids.incP1 });
+      expect(cross.data.incident.crossProject).toBe(true);
+      expect(cross.data.history.map((x: { action: string }) => x.action)).toContain('description_change');
+      expect(cross.text).not.toContain('EDITED');
+
+      const whole = await call(h, 'get_incident', { incidentId: clean });
+      expect(whole.text).toContain('EDITEDBEFORE');
+      expect(whole.text).toContain('EDITEDAFTER');
     });
 
     it('full reach: nothing is hidden', async () => {

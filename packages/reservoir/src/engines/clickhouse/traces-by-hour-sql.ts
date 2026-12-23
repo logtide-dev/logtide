@@ -16,6 +16,15 @@ export const HOURLY_TOUCHED = 'traces_hourly_touched';
 export const HOURLY_LOCK = 'traces_hourly_lock';
 
 export const HOUR_MS = 3_600_000;
+/** The duration of a trace in ms. 64 bit: 32 wrap at 49.7 days. */
+export function traceDurationSql(start: string, end: string): string {
+  return `toUInt64(greatest(0, dateDiff('millisecond', ${start}, ${end})))`;
+}
+/**
+ * The totals hold the longest duration in 32 bits. This value stands for it or
+ * anything longer: a read counts such an hour from the traces.
+ */
+export const LONGEST_TOTALLED_MS = 2 ** 32 - 1;
 /** The hour number of an instant. */
 export const traceHour = (ms: number): number => Math.max(-(2 ** 31), Math.min(2 ** 31 - 1, Math.trunc(ms / HOUR_MS)));
 const hourOfSql = (column: string): string => `toInt32(intDiv(toUnixTimestamp64Milli(${column}), ${HOUR_MS}))`;
@@ -164,6 +173,21 @@ export const touchArrivedSql = (source: string, all = false): string =>
    ) SETTINGS max_threads = 2`;
 
 /**
+ * Touches the hours of the partials, of the traces that `source` selects, whose
+ * keys are in the parts {fresh} of the keys: those stored while splits were
+ * recorded. After a merge of the keys that is more hours, never fewer.
+ */
+export const touchStoredSql = (source: string): string =>
+  `${TOUCH_SQL} FROM (
+     SELECT DISTINCT project_id AS p, hour AS h FROM (SELECT DISTINCT project_id, ${HASH_SQL} AS k FROM (${source})) AS arrived
+     INNER JOIN (
+       SELECT key_hash AS k, hour FROM ${HOURLY_KEYS}
+       WHERE _part IN {fresh:Array(String)} AND key_hash IN (SELECT ${HASH_SQL} FROM (${source}))
+     ) AS stored USING (k)
+     WHERE h < ${THIS_HOUR_SQL}
+   ) SETTINGS max_threads = 2`;
+
+/**
  * Touches the hours in which traces that started before {f:Int32} may start
  * once a delete took their first partials, and the hours at or above it of
  * partials that the delete takes by their end (`ended`): those end before they
@@ -173,6 +197,11 @@ export const touchCutSql = (project: string, ended: string): string =>
   `${TOUCH_SQL} FROM (SELECT DISTINCT p, h FROM (
      SELECT project_id AS p, min(hour) AS h FROM ${HOURLY_SPLIT} WHERE ${project} AND hour >= {f:Int32} GROUP BY project_id, trace_id HAVING min(first_hour) < {f:Int32}
      UNION ALL SELECT project_id, hour FROM ${HOURLY} WHERE ${project} AND hour >= {f:Int32} AND ${ended}))`;
+
+/** Touches the hours that hold a trace longer than the totals can name. */
+export const TOUCH_LONG_SQL =
+  `${TOUCH_SQL} FROM (SELECT DISTINCT project_id AS p, ${HOUR_SQL} AS h FROM traces FINAL` +
+  ` WHERE ${traceDurationSql('start_time', 'end_time')} >= ${LONGEST_TOTALLED_MS}) SETTINGS max_threads = 2`;
 
 /** Touches hours of one project. */
 export const TOUCH_HOURS_SQL = `${TOUCH_SQL} FROM (SELECT {p:String} AS p, arrayJoin({hours:Array(Int32)}) AS h)`;
@@ -210,7 +239,7 @@ export function buildTotalsSql(spans: HourSpan[], projects: boolean, queryParams
     'SELECT project_id, hour, sum(n) AS t_n, sumIf(n, e = 1) AS t_e, sum(s) AS t_s, sum(ms) AS t_ms, max(ms_max) AS t_max, countIf(n > 0) AS groups,' +
     ` groupArrayIf(${MAX_DETAILS})((service, root_service, root_operation, e, n, s, ms, ms_max), n > 0) AS list FROM (` +
     `SELECT project_id, ${HOUR_SQL} AS hour, toString(service_name) AS service, ifNull(root_service_name, '') AS root_service,` +
-    " ifNull(root_operation_name, '') AS root_operation, error AS e, count() AS n, sum(span_count) AS s, sum(duration_ms) AS ms, max(duration_ms) AS ms_max" +
+    ` ifNull(root_operation_name, '') AS root_operation, error AS e, count() AS n, sum(span_count) AS s, sum(duration_ms) AS ms, least(max(duration_ms), ${LONGEST_TOTALLED_MS}) AS ms_max` +
     ` FROM ${source} GROUP BY project_id, hour, service, root_service, root_operation, e` +
     (projects ? " UNION ALL SELECT z.1, z.2, '', '', '', 0, 0, 0, 0, 0 FROM (SELECT arrayJoin(arrayZip({zp:Array(String)}, {zh:Array(Int32)})) AS z)" : '') +
     `) GROUP BY project_id, hour) AS counted LEFT JOIN (SELECT project_id, hour, sum(token) AS touch, max(last) AS touched FROM ${HOURLY_TOUCHED}` +
@@ -223,7 +252,7 @@ export function buildTotalsSql(spans: HourSpan[], projects: boolean, queryParams
 export const MAX_DETAILS = 5_000;
 
 const SUMMARY = ['project_id', 'trace_id', 'organization_id', 'service_name', 'root_service_name', 'root_operation_name', 'start_time', 'end_time', 'span_count', 'error'];
-const DURATION_SQL = "toUInt32(greatest(0, dateDiff('millisecond', t_start_time, t_end_time))) AS duration_ms";
+const DURATION_SQL = `${traceDurationSql('t_start_time', 't_end_time')} AS duration_ms`;
 
 /**
  * The rows of `traces FINAL` whose merged start is inside the range bound as
