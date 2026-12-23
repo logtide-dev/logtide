@@ -16,14 +16,14 @@
   <a href="https://codecov.io/gh/logtide-dev/logtide"><img src="https://codecov.io/gh/logtide-dev/logtide/branch/main/graph/badge.svg" alt="Coverage"></a>
   <a href="https://hub.docker.com/r/logtide/backend"><img src="https://img.shields.io/docker/v/logtide/backend?label=docker&logo=docker" alt="Docker"></a>
   <a href="https://artifacthub.io/packages/helm/logtide/logtide"><img src="https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/logtide" alt="Artifact Hub"></a>
-  <img src="https://img.shields.io/badge/version-1.9.3-blue.svg" alt="Version">
+  <img src="https://img.shields.io/badge/version-1.10.0-blue.svg" alt="Version">
   <img src="https://img.shields.io/badge/license-AGPLv3-blue.svg" alt="License">
   <img src="https://img.shields.io/badge/status-stable-success.svg" alt="Status">
 </div>
 
 <br />
 
-> **🌊 LogTide 1.9.3:** unified **Logs, Traces & Metrics** with a built-in **SIEM**, multi-engine storage (TimescaleDB / ClickHouse / MongoDB), uptime monitoring, hardware health, parsing pipelines, and custom dashboards.
+> **🌊 LogTide 1.10.0:** unified **Logs, Traces & Metrics** with a built-in **SIEM**, multi-engine storage (TimescaleDB / ClickHouse / MongoDB), uptime monitoring, hardware health, parsing pipelines, and custom dashboards.
 
 ---
 
@@ -132,7 +132,7 @@ docker compose --profile metrics up -d
 # ClickHouse storage engine
 docker compose --profile clickhouse up -d
 
-# MongoDB storage engine
+# MongoDB storage engine (set MONGODB_USERNAME and MONGODB_PASSWORD in .env first)
 docker compose --profile mongodb up -d
 
 # Combine profiles
@@ -144,12 +144,25 @@ We host it for you. Perfect for testing. [**Sign up at logtide.dev**](https://lo
 
 ---
 
-## ✨ Core Features (v1.9.3)
+## 🆕 What is new in 1.10
+
+* **Pipelines before storage** on every engine, tried on your real logs before you save them.
+* **Search with groups, OR and regex**, and **log patterns** that show what is new since another period.
+* **OTLP over gRPC**, next to HTTP.
+* **A rebuilt security section:** rules with test and production states, rules from your own git repository, incidents grouped by attacker, detectors, ATT&CK coverage and compliance evidence.
+* **Issues from errors** in GitHub, Linear and Jira, the **cost of AI conversations**, and **domain expiry monitors**.
+* **Telegram, Pushover, ntfy and Jira Service Management** notifications.
+
+Coming from 1.9? Take a backup and read [Upgrade to 1.10](https://logtide.dev/docs/upgrade-1-10/) first. Everything else is in the [changelog](CHANGELOG.md).
+
+---
+
+## ✨ Core Features (v1.10.0)
 
 ### Monitoring, Pipelines & Dashboards
-* 🩺 **Uptime Monitoring & Status Pages:** HTTP/TCP/heartbeat monitors with configurable thresholds, auto-created SIEM incidents on failure, scheduled maintenances, and public Uptime-Kuma-style status pages per project.
+* 🩺 **Uptime Monitoring & Status Pages:** HTTP, TCP, heartbeat and domain expiry monitors with configurable thresholds, auto-created SIEM incidents on failure, scheduled maintenances, and public Uptime-Kuma-style status pages per project.
 * 🖥️ **Hardware Health:** Watches disks (SMART, NVMe), ECC memory, CPU temperature and throttling, fans, power supplies and NICs on bare-metal hosts, flags trends before a part fails, and opens incidents. Data comes from the [hardware agent](https://github.com/logtide-dev/logtide-hw-agent).
-* 🔧 **Log Parsing Pipelines:** Async enrichment with 5 built-in parsers (nginx, apache, syslog, logfmt, JSON), custom **grok** patterns (`%{PATTERN:field}`), and **GeoIP** enrichment from any IP field. YAML import/export.
+* 🔧 **Log Parsing Pipelines:** Fields extracted before a log is stored, with 6 built-in parsers (nginx, apache, syslog, logfmt, Odoo, JSON), custom **grok** patterns (`%{PATTERN:field}`), and **GeoIP** enrichment from any IP field. YAML import/export.
 * 📈 **Metrics:** Every host and service that sends OTLP metrics gets a status and its own page (resources, hardware, logs, traces), plus a multi-query explorer with formulas and group by, a metric catalog, and **metric alerts** on any query.
 * 📊 **Custom Dashboards:** Drag-and-drop panels with 14 types (time series, top-N, log table, geo map, metrics, trace latency, detection events, monitor status, and more), dashboard variables, per-user or shared, with YAML round-trip.
 * 🤖 **MCP for AI Agents:** A Model Context Protocol endpoint (`/mcp`) so agents like Claude Code and Cursor can search logs, read traces and metrics, triage incidents and manage alerts, with scoped access tokens.
@@ -158,9 +171,9 @@ We host it for you. Perfect for testing. [**Sign up at logtide.dev**](https://lo
 * 🚀 **Multi-Engine Reservoir:** Pluggable storage layer supporting **TimescaleDB**, **ClickHouse**, and **MongoDB**.
 * 🌐 **Browser SDK:** Automatic collection of **Web Vitals** (LCP, INP, CLS), user session tracking, and click/network breadcrumbs.
 * 📈 **Golden Signals:** Automated P50/P95/P99 latency, error rates, and throughput charts.
-* 🔍 **Smart Search:** Combined **Full-text** and **Substring** search modes with sub-100ms response times.
-* 🛡️ **SIEM & Incident Management:** Sigma rules engine, MITRE ATT&CK mapping, and collaborative incident workflows. IP reputation from [IPsum](https://github.com/stamparm/ipsum) and the [NetAPI honeypot feed](https://netapi.com/compromised-ips/) (CC BY 4.0, turn off with `NETAPI_REPUTATION_ENABLED=false`).
-* 🕵️ **PII Masking:** Detect and redact sensitive data (emails, credit cards, IPs) at ingestion time.
+* 🔍 **Smart Search:** Words, phrases, fields, groups and **regex** in one query language, the same on every storage engine, plus **log patterns**.
+* 🛡️ **SIEM & Incident Management:** Sigma rules engine, detectors, MITRE ATT&CK coverage, an optional risk score, and incidents you can work on as cases. IP reputation from [IPsum](https://github.com/stamparm/ipsum) and the [NetAPI honeypot feed](https://netapi.com/compromised-ips/) (CC BY 4.0, turn off with `NETAPI_REPUTATION_ENABLED=false`).
+* 🕵️ **PII Masking:** Mask, redact or hash sensitive data (emails, credit cards, IPs) before it is stored, extracted fields included.
 * 📜 **Audit Logs:** Track all user and system actions for SOC2/GDPR compliance.
 * 🔗 **Event Correlation:** Trace logs across services using `trace_id`, `session_id`, or custom correlation keys.
 
@@ -184,7 +197,7 @@ Ready-to-use SDKs with auto-instrumentation and distributed tracing.
 | **Kubernetes** | ✅ Ready | [Helm chart](https://github.com/logtide-dev/logtide-helm-chart) |
 | **Docker** | ✅ Ready | [Fluent Bit / Syslog Guide](#option-a-self-hosted-docker---recommended) |
 | **HTTP API** | ✅ Ready | [API Reference](https://logtide.dev/docs/api) |
-| **OpenTelemetry** | ✅ Ready | **Native OTLP support** (Logs, Traces, Metrics) |
+| **OpenTelemetry** | ✅ Ready | **Native OTLP support** over HTTP and gRPC (Logs, Traces, Metrics) |
 
 ---
 
