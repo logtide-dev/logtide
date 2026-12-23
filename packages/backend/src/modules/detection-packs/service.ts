@@ -25,7 +25,7 @@ function packSigmaIds(pack: { id: string; rules: Array<{ id: string }> }): strin
 
 export class DetectionPackChannelsError extends Error {
   constructor() {
-    super('One or more channels do not belong to this organization');
+    super('One or more destinations do not belong to this organization');
     this.name = 'DetectionPackChannelsError';
   }
 }

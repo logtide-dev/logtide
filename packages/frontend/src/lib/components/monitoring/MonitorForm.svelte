@@ -408,7 +408,7 @@
           </div>
         </div>
         <div class="space-y-1.5">
-          <Label>Notification channels</Label>
+          <Label>Notification destinations</Label>
           <ChannelSelector
             selectedIds={channelIds}
             onSelectionChange={(ids) => (channelIds = ids)}

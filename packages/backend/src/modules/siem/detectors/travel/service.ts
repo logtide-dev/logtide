@@ -468,7 +468,7 @@ class NotTold extends Error {
     readonly users: Set<string>,
     override readonly cause: unknown,
   ) {
-    super('Channel notices not delivered');
+    super('Destination notices not delivered');
   }
 }
 
@@ -836,7 +836,7 @@ export async function tellGivenUp(organizationId: string, signIns: number): Prom
       userId: admin.user_id,
       type: 'monitoring',
       title: `${RULE_TITLE}: an alert may not have been sent`,
-      message: `After many tries, ${signIns} sign-ins could not be judged or their alerts sent. Check the detections and the notification channels of the detector.`,
+      message: `After many tries, ${signIns} sign-ins could not be judged or their alerts sent. Check the detections and the notification destinations of the detector.`,
       organizationId,
       metadata: { travelGivenUp: true },
     });
@@ -1455,7 +1455,7 @@ async function tellChannels(detector: ActiveDetector, organizationId: string, ra
       const left = toTell.filter((channel) => results?.get(channel)?.success === false);
       if (left.length > 0) {
         unheard.add(alert.userKey);
-        cause ??= new Error(`${left.length} channel notices not delivered`);
+        cause ??= new Error(`${left.length} destination notices not delivered`);
       }
       if (address && left.length < toTell.length) await markCounted(organizationId, [id, ...others.ids]);
       await stillToTell(organizationId, id, left.length > 0 ? left : false);

@@ -19,7 +19,7 @@
   <div class="space-y-1">
     <h2 class="text-lg font-semibold">Health</h2>
     <p class="text-sm text-muted-foreground">
-      Checks run every 5 minutes. Open issues also notify your channels.
+      Checks run every 5 minutes. Open issues also notify your destinations.
     </p>
   </div>
 

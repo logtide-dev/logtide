@@ -93,7 +93,7 @@ describe('NotificationChannelsService', () => {
           type: 'sms' as any,
           config: { phone: '+1234567890' },
         })
-      ).rejects.toThrow('Unsupported channel type: sms');
+      ).rejects.toThrow('Unsupported destination type: sms');
     });
 
     it('should throw for invalid email config', async () => {
@@ -103,7 +103,7 @@ describe('NotificationChannelsService', () => {
           type: 'email',
           config: { recipients: [] }, // empty recipients
         })
-      ).rejects.toThrow('Invalid configuration for email channel');
+      ).rejects.toThrow('Invalid configuration for email destination');
     });
 
     it('should throw for invalid webhook config', async () => {
@@ -113,7 +113,7 @@ describe('NotificationChannelsService', () => {
           type: 'webhook',
           config: { url: 'not-a-url' }, // invalid url
         })
-      ).rejects.toThrow('Invalid configuration for webhook channel');
+      ).rejects.toThrow('Invalid configuration for webhook destination');
     });
   });
 
@@ -271,7 +271,7 @@ describe('NotificationChannelsService', () => {
           name: 'New Name',
           config: { recipients: ['test@example.com'] },
         })
-      ).rejects.toThrow('Channel not found');
+      ).rejects.toThrow('Destination not found');
     });
 
     it('should throw for invalid config update', async () => {
@@ -285,7 +285,7 @@ describe('NotificationChannelsService', () => {
         service.updateChannel(created.id, testOrganization.id, {
           config: { recipients: [] }, // invalid
         })
-      ).rejects.toThrow('Invalid configuration for email channel');
+      ).rejects.toThrow('Invalid configuration for email destination');
     });
   });
 

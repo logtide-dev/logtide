@@ -106,7 +106,7 @@ export const CAPABILITIES = {
   'notifications.max_channels': {
     kind: 'limit',
     defaultLimit: null,
-    description: 'Maximum number of notification channels',
+    description: 'Maximum number of notification destinations',
   },
   'apikeys.max': {
     kind: 'limit',

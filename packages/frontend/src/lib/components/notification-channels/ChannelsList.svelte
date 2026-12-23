@@ -367,7 +367,7 @@
 		>
 			{#snippet actions()}
 				{#if canManage}
-					<Button {@attach shortcutKey(PAGE_KEYS.create, 'New channel')} onclick={() => (createOpen = true)} class="gap-2">
+					<Button {@attach shortcutKey(PAGE_KEYS.create, 'New destination')} onclick={() => (createOpen = true)} class="gap-2">
 						<Plus class="h-4 w-4" aria-hidden="true" />
 						Add destination
 					</Button>

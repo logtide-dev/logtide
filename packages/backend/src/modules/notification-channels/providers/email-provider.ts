@@ -98,7 +98,7 @@ export class EmailProvider implements NotificationProvider {
         organizationName: 'Test Organization',
         eventType: 'alert',
         title: 'Test Notification',
-        message: 'This is a test notification from LogTide to verify your channel configuration.',
+        message: 'This is a test notification from LogTide to verify your destination configuration.',
         severity: 'informational',
       },
       channelConfig

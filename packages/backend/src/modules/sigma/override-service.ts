@@ -130,7 +130,7 @@ export async function setOverride(
   }
   const channelIds = input.channelIds ? [...new Set(input.channelIds)] : null;
   if (channelIds?.length && !(await notificationChannelsService.channelsBelongToOrg(channelIds, organizationId))) {
-    throw new OverrideError('Notification channel not found', 404);
+    throw new OverrideError('Notification destination not found', 404);
   }
 
   const cooldown =
@@ -179,7 +179,7 @@ export async function setOverrideChannels(
   if (classifySource(rule) === 'custom') return false;
   const channelIds = [...new Set(channels)];
   if (channelIds.length > 0 && !(await notificationChannelsService.channelsBelongToOrg(channelIds, organizationId))) {
-    throw new OverrideError('Notification channel not found', 404);
+    throw new OverrideError('Notification destination not found', 404);
   }
   const stored = { channel_ids: channelIds, updated_by: userId, updated_at: new Date() };
   await db

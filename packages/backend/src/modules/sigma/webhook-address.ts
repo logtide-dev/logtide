@@ -13,7 +13,7 @@ import { OverrideError } from './override-service.js';
 import { classifySource } from './yaml.js';
 
 export const WEBHOOK_IGNORED =
-  'webhookUrl is ignored: an address set directly on a rule is never called. Create a notification channel and pass its id in channelIds.';
+  'webhookUrl is ignored: an address set directly on a rule is never called. Create a notification destination and pass its id in channelIds.';
 
 /** What to tell a client that still sends the field. */
 export function ignoredWebhookWarnings(webhookUrl: unknown): string[] {
@@ -50,7 +50,7 @@ async function channelFor(address: string, organizationId: string, userId: strin
     try {
       host = new URL(address).host;
     } catch {
-      throw new OverrideError('The stored address is not a valid URL. Create a channel by hand.');
+      throw new OverrideError('The stored address is not a valid URL. Create a destination by hand.');
     }
     try {
       const channel = await notificationChannelsService.createChannel(
@@ -61,7 +61,7 @@ async function channelFor(address: string, organizationId: string, userId: strin
       return { channel, created: true };
     } catch (error) {
       if (error instanceof Error && error.message.startsWith('Invalid configuration')) {
-        throw new OverrideError('The stored address cannot be used for a channel. Create one by hand.');
+        throw new OverrideError('The stored address cannot be used for a destination. Create one by hand.');
       }
       throw error;
     }

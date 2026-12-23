@@ -21,14 +21,14 @@ describe('WebhookAddressNotice', () => {
     expect(container.innerHTML).not.toContain('secret');
   });
 
-  it('makes a channel of it in one click, for the other rules too unless told otherwise', async () => {
+  it('makes a destination of it in one click, for the other rules too unless told otherwise', async () => {
     const onConverted = vi.fn();
     render(WebhookAddressNotice, { rule, canManage: true, onConverted });
-    await fireEvent.click(screen.getByRole('button', { name: 'Make a channel of it' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Make a destination of it' }));
     await waitFor(() => expect(onConverted).toHaveBeenCalled());
     expect(h.webhookToChannel).toHaveBeenLastCalledWith('r1', 'org-1', true);
     await fireEvent.click(screen.getByRole('checkbox'));
-    await fireEvent.click(screen.getByRole('button', { name: 'Make a channel of it' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Make a destination of it' }));
     await waitFor(() => expect(h.webhookToChannel).toHaveBeenLastCalledWith('r1', 'org-1', false));
   });
 

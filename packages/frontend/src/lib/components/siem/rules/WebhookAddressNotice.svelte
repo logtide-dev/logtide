@@ -39,7 +39,7 @@
       );
       onConverted(res.rule);
     } catch (e) {
-      toastStore.error(e instanceof Error ? e.message : 'Could not make a channel of the address');
+      toastStore.error(e instanceof Error ? e.message : 'Could not make a destination of the address');
     } finally {
       saving = false;
     }
@@ -53,11 +53,11 @@
     </p>
     {#if canManage}
       <p>
-        Make a notification channel of it to use it. The rule keeps the channels it notifies now. If it only emails the
-        owners and admins today, it will notify the new channel instead.
+        Make a notification destination of it to use it. The rule keeps the destinations it notifies now. If it only emails the
+        owners and admins today, it will notify the new destination instead.
       </p>
     {:else}
-      <p>An owner or admin can make a notification channel of it.</p>
+      <p>An owner or admin can make a notification destination of it.</p>
     {/if}
   </div>
   {#if canManage && others > 0}
@@ -70,7 +70,7 @@
     {#if canManage}
       <Button variant="outline" size="sm" class="max-md:h-11" onclick={convert} disabled={saving}>
         {#if saving}<Spinner size="sm" />{/if}
-        Make a channel of it
+        Make a destination of it
       </Button>
     {/if}
   {/snippet}

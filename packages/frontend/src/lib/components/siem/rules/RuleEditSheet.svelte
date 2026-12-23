@@ -264,18 +264,18 @@
         {#if synced}
           <label class={CHECK}>
             <Checkbox checked={form.chooseChannels} onCheckedChange={(v) => (form.chooseChannels = v === true)} />
-            Use my own notification channels
+            Use my own notification destinations
           </label>
         {/if}
         {#if channels === 'failed'}
-          <p role="alert" class="text-sm text-destructive-text">The channels of this rule could not be loaded, so they cannot be changed now.</p>
+          <p role="alert" class="text-sm text-destructive-text">The destinations of this rule could not be loaded, so they cannot be changed now.</p>
           <Button variant="outline" size="sm" class="max-md:h-11" onclick={() => loadChannels(rule.id)}>Retry</Button>
         {:else if !synced || form.chooseChannels}
           <ChannelSelector
             selectedIds={form.channelIds}
             onSelectionChange={(ids) => (form.channelIds = ids)}
             disabled={channels === 'loading'}
-            placeholder="Select channels"
+            placeholder="Select destinations"
           />
         {/if}
         <WillNotify eventType="sigma" projectId={rule.projectId} channelIds={!synced || form.chooseChannels ? form.channelIds : []} />

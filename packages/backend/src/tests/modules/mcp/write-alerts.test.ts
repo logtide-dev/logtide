@@ -230,7 +230,7 @@ describe('MCP alert write tools', () => {
     });
     const res = await call(await token(ctx), 'create_alert_rule', rule({ projectId: ctx.project.id, channelIds: [foreign.id] }));
     expect(res.isError).toBe(true);
-    expect(res.text).toContain('channels do not belong');
+    expect(res.text).toContain('destinations do not belong');
     expect(await ruleCount(ctx.organization.id)).toBe(0);
   });
 

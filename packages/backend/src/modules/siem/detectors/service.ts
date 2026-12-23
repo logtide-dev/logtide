@@ -81,7 +81,7 @@ async function checkReferences(organizationId: string, projectId?: string | null
       .where('organization_id', '=', organizationId)
       .where('id', 'in', channelIds)
       .execute();
-    if (found.length !== new Set(channelIds).size) throw new DetectorError('Channel not found', 404);
+    if (found.length !== new Set(channelIds).size) throw new DetectorError('Destination not found', 404);
   }
 }
 
@@ -99,7 +99,7 @@ function checkActions(type: DetectorType, input: Partial<DetectorInput>): void {
   const kind = kindOf(type);
   if (input.opensIncident && !kind.canOpenIncidents) throw new DetectorError('This detector does not open incidents');
   if (input.emailRecipients?.length && !kind.takesEmailRecipients) {
-    throw new DetectorError('This detector sends to channels, not to email addresses');
+    throw new DetectorError('This detector sends to destinations, not to email addresses');
   }
 }
 

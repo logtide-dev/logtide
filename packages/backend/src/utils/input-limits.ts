@@ -9,7 +9,7 @@ export const emailRecipientsSchema = z
   .array(z.string().email().max(320))
   .max(MAX_EMAIL_RECIPIENTS, `At most ${MAX_EMAIL_RECIPIENTS} recipients`);
 
-export const channelIdsSchema = z.array(z.string().guid()).max(MAX_CHANNEL_IDS, `At most ${MAX_CHANNEL_IDS} channels`);
+export const channelIdsSchema = z.array(z.string().guid()).max(MAX_CHANNEL_IDS, `At most ${MAX_CHANNEL_IDS} destinations`);
 
 /** A map with at most `maxKeys` entries, counted before any entry is read. */
 export function boundedRecord<T extends z.ZodType>(value: T, maxKeys: number, message: string) {

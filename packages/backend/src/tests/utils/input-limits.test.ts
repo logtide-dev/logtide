@@ -11,7 +11,7 @@ describe('request maxima', () => {
     expect(emailRecipientsSchema.safeParse(addresses(50)).success).toBe(true);
     expect(emailRecipientsSchema.safeParse(addresses(51)).error?.issues[0].message).toBe('At most 50 recipients');
     expect(channelIdsSchema.safeParse(ids(100)).success).toBe(true);
-    expect(channelIdsSchema.safeParse(ids(101)).error?.issues[0].message).toBe('At most 100 channels');
+    expect(channelIdsSchema.safeParse(ids(101)).error?.issues[0].message).toBe('At most 100 destinations');
   });
 
   it('counts the entries of a map before reading them', () => {

@@ -47,11 +47,11 @@
     </div>
   {/if}
   <div class="space-y-1">
-    <span class="text-sm font-medium">Channels to tell (in Production)</span>
+    <span class="text-sm font-medium">Destinations to tell (in Production)</span>
     <ChannelSelector selectedIds={channelIds} onSelectionChange={(ids) => (channelIds = ids)} />
     {#if type === 'log_volume'}
       <p class="text-sm text-muted-foreground">
-        Owners and admins always get an in-app notice. With no channel chosen, the alert channels of the organization are
+        Owners and admins always get an in-app notice. With no destination chosen, the alert destinations of the organization are
         told, or owners and admins by email if there are none.
       </p>
     {/if}

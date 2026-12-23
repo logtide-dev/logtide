@@ -31,7 +31,7 @@ export const KIND_TEXT: Record<DetectorType, KindText> = {
       'With masked IP addresses, the lists of VPN and office addresses cannot be applied.',
     ],
     fires:
-      'Opens a security incident, announced like any new one: in the app to every member if it is high or critical, else to owners and admins, and to channels or by email. With incidents off, only the channels you choose are told.',
+      'Opens a security incident, announced like any new one: in the app to every member if it is high or critical, else to owners and admins, and to destinations or by email. With incidents off, only the destinations you choose are told.',
   },
   log_volume: {
     sees: 'A service that writes far more logs or far more errors than usual, or that stops writing, compared with the same hour of the week.',
@@ -48,7 +48,7 @@ export const KIND_TEXT: Record<DetectorType, KindText> = {
       'Holidays: there is no calendar of them, so a service that stops on a holiday, and usually writes on that day of the week, can be told as silent.',
     ],
     fires:
-      'Owners and admins get an in-app notice, and the channels you choose are told, else the alert channels of the organization, else owners and admins by email. It never opens a security incident. In test, nothing is sent.',
+      'Owners and admins get an in-app notice, and the destinations you choose are told, else the alert destinations of the organization, else owners and admins by email. It never opens a security incident. In test, nothing is sent.',
   },
 };
 
@@ -74,11 +74,11 @@ type Acting = Pick<Detector, 'type' | 'opensIncident' | 'channelIds'>;
 
 function actions(detector: Acting, tell: string, open: string, record: string): string {
   const channels = detector.channelIds.length;
-  const told = `${channels} chosen ${channels === 1 ? 'channel' : 'channels'}`;
+  const told = `${channels} chosen ${channels === 1 ? 'destination' : 'destinations'}`;
   if (detector.type === 'log_volume') {
     return channels
       ? `${tell} owners and admins in the app, and ${told}.`
-      : `${tell} owners and admins in the app, and the alert channels of the organization (owners and admins by email if there are none).`;
+      : `${tell} owners and admins in the app, and the alert destinations of the organization (owners and admins by email if there are none).`;
   }
   if (detector.opensIncident) {
     return channels
@@ -87,7 +87,7 @@ function actions(detector: Acting, tell: string, open: string, record: string): 
   }
   return channels
     ? `${tell} ${told}, without opening incidents.`
-    : `Only ${record} detections: no incident and no channel is chosen.`;
+    : `Only ${record} detections: no incident and no destination is chosen.`;
 }
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -116,7 +116,7 @@ export function settingsInWords(detector: Pick<Detector, 'type' | 'config' | 'se
     return {
       watches: `${count(names.length, 'service')}: ${few(names)}.`,
       limits: `Sensitivity ${c.sensitivity}, compared with the same hour of the week (${c.timezone}).`,
-      then: `${severity}, tells owners and admins in the app and ${channels ? count(channels, 'channel') : 'the alert channels of the organization'}.`,
+      then: `${severity}, tells owners and admins in the app and ${channels ? count(channels, 'destination') : 'the alert destinations of the organization'}.`,
     };
   }
   const c = detector.config as unknown as TravelConfig;
@@ -127,7 +127,7 @@ export function settingsInWords(detector: Pick<Detector, 'type' | 'config' | 'se
       ? `${few(named)} sign-ins${nameless > 0 ? ` and ${count(nameless, 'other source')}` : ''}`
       : `sign-ins from ${count(nameless, 'search', 'searches')}`;
   const known = (c.vpnRanges ?? []).length + (c.officeRanges ?? []).length;
-  const told = channels ? `tells ${count(channels, 'channel')}` : '';
+  const told = channels ? `tells ${count(channels, 'destination')}` : '';
   const acts = [detector.opensIncident ? 'opens an incident' : '', told].filter(Boolean).join(' and ');
   return {
     watches: `${what} in ${project}.`,
