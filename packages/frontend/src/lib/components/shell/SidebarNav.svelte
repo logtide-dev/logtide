@@ -9,6 +9,8 @@
     type NavItem,
   } from '$lib/nav/nav-items';
   import { navIcon } from '$lib/nav/nav-icons';
+  import { goto } from '$app/navigation';
+  import { shortcutsStore } from '$lib/stores/shortcuts';
   import { traceViewOfPath, traceViewUrl } from '$lib/utils/trace-filters';
   import FeatureBadge from '$lib/components/FeatureBadge.svelte';
   import { Separator } from '$lib/components/ui/separator';
@@ -40,7 +42,24 @@
     return url.pathname + url.search;
   }
 
-  const navKey = (item: NavItem) => item.shortcut?.toUpperCase();
+  /** The keys of an entry. A group leads to its first page and shows the keys of that one. */
+  const navKey = (item: NavItem) =>
+    (item.shortcut ?? item.children?.find((c) => c.href === item.href)?.shortcut)?.toUpperCase();
+
+  // Only for admins, so it is not among the shortcuts everybody has.
+  $effect(() => {
+    if (!isAdmin) return;
+    const id = 'global:go-admin';
+    shortcutsStore.register({
+      id,
+      combo: ADMIN_NAV_ITEM.shortcut!,
+      label: `Go to ${ADMIN_NAV_ITEM.label}`,
+      scope: 'global',
+      category: 'navigation',
+      action: () => void goto(ADMIN_NAV_ITEM.href),
+    });
+    return () => shortcutsStore.unregister(id);
+  });
 
   function linkClass(item: NavItem): string {
     return `${linkBase} ${isNavItemActive(item, pathname, search) ? linkActive : linkIdle}`;
@@ -134,6 +153,7 @@
       <a
         href={group.href}
         data-nav-item={group.id}
+        data-nav-key={open ? undefined : navKey(group)}
         class="{linkBase} pr-9 {current ? 'text-foreground' : linkIdle}"
         onclick={() => onNavigate?.()}
       >

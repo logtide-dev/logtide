@@ -148,8 +148,8 @@ export const NAV_SECTIONS: NavSection[] = [
         areaOfChildren: true,
         children: [
           { id: 'security-rules', label: 'All rules', title: 'Rules', paletteLabel: 'Detection rules', href: '/dashboard/security/rules', shortcut: 'g n' },
-          { id: 'security-detectors', label: 'Detectors', href: '/dashboard/security/detectors' },
-          { id: 'security-exceptions', label: 'Exceptions', paletteLabel: 'Rule exceptions', href: '/dashboard/security/exceptions' },
+          { id: 'security-detectors', label: 'Detectors', href: '/dashboard/security/detectors', shortcut: 'g 1' },
+          { id: 'security-exceptions', label: 'Exceptions', paletteLabel: 'Rule exceptions', href: '/dashboard/security/exceptions', shortcut: 'g 2' },
         ],
       },
       {
@@ -159,7 +159,7 @@ export const NAV_SECTIONS: NavSection[] = [
         areaOfChildren: true,
         children: [
           { id: 'security-coverage', label: 'ATT&CK coverage', href: '/dashboard/security/coverage', shortcut: 'g k' },
-          { id: 'security-compliance', label: 'Compliance', href: '/dashboard/security/compliance' },
+          { id: 'security-compliance', label: 'Compliance', href: '/dashboard/security/compliance', shortcut: 'g 3' },
         ],
       },
       {
@@ -173,6 +173,7 @@ export const NAV_SECTIONS: NavSection[] = [
             id: 'security-sources',
             label: 'Rule sources',
             href: '/dashboard/security/rules/sources',
+            shortcut: 'g 4',
             activePrefixes: ['/dashboard/security/rules/sync-results'],
             keywords: ['sigmahq', 'repositories', 'sync results'],
           },
@@ -208,6 +209,7 @@ export const ADMIN_NAV_ITEM: NavItem = {
   id: 'admin',
   label: 'Instance admin',
   href: '/dashboard/admin',
+  shortcut: 'g 5',
   adminOnly: true,
 };
 

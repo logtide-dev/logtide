@@ -73,6 +73,12 @@ describe('nav-items', () => {
     expect(new Set(shortcuts).size).toBe(shortcuts.length);
   });
 
+  it('gives every page of the app a shortcut of its own', () => {
+    const pages = [...flatNavItems().filter((i) => !i.external), ADMIN_NAV_ITEM];
+    expect(pages.filter((i) => !i.shortcut).map((i) => i.id)).toEqual([]);
+    expect(new Set(pages.map((i) => i.shortcut)).size).toBe(pages.length);
+  });
+
   it('registers the spec shortcuts', () => {
     const expected: Record<string, string> = {
       d: '/dashboard',
