@@ -14,17 +14,6 @@ export function changeText(score: number, previous: number, period = true): stri
 
 export const pointsText = (score: number) => `${n(score)} ${score === 1 ? 'point' : 'points'}`;
 
-const ordinal = (value: number) => {
-  const tens = value % 100;
-  const suffix = tens > 10 && tens < 14 ? 'th' : (['th', 'st', 'nd', 'rd'][value % 10] ?? 'th');
-  return `${value}${suffix}`;
-};
-
-export function repeatText(repeat: number): string {
-  if (repeat <= 1) return 'First from this rule in 7 days';
-  return `${ordinal(repeat)} from this rule in 7 days, counts 1/${repeat}`;
-}
-
 export const tacticName = (tactic: string) =>
   tactic.replace(/[_-]/g, ' ').replace(/^\p{L}/u, (letter) => letter.toUpperCase());
 

@@ -1,15 +1,15 @@
 <!--
   Score over the last 7 days against the line that opens an incident. One
-  series, so no legend; the same numbers are in the table below the chart.
+  series, so no legend; screen readers get the same numbers as a table.
 -->
 <script lang="ts">
-  import { formatDateShort, formatTimestamp } from '$lib/utils/datetime';
+  import { formatTimestamp } from '$lib/utils/datetime';
   import { displayPreferences } from '$lib/stores/display-preferences';
   import { n } from './entity-text';
 
   let { history, threshold }: { history: Array<{ at: string; score: number }>; threshold: number } = $props();
 
-  const HEIGHT = 200;
+  const HEIGHT = 220;
   const LEFT = 40;
   const RIGHT = 12;
   const TOP = 16;
@@ -38,6 +38,19 @@
     return formatTimestamp(at, { precision: 'minute' });
   };
 
+  /** One label a day, or every other day where they would touch; none under "Now". */
+  const DAY_LABEL = 64;
+  const days = $derived.by(() => {
+    $displayPreferences;
+    if (history.length < 2) return [];
+    const perDay = 86_400_000 / Math.max(1, new Date(history[1].at).getTime() - new Date(history[0].at).getTime());
+    const gap = (plot / (history.length - 1)) * perDay;
+    const every = Math.max(1, Math.round(perDay * Math.max(1, Math.ceil(DAY_LABEL / Math.max(1, gap)))));
+    return history
+      .map((p, i) => ({ i, text: formatTimestamp(p.at, { dateOnly: true }) }))
+      .filter(({ i }) => i % every === 0 && LEFT + plot - x(i) >= DAY_LABEL);
+  });
+
   function nearest(event: PointerEvent) {
     const box = (event.currentTarget as SVGElement).getBoundingClientRect();
     const ratio = (event.clientX - box.left - LEFT) / plot;
@@ -60,7 +73,7 @@
   );
 </script>
 
-<figure class="space-y-1">
+<figure>
   <div class="relative" bind:this={box}>
     <!-- Focusable so that the points can be read with the keyboard. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
@@ -84,7 +97,9 @@
       <line x1={LEFT} x2={LEFT + plot} y1={y(threshold)} y2={y(threshold)} class="stroke-muted-foreground" stroke-width="1.5" stroke-dasharray="6 4" />
       <text x={LEFT + 4} y={y(threshold) - 5} class="fill-muted-foreground text-xs">Opens an incident at {n(threshold)}</text>
       {#if history.length}
-        <text x={x(0)} y={HEIGHT - 6} class="fill-muted-foreground text-xs">{formatDateShort(history[0].at)}</text>
+        {#each days as day (day.i)}
+          <text x={x(day.i)} y={HEIGHT - 6} text-anchor={day.i === 0 ? 'start' : 'middle'} class="fill-muted-foreground text-xs">{day.text}</text>
+        {/each}
         <text x={x(history.length - 1)} y={HEIGHT - 6} text-anchor="end" class="fill-muted-foreground text-xs">Now</text>
       {/if}
       {#if point && active !== null}
@@ -100,17 +115,18 @@
       {#if point}<span class="font-semibold">{n(point.score)}</span> {when(point.at)}{/if}
     </div>
   </div>
-  <details class="text-sm">
-    <summary class="cursor-pointer text-muted-foreground">The chart as a table</summary>
-    <div class="max-h-56 overflow-y-auto">
-      <table class="mt-2 text-sm">
-        <thead><tr><th class="pr-6 text-left font-medium">When</th><th class="text-right font-medium">Score</th></tr></thead>
+  <!-- `relative` keeps the hidden table inside the figure, so it adds no height to the page. -->
+  <div class="relative">
+    <div class="sr-only">
+      <table>
+        <caption>Score over the last 7 days</caption>
+        <thead><tr><th scope="col">When</th><th scope="col">Score</th></tr></thead>
         <tbody>
           {#each history as p (p.at)}
-            <tr><td class="pr-6">{when(p.at)}</td><td class="text-right tabular-nums">{n(p.score)}</td></tr>
+            <tr><td>{when(p.at)}</td><td>{n(p.score)}</td></tr>
           {/each}
         </tbody>
       </table>
     </div>
-  </details>
+  </div>
 </figure>
