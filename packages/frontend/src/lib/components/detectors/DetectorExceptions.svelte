@@ -1,9 +1,10 @@
 <!--
   Exceptions of one detector: what it finds that fits one is skipped, with no
-  detection, incident or notice.
+  detection, incident or notice. Nothing is drawn when there are none: the card
+  around it says so. The page opens the form for a new one.
 -->
 <script lang="ts">
-  import { untrack, type Snippet } from 'svelte';
+  import { untrack } from 'svelte';
   import type { ExceptionCondition, SigmaException, SigmaExceptionListItem } from '@logtide/shared';
   import { sigmaAPI } from '$lib/api/sigma';
   import type { Detector } from '$lib/api/detectors';
@@ -14,31 +15,37 @@
   import EditExceptionDialog from '$lib/components/siem/rules/EditExceptionDialog.svelte';
   import { exceptionSentence } from '$lib/components/siem/shared/exception-text';
   import RowMenu from '$lib/components/siem/shared/RowMenu.svelte';
-  import ListPanel from '$lib/components/app/ListPanel.svelte';
-  import { Skeleton } from '$lib/components/ui/skeleton';
+  import * as Dialog from '$lib/components/ui/dialog';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import { Button } from '$lib/components/ui/button';
   import { Label } from '$lib/components/ui/label';
   import { Textarea } from '$lib/components/ui/textarea';
 
-  let { organizationId, detector, canManage }: { organizationId: string; detector: Detector; canManage: boolean } =
-    $props();
+  interface Props {
+    organizationId: string;
+    detector: Detector;
+    canManage: boolean;
+    /** The form for a new one. */
+    adding?: boolean;
+    /** How many there are, null until that is known. */
+    count?: number | null;
+  }
+
+  let { organizationId, detector, canManage, adding = $bindable(false), count = $bindable(null) }: Props = $props();
 
   const uid = $props.id();
 
   let exceptions = $state<SigmaException[]>([]);
-  let loading = $state(true);
   let error = $state('');
 
   async function load() {
     error = '';
     try {
       exceptions = (await sigmaAPI.listExceptions(detector.id, organizationId)).exceptions;
+      count = exceptions.length;
     } catch (e) {
       error = e instanceof Error ? e.message : 'Could not load the exceptions';
-    } finally {
-      loading = false;
     }
   }
   untrack(() => void load());
@@ -46,7 +53,6 @@
   const expired = (e: SigmaException) => !!e.expiresAt && new Date(e.expiresAt).getTime() <= Date.now();
 
   // A new one.
-  let adding = $state(false);
   let conditions = $state<ExceptionCondition[]>([]);
   let reason = $state('');
   let expiry = $state<ExpiryChoice>(DEFAULT_EXPIRY);
@@ -61,8 +67,10 @@
     expiry = DEFAULT_EXPIRY;
     expiryDate = '';
     saveError = '';
-    adding = true;
   }
+  $effect.pre(() => {
+    if (adding) untrack(start);
+  });
 
   const valid = $derived(conditions.length > 0 && conditions.every((c) => c.field.trim() && c.values.length > 0));
 
@@ -109,27 +117,12 @@
   }
 
   const words = (e: SigmaException) => exceptionSentence(e);
-  const asSnippet = (s: unknown) => s as Snippet;
 </script>
 
-{#snippet title()}<h2 class="font-medium">Exceptions</h2>{/snippet}
-{#snippet addButton()}<Button variant="outline" size="sm" class="max-md:h-11" onclick={start}>Add exception</Button>{/snippet}
-
-<ListPanel
-  label="Exceptions"
-  heading={asSnippet(title)}
-  note="What fits one is skipped: no detection, no incident, no notice"
-  controls={canManage && !adding ? asSnippet(addButton) : undefined}
->
-<div class="space-y-3">
-  {#if loading}
-    <div aria-busy="true"><span role="status" class="sr-only">Loading...</span><Skeleton class="w-full" height="2.5rem" /></div>
-  {:else if error}
+  {#if error}
     <p role="alert" class="text-sm text-destructive-text">{error} <Button variant="link" onclick={load}>Retry</Button></p>
-  {:else if exceptions.length === 0}
-    <p role="status" class="px-1 text-sm text-muted-foreground">No exception: everything it finds counts.</p>
-  {:else}
-    <ul class="divide-y divide-border rounded-md border text-sm">
+  {:else if exceptions.length > 0}
+    <ul class="divide-y divide-border rounded-md border text-sm" aria-label="Exceptions of this detector">
       {#each exceptions as e (e.id)}
         <li class="flex items-start justify-between gap-3 px-3 py-1.5">
           <span class="min-w-0">
@@ -159,9 +152,23 @@
     </ul>
   {/if}
 
-  {#if canManage && adding}
+<EditExceptionDialog bind:open={editOpen} {organizationId} exception={editing} onSaved={load} />
+<ConfirmDialog
+  bind:open={deleteOpen}
+  title="Delete exception"
+  description="What it skipped creates detections again."
+  confirmLabel="Delete"
+  onConfirm={remove}
+/>
+
+<Dialog.Root bind:open={adding}>
+  <Dialog.Content class="max-w-2xl">
+    <Dialog.Header>
+      <Dialog.Title>Add exception</Dialog.Title>
+      <Dialog.Description>What fits it is skipped from now on: no detection, no incident, no notice.</Dialog.Description>
+    </Dialog.Header>
     <form
-      class="space-y-3 rounded-md border p-3"
+      class="space-y-3"
       aria-label="New exception"
       onsubmit={(event) => {
         event.preventDefault();
@@ -184,20 +191,10 @@
       </div>
       <ExceptionExpiry bind:choice={expiry} bind:date={expiryDate} />
       {#if saveError}<p role="alert" class="text-sm text-destructive-text">{saveError}</p>{/if}
-      <div class="flex gap-2">
+      <Dialog.Footer>
+        <Button type="button" variant="outline" onclick={() => (adding = false)}>Cancel</Button>
         <Button type="submit" disabled={!valid || !expiryIsValid(expiry, expiryDate) || saving}>Save exception</Button>
-        <Button type="button" variant="ghost" onclick={() => (adding = false)}>Cancel</Button>
-      </div>
+      </Dialog.Footer>
     </form>
-  {/if}
-</div>
-</ListPanel>
-
-<EditExceptionDialog bind:open={editOpen} {organizationId} exception={editing} onSaved={load} />
-<ConfirmDialog
-  bind:open={deleteOpen}
-  title="Delete exception"
-  description="What it skipped creates detections again."
-  confirmLabel="Delete"
-  onConfirm={remove}
-/>
+  </Dialog.Content>
+</Dialog.Root>
