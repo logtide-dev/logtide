@@ -26,6 +26,8 @@ function createButtons(source: string) {
     .slice(1)
     .map((rest) => rest.split('</Button>')[0])
     .filter((button) => /<(Plus|UserPlus)\b/.test(button))
+    // One that is always off has nothing to press.
+    .filter((button) => !/\sdisabled(\s|>)/.test(button.split('<Plus')[0]))
     .map((button) => ({
       keyed: button.includes('PAGE_KEYS.create'),
       text: button.split(/<(?:Plus|UserPlus)\b[^>]*>/)[1].trim(),
