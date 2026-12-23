@@ -108,7 +108,8 @@ export const riskAPI = {
   },
   async entity(ref: EntityRef): Promise<EntityDetail> {
     const { projectId, ...rest } = ref;
-    const query = { ...rest, projectId: projectId ?? undefined };
+    // The most the server gives: the page groups them by rule, and what is missing is only a sum.
+    const query = { ...rest, projectId: projectId ?? undefined, limit: 1000 };
     return (await securityRequest<{ entity: EntityDetail }>('GET', 'risk/entity', { query })).entity;
   },
   reset(ref: EntityRef, reason: string): Promise<unknown> {

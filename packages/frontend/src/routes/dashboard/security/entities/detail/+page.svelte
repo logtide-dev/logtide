@@ -10,19 +10,20 @@
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
-  import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
-  import ListPanel from '$lib/components/app/ListPanel.svelte';
-  import DataTable from '$lib/components/app/DataTable.svelte';
-  import type { DataTableColumn } from '$lib/components/app/data-table';
+  import FoldSection from '$lib/components/app/FoldSection.svelte';
   import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
-  import { sourceHref } from '$lib/components/siem/detections/detections-model';
+  import { projectsAPI } from '$lib/api/projects';
+  import { detectionsHref } from '$lib/components/siem/detections/detections-model';
+  import EntityIncidents from '$lib/components/entities/EntityIncidents.svelte';
+  import EntityRules from '$lib/components/entities/EntityRules.svelte';
+  import { firedText, groupByRule, incidentsOf, nextStep, scoreText } from '$lib/components/entities/entity-summary';
   import ScoreBar from '$lib/components/entities/ScoreBar.svelte';
   import TypeIcon from '$lib/components/entities/TypeIcon.svelte';
   import ScoreTrend from '$lib/components/entities/ScoreTrend.svelte';
   import { Button } from '$lib/components/ui/button';
   import { Label } from '$lib/components/ui/label';
   import { Textarea } from '$lib/components/ui/textarea';
-  import { TYPE_LABELS, changeText, n, pointsText, repeatText, tacticName } from '$lib/components/entities/entity-text';
+  import { TYPE_LABELS, changeText, n } from '$lib/components/entities/entity-text';
 
   let maxWidthClass = $state('max-w-7xl');
   let containerPadding = $state('px-6 py-8');
@@ -112,98 +113,30 @@
     }
   }
 
-  type Contribution = EntityDetail['contributions'][number];
+  const groups = $derived(groupByRule(entity?.contributions ?? []));
+  const incidents = $derived(entity ? incidentsOf(entity) : { open: [], closed: [], cut: false });
+  /** One open incident and nothing else: the button of the header says it all. */
+  const onlyOne = $derived(incidents.open.length === 1 && incidents.closed.length === 0);
+  const newestOpen = $derived(incidents.open[0]);
 
-  const total = $derived(
-    entity ? entity.contributions.reduce((sum, c) => sum + c.points, 0) + entity.otherPoints : 0,
-  );
-  /** The largest one fills its bar, so that the eye finds what weighs most. */
-  const largest = $derived(Math.max(1, ...(entity?.contributions ?? []).map((c) => c.points)));
-  const openIncident = $derived(entity?.incidents.find((i) => i.status !== 'resolved' && i.status !== 'false_positive'));
-
-  const standing = $derived.by(() => {
-    if (!entity) return '';
-    if (entity.excluded) return 'This entity is excluded: its score opens no incident.';
-    const left = entity.threshold - entity.score;
-    return left > 0 ? `${pointsText(left)} below the line that opens an incident.` : 'At or over the line that opens an incident.';
+  let projects = $state.raw<{ id: string; name: string }[]>([]);
+  $effect(() => {
+    const id = $currentOrganization?.id;
+    if (!browser || !id) return;
+    projectsAPI
+      .getProjects(id)
+      .then((r) => (projects = r.projects))
+      .catch(() => (projects = []));
   });
+  const projectName = $derived(entity?.projectId ? (projects.find((p) => p.id === entity!.projectId)?.name ?? 'Unknown project') : 'No project');
 
   // svelte-check sees two copies of the Snippet type.
   const asSnippet = (s: unknown) => s as Snippet;
-  const snip = (s: unknown) => s as Snippet<[Contribution]>;
-  const columns: DataTableColumn<Contribution>[] = $derived([
-    { key: 'points', header: 'Points', class: 'w-36 whitespace-nowrap', cell: snip(pointsCell) },
-    { key: 'what', header: 'What was found', class: 'w-full max-w-0 min-w-52', cell: snip(whatCell) },
-    { key: 'severity', header: 'Severity', cell: snip(severityCell) },
-    { key: 'when', header: 'When', class: 'whitespace-nowrap max-lg:hidden', cell: snip(whenCell) },
-    { key: 'incident', header: 'Incident', class: 'whitespace-nowrap max-xl:hidden', cell: snip(incidentCell) },
-  ]);
 </script>
 
 <svelte:head>
   <title>{value || 'Entity'} - LogTide</title>
 </svelte:head>
-
-{#snippet pointsCell(c: Contribution)}
-  <div class="flex items-center gap-2">
-    <span class="w-9 text-right font-semibold tabular-nums">{n(c.points)}<span class="sr-only"> points</span></span>
-    <span class="h-1.5 w-16 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-      <span class="block h-full rounded-full bg-primary" style="width: {Math.max(3, Math.round((c.points / largest) * 100))}%"></span>
-    </span>
-  </div>
-{/snippet}
-{#snippet whatCell(c: Contribution)}
-  {@const href = sourceHref(c.sourceKind, c.ruleId)}
-  {#if href}
-    <a class="block truncate font-medium hover:underline max-md:whitespace-normal max-md:break-words" title={c.ruleTitle} {href}>{c.ruleTitle}</a>
-  {:else}
-    <span class="block truncate font-medium max-md:whitespace-normal max-md:break-words" title={c.ruleTitle}>{c.ruleTitle}</span>
-  {/if}
-  <p class="truncate text-xs text-muted-foreground max-md:whitespace-normal">
-    <span class="font-mono">{c.service}</span> · {repeatText(c.repeat)}
-  </p>
-{/snippet}
-{#snippet severityCell(c: Contribution)}<SeverityBadge kind="severity" value={c.severity} />{/snippet}
-{#snippet whenCell(c: Contribution)}<Timestamp value={c.at} precision="minute" />{/snippet}
-{#snippet incidentCell(c: Contribution)}
-  {#if c.incidentId}
-    <a class="text-primary-text hover:underline" href="/dashboard/incidents/{c.incidentId}">Open incident</a>
-  {:else}
-    <span class="text-muted-foreground">None</span>
-  {/if}
-{/snippet}
-{#snippet mobileRow(c: Contribution)}
-  <div class="space-y-1.5 text-sm">
-    {@render whatCell(c)}
-    <p class="flex flex-wrap items-center gap-x-3 gap-y-1">{@render severityCell(c)} <span class="font-semibold tabular-nums">{pointsText(c.points)}</span></p>
-    <p class="text-xs text-muted-foreground">
-      {@render whenCell(c)}{#if c.incidentId}{' '}· {@render incidentCell(c)}{/if}
-    </p>
-  </div>
-{/snippet}
-
-{#snippet counting()}
-  <div class="space-y-1 text-sm">
-    {#if entity!.multiplier > 1}
-      <p>
-        The points are multiplied by {entity!.multiplier}, because different rules point at different attack stages
-        ({entity!.tactics.map(tacticName).join(', ')}). This is already in the points below.
-      </p>
-    {/if}
-    <details>
-      <summary class="cursor-pointer rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11 max-md:content-center">
-        How points are counted
-      </summary>
-      <ul class="mt-1 list-disc space-y-1 pl-5 text-muted-foreground">
-        <li>Each detection brings points by severity: Info 1, Low 6, Medium 15, High 40, Critical 100.</li>
-        <li>The same rule counts again for a half, then a third, and so on.</li>
-        <li>Points halve every 24 hours and are gone after 7 days.</li>
-        <li>File changes reported by Wazuh below high count as one rule.</li>
-        <li>A detection marked false positive on its incident counts nothing.</li>
-      </ul>
-    </details>
-  </div>
-{/snippet}
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
   {#if error}
@@ -223,19 +156,20 @@
     <SecurityHeader
       section="entities"
       title={entity.value}
-      description={entity.type === 'user'
-        ? 'A sum of signals about an account. It says nothing about the person behind it: read the detections before drawing conclusions.'
-        : 'A sum of signals about this entity, not a verdict. Read the detections before drawing conclusions.'}
       breadcrumbs={[{ label: 'Entities', href: '/dashboard/security/entities' }, { label: entity.value }]}
-      primary={openIncident ? asSnippet(incidentButton) : undefined}
-      more={canManage
-        ? [
-            entity.excluded
-              ? { label: 'Manage exclusions', href: '/dashboard/security/entities/settings' }
-              : { label: 'Exclude from the score', onSelect: () => (excludeOpen = true) },
-            { label: 'Reset score', onSelect: () => (resetOpen = true) },
-          ]
-        : []}
+      primary={newestOpen ? asSnippet(incidentButton) : undefined}
+      more={[
+        { label: 'All its detections', href: detectionsHref({ entity: { type: entity.type, value: entity.value } }) },
+        ...(canManage
+          ? [
+              entity.excluded
+                ? { label: 'Manage exclusions', href: '/dashboard/security/entities/settings' }
+                : { label: 'Exclude from the score', onSelect: () => (excludeOpen = true) },
+              { label: 'Reset score', onSelect: () => (resetOpen = true) },
+              ...(entity.excluded ? [] : [{ label: 'Score settings', href: '/dashboard/security/entities/settings' }]),
+            ]
+          : []),
+      ]}
     >
       {#snippet meta()}
         <span class="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
@@ -245,46 +179,26 @@
     </SecurityHeader>
 
     <div class="space-y-4">
-      <section class="grid gap-6 rounded-lg border bg-card p-4 lg:grid-cols-[18rem_minmax(0,1fr)]" aria-label="Score">
-        <div class="space-y-3 text-sm">
-          <div class="space-y-2">
-            <p>
-              <span class="text-3xl font-semibold tabular-nums">{n(entity.score)}</span>
-              <span class="text-muted-foreground">{entity.score === 1 ? 'point' : 'points'}, incident at {n(entity.threshold)}</span>
-            </p>
-            <ScoreBar score={entity.score} threshold={entity.threshold} />
-            <p>{standing}</p>
-          </div>
-          <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5">
-            <dt class="text-muted-foreground">Change</dt>
-            <dd>{changeText(entity.score, entity.previousScore)}</dd>
-            <dt class="text-muted-foreground">Since</dt>
-            <dd>Counting from <Timestamp value={entity.countingFrom} precision="minute" /></dd>
-            {#if entity.incidents.length > 0}
-              <dt class="text-muted-foreground">Incidents</dt>
-              <dd>
-                <ul aria-label="Incidents" class="space-y-1">
-                  {#each entity.incidents as incident (incident.id)}
-                    <li>
-                      <a class="break-words text-primary-text hover:underline" href="/dashboard/incidents/{incident.id}">{incident.title}</a>
-                      <span class="text-muted-foreground">({incident.status.replace('_', ' ')})</span>
-                    </li>
-                  {/each}
-                </ul>
-              </dd>
-            {/if}
-          </dl>
+      <section class="space-y-5 rounded-lg border bg-card p-4" aria-label="Score">
+        <div class="space-y-1">
+          <p class="text-lg font-medium [overflow-wrap:anywhere]">{scoreText(entity.score, entity.threshold)} {firedText(groups, entity.otherContributions)}</p>
+          <p class="text-sm">{nextStep(entity, incidents.open.length)}</p>
           {#if entity.pointsElsewhere}
-            <p class="text-muted-foreground">
+            <p class="text-sm text-muted-foreground">
               {n(entity.pointsElsewhere)} of these points are in open incidents about something else. They do not open another one.
             </p>
           {/if}
-          {#if entity.partial}
-            <p class="rounded-md border border-warning/50 bg-warning/10 px-3 py-2">
-              Partial: the database did not answer in time for all of this entity's detections, so only the newest 20,000 are
-              counted here. The number is not exact, and only a critical detection opens an incident.
-            </p>
-          {/if}
+        </div>
+        {#if entity.partial}
+          <p class="rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-sm">
+            Partial: the database did not answer in time for all of this entity's detections, so only the newest 20,000 are
+            counted here. The number is not exact, and only a critical detection opens an incident.
+          </p>
+        {/if}
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <p class="text-3xl font-semibold leading-none tabular-nums">{n(entity.score)}<span class="sr-only"> points</span></p>
+          <ScoreBar class="min-w-0 flex-1 max-md:order-last max-md:basis-full" score={entity.score} threshold={entity.threshold} max={entity.score} />
+          <p class="text-sm text-muted-foreground">{changeText(entity.score, entity.previousScore)}</p>
         </div>
         <div class="min-w-0">
           <h2 class="mb-2 text-sm font-medium">Last 7 days</h2>
@@ -296,45 +210,58 @@
         </div>
       </section>
 
-      <ListPanel label="Contributions" heading={asSnippet(whyTitle)} notices={asSnippet(counting)}>
-        {#if entity.contributions.length === 0}
-          <p role="status" class="py-6 text-center text-sm text-muted-foreground">Nothing counts at the moment.</p>
-        {:else}
-          <DataTable {columns} rows={entity.contributions} rowKey={(c: Contribution) => c.detectionId} mobileRow={snip(mobileRow)} />
+      {#key `${entity.projectId} ${entity.type} ${entity.value}`}
+        {#if entity.incidents.length > 0 && !onlyOne}
+          <EntityIncidents name={entity.value} open={incidents.open} closed={incidents.closed} cut={incidents.cut} />
         {/if}
-        {#snippet footer()}
-          {#if entity!.contributions.length > 0}
-            <dl class="space-y-1 text-sm">
-              {#if entity!.otherContributions > 0}
-                <div class="flex gap-4">
-                  <dt>{n(entity!.otherContributions)} smaller detections not listed</dt>
-                  <dd class="font-semibold tabular-nums">{pointsText(entity!.otherPoints)}</dd>
-                </div>
-              {/if}
-              <div class="flex gap-4 font-semibold"><dt>Total</dt><dd class="tabular-nums">{pointsText(total)}</dd></div>
-            </dl>
-          {/if}
-        {/snippet}
-      </ListPanel>
+        <EntityRules {entity} {groups} />
+      {/key}
 
-      {#if entity.resets.length > 0}
-        <ListPanel label="Resets" heading={asSnippet(resetsTitle)}>
-          <ul class="divide-y divide-border rounded-md border text-sm">
-            {#each entity.resets as r (r.at)}
-              <li class="px-3 py-2"><Timestamp value={r.at} precision="minute" />: {r.reason ?? 'No reason given'}</li>
-            {/each}
-          </ul>
-        </ListPanel>
-      {/if}
+      <FoldSection id="about-score" title="About this score" note="A sum of signals, not a verdict">
+        <div class="space-y-4 text-sm">
+          <p>
+            {entity.type === 'user'
+              ? 'A sum of signals about an account. It says nothing about the person behind it: read the detections before drawing conclusions.'
+              : 'A sum of signals about this entity, not a verdict. Read the detections before drawing conclusions.'}
+          </p>
+          <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5">
+            <dt class="text-muted-foreground">Project</dt>
+            <dd class="break-words">{projectName}</dd>
+            <dt class="text-muted-foreground">Counting since</dt>
+            <dd><Timestamp value={entity.countingFrom} precision="minute" /></dd>
+            <dt class="text-muted-foreground">Opens an incident at</dt>
+            <dd>{n(entity.threshold)} points{entity.threshold === 100 ? '' : ', set by its group instead of the usual 100'}</dd>
+          </dl>
+          <div class="space-y-1">
+            <h3 class="font-medium">How points are counted</h3>
+            <ul class="list-disc space-y-1 pl-5 text-muted-foreground">
+              <li>Each detection brings points by severity: Info 1, Low 6, Medium 15, High 40, Critical 100.</li>
+              <li>Points halve every 24 hours and are gone after 7 days.</li>
+              <li>File changes reported by Wazuh below high count as one rule.</li>
+              <li>A detection marked false positive on its incident counts nothing.</li>
+            </ul>
+          </div>
+          {#if entity.resets.length > 0}
+            <div class="space-y-1">
+              <h3 class="font-medium">Resets</h3>
+              <ul class="divide-y divide-border rounded-md border">
+                {#each entity.resets as r (r.at)}
+                  <li class="break-words px-3 py-2"><Timestamp value={r.at} precision="minute" />: {r.reason ?? 'No reason given'}</li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
+        </div>
+      </FoldSection>
     </div>
   {/if}
 </div>
 
 {#snippet incidentButton()}
-  <Button size="sm" class="max-md:h-11 max-md:flex-1" href="/dashboard/incidents/{openIncident!.id}">Open its incident</Button>
+  <Button size="sm" class="max-md:h-11 max-md:flex-1" href="/dashboard/incidents/{newestOpen!.id}">
+    {incidents.open.length === 1 ? 'Open its incident' : 'Open the newest incident'}
+  </Button>
 {/snippet}
-{#snippet whyTitle()}<h2 class="font-medium">Why the score is {n(entity!.score)}</h2>{/snippet}
-{#snippet resetsTitle()}<h2 class="font-medium">Resets</h2>{/snippet}
 
 <ConfirmDialog
   bind:open={resetOpen}

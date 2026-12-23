@@ -3,6 +3,7 @@ import { render, screen, waitFor, fireEvent, within } from '@testing-library/sve
 
 const h = vi.hoisted(() => ({ entity: vi.fn(), settings: vi.fn(), reset: vi.fn(), createGroup: vi.fn() }));
 vi.mock('$lib/api/risk', () => ({ riskAPI: h }));
+vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: vi.fn().mockResolvedValue({ projects: [] }) } }));
 
 import Page from './+page.svelte';
 import { organizationStore } from '$lib/stores/organization';
@@ -12,7 +13,7 @@ const contribution = (id: string, points: number, repeat: number) => ({
   detectionId: id,
   ruleId: 'r',
   sourceKind: 'sigma',
-  ruleTitle: `Rule ${id}`,
+  ruleTitle: 'SSH: wrong password',
   service: 'sshd',
   severity: 'medium',
   at: '2026-12-22T01:00:00Z',
@@ -55,22 +56,58 @@ beforeEach(() => {
 });
 
 describe('entity page', () => {
-  it('lists contributions that add up to the score, with repeats in words', async () => {
+  it('sums it up, and has one row per rule that adds up to the score', async () => {
     render(Page);
-    const list = await screen.findByRole('region', { name: 'Contributions' });
+    expect(await screen.findByText(/^30 points, 70 below the 100 that open an incident/)).toBeInTheDocument();
+    const list = screen.getByRole('region', { name: 'Why this score' });
     expect(within(list).getByText('Total').parentElement).toHaveTextContent('30');
-    expect(list).toHaveTextContent('2nd from this rule in 7 days, counts 1/2');
-    expect(list).toHaveTextContent('3 smaller detections not listed');
-    expect(list).toHaveTextContent('multiplied by 1.25');
-    expect(within(list).getByRole('link', { name: 'Rule a' })).toHaveAttribute('href', '/dashboard/security/rules/r');
-    expect(screen.getByText('70 points below the line that opens an incident.')).toBeInTheDocument();
+    expect(list).toHaveTextContent('3 smaller detections, not in the rows above');
+    expect(list).toHaveTextContent('Multiplied by 1.25');
+    expect(within(list).getAllByRole('button', { expanded: false })).toHaveLength(1);
+  });
+
+  it('unfolds a rule: ten detections, then more, and the way to the rule', async () => {
+    const many = Array.from({ length: 12 }, (_, i) => contribution(`d${i}`, 2, i + 1));
+    h.entity.mockResolvedValue({ ...detail, score: 24, contributions: many, otherContributions: 0, otherPoints: 0 });
+    render(Page);
+    await fireEvent.click(await screen.findByRole('button', { name: 'SSH: wrong password' }));
+    const list = screen.getByRole('list', { name: 'Detections of SSH: wrong password' });
+    expect(within(list).getAllByRole('listitem')).toHaveLength(10);
+    expect(within(list).getAllByRole('link')[0]).toHaveAttribute('href', '/dashboard/security/detections/d0');
+    expect(screen.getByRole('link', { name: 'Open the rule' })).toHaveAttribute('href', '/dashboard/security/rules/r');
+    await fireEvent.click(screen.getByRole('button', { name: /Show more/ }));
+    await waitFor(() => expect(within(list).getAllByRole('listitem')).toHaveLength(12));
+    await waitFor(() => expect(within(list).getAllByRole('link')[10]).toHaveFocus());
+    expect(screen.queryByRole('button', { name: /Show more/ })).toBeNull();
+  });
+
+  it('shows three incidents, and all of them in a panel with the closed ones apart', async () => {
+    const incidents = Array.from({ length: 6 }, (_, i) => ({ id: `i${i}`, title: `Incident ${i}`, status: i === 1 ? 'resolved' : 'open' }));
+    h.entity.mockResolvedValue({ ...detail, incidents });
+    render(Page);
+    const part = await screen.findByRole('region', { name: 'Incidents' });
+    expect(within(part).getAllByRole('listitem').map((li) => li.querySelector('a')!.textContent)).toEqual(['Incident 0', 'Incident 2', 'Incident 3']);
+    expect(screen.getByRole('link', { name: 'Open the newest incident' })).toHaveAttribute('href', '/dashboard/incidents/i0');
+    await fireEvent.click(within(part).getByRole('button', { name: 'All 6 incidents' }));
+    const panel = await screen.findByRole('dialog');
+    expect(within(within(panel).getByRole('list', { name: 'Open incidents' })).getAllByRole('listitem')).toHaveLength(5);
+    expect(within(panel).getByRole('list', { name: 'Closed incidents' })).toHaveTextContent('Incident 1');
+  });
+
+  it('leaves a single open incident to the button of the header', async () => {
+    h.entity.mockResolvedValue({ ...detail, incidents: [{ id: 'i1', title: 'One', status: 'open' }] });
+    render(Page);
+    expect(await screen.findByRole('link', { name: 'Open its incident' })).toHaveAttribute('href', '/dashboard/incidents/i1');
+    expect(screen.queryByRole('region', { name: 'Incidents' })).toBeNull();
   });
 
   it('can be read without the chart and with the keyboard', async () => {
     render(Page);
     const chart = await screen.findByRole('img', { name: /from 0 to 30/ });
-    // The one with a heading "Score" is the chart in numbers.
-    expect(screen.getByRole('columnheader', { name: 'Score' }).closest('table')).toHaveTextContent('30');
+    const table = screen.getByRole('table', { name: 'Score over the last 7 days' });
+    expect(table).toHaveTextContent('30');
+    expect(table.closest('.sr-only')).not.toBeNull();
+    expect(screen.queryByText('The chart as a table')).toBeNull();
     await fireEvent.keyDown(chart, { key: 'Home' });
     expect(chart.parentElement!.querySelector('[aria-live]')).toHaveTextContent('0');
   });
