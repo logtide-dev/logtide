@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { render, screen, waitFor } from '@testing-library/svelte';
 
 // Automatic ticks are fired by hand.
 const poll = vi.hoisted(() => ({ tick: () => {} }));
@@ -101,19 +101,16 @@ describe('detection rules ticks', () => {
 });
 
 describe('detection rule detail ticks', () => {
-  it('reloads the page of detections on screen and keeps it when the tick fails', async () => {
+  it('reloads the latest detections and keeps them when the tick fails', async () => {
     render(DetailPage);
     await screen.findAllByText('at-0');
-    await fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-    await screen.findAllByText('at-20');
 
     h.groups.mockClear();
     poll.tick();
     await waitFor(() => expect(h.groups).toHaveBeenCalledTimes(1));
-    expect(h.groups.mock.calls[0][0].offset).toBe(20);
     await settle();
-    // The other tabs were not opened: nothing of them was read.
-    expect(h.listExceptions).not.toHaveBeenCalled();
+    // A tick does not read the exceptions again.
+    expect(h.listExceptions).toHaveBeenCalledTimes(1);
 
     h.getRuleDetail.mockRejectedValueOnce(new Error('tick failed'));
     h.groups.mockRejectedValueOnce(new Error('tick failed'));
@@ -121,6 +118,6 @@ describe('detection rule detail ticks', () => {
     await settle();
     expect(screen.queryByText('tick failed')).toBeNull();
     expect(screen.getByRole('heading', { name: 'Brute force' })).toBeInTheDocument();
-    expect(screen.getAllByText('at-20').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('at-0').length).toBeGreaterThan(0);
   });
 });

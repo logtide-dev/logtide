@@ -8,7 +8,7 @@
 </script>
 
 {#if definition.parts.length === 0}
-  <p class="text-sm text-muted-foreground">This rule cannot be shown in words. Its text is below.</p>
+  <p class="text-sm text-muted-foreground">This rule cannot be shown in words. Its YAML is below.</p>
 {:else}
   <div class="space-y-3 text-sm">
     <p>
@@ -22,7 +22,7 @@
     <ul class="space-y-3">
       {#each definition.parts as part (part.name)}
         <li class="rounded-md border">
-          {#if !definition.single}<h4 class="border-b bg-muted/50 px-3 py-1.5 font-mono text-xs font-medium">{part.name}</h4>{/if}
+          {#if !definition.single}<h3 class="border-b bg-muted/50 px-3 py-1.5 font-mono text-xs font-medium">{part.name}</h3>{/if}
           {#each part.ways as way, w (w)}
             {#if w > 0}<p class="border-y bg-muted/30 px-3 py-1 text-xs text-muted-foreground">or</p>{/if}
             <ul class="divide-y">

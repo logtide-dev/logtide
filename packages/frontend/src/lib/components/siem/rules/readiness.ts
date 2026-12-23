@@ -97,7 +97,7 @@ export function readinessView(rule: Rule): ReadinessView {
         label,
         missing: rule.readiness?.missing ?? [],
         what: 'The right kind of logs arrive, but they lack fields this rule reads.',
-        fix: 'If your logs carry these under another name, add that name under Field names. Otherwise send the fields from the source, for example with a log pipeline.',
+        fix: 'If your logs carry these under another name, add that name under Field names on the Log sources page. Otherwise send the fields from the source, for example with a log pipeline.',
         link: { href: '/dashboard/security/log-sources?tab=fields', label: 'Open field names' },
       };
     case 'unknown':
@@ -113,7 +113,7 @@ export function readinessView(rule: Rule): ReadinessView {
         key,
         label,
         what: `No service is known to send what this rule reads: ${needs}.`,
-        fix: 'If one of your services sends these logs, tell LogTide which one under Log sources. If none does, the rule cannot fire.',
+        fix: 'If one of your services sends these logs, tell LogTide which one on the Log sources page. If none does, the rule cannot fire.',
         link: { href: '/dashboard/security/log-sources', label: 'Open log sources' },
       };
     case 'not_supported':

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
-const h = vi.hoisted(() => ({ setOverride: vi.fn(), resetOverride: vi.fn(), duplicate: vi.fn() }));
+const h = vi.hoisted(() => ({ setOverride: vi.fn() }));
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$lib/api/sigma-tuning', () => ({ sigmaTuningAPI: h }));
@@ -24,18 +24,12 @@ const rule = {
 beforeEach(() => {
   Object.values(h).forEach((m) => m.mockReset());
   h.setOverride.mockResolvedValue({ rule });
-  h.resetOverride.mockResolvedValue({ rule: { ...rule, override: null } });
 });
 
 describe('RuleTuningPanel', () => {
-  it('says when the source changed the severity under the override', () => {
-    render(RuleTuningPanel, { rule, organizationId: 'org-1', canManage: true, onChanged: vi.fn() });
-    expect(screen.getByText(/The source changed the severity/)).toHaveTextContent('High');
-  });
-
   it('saves the values and leaves the rest to the source', async () => {
     const onChanged = vi.fn();
-    render(RuleTuningPanel, { rule, organizationId: 'org-1', canManage: true, onChanged });
+    render(RuleTuningPanel, { rule, organizationId: 'org-1', onChanged, onCancel: vi.fn() });
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
     expect(h.setOverride).toHaveBeenCalledWith('r1', 'org-1', {
@@ -43,17 +37,11 @@ describe('RuleTuningPanel', () => {
     });
   });
 
-  it('asks before going back to the original', async () => {
-    render(RuleTuningPanel, { rule, organizationId: 'org-1', canManage: true, onChanged: vi.fn() });
-    await fireEvent.click(screen.getByRole('button', { name: 'Reset to original' }));
-    expect(h.resetOverride).not.toHaveBeenCalled();
-    await fireEvent.click(await screen.findByRole('button', { name: 'Reset rule' }));
-    await waitFor(() => expect(h.resetOverride).toHaveBeenCalledWith('r1', 'org-1'));
-  });
-
-  it('shows members the changes without controls', () => {
-    render(RuleTuningPanel, { rule, organizationId: 'org-1', canManage: false, onChanged: vi.fn() });
-    expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
-    expect(screen.getByText('noisy')).toBeInTheDocument();
+  it('can be left without saving', async () => {
+    const onCancel = vi.fn();
+    render(RuleTuningPanel, { rule, organizationId: 'org-1', onChanged: vi.fn(), onCancel });
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onCancel).toHaveBeenCalled();
+    expect(h.setOverride).not.toHaveBeenCalled();
   });
 });

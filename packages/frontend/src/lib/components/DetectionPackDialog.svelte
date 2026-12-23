@@ -385,7 +385,7 @@
 							<WillNotify eventType="sigma" channelIds={selectedChannelIds} />
 							<p class="text-xs text-muted-foreground">
 								Choose the channels that receive a notification when a detection triggers.
-								You can add these later from the Detection rules page.
+								You can add these later from the Rules page.
 							</p>
 						</div>
 					</div>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import {
     NAV_SECTIONS,
     ADMIN_NAV_ITEM,
@@ -67,8 +67,40 @@
     return overrides[group.id] ?? isInNavGroup(group, pathname);
   }
   function toggle(group: NavItem) {
-    overrides = { ...overrides, [group.id]: !isOpen(group) };
+    const open = !isOpen(group);
+    overrides = { ...overrides, [group.id]: open };
+    if (open) void tick().then(() => reveal(nav?.querySelector(`[data-nav-group="${group.id}"]`)));
   }
+
+  // The menu can be longer than the screen. It scrolls by itself, and never the page (as scrollIntoView could).
+  let nav = $state<HTMLElement | null>(null);
+  const EDGE = 8;
+  function reveal(el: Element | null | undefined) {
+    if (!nav || !el) return;
+    const box = nav.getBoundingClientRect();
+    const at = el.getBoundingClientRect();
+    const below = at.bottom + EDGE - box.bottom;
+    const above = at.top - EDGE - box.top;
+    // One that is too tall shows its start.
+    if (above < 0) nav.scrollTop += above;
+    else if (below > 0) nav.scrollTop += Math.min(below, above);
+  }
+  function revealCurrent() {
+    const current = nav?.querySelector('[aria-current="page"]');
+    reveal(current?.closest('[data-nav-group]'));
+    reveal(current);
+  }
+  $effect(() => {
+    void pathname;
+    void tick().then(revealCurrent);
+  });
+  // Also when what is under the menu takes room from it.
+  $effect(() => {
+    if (!nav || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(revealCurrent);
+    observer.observe(nav);
+    return () => observer.disconnect();
+  });
 </script>
 
 {#snippet navLink(item: NavItem)}
@@ -97,49 +129,51 @@
   {@const Icon = navIcon(group.id)}
   {@const open = isOpen(group)}
   {@const current = isNavGroupActive(group, pathname, search)}
-  <div class="relative">
-    <a
-      href={group.href}
-      data-nav-item={group.id}
-      class="{linkBase} pr-9 {current ? 'text-foreground' : linkIdle}"
-      onclick={() => onNavigate?.()}
-    >
-      <span data-icon={group.id} class="inline-flex shrink-0" aria-hidden="true">
-        <Icon class="w-4 h-4" />
-      </span>
-      <span class="flex-1">{group.label}</span>
-    </a>
-    <button
-      type="button"
-      class="absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      aria-expanded={open}
-      aria-controls="nav-group-{group.id}"
-      aria-label="{open ? 'Collapse' : 'Expand'} {group.label}"
-      onclick={() => toggle(group)}
-    >
-      <ChevronRight class="h-4 w-4 transition-transform {open ? 'rotate-90' : ''}" />
-    </button>
-  </div>
-  {#if open}
-    <div id="nav-group-{group.id}" class="ml-5 space-y-0.5 border-l border-border pl-2">
-      {#each group.children ?? [] as child (child.id)}
-        {@const active = isNavItemActive(child, pathname, search)}
-        <a
-          href={childHref(child)}
-          data-nav-item={child.id}
-          data-nav-key={navKey(child)}
-          aria-current={active ? 'page' : undefined}
-          class="flex items-center rounded-md px-3 py-1.5 text-sm transition-colors {active ? `${linkActive} font-medium` : linkIdle}"
-          onclick={() => onNavigate?.()}
-        >
-          {child.label}
-        </a>
-      {/each}
+  <div data-nav-group={group.id} class="space-y-1">
+    <div class="relative">
+      <a
+        href={group.href}
+        data-nav-item={group.id}
+        class="{linkBase} pr-9 {current ? 'text-foreground' : linkIdle}"
+        onclick={() => onNavigate?.()}
+      >
+        <span data-icon={group.id} class="inline-flex shrink-0" aria-hidden="true">
+          <Icon class="w-4 h-4" />
+        </span>
+        <span class="flex-1">{group.label}</span>
+      </a>
+      <button
+        type="button"
+        class="absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        aria-expanded={open}
+        aria-controls="nav-group-{group.id}"
+        aria-label="{open ? 'Collapse' : 'Expand'} {group.label}"
+        onclick={() => toggle(group)}
+      >
+        <ChevronRight class="h-4 w-4 transition-transform {open ? 'rotate-90' : ''}" />
+      </button>
     </div>
-  {/if}
+    {#if open}
+      <div id="nav-group-{group.id}" class="ml-5 space-y-0.5 border-l border-border pl-2">
+        {#each group.children ?? [] as child (child.id)}
+          {@const active = isNavItemActive(child, pathname, search)}
+          <a
+            href={childHref(child)}
+            data-nav-item={child.id}
+            data-nav-key={navKey(child)}
+            aria-current={active ? 'page' : undefined}
+            class="flex items-center rounded-md px-3 py-1.5 text-sm transition-colors {active ? `${linkActive} font-medium` : linkIdle}"
+            onclick={() => onNavigate?.()}
+          >
+            {child.label}
+          </a>
+        {/each}
+      </div>
+    {/if}
+  </div>
 {/snippet}
 
-<nav class="flex-1 p-4 space-y-1 overflow-y-auto" aria-label="Main">
+<nav bind:this={nav} class="flex-1 p-4 space-y-1 overflow-y-auto" aria-label="Main">
   {#each NAV_SECTIONS as section, sectionIdx (section.id)}
     {#if sectionIdx > 0}
       <Separator class="my-2" />

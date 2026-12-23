@@ -21,7 +21,7 @@
   <div class="grid gap-x-8 gap-y-4 p-4 md:grid-cols-[minmax(0,1fr)_17rem]">
     <dl class="grid grid-cols-1 gap-x-4 gap-y-1 text-sm sm:grid-cols-[8rem_minmax(0,1fr)] sm:gap-y-3">
       <dt class="text-muted-foreground">Looks for</dt>
-      <dd class="min-w-0 break-words max-sm:mb-2">{rule.description || 'Nobody wrote a description. See the definition.'}</dd>
+      <dd class="min-w-0 break-words max-sm:mb-2">{rule.description || 'Nobody wrote a description. What it looks for is below.'}</dd>
       <dt class="text-muted-foreground">In these logs</dt>
       <dd class="min-w-0 break-words max-sm:mb-2">{describeLogsource(rule.logsource ?? {})}</dd>
       <dt class="text-muted-foreground">Can it match</dt>

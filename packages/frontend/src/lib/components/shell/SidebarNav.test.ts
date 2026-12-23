@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 import SidebarNav from './SidebarNav.svelte';
 import { flatNavItems } from '$lib/nav/nav-items';
 
@@ -106,6 +106,27 @@ describe('SidebarNav', () => {
     await view.rerender({ pathname: '/dashboard/security', isAdmin: false });
     expect(groups()).toEqual([]);
     expect(current()).toBe('Overview');
+  });
+
+  it('brings the current entry into view by scrolling the menu, not the page', async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const [top, bottom] =
+        this.tagName === 'NAV' ? [64, 700]
+        : this.getAttribute('data-nav-item') === 'security-log-sources' ? [740, 770]
+        : this.getAttribute('data-nav-group') === 'setup' ? [700, 810]
+        : [100, 130];
+      return { top, bottom } as DOMRect;
+    });
+    const view = renderNav({ pathname: '/dashboard/logs' });
+    const nav = view.container.querySelector('nav')!;
+    await new Promise((r) => setTimeout(r));
+    expect(nav.scrollTop).toBe(0);
+    await view.rerender({ pathname: '/dashboard/security/log-sources', isAdmin: false });
+    await waitFor(() => expect(nav.scrollTop).toBeGreaterThan(0));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    rect.mockRestore();
   });
 
   it('hides the admin entry unless the user is an admin', () => {

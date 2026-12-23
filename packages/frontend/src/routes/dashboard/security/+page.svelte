@@ -304,8 +304,13 @@
 			<EmptyState
 				variant="no-data"
 				title="No detections in this period"
-				description="{$dashboardStats.enabledRules.toLocaleString('en-US')} detection rules are on and found nothing. Try a longer period, or check in the coverage matrix that they can match your logs."
-			/>
+				description="{$dashboardStats.enabledRules.toLocaleString('en-US')} detection rules are on and found nothing. Try a longer period, or check that they can match your logs."
+			>
+				{#snippet actions()}
+					<Button variant="outline" href="/dashboard/security/coverage">Open ATT&CK coverage</Button>
+					<Button variant="outline" href="/dashboard/security/log-sources">Open log sources</Button>
+				{/snippet}
+			</EmptyState>
 		</div>
 		<CoverageCard summary={coverage} failed={coverageFailed} />
 	{:else}

@@ -140,7 +140,7 @@
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
   <SecurityHeader
     section="detectors"
-    description="Detectors notice what a rule cannot, because a rule looks at one log at a time. Each one starts in test and you promote it by hand."
+    description="What no single log shows, such as an impossible trip between two sign-ins or a service that goes quiet."
   >
     {#snippet primary()}
       {#if canManage}

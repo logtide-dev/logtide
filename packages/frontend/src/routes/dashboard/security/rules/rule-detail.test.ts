@@ -84,6 +84,8 @@ beforeEach(() => {
   });
 });
 
+const part = (name: string) => screen.findByRole('button', { name });
+
 describe('rule detail', () => {
   it('keeps the author, source and licence visible', async () => {
     render(DetailPage);
@@ -95,55 +97,71 @@ describe('rule detail', () => {
     expect(screen.getByRole('link', { name: 'Detection Rule License 1.1' })).toBeInTheDocument();
   });
 
-  it('gives a member every tab without any button the server refuses', async () => {
+  it('gives a member every part without any button the server refuses', async () => {
     render(DetailPage);
     expect(await screen.findByText('No detections in the last 7 days')).toBeInTheDocument();
-    at('definition');
+    expect(screen.queryByRole('navigation', { name: 'About this rule' })).toBeNull();
+    expect(screen.getByText('Only owners and admins can change a rule.')).toBeInTheDocument();
+    await fireEvent.click(await part('YAML'));
+    await fireEvent.click(await part('Samples and test'));
     expect(await screen.findByText('No sample logs yet.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Run preview' })).toBeInTheDocument();
-    at('tuning');
-    expect(await screen.findByText('Only owners and admins can change a rule.')).toBeInTheDocument();
-    at('history');
+    await fireEvent.click(await part('History'));
     expect(await screen.findByText(/No changes recorded yet/)).toBeInTheDocument();
     for (const name of [
-      'Paste a log', 'Add exception', 'Restore', 'Move to production', 'Move to test', 'Edit YAML', 'Duplicate as custom', 'Edit destinations', 'More actions',
+      'Paste a log', 'Add exception', 'Restore', 'Move to production', 'Move to test', 'Edit YAML', 'Duplicate as custom', 'Edit destinations', 'Change values', 'More actions',
     ]) {
       expect(screen.queryByRole('button', { name })).toBeNull();
     }
     expect(screen.queryByText(/cannot be restored/)).toBeNull();
   });
 
+  it.each([
+    ['detections', 'rule-detections', null],
+    ['tuning', 'rule-tuning', null],
+    ['definition', 'rule-looks', 'YAML'],
+    ['history', 'rule-history', 'History'],
+  ])('leads the old address ?tab=%s to its part', async (tab, id, opened) => {
+    const scrolled: string[] = [];
+    Element.prototype.scrollIntoView = function () { scrolled.push(this.id); };
+    at(tab);
+    render(DetailPage);
+    await waitFor(() => expect(scrolled).toContain(id));
+    for (const name of ['YAML', 'Samples and test', 'History']) {
+      expect(await part(name)).toHaveAttribute('aria-expanded', String(name === opened));
+    }
+  });
+
   it('says in words what it looks for, and shows the text on request', async () => {
     await withRule({ detection: { selection: { 'cs-uri|contains': ['/.env', '/.git'] }, condition: 'selection' } });
-    at('definition');
     render(DetailPage);
     expect(await screen.findByText('It fires on a log for which all of this is true.')).toBeInTheDocument();
     expect(screen.getByText('contains one of')).toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Rule YAML' })).toBeNull();
-    await fireEvent.click(screen.getByRole('button', { name: 'Show YAML' }));
+    await fireEvent.click(await part('YAML'));
     expect(screen.getByRole('region', { name: 'Rule YAML' })).toHaveTextContent('title: Scanner');
   });
 
-  it('keeps an unsaved text while another tab is open', async () => {
+  it('keeps an unsaved text while its part is closed, and says that it is there', async () => {
     as('owner');
     await withRule({ editable: true, supported: true, state: 'production' });
     render(DetailPage);
     await fireEvent.keyDown(await screen.findByRole('button', { name: 'More actions' }), { key: 'Enter' });
     await fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit YAML' }));
-    expect(page.url.searchParams.get('tab')).toBe('definition');
     const text = await screen.findByRole('textbox', { name: 'Rule YAML' });
     await fireEvent.input(text, { target: { value: 'title: Scanner two' } });
-    at('history');
-    await screen.findByText(/No changes recorded yet/);
-    at('definition');
-    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Rule YAML' })).toHaveValue('title: Scanner two'));
+    await fireEvent.click(await part('YAML'));
+    expect(screen.queryByRole('textbox', { name: 'Rule YAML' })).toBeNull();
+    expect(await part('YAML')).toHaveAccessibleDescription('You have unsaved changes');
+    await fireEvent.click(await part('YAML'));
+    expect(screen.getByRole('textbox', { name: 'Rule YAML' })).toHaveValue('title: Scanner two');
   });
 
   it('says why the text of a synced rule cannot be changed, and offers a copy', async () => {
     as('owner');
     await withRule({ source: 'sigmahq' });
-    at('definition');
     render(DetailPage);
+    await fireEvent.click(await part('YAML'));
     expect(await screen.findByText(/comes from SigmaHQ, so its text cannot be changed here/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Edit YAML' })).toBeNull();
     // It cannot run either: a copy is the one thing to do.
@@ -188,19 +206,17 @@ describe('rule detail', () => {
     expect(await screen.findByText(/The source of this rule no longer has it/)).toBeInTheDocument();
     const box = await screen.findByRole('checkbox', { name: 'Made in test' });
     expect(box).toBeChecked();
-    expect(screen.getByRole('link', { name: 'Open in Detections' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'All in Detections' })).toBeInTheDocument();
     await waitFor(() => expect(h.groups).toHaveBeenCalledWith(expect.objectContaining({ ruleIds: ['r1'], organizationId: 'org-1', test: true })));
 
     await fireEvent.click(box);
-    await waitFor(() => expect(h.groups).toHaveBeenLastCalledWith(expect.objectContaining({ test: false, limit: 20, offset: 0 })));
+    await waitFor(() => expect(h.groups).toHaveBeenLastCalledWith(expect.objectContaining({ test: false, limit: 10, offset: 0 })));
 
-    at('tuning');
     expect(await screen.findByRole('link', { name: 'Scanner alert' })).toBeInTheDocument();
     expect(screen.getByText(/It is paused because this rule is not in Production/)).toBeInTheDocument();
   });
 
   it('says why a rule is not supported and keeps it off', async () => {
-    at('tuning');
     render(DetailPage);
     expect(await screen.findByText('count() is not supported')).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'State of Scanner (not supported, cannot run)' })).toHaveTextContent('Off');

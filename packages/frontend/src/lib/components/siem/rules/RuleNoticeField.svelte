@@ -57,11 +57,11 @@
 
 <div class="space-y-1 text-sm">
   {#if canManage}
-    <Label for="{uid}-cooldown">Time between notices</Label>
+    <Label for="{uid}-cooldown" class="sr-only">Time between notices</Label>
     {#key failures}
       <SelectField
         id="{uid}-cooldown"
-        class="h-10 w-full max-w-xs"
+        class="h-9 w-full max-w-xs max-md:h-11"
         aria-describedby="{uid}-help"
         value={notices.cooldownSeconds === null ? '' : String(notices.cooldownSeconds)}
         disabled={saving}
@@ -71,7 +71,7 @@
     {/key}
   {:else}
     <p>
-      Time between notices: {notices.cooldownSeconds === null ? defaultLabel : duration(notices.cooldownSeconds)}
+      {notices.cooldownSeconds === null ? defaultLabel : duration(notices.cooldownSeconds)}
     </p>
   {/if}
   <p id="{uid}-help" class="max-w-2xl text-muted-foreground">

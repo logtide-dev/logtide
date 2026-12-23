@@ -202,8 +202,7 @@
     title="Changes from {sourceName}"
     description="What each sync changes in your rules."
     breadcrumbs={[
-      { label: 'Rules', href: '/dashboard/security/rules' },
-      { label: 'Sources', href: '/dashboard/security/rules/sources' },
+      { label: 'Rule sources', href: '/dashboard/security/rules/sources' },
       { label: sourceName },
     ]}
   />
