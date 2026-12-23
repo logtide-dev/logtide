@@ -64,7 +64,7 @@
   });
 
   function valuesOf(row: Row): string[] {
-    if (row.operator === 'in') {
+    if (row.operator === 'in' || row.operator === 'cidr') {
       return row.value
         .split(',')
         .map((v) => v.trim())
@@ -161,6 +161,7 @@
                   { value: 'equals', label: 'equals' },
                   { value: 'contains', label: 'contains' },
                   { value: 'in', label: 'is one of' },
+                  { value: 'cidr', label: 'is in range' },
                 ]}
               />
             </div>
@@ -169,7 +170,7 @@
               <Input
                 id="{uid}-value-{i}"
                 aria-label="Value {i + 1}"
-                placeholder={row.operator === 'in' ? 'a, b, c' : 'value'}
+                placeholder={row.operator === 'cidr' ? '10.0.0.0/8, 192.0.2.7' : row.operator === 'in' ? 'a, b, c' : 'value'}
                 bind:value={row.value}
               />
             </div>

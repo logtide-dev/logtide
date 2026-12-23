@@ -83,6 +83,19 @@ describe('AddExceptionDialog', () => {
     expect(Math.round((Date.parse(expiresAt) - Date.now()) / 86_400_000)).toBe(30);
   });
 
+  it('is in range takes several addresses or ranges', async () => {
+    createException.mockResolvedValue({ exception: created() });
+    render(AddExceptionDialog, base);
+    await fireEvent.input(screen.getByLabelText('Field 1'), { target: { value: 'entity.ip' } });
+    await chooseSelectOption(screen.getByLabelText('Operator 1'), 'is in range');
+    await fireEvent.input(screen.getByLabelText('Value 1'), { target: { value: '10.0.0.0/8, 192.0.2.7' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add exception' }));
+    await waitFor(() => expect(createException).toHaveBeenCalled());
+    expect(createException.mock.calls[0][2].conditions).toEqual([
+      { field: 'entity.ip', operator: 'cidr', values: ['10.0.0.0/8', '192.0.2.7'] },
+    ]);
+  });
+
   it('never is a choice, and says what it means', async () => {
     createException.mockResolvedValue({ exception: created() });
     render(AddExceptionDialog, base);
