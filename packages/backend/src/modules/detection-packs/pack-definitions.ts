@@ -8,7 +8,7 @@ import type { DetectionPack } from './types.js';
 const startupReliabilityPack: DetectionPack = {
   id: 'startup-reliability',
   name: 'Startup Reliability Pack',
-  description: 'Essential alerts for production web applications. Monitors error rates, crashes, and infrastructure health using pattern-based detection.',
+  description: 'Essential alerts for production web applications. Monitors errors, crashes, and infrastructure health using pattern-based detection.',
   category: 'reliability',
   icon: 'rocket',
   author: 'LogTide',
@@ -113,7 +113,7 @@ const startupReliabilityPack: DetectionPack = {
 const authSecurityPack: DetectionPack = {
   id: 'auth-security',
   name: 'Auth & Security Pack',
-  description: 'Security monitoring for authentication systems. Detects brute force attempts, suspicious patterns, and access anomalies.',
+  description: 'Security monitoring for authentication systems. Detects log messages about failed logins, account lockouts, suspicious clients and unauthorized access.',
   category: 'security',
   icon: 'shield',
   author: 'LogTide',
@@ -122,7 +122,7 @@ const authSecurityPack: DetectionPack = {
     {
       id: 'failed-login-attempts',
       name: 'Failed Login Attempts',
-      description: 'Detects failed authentication attempts indicating potential brute force attacks.',
+      description: 'Detects log messages that report a failed login or authentication.',
       logsource: {
         product: 'any',
       },
@@ -140,7 +140,7 @@ const authSecurityPack: DetectionPack = {
     {
       id: 'brute-force-detection',
       name: 'Brute Force Attack Detection',
-      description: 'Detects rapid repeated authentication failures from same source.',
+      description: 'Detects log messages that report a brute force or a lockout, such as too many attempts or a locked account.',
       logsource: {
         product: 'any',
       },
@@ -742,7 +742,7 @@ const fileIntegrityPack: DetectionPack = {
     {
       id: 'mass-file-changes',
       name: 'Mass File System Changes',
-      description: 'Detects bulk file modifications that could indicate ransomware or wiper activity.',
+      description: 'Detects log messages that report bulk file changes or encrypted files, which could indicate ransomware or wiper activity.',
       logsource: {
         product: 'linux',
       },
