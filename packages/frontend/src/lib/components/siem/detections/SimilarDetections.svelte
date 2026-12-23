@@ -5,6 +5,7 @@
 	import Timestamp from '$lib/components/app/Timestamp.svelte';
 	import { detectionsAPI } from '$lib/api/detections';
 	import { count, detectionHref, detectionsHref, ENTITY_LABEL, entityText, groupKey, withDetection } from './detections-model';
+	import GoLink from '$lib/components/app/GoLink.svelte';
 
 	interface Props {
 		group: DetectionGroup;
@@ -78,8 +79,8 @@
 	</ul>
 {/if}
 <p class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
-	<a class="text-primary-text hover:underline" href={detectionsHref({ ruleId: group.ruleId, test })}>All of this rule</a>
+	<GoLink href={detectionsHref({ ruleId: group.ruleId, test })}>All of this rule</GoLink>
 	{#if entity}
-		<a class="min-w-0 truncate text-primary-text hover:underline" href={detectionsHref({ entity, test })}>All of {entityText(entity.value)}</a>
+		<GoLink class="min-w-0 break-all" href={detectionsHref({ entity, test })}>All of {entityText(entity.value)}</GoLink>
 	{/if}
 </p>

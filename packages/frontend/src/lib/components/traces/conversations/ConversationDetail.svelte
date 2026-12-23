@@ -15,6 +15,7 @@
   import ConversationTurnCard from './ConversationTurnCard.svelte';
   import { AI_PRICES_URL, costExplanation, costLabel } from '../cost';
   import { fromStart } from './conversation-start';
+  import GoLink from '$lib/components/app/GoLink.svelte';
 
   interface Props {
     /** Projects to read the conversation from (already expanded: never empty). */
@@ -210,9 +211,9 @@
       {@render fact('Errors', fmt(s.errors), undefined, s.errors > 0 ? 'text-destructive-text' : '')}
     </dl>
     {#if s.cost && costExplanation(s.cost)}
-      <p class="mt-3 text-xs text-muted-foreground" data-testid="cost-reason">
-        {costExplanation(s.cost)}
-        {#if s.cost.missingModels.length > 0}<a href={AI_PRICES_URL} class="text-primary-text hover:underline">Set price</a>{/if}
+      <p class="mt-3 flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground" data-testid="cost-reason">
+        <span>{costExplanation(s.cost)}</span>
+        {#if s.cost.missingModels.length > 0}<GoLink class="text-xs" href={AI_PRICES_URL}>Set price</GoLink>{/if}
       </p>
     {/if}
     {#if s.sampled}

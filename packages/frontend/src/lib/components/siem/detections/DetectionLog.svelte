@@ -9,6 +9,7 @@
 	import { logLink } from '$lib/components/siem/shared/log-link';
 	import { buildTraceUrl } from '$lib/components/siem/incidents/incident-model';
 	import { markMatches, travelAnswerHref } from './detections-model';
+	import GoLink from '$lib/components/app/GoLink.svelte';
 
 	interface Props {
 		detection: DetectionEvent;
@@ -32,13 +33,13 @@
 	<div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-6 text-muted-foreground">
 		<Timestamp value={at} showZone />
 		<span>{d.logLevel}</span>
-		<a class="ml-auto text-primary-text hover:underline" href={logLink({ logId: d.logId, projectId: d.projectId, time: at })}>Open log</a>
+		<GoLink class="ml-auto text-xs" href={logLink({ logId: d.logId, projectId: d.projectId, time: at })}>Open log</GoLink>
 	</div>
 	<p class="max-h-48 overflow-y-auto whitespace-pre-wrap break-all rounded-md bg-muted/50 p-2 font-mono text-xs leading-5">
 		{#each markMatches(d.logMessage, d.matchedFields) as part, i (i)}{#if part.match}<mark class="rounded-sm bg-warning/30 text-inherit">{part.text}</mark>{:else}{part.text}{/if}{/each}
 	</p>
 	{#if answer}
-		<a class="block text-xs leading-6 text-primary-text hover:underline" href={answer}>VPN, office or known place? Answer</a>
+		<Button size="sm" variant="outline" class="h-7 px-2 text-xs max-md:h-11" href={answer}>VPN, office or known place? Answer</Button>
 	{/if}
 	<Button
 		variant="ghost"

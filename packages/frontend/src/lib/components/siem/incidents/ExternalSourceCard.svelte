@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { safeExternalUrl } from './external-link';
+	import GoLink from '$lib/components/app/GoLink.svelte';
 
 	/** Where an incident of an external source comes from. The address is not ours. */
 	let { name, url }: { name?: string; url?: string | null } = $props();
@@ -13,9 +14,9 @@
 		<p>{name ?? 'Receiver no longer exists'}</p>
 		{#if link}
 			<p>
-				<a class="break-all text-primary-text hover:underline" href={link} target="_blank" rel="noopener noreferrer nofollow">
+				<GoLink class="break-all" href={link} target="_blank" rel="noopener noreferrer nofollow">
 					Open in {new URL(link).host}
-				</a>
+				</GoLink>
 			</p>
 		{/if}
 	</div>

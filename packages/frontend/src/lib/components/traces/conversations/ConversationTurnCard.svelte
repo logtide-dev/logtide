@@ -8,6 +8,7 @@
   import { Button } from '$lib/components/ui/button';
   import { formatDuration } from '../format';
   import CostValue from '../CostValue.svelte';
+  import GoLink from '$lib/components/app/GoLink.svelte';
 
   interface Props {
     turn: ConversationTurn;
@@ -25,7 +26,7 @@
   {#if value}
     <Markdown source={truncated ? `${value}...` : value} class="text-sm leading-relaxed" />
     {#if truncated}
-      <a {href} class="text-xs text-primary-text hover:underline">Read it all in the trace</a>
+      <GoLink class="text-xs" {href}>Read it all in the trace</GoLink>
     {/if}
   {:else}
     <p class="text-sm text-muted-foreground">{missing}</p>

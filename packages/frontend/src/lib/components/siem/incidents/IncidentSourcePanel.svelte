@@ -11,6 +11,7 @@
 	import MetricIncidentSource from '$lib/components/alerts/metric/MetricIncidentSource.svelte';
 	import ExternalSourceCard from './ExternalSourceCard.svelte';
 	import { buildIncidentLogsUrl } from './incident-model';
+	import GoLink from '$lib/components/app/GoLink.svelte';
 
 	interface Props {
 		incident: IncidentListItem;
@@ -114,11 +115,11 @@
 					<p class="text-sm text-muted-foreground">{summarizeRule(rule)}</p>
 				</div>
 				<div class="flex flex-wrap gap-3 text-sm">
-					<a class="text-primary-text hover:underline" href={`/dashboard/alerts?edit=${encodeURIComponent(rule.id)}`}>
+					<GoLink href={`/dashboard/alerts?edit=${encodeURIComponent(rule.id)}`}>
 						Open rule
-					</a>
+					</GoLink>
 					{#if matchedLogsUrl}
-						<a class="text-primary-text hover:underline" href={matchedLogsUrl}>Show matched logs</a>
+						<GoLink href={matchedLogsUrl}>Show matched logs</GoLink>
 					{/if}
 				</div>
 			{:else}
@@ -134,17 +135,14 @@
 		<div class="space-y-2 text-sm">
 			{#if incident.monitorId}
 				<p>
-					<a class="text-primary-text hover:underline" href={`/dashboard/uptime/${encodeURIComponent(incident.monitorId)}`}>
+					<GoLink href={`/dashboard/uptime/${encodeURIComponent(incident.monitorId)}`}>
 						View monitor
-					</a>
+					</GoLink>
 				</p>
 				<p>
-					<a
-						class="text-primary-text hover:underline"
-						href={`/dashboard/uptime/${encodeURIComponent(incident.monitorId)}#response-time`}
-					>
+					<GoLink href={`/dashboard/uptime/${encodeURIComponent(incident.monitorId)}#response-time`}>
 						View response time
-					</a>
+					</GoLink>
 				</p>
 			{:else}
 				<p class="text-muted-foreground">Monitor no longer exists</p>
@@ -162,9 +160,9 @@
 					<p class="font-medium">{incident.sourceRef.name}</p>
 				{/if}
 				<p>
-					<a class="text-primary-text hover:underline" href={hardwareHref}>
+					<GoLink href={hardwareHref}>
 						View host
-					</a>
+					</GoLink>
 				</p>
 			{:else}
 				<p class="text-muted-foreground">

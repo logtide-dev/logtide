@@ -22,6 +22,7 @@
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import MetricSeriesView from '$lib/components/metrics/v2/MetricSeriesView.svelte';
   import { instanceLabels, metricAlertExploreHref, targetMetricName } from './metric-alert-model';
+  import GoLink from '$lib/components/app/GoLink.svelte';
 
   interface Props {
     metricAlert: IncidentMetricAlertDetail;
@@ -142,12 +143,12 @@
     {#if exploreHref || metricAlert.ruleId}
       <div class="flex flex-wrap gap-3">
         {#if metricAlert.ruleId}
-          <a class="text-primary-text hover:underline" href={`/dashboard/alerts?edit=${encodeURIComponent(metricAlert.ruleId)}`}>
+          <GoLink href={`/dashboard/alerts?edit=${encodeURIComponent(metricAlert.ruleId)}`}>
             Open rule
-          </a>
+          </GoLink>
         {/if}
         {#if exploreHref}
-          <a class="text-primary-text hover:underline" href={exploreHref}>Open in Explore</a>
+          <GoLink href={exploreHref}>Open in Explore</GoLink>
         {/if}
       </div>
     {/if}

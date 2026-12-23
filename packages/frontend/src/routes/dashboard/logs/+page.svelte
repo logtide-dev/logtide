@@ -1544,14 +1544,9 @@
             <span class="min-w-0 truncate">{recentLabel(entry)}</span>
           </button>
         {/each}
-        <button
-          type="button"
-          class="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
-          aria-label="Clear recent searches"
-          onclick={clearRecent}
-        >
+        <Button size="sm" variant="ghost" class="h-6 px-2 text-xs" aria-label="Clear recent searches" onclick={clearRecent}>
           Clear
-        </button>
+        </Button>
       </div>
     {/if}
   </div>

@@ -2,6 +2,7 @@
 	import { Card, CardContent, CardHeader, CardTitle } from '$lib/components/ui/card';
 	import type { CoverageSummary as Summary } from '@logtide/shared';
 	import CoverageSummary from '$lib/components/siem/coverage/CoverageSummary.svelte';
+	import GoLink from '$lib/components/app/GoLink.svelte';
 
 	interface Props {
 		summary: Summary | null;
@@ -14,7 +15,7 @@
 <Card>
 	<CardHeader class="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0 pb-2">
 		<CardTitle class="text-sm font-semibold">ATT&CK coverage</CardTitle>
-		<a class="text-sm text-primary-text hover:underline" href="/dashboard/security/coverage">See what to do next</a>
+		<GoLink href="/dashboard/security/coverage">See what to do next</GoLink>
 	</CardHeader>
 	<CardContent class="pb-3">
 		{#if failed}

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { estimatedText } from './estimated';
+  import { Button } from '$lib/components/ui/button';
 
   interface Props {
     /** Stored spans behind the numbers, when known. */
@@ -17,15 +18,9 @@
 <div class="min-w-0 px-1 text-xs text-muted-foreground" data-testid="estimated-hint">
   <p class="flex flex-wrap items-center gap-x-2">
     <span>{estimatedText(stored)}</span>
-    <button
-      type="button"
-      class="inline-flex h-6 items-center rounded px-1 text-primary-text underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:h-9"
-      aria-expanded={open}
-      aria-controls={explanationId}
-      onclick={() => (open = !open)}
-    >
+    <Button size="sm" variant="ghost" class="h-6 px-2 text-xs max-md:h-9" aria-expanded={open} aria-controls={explanationId} onclick={() => (open = !open)}>
       What does estimated mean?
-    </button>
+    </Button>
   </p>
   {#if open}
     <p id={explanationId} class="mt-0.5" data-testid="estimated-explanation">
