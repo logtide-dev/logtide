@@ -161,11 +161,14 @@ describe('the account of a risk incident', () => {
     expect(out.live).not.toEqual([]);
     out.liveOne = await incidentsService.getItem(incident.id, s.orgId);
 
+    // An owner is told the account there too (see mcp/tools-security.test.ts): a member is not.
+    const reader = await createTestUser();
+    await addOrgMember(s.orgId, reader.id, 'member');
     const { token } = await accessTokensService.create({
       ownerType: 'user',
       organizationId: null,
-      userId: s.user.id,
-      createdBy: s.user.id,
+      userId: reader.id,
+      createdBy: reader.id,
       name: 't',
       scopes: ['security'] as never,
       allProjects: true,

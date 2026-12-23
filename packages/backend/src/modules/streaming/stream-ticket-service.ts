@@ -47,7 +47,8 @@ export const streamTicketService = {
    * was valid for that value, so it can never be redeemed twice.
    */
   async consumeTicket(ticket: string): Promise<string | null> {
-    if (!ticket) return null;
+    // Other single-use codes share the table (see mcp/confirm-code.ts): none of them opens a stream.
+    if (!/^[0-9a-f]{64}$/.test(ticket)) return null;
 
     const row = await db
       .deleteFrom('stream_tickets')

@@ -80,6 +80,8 @@
 	let loadError = $state('');
 	let busy = $state(false);
 	let summary = $state.raw<IncidentDetectionSummary | undefined>(undefined);
+	/** For members, of an incident about a person: why its detections are not here. */
+	let withheld = $state.raw<{ reason: string; count: number } | null>(null);
 	let mute = $state.raw<IncidentMuteEffect | null>(null);
 	let editOpen = $state(false);
 	let mergeOpen = $state(false);
@@ -98,6 +100,7 @@
 	// Security incidents read their detections apart, a part at a time.
 	const holdsDetections = $derived(
 		!!incident &&
+			!withheld &&
 			(incident.source === 'sigma' || (incident.source === 'manual' && (incident.detectionCount ?? 0) > 0))
 	);
 	// What grouping wrote is told better below.
@@ -153,6 +156,7 @@
 			incident = detail.incident;
 			detections = detail.detections;
 			summary = detail.detectionSummary;
+			withheld = detail.detectionsWithheld ?? null;
 			mute = detail.mute ?? null;
 			comments = detail.comments;
 			history = detail.history;
@@ -191,6 +195,7 @@
 			incident = null;
 			rule = null;
 			summary = undefined;
+			withheld = null;
 			mute = null;
 			editOpen = false;
 			mergeOpen = false;
@@ -350,6 +355,7 @@
 				detections: detections as never,
 				comments: comments as never,
 				history: history as never,
+				withheld,
 			});
 		} catch (e) {
 			toastStore.error(e instanceof Error ? e.message : 'Could not export PDF');
@@ -475,6 +481,7 @@
 					{holdsDetections}
 					{summary}
 					{detections}
+					{withheld}
 					{comments}
 					{history}
 					{sourceEvents}

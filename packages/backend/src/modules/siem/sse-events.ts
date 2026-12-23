@@ -8,6 +8,7 @@ import {
 } from '@logtide/shared';
 import { SiemService } from './service.js';
 import { incidentsService } from '../incidents/service.js';
+import { incidentsForMembers, seesPeople, withoutPersonIncidents } from '../incidents/people.js';
 import { listParam } from '../incidents/query-params.js';
 import { OrganizationsService } from '../organizations/service.js';
 import { UsersService } from '../users/service.js';
@@ -251,6 +252,11 @@ export async function registerSiemSseRoutes(fastify: FastifyInstance) {
           stream.send(`data: ${JSON.stringify(event)}\n\n`, 1);
         };
 
+        const forReader = async (rows: IncidentListItem[]) =>
+          !rows.some((i) => i.source === 'sigma') || (await seesPeople(query.organizationId, user.id))
+            ? rows
+            : incidentsForMembers(query.organizationId, rows);
+
         // Send initial connection message
         const connectedMsg = JSON.stringify({ type: 'connected', timestamp: new Date() });
         stream.send(`data: ${connectedMsg}\n\n`);
@@ -261,12 +267,16 @@ export async function registerSiemSseRoutes(fastify: FastifyInstance) {
           if (stream.full()) return;
           try {
             if (streamDetections) {
-              const newDetections = await siemService.getDetectionEvents({
+              const found = await siemService.getDetectionEvents({
                 organizationId: query.organizationId,
                 projectId: query.projectId,
                 startTime: lastDetectionTime,
                 limit: 50,
               });
+              const newDetections =
+                found.some((d) => d.incidentId) && !(await seesPeople(query.organizationId, user.id))
+                  ? await withoutPersonIncidents(query.organizationId, found)
+                  : found;
 
               let latest = lastDetectionTime.getTime();
               for (const detection of newDetections) {
@@ -296,7 +306,8 @@ export async function registerSiemSseRoutes(fastify: FastifyInstance) {
                 since: incidentFeed.since,
                 limit: INCIDENT_PAGE_SIZE,
               });
-              for (const event of incidentFeed.consume(rows, INCIDENT_PAGE_SIZE)) {
+              const shown = await forReader(rows);
+              for (const event of incidentFeed.consume(shown, INCIDENT_PAGE_SIZE)) {
                 send(event);
               }
             } else {
@@ -306,7 +317,7 @@ export async function registerSiemSseRoutes(fastify: FastifyInstance) {
               if (incident) {
                 const incidentTime = new Date(incident.updatedAt || incident.createdAt);
                 if (incidentTime > lastIncidentUpdate) {
-                  send({ type: 'incident_updated', data: incident });
+                  send({ type: 'incident_updated', data: (await forReader([incident]))[0] });
                   lastIncidentUpdate = incidentTime;
                 }
               }

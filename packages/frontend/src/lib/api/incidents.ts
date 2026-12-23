@@ -67,6 +67,8 @@ export interface IncidentDetail {
   withheldNames?: string[];
   /** The newest ones only; `detectionSummary` counts them all. */
   detections: DetectionEvent[];
+  /** For members, of an incident about a person: why there are none here, and how many it has. */
+  detectionsWithheld?: { reason: string; count: number };
   detectionSummary?: IncidentDetectionSummary;
   mute?: IncidentMuteEffect | null;
   comments: IncidentComment[];
@@ -166,6 +168,8 @@ export const incidentsAPI = {
     return {
       incident: data.incident,
       detections: data.detections ?? [],
+      ...(data.withheldNames && { withheldNames: data.withheldNames }),
+      ...(data.detectionsWithheld && { detectionsWithheld: data.detectionsWithheld }),
       detectionSummary: data.detectionSummary,
       mute: data.mute ?? null,
       comments: data.comments ?? [],

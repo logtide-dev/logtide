@@ -8,6 +8,7 @@ import { db } from '../../../database/connection.js';
 import { auditLogService } from '../../audit-log/service.js';
 import type { AuditAction } from '../../audit-log/actions.js';
 import { listParam } from '../../incidents/query-params.js';
+import { entityForMembers, withoutPersonIncidents } from '../../incidents/people.js';
 import { OrganizationsService } from '../../organizations/service.js';
 import { parseRange } from '../grouping/address.js';
 import { entityDetail, forgetEntities, listEntities, resetEntity } from './entities.js';
@@ -188,17 +189,17 @@ export async function riskRoutes(fastify: FastifyInstance): Promise<void> {
     const types: EntityType[] = (query.type?.length ? query.type : [...TYPES]).filter(
       (type) => type !== 'user' || mayEvaluatePeople(role)
     );
-    return reply.send(
-      await listEntities({
-        organizationId: query.organizationId,
-        projectIds: query.projectId?.length ? query.projectId : undefined,
-        types,
-        search: query.search,
-        includeExcluded: query.includeExcluded === 'true',
-        limit: query.limit,
-        offset: query.offset,
-      })
-    );
+    const list = await listEntities({
+      organizationId: query.organizationId,
+      projectIds: query.projectId?.length ? query.projectId : undefined,
+      types,
+      search: query.search,
+      includeExcluded: query.includeExcluded === 'true',
+      limit: query.limit,
+      offset: query.offset,
+    });
+    if (mayEvaluatePeople(role)) return reply.send(list);
+    return reply.send({ ...list, entities: await withoutPersonIncidents(query.organizationId, list.entities) });
   });
 
   fastify.get('/api/v1/siem/risk/entity', COSTLY, async (request, reply) => {
@@ -219,7 +220,7 @@ export async function riskRoutes(fastify: FastifyInstance): Promise<void> {
       settings,
     });
     if (!entity) return reply.status(404).send({ error: 'The risk score is off for this type of entity' });
-    return reply.send({ entity });
+    return reply.send({ entity: mayEvaluatePeople(role) ? entity : await entityForMembers(query.organizationId, entity) });
   });
 
   fastify.post('/api/v1/siem/risk/reset', WRITE, async (request, reply) => {

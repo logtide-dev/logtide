@@ -55,7 +55,7 @@ import {
   type EntityRef,
   type HistoryRow,
 } from './history.js';
-import { USER_RISK_TITLE } from './outgoing.js';
+import { spellingsOf, USER_RISK_TITLE } from './outgoing.js';
 import { opensNow, POINTS, scoreAt } from './score.js';
 import { loadRiskSettings, scoredSince, shareSettingsLock } from './settings.js';
 import type { Contribution } from './types.js';
@@ -700,7 +700,14 @@ async function tellOfJoined(
       field_name: null,
       old_value: null,
       new_value: null,
-      metadata: { reason: 'risk_score', count: rows.length, riskToldRules: rules, ...(first && { riskCrossed: who }) },
+      metadata: {
+        reason: 'risk_score',
+        // Of a user it is for owners and admins (see incidents/people.ts). The name is never written.
+        entityType: entity.type,
+        count: rows.length,
+        riskToldRules: rules,
+        ...(first && { riskCrossed: who }),
+      },
     })
     .execute();
   return news.length > 0;
@@ -753,9 +760,11 @@ async function openIncident(
   // Rules of external tools can spell the name in their title.
   const rules = withoutNames(
     describeRules(parts.map((p) => p.row.ruleTitle)),
-    ofUser ? [history.entity.value] : []
+    ofUser ? spellingsOf(history.entity.value) : []
   );
   const gathered = spread(parts);
+  // Times and addresses would lead to the detections, and these to the person.
+  if (ofUser) gathered.text = `${parts.length} ${parts.length === 1 ? 'detection' : 'detections'}.`;
   if (partial) gathered.text = `At least ${gathered.text}`;
   const path = entityPath(history.entity, scope.projectId);
   // The link early: notices cut long descriptions.

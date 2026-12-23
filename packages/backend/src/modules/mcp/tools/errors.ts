@@ -6,6 +6,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { db } from '../../../database/connection.js';
 import { ExceptionService } from '../../exceptions/service.js';
 import { ErrorGroupTriageService, ErrorGroupValidationError } from '../../exceptions/triage-service.js';
+import { errorIssuesService } from '../../integrations/error-issues.js';
 import { McpToolError, assertItemReachable, pickProject, requireCapability, requireScope, requireWrite, type McpAccessContext } from '../access-context.js';
 import { checkWriteRate, recordMcpWrite, resolveActor } from '../write.js';
 import { MAX_RANGE_MS, inOrganization, inProject, isoDate, runTool, truncateLog } from '../output.js';
@@ -15,7 +16,7 @@ import { projectIdArg } from './logs.js';
 const exceptionService = new ExceptionService(db);
 const triageService = new ErrorGroupTriageService(db);
 
-const groupIdArg = z.string().uuid({ message: 'groupId must be a UUID' }).describe('Error group id from list_error_groups.');
+export const groupIdArg = z.string().uuid({ message: 'groupId must be a UUID' }).describe('Error group id from list_error_groups.');
 const offsetArg = z.number().int().min(0).max(1000).default(0).describe('Items to skip, for paging, 0 to 1000. Default 0.');
 
 /**
@@ -30,7 +31,7 @@ export async function loadReachableErrorGroup(ctx: McpAccessContext, groupId: st
   return group;
 }
 
-function inGroup<T>(base: RequestContext, group: ErrorGroup, fn: () => Promise<T>): Promise<T> {
+export function inGroup<T>(base: RequestContext, group: ErrorGroup, fn: () => Promise<T>): Promise<T> {
   return group.projectId
     ? inProject(base, { id: group.projectId, organizationId: group.organizationId }, fn)
     : inOrganization(base, group.organizationId, fn);
@@ -44,7 +45,7 @@ export function registerErrorTools(server: McpServer, ctx: McpAccessContext, bas
     'list_error_groups',
     {
       description:
-        'List the error groups (grouped exceptions) of one project, with counts, status and assignee name. ' +
+        'List the error groups (grouped exceptions) of one project, with counts, status, assignee name and the linked issue in a tracker. ' +
         'Groups without a project are not listed. Without from/to groups of any age are listed. A from and to range cannot exceed 31 days. Page with offset.',
       inputSchema: {
         projectId: projectIdArg,
@@ -97,6 +98,7 @@ export function registerErrorTools(server: McpServer, ctx: McpAccessContext, bas
     {
       description:
         'One error group with its 7-day daily trend and its latest events (stack frames with code context, and the log of each event). ' +
+        'issue is the linked issue in GitHub, Linear or Jira with its state, or null: then create_error_issue or link_error_issue can add one. ' +
         'Long stack traces and logs are shortened.',
       inputSchema: {
         groupId: groupIdArg,
@@ -109,7 +111,8 @@ export function registerErrorTools(server: McpServer, ctx: McpAccessContext, bas
       runTool('get_error_group', async () => {
         requireScope(ctx, 'errors');
         const group = await loadReachableErrorGroup(ctx, args.groupId);
-        const { trend, events } = await inGroup(base, group, async () => ({
+        const { trend, events, issue } = await inGroup(base, group, async () => ({
+          issue: await errorIssuesService.get(group.organizationId, group.id),
           trend: await exceptionService.getErrorGroupTrend(group.id, '1d', 7, args.timezone),
           events:
             args.events > 0
@@ -122,7 +125,7 @@ export function registerErrorTools(server: McpServer, ctx: McpAccessContext, bas
               : null,
         }));
         return {
-          group: viewErrorGroup(group, MAX_DETAIL_MESSAGE_CHARS),
+          group: viewErrorGroup({ ...group, issue }, MAX_DETAIL_MESSAGE_CHARS),
           trend: viewTrend(trend),
           events: (events?.events ?? []).map(viewErrorEvent),
           hasMoreEvents: events?.hasOlder ?? false,
@@ -250,7 +253,8 @@ function registerErrorWriteTools(server: McpServer, ctx: McpAccessContext, base:
             ...(args.action === 'assign' ? { assigneeId: args.assigneeId } : {}),
           },
         });
-        return { group: viewErrorGroup(updated, MAX_DETAIL_MESSAGE_CHARS) };
+        const issue = await inGroup(base, group, () => errorIssuesService.get(organizationId, group.id));
+        return { group: viewErrorGroup({ ...updated, issue }, MAX_DETAIL_MESSAGE_CHARS) };
       }),
   );
 }

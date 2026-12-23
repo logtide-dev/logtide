@@ -15,6 +15,7 @@ import { SigmaConverter } from './converter.js';
 import { checkRuleSupport, valueWarnings } from './support-check.js';
 import { listSyncRuns, listSyncEntries, syncEntriesCsv } from './sync-results.js';
 import { YamlTooLargeError, assertYamlWithinLimit } from './yaml.js';
+import { hiddenIncidentsFor } from '../incidents/people.js';
 import { OrganizationsService } from '../organizations/service.js';
 import { auditLogService } from '../audit-log/service.js';
 
@@ -246,6 +247,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
       offset: query.offset,
       days: query.days,
       test: query.test === 'true',
+      hidden: await hiddenIncidentsFor(query.organizationId, request.user.id),
     });
     return reply.send(result);
   });

@@ -7,7 +7,8 @@ import { matchesException } from '../sigma/exceptions.js';
 import { sigmaExceptionsService, type CreateExceptionInput } from '../sigma/exceptions-service.js';
 import { summarizeIncident } from './detections-query.js';
 import { fromSources } from './detection-source.js';
-import { addressKind, addressMatcher } from './grouping/address.js';
+import { meetsEveryLog } from './attack/coverage-service.js';
+import { addressKind, addressMatcher, parseRange } from './grouping/address.js';
 import { loadEntityContext } from './grouping/context.js';
 import { isProviderAddress } from './grouping/proxies.js';
 import { DAY_MS } from './grouping/thresholds.js';
@@ -40,6 +41,24 @@ export async function createExceptionChecked(
     );
     return sigmaExceptionsService.create({ ...input, expiresAt });
   });
+}
+
+/** Wider ranges hold a large part of the internet. The same limits as for proxies. */
+const WIDEST = { v4: 8, v6: 16 };
+
+function meetsNearlyEverything(condition: ExceptionCondition): boolean {
+  if (meetsEveryLog(condition)) return true;
+  if (condition.operator === 'contains') return condition.values.some((v) => v.trim().length < 2);
+  if (condition.operator !== 'cidr') return false;
+  return condition.values.some((value) => {
+    const range = parseRange(value);
+    return range !== null && range.prefix < (range.address.includes(':') ? WIDEST.v6 : WIDEST.v4);
+  });
+}
+
+/** True when no condition narrows anything: such an exception would switch the rule off without saying so. */
+export function ignoresEverything(conditions: ExceptionCondition[]): boolean {
+  return conditions.every(meetsNearlyEverything);
 }
 
 /** Compares the conditions with what is stored of the newest detections of a rule. */

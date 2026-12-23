@@ -19,7 +19,7 @@ import { RESTRICTED_TITLE, withoutNames } from '@logtide/shared';
 import { hiddenNames } from '../../modules/incidents/hidden-names.js';
 import { restrictedIncident, restrictedNotice, type IncidentRefs } from '../../modules/incidents/outgoing.js';
 import { riskAccounts } from '../../modules/siem/risk/account.js';
-import { USER_RISK_MESSAGE, USER_RISK_TITLE, userRiskIncidents } from '../../modules/siem/risk/outgoing.js';
+import { spellingsOf, USER_RISK_MESSAGE, USER_RISK_TITLE, userRiskIncidents } from '../../modules/siem/risk/outgoing.js';
 import { highestSeverity } from '../../modules/siem/grouping/thresholds.js';
 import { webhookDispatcher, buildEnvelope } from '../../modules/webhooks/index.js';
 import type { Severity } from '../../database/types.js';
@@ -183,7 +183,7 @@ async function withoutPeople(job: IncidentNotificationJob): Promise<IncidentNoti
   }
   if (job.kind !== 'updated') return { ...job, title: USER_RISK_TITLE, description: USER_RISK_MESSAGE };
   // An update says which severity and rules, never who: the title of a rule can spell it.
-  const names = [...(await riskAccounts(job.organizationId, ids)).values()].map((a) => a.name);
+  const names = [...(await riskAccounts(job.organizationId, ids)).values()].flatMap((a) => spellingsOf(a.name));
   return { ...job, title: USER_RISK_TITLE, description: job.description && withoutNames(job.description, names) };
 }
 

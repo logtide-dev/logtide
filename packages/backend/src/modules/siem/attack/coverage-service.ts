@@ -32,7 +32,7 @@ interface Exceptions {
 }
 
 /** True when every log meets the condition: all a log surely has is its level. */
-function meetsEveryLog(condition: { field: string; operator: string; values: string[] }): boolean {
+export function meetsEveryLog(condition: { field: string; operator: string; values: string[] }): boolean {
   if (condition.field !== 'level' || condition.operator !== 'in') return false;
   const values = new Set(condition.values.map((v) => v.toLowerCase()));
   return LOG_LEVELS.every((level) => values.has(level));

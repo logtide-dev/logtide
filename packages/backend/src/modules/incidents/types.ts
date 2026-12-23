@@ -24,6 +24,8 @@ export interface IncidentListFilters {
   technique?: string;
   /** Id of a rule, detector or external rule: a detection of it is linked to the incident. */
   ruleId?: string;
+  /** With `ruleId`: incidents whose rules the reader may not ask about. */
+  hidden?: string[];
   priority?: IncidentPriority[];
   /** 'none' = no label. */
   tlp?: (Tlp | 'none')[];
@@ -109,19 +111,22 @@ export type IncidentErrorCode =
   /** A newer active incident has the same key; `details.conflictingIncident` is the one to merge with. */
   | 'key_in_use'
   | 'merge_not_allowed'
+  /** It would tell a member which detections made the score of a person. */
+  | 'admins_only'
   | 'invalid_source'
   /** `details.incidents` are the open ones the detections are in. */
   | 'already_in_incident'
   | 'detections_not_found'
   | 'too_many_detections';
 
-const STATUS_BY_CODE: Record<IncidentErrorCode, 400 | 404 | 409> = {
+const STATUS_BY_CODE: Record<IncidentErrorCode, 400 | 403 | 404 | 409> = {
   invalid_assignee: 400,
   source_not_found: 404,
   invalid_transition: 409,
   merged: 409,
   key_in_use: 409,
   merge_not_allowed: 409,
+  admins_only: 403,
   invalid_source: 409,
   already_in_incident: 409,
   detections_not_found: 404,
@@ -130,7 +135,7 @@ const STATUS_BY_CODE: Record<IncidentErrorCode, 400 | 404 | 409> = {
 
 /** Typed error of the incidents service; routes answer `statusCode` with `{ error: message, code, ...details }`. */
 export class IncidentError extends Error {
-  readonly statusCode: 400 | 404 | 409;
+  readonly statusCode: 400 | 403 | 404 | 409;
   readonly code: IncidentErrorCode;
 
   constructor(

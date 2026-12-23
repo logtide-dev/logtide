@@ -1,4 +1,5 @@
 import type {
+  IncidentRiskAccount,
   DashboardStats,
   DetectionEvent,
   DetectionPackWithStatus,
@@ -7,6 +8,7 @@ import type {
   IncidentListItem,
   SigmaRuleDetail,
   SigmaRuleListItem,
+  SigmaRuleReadinessSummary,
 } from '@logtide/shared';
 import { isRestrictedTlp, outgoingView, suggestedPriority } from '@logtide/shared';
 import type { McpAccessContext } from '../access-context.js';
@@ -22,11 +24,11 @@ const MAX_HISTORY_VALUE_CHARS = 200;
 const MAX_IPS = 20;
 export const MAX_YAML_CHARS = 20000;
 
-function iso(value: Date | string | null | undefined): string | null {
+export function iso(value: Date | string | null | undefined): string | null {
   return value ? new Date(value).toISOString() : null;
 }
 
-function cut(value: string | null, max: number): string | null {
+export function cut(value: string | null, max: number): string | null {
   if (value === null) return null;
   return value.length > max
     ? `${value.slice(0, max)} ...[truncated, ${(value.length - max).toLocaleString('en-US')} more chars]`
@@ -66,7 +68,7 @@ function viewIpRecords(value: Record<string, unknown> | null, keys: string[]): R
  * crossProject: the incident links detections of projects the credential does
  * not reach, so every aggregate over its detections is left out.
  */
-export function viewIncidentSummary(i: IncidentListItem, crossProject = false) {
+export function viewIncidentSummary(i: IncidentListItem, crossProject = false, account?: IncidentRiskAccount) {
   const aggregates = crossProject
     ? {}
     : {
@@ -92,6 +94,8 @@ export function viewIncidentSummary(i: IncidentListItem, crossProject = false) {
     assigneeName: i.assignee?.name ?? null,
     ...aggregates,
     crossProject,
+    // Only owners and admins get it: the caller looks it up for nobody else.
+    ...(account && !crossProject && { riskAccount: account.name }),
     sourceRef: i.sourceRef ? { kind: i.sourceRef.kind, id: i.sourceRef.id, name: i.sourceRef.name } : null,
     // Set from the newest detection, which may belong to a project outside the context.
     lastEventAt: crossProject ? null : iso(i.lastEventAt),
@@ -100,8 +104,8 @@ export function viewIncidentSummary(i: IncidentListItem, crossProject = false) {
   };
 }
 
-export function viewIncidentDetail(i: IncidentListItem, crossProject = false) {
-  const summary = viewIncidentSummary(i, crossProject);
+export function viewIncidentDetail(i: IncidentListItem, crossProject = false, account?: IncidentRiskAccount) {
+  const summary = viewIncidentSummary(i, crossProject, account);
   const base = {
     acknowledgedAt: iso(i.acknowledgedAt),
     updatedAt: iso(i.updatedAt),
@@ -194,6 +198,18 @@ export function viewDetection(d: DetectionEvent) {
   };
 }
 
+/** Whether the rule can match the logs of the last 7 days, and what they lack. Null: not checked yet. */
+export function viewReadiness(r: SigmaRuleReadinessSummary | null | undefined) {
+  if (!r) return null;
+  return {
+    state: r.state,
+    missingFields: r.missing.slice(0, 20),
+    projects: r.projects,
+    projectsChecked: r.totalProjects,
+    checkedAt: r.checkedAt,
+  };
+}
+
 export function viewSigmaRuleSummary(r: SigmaRuleListItem) {
   return {
     id: r.id,
@@ -213,6 +229,7 @@ export function viewSigmaRuleSummary(r: SigmaRuleListItem) {
     hits7d: r.hits7d,
     lastFiredAt: r.lastFiredAt,
     exceptionCount: r.exceptionCount,
+    readiness: viewReadiness(r.readiness),
     conversionStatus: r.conversionStatus,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,

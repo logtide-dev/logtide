@@ -70,6 +70,9 @@
   const READ_ONLY_HINT = 'This data kind is read-only';
   const WRITE_WARNING = 'This token can change data in LogTide. Give it only to agents you trust.';
 
+  const ADMIN_TOKEN_NOTE =
+    'With Security this token counts as an admin: it also reads the risk scores of people, and their names, while those scores are on. It keeps working when the person who made it changes role or leaves.';
+
   const canWrite = (scope: AccessTokenScope) =>
     (ACCESS_TOKEN_WRITABLE_SCOPES as readonly AccessTokenScope[]).includes(scope);
 
@@ -442,6 +445,9 @@
                   {/each}
                 </div>
               </div>
+              {#if scope === 'security' && mode === 'organization'}
+                <p class="px-3 py-2 text-xs text-muted-foreground">{ADMIN_TOKEN_NOTE}</p>
+              {/if}
             {/each}
           </div>
           <p class="text-xs text-muted-foreground">

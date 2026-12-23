@@ -21,6 +21,7 @@
 	import X from '@lucide/svelte/icons/x';
 	import SelectionActions from '$lib/components/siem/detections/SelectionActions.svelte';
 	import { count, rowEnd } from '$lib/components/siem/detections/detections-model';
+	import Notice from '$lib/components/app/Notice.svelte';
 	import IncidentStory from './IncidentStory.svelte';
 	import IncidentTimeline from './IncidentTimeline.svelte';
 	import { buildMergedTimeline, incidentStory } from './incident-model';
@@ -34,6 +35,8 @@
 		summary?: IncidentDetectionSummary;
 		/** The ones that came with the incident, for when they are not read apart. */
 		detections: DetectionEvent[];
+		/** Why this reader does not see the detections, and how many there are. */
+		withheld?: { reason: string; count: number } | null;
 		comments: IncidentComment[];
 		history: IncidentHistoryEntry[];
 		sourceEvents: IncidentSourceEvent[];
@@ -53,6 +56,7 @@
 		holdsDetections,
 		summary,
 		detections,
+		withheld = null,
 		comments,
 		history,
 		sourceEvents,
@@ -165,7 +169,7 @@
 		if (view === 'all') return all;
 		return all.filter((e) => e.kind === (view === 'comments' ? 'comment' : 'detection'));
 	});
-	const story = $derived(incidentStory(incident, holdsDetections ? shown : undefined, sourceEvents));
+	const story = $derived(incidentStory(incident, holdsDetections ? shown : undefined, sourceEvents, withheld?.count ?? null));
 	const ruleTitle = $derived(ruleId ? shown?.rules.find((r) => r.ruleId === ruleId)?.title : undefined);
 	const withDetections = $derived(holdsDetections && view !== 'comments');
 	const EMPTY: Record<View, string> = {
@@ -175,6 +179,9 @@
 	};
 </script>
 
+{#if withheld}
+	<Notice class="mb-4" text={withheld.reason} />
+{/if}
 <IncidentStory {story} summary={holdsDetections ? shown : undefined} {ruleId} onRule={onlyRule} {notes} />
 
 <!-- The second row takes what the timeline needs, so the cards beside it stay together. -->
