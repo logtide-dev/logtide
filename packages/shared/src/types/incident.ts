@@ -142,6 +142,8 @@ export interface IncidentDetailResponse {
   withheldNames?: string[];
   /** The newest 50; the others come from `/incidents/:id/detections`. */
   detections: DetectionEvent[];
+  /** Of an incident about a person, for members: why the detections are left out, and how many there are. */
+  detectionsWithheld?: { reason: string; count: number };
   /** Counted over all of them. */
   detectionSummary?: IncidentDetectionSummary;
   /** Security incidents with detections only. */

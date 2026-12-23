@@ -68,6 +68,8 @@ interface PdfExportData {
   detections: DetectionEvent[];
   comments: IncidentComment[];
   history: IncidentHistoryEntry[];
+  /** Why the detections are left out for this reader, and how many there are. */
+  withheld?: { reason: string; count: number } | null;
 }
 
 /** The report of a TLP:RED incident: that it exists, and where to read it. */
@@ -84,7 +86,7 @@ function restrictedReport(id: string, url: string): string {
 }
 
 export async function exportIncidentToPdf(data: PdfExportData): Promise<void> {
-  const { incident, detections, comments, history } = data;
+  const { incident, detections, comments, history, withheld } = data;
 
   const printWindow = window.open('', '_blank');
   if (!printWindow) {
@@ -173,6 +175,13 @@ export async function exportIncidentToPdf(data: PdfExportData): Promise<void> {
     <h2 class="section-title">MITRE ATT&CK Mapping</h2>
     ${incident.mitreTactics && incident.mitreTactics.length > 0 ? `<div style="margin-bottom: 12px;"><label style="display: block; font-size: 10px; text-transform: uppercase; color: #6b7280; margin-bottom: 4px;">Tactics</label><span>${incident.mitreTactics.map((t) => escapeHtml(formatMitreTactic(t))).join(', ')}</span></div>` : ''}
     ${incident.mitreTechniques && incident.mitreTechniques.length > 0 ? `<div><label style="display: block; font-size: 10px; text-transform: uppercase; color: #6b7280; margin-bottom: 4px;">Techniques</label><span>${incident.mitreTechniques.map((t) => escapeHtml(formatMitreTechnique(t))).join(', ')}</span></div>` : ''}
+  </div>
+  ` : ''}
+
+  ${withheld ? `
+  <div class="section">
+    <h2 class="section-title">Detection Events (${withheld.count})</h2>
+    <p>${escapeHtml(withheld.reason)}</p>
   </div>
   ` : ''}
 

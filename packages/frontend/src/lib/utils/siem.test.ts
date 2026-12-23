@@ -32,6 +32,24 @@ describe('incident export severity colours', () => {
   });
 });
 
+describe('incident export without the detections of a person', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('says why they are left out and how many there are', async () => {
+    const write = captureExport();
+    await exportIncidentToPdf({
+      incident: { title: 'T', severity: 'high', status: 'open', detectionCount: 20 } as never,
+      detections: [],
+      comments: [],
+      history: [],
+      withheld: { reason: 'Its detections name a person.', count: 20 },
+    });
+    const html = write.mock.calls[0][0] as string;
+    expect(html).toContain('Detection Events (20)');
+    expect(html).toContain('Its detections name a person.');
+  });
+});
+
 describe('incident export times (UI-9)', () => {
   afterEach(() => vi.unstubAllGlobals());
 

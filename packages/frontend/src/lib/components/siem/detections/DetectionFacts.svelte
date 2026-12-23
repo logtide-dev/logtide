@@ -3,6 +3,7 @@
 	import type { DetectionGroup } from '@logtide/shared';
 	import Timestamp from '$lib/components/app/Timestamp.svelte';
 	import EntityChip from './EntityChip.svelte';
+	import { currentOrganization } from '$lib/stores/organization';
 	import type { DetectionView } from './detection-view.svelte';
 	import { detectionsHref, entitiesOf } from './detections-model';
 
@@ -43,7 +44,7 @@
 			{#if g.incidentId}
 				<a class="text-primary-text hover:underline" href="/dashboard/incidents/{g.incidentId}">{view.incidentTitle(g.incidentId) ?? 'See the incident it is in'}</a>
 			{:else}
-				<span class="text-muted-foreground">Not in an incident</span>
+				<span class="text-muted-foreground">{$currentOrganization?.role === 'member' ? 'Not in an incident you can see' : 'Not in an incident'}</span>
 			{/if}
 		</dd>
 	{/if}

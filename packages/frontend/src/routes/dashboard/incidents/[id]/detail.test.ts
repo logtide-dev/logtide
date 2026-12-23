@@ -112,6 +112,8 @@ const detail = (incExtra: Record<string, unknown> = {}) => ({
   sourceEvents: [],
 });
 
+const REASON = 'Its detections name a person. Owners and admins can see them.';
+
 beforeEach(() => {
   vi.stubGlobal('EventSource', FakeEventSource);
   FakeEventSource.instances = [];
@@ -160,6 +162,19 @@ describe('incident detail page', () => {
     expect(nav.textContent).toContain('Incidents');
     expect(nav.textContent).toContain('Brute force on auth');
     expect(screen.getByRole('link', { name: 'Incidents' }).getAttribute('href')).toBe('/dashboard/incidents');
+  });
+
+  it('tells a member why the detections are not there, and how many there are', async () => {
+    organizationStore.setCurrentOrganization({ ...org, role: 'member' });
+    const { detections, ...rest } = detail({ detectionCount: 20 });
+    h.get.mockResolvedValue({ ...rest, detections, detectionsWithheld: { reason: REASON, count: 20 } });
+    render(Page);
+    expect(await screen.findByText(REASON)).toBeInTheDocument();
+    expect(screen.getByText(/20 detections so far/)).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: /Detections/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/No detections are left|has no detections/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(h.ofIncident).not.toHaveBeenCalled();
   });
 
   it('names the account of a risk score to those the API told, with a link to it', async () => {

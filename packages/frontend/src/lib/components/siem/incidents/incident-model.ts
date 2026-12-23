@@ -442,6 +442,8 @@ export function describeHistoryEntry(entry: Pick<IncidentHistoryEntry, 'action' 
     case 'tlp_change':
       if (entry.metadata?.reason === 'inherited') {
         const from = { split: 'the incident its detections were in', linked: 'an incident about the same entity' };
+        // Members are not told of a link to an incident about a person.
+        if (!entry.metadata.from) return `TLP:${entry.newValue} inherited from another incident`;
         return `TLP:${entry.newValue} inherited from ${from[entry.metadata.from as keyof typeof from] ?? 'the previous incident'}`;
       }
       return `TLP changed from ${entry.oldValue ? `TLP:${entry.oldValue}` : 'not set'} to ${entry.newValue ? `TLP:${entry.newValue}` : 'not set'}`;
@@ -572,12 +574,15 @@ function ruleNoun(rules: IncidentDetectionSummary['rules']): string {
 export function incidentStory(
   incident: Pick<IncidentListItem, 'source' | 'sourceRef' | 'createdAt' | 'resolvedAt' | 'timeWindowStart' | 'timeWindowEnd'>,
   summary?: IncidentDetectionSummary,
-  events: IncidentSourceEvent[] = []
+  events: IncidentSourceEvent[] = [],
+  /** How many detections there are when the reader may not see them. */
+  withheld: number | null = null
 ): string {
   const parts: string[] = [];
   const rules = summary?.rules ?? [];
   const name = incident.sourceRef?.name ? ` "${incident.sourceRef.name}"` : '';
-  if (summary && rules.length > 0) {
+  if (withheld !== null) parts.push(`${withheld.toLocaleString('en-US')} ${withheld === 1 ? 'detection' : 'detections'} so far.`);
+  else if (summary && rules.length > 0) {
     const what = rules.length === 1 ? `"${rules[0].title}"` : `${rules.length.toLocaleString('en-US')} ${ruleNoun(rules)}`;
     const { timeWindowStart: from, timeWindowEnd: to } = incident;
     const span = summary.total > 1 && from && to ? ` ${spanText(from, to)}` : '';
