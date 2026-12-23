@@ -296,7 +296,10 @@
 
   function reloadAfterSave() {
     const org = $currentOrganization;
-    if (org && rule) loadRule(rule.id, org.id, true);
+    if (!org || !rule) return;
+    loadRule(rule.id, org.id, true);
+    // The figures above come with the rule: the list below them must be as new.
+    void detections?.reload(true);
   }
 </script>
 
