@@ -211,12 +211,12 @@
       {/if}
 
       <div class="space-y-2">
-        <Label>Notification channels</Label>
+        <Label>Notification destinations</Label>
         <ChannelSelector
           selectedIds={channelIds}
           onSelectionChange={(ids) => (channelIds = ids)}
           disabled={submitting}
-          placeholder="Select channels"
+          placeholder="Select destinations"
         />
         <WillNotify eventType="sigma" {channelIds} />
       </div>

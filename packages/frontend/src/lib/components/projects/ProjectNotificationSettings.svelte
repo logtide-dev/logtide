@@ -87,7 +87,7 @@
     if (!preview) return '';
     const names = preview.destinations.map((d) => `${d.name} (${d.type})`);
     if (preview.fallback) names.push('organization owners and admins by email');
-    return names.length > 0 ? names.join(', ') : 'nobody (no channel is configured)';
+    return names.length > 0 ? names.join(', ') : 'nobody (no destination is configured)';
   });
 
   const parsedMinutes = $derived(Number(minutes));
@@ -141,11 +141,11 @@
     {/if}
 
     <fieldset class="space-y-3" disabled={!canManage}>
-      <legend class="text-sm font-medium">Health notification channels</legend>
+      <legend class="text-sm font-medium">Health notification destinations</legend>
       {#if channels.length === 0}
         <p class="flex flex-wrap items-center gap-x-3 text-sm text-muted-foreground">
-          <span>No enabled channels yet.</span>
-          <GoLink href="/dashboard/settings/channels">Add a channel</GoLink>
+          <span>No enabled destinations yet.</span>
+          <GoLink href="/dashboard/settings/channels">Add a destination</GoLink>
         </p>
       {:else}
         <ul class="grid gap-2 sm:grid-cols-2">

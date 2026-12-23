@@ -270,7 +270,7 @@ export async function projectsRoutes(fastify: FastifyInstance) {
         .where('id', 'in', ids)
         .execute();
       if (found.length !== ids.length) {
-        return reply.status(400).send({ error: 'Unknown notification channel' });
+        return reply.status(400).send({ error: 'Unknown notification destination' });
       }
     }
     const settings = await updateProjectHealthSettings(project.organizationId, project.id, body.data);

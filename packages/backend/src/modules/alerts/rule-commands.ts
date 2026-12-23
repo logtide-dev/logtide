@@ -26,7 +26,7 @@ export class AlertRuleProjectError extends Error {
 /** A channel id is not a channel of the organization (REST answers 500 today, as before). */
 export class AlertRuleChannelError extends Error {
   constructor() {
-    super('One or more channels do not belong to this organization');
+    super('One or more destinations do not belong to this organization');
     this.name = 'AlertRuleChannelError';
   }
 }

@@ -167,7 +167,7 @@ test.describe('Network Edge Cases', () => {
     });
     await dialog.getByRole('button', { name: 'Create alert' }).click();
     await expect(dialog.getByText('Enter an alert name')).toBeVisible();
-    await expect(dialog.getByText('Select at least one channel')).toBeVisible();
+    await expect(dialog.getByText('Select at least one destination')).toBeVisible();
     expect(createCalls).toBe(0);
 
     // Valid input: the server rejects it and the message is shown while the dialog stays open

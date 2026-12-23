@@ -375,16 +375,16 @@
 						<h4 class="font-medium text-sm">Notification settings</h4>
 
 						<div class="space-y-2">
-							<Label>Notification channels (optional)</Label>
+							<Label>Notification destinations (optional)</Label>
 							<ChannelSelector
 								selectedIds={selectedChannelIds}
 								onSelectionChange={(ids) => (selectedChannelIds = ids)}
 								disabled={submitting}
-								placeholder="Select channels"
+								placeholder="Select destinations"
 							/>
 							<WillNotify eventType="sigma" channelIds={selectedChannelIds} />
 							<p class="text-xs text-muted-foreground">
-								Choose the channels that receive a notification when a detection triggers.
+								Choose the destinations that receive a notification when a detection triggers.
 								You can add these later from the Rules page.
 							</p>
 						</div>

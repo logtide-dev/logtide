@@ -76,7 +76,7 @@ export class NotificationChannelsService {
     // Validate config using provider
     const provider = this.providers.get(input.type);
     if (!provider) {
-      throw new Error(`Unsupported channel type: ${input.type}`);
+      throw new Error(`Unsupported destination type: ${input.type}`);
     }
 
     const config = isMessagingType(input.type)
@@ -84,7 +84,7 @@ export class NotificationChannelsService {
       : input.config;
 
     if (!provider.validateConfig(config)) {
-      throw new Error(`Invalid configuration for ${input.type} channel`);
+      throw new Error(`Invalid configuration for ${input.type} destination`);
     }
 
     // Chosen here because the encrypted secrets are bound to the row id.
@@ -354,7 +354,7 @@ export class NotificationChannelsService {
         .forUpdate()
         .executeTakeFirst();
       if (!row) {
-        throw new Error('Channel not found');
+        throw new Error('Destination not found');
       }
 
       const updateData: Record<string, unknown> = {
@@ -402,7 +402,7 @@ export class NotificationChannelsService {
 
       const provider = this.providers.get(existing.type);
       if (!provider || !provider.validateConfig(plain)) {
-        throw new Error(`Invalid configuration for ${existing.type} channel`);
+        throw new Error(`Invalid configuration for ${existing.type} destination`);
       }
     }
     if (!isMessagingType(existing.type)) return config;
@@ -443,7 +443,7 @@ export class NotificationChannelsService {
   async testChannel(id: string, organizationId: string): Promise<DeliveryResult> {
     const channel = await this.getChannel(id, organizationId);
     if (!channel) {
-      throw new Error('Channel not found');
+      throw new Error('Destination not found');
     }
 
     const provider = this.providers.get(channel.type);
@@ -467,17 +467,17 @@ export class NotificationChannelsService {
   ): Promise<DeliveryResult> {
     const provider = this.providers.get(type);
     if (!provider) {
-      throw new Error(`Unsupported channel type: ${type}`);
+      throw new Error(`Unsupported destination type: ${type}`);
     }
 
     let effective = config;
     if (channelId) {
       const existing = await this.getChannel(channelId, organizationId);
       if (!existing) {
-        throw new Error('Channel not found');
+        throw new Error('Destination not found');
       }
       if (existing.type !== type) {
-        throw new Error(`Invalid configuration for ${type} channel`);
+        throw new Error(`Invalid configuration for ${type} destination`);
       }
       effective = this.mergeConfig(existing, config);
     } else if (isMessagingType(type)) {
@@ -509,7 +509,7 @@ export class NotificationChannelsService {
       plain = opened.config;
     }
     if (validate && !provider.validateConfig(plain)) {
-      throw new Error(`Invalid configuration for ${type} channel`);
+      throw new Error(`Invalid configuration for ${type} destination`);
     }
     return provider.test(plain, organizationId);
   }
@@ -527,7 +527,7 @@ export class NotificationChannelsService {
     organizationId: string
   ): Promise<void> {
     if (channelIds.length > 0 && !(await this.channelsBelongToOrg(channelIds, organizationId))) {
-      throw new Error('One or more channels do not belong to this organization');
+      throw new Error('One or more destinations do not belong to this organization');
     }
     await db.transaction().execute(async (trx) => {
       // Delete existing associations
@@ -633,7 +633,7 @@ export class NotificationChannelsService {
     organizationId: string
   ): Promise<void> {
     if (channelIds.length > 0 && !(await this.channelsBelongToOrg(channelIds, organizationId))) {
-      throw new Error('One or more channels do not belong to this organization');
+      throw new Error('One or more destinations do not belong to this organization');
     }
     await db.transaction().execute(async (trx) => {
       await trx
@@ -725,7 +725,7 @@ export class NotificationChannelsService {
     organizationId: string
   ): Promise<void> {
     if (channelIds.length > 0 && !(await this.channelsBelongToOrg(channelIds, organizationId))) {
-      throw new Error('One or more channels do not belong to this organization');
+      throw new Error('One or more destinations do not belong to this organization');
     }
     await db.transaction().execute(async (trx) => {
       await trx

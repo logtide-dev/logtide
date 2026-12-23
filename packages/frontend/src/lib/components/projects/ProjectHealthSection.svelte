@@ -191,7 +191,7 @@
     if (!preview) return 'loading';
     const names = preview.destinations.map((d) => `${d.name} (${d.type})`);
     if (preview.fallback) names.push('organization owners and admins by email');
-    return names.length > 0 ? names.join(', ') : 'nobody (no channel is configured)';
+    return names.length > 0 ? names.join(', ') : 'nobody (no destination is configured)';
   });
 
   const notificationsHref = $derived(`/dashboard/projects/${encodeURIComponent(projectId)}/settings#notifications`);

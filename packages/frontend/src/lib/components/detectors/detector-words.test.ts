@@ -10,10 +10,10 @@ const travel = (over = {}, config = {}) => ({
 
 describe('a detector in words', () => {
   it('says what it does now and what it will do', () => {
-    expect(actsNow(travel({ channelIds: ['a', 'b'] }))).toBe('Opens security incidents and tells 2 chosen channels.');
+    expect(actsNow(travel({ channelIds: ['a', 'b'] }))).toBe('Opens security incidents and tells 2 chosen destinations.');
     expect(productionActions(travel())).toBe('It will open security incidents. They are announced like any new incident.');
-    expect(productionActions(travel({ opensIncident: false }))).toBe('It will only record detections: no incident and no channel is chosen.');
-    expect(actsNow(travel({ opensIncident: false }))).toBe('Only records detections: no incident and no channel is chosen.');
+    expect(productionActions(travel({ opensIncident: false }))).toBe('It will only record detections: no incident and no destination is chosen.');
+    expect(actsNow(travel({ opensIncident: false }))).toBe('Only records detections: no incident and no destination is chosen.');
   });
 
   it('puts the settings in a line each', () => {
@@ -25,20 +25,20 @@ describe('a detector in words', () => {
     const more = settingsInWords(travel({ channelIds: ['a'] }, { excludedUsers: ['root'], vpnRanges: ['a', 'b'], signIns: [{ query: 'q' }] }), 'Shop');
     expect(more.watches).toBe('sign-ins from 1 search in Shop.');
     expect(more.limits).toContain('1 account never judged. 2 VPN or office ranges known.');
-    expect(more.then).toBe('Severity High, opens an incident and tells 1 channel.');
+    expect(more.then).toBe('Severity High, opens an incident and tells 1 destination.');
     const services = ['api', 'web', 'cron', 'db'].map((service) => ({ projectId: 'p', service }));
     expect(settingsInWords({ ...travel(), type: 'log_volume', config: { services, timezone: 'UTC', sensitivity: 'low' } }, '')).toEqual({
       watches: '4 services: api, web and 2 more.',
       limits: 'Sensitivity low, compared with the same hour of the week (UTC).',
-      then: 'Severity High, tells owners and admins in the app and the alert channels of the organization.',
+      then: 'Severity High, tells owners and admins in the app and the alert destinations of the organization.',
     });
   });
 
   it('says who a volume detector tells, what silence it hears and what misleads it', () => {
     const volume = { type: 'log_volume' as const, opensIncident: false, channelIds: ['a'] };
-    expect(actsNow(volume)).toBe('Tells owners and admins in the app, and 1 chosen channel.');
+    expect(actsNow(volume)).toBe('Tells owners and admins in the app, and 1 chosen destination.');
     expect(productionActions({ ...volume, channelIds: [] })).toBe(
-      'It will tell owners and admins in the app, and the alert channels of the organization (owners and admins by email if there are none).',
+      'It will tell owners and admins in the app, and the alert destinations of the organization (owners and admins by email if there are none).',
     );
     expect(KIND_TEXT.log_volume.fires).toMatch(/in-app notice/);
     expect(KIND_TEXT.log_volume.cannotSee.join(' ')).toMatch(/no calendar/);

@@ -17,6 +17,15 @@ export function readAttack(
   };
 }
 
+/** The same for a detection, which lists nothing as an empty array, never null. */
+export function readDetectionAttack(
+  techniques: string[] | null,
+  tactics: string[] | null
+): { mitreTechniques: string[]; mitreTactics: string[] } {
+  const read = resolveAttack(techniques, tactics);
+  return { mitreTechniques: read.techniques, mitreTactics: read.tactics };
+}
+
 /**
  * What a filter on one technique has to look for: the technique and its
  * sub-techniques, under every identifier stored data may use for them.

@@ -689,7 +689,7 @@ describe('MCP security write tools', () => {
       expect(unknown.text).toContain('not found');
       const bad = await call(h, 'enable_detection_pack', { packId: PACK_ID, channelIds: [foreign.id] });
       expect(bad.isError).toBe(true);
-      expect(bad.text).toContain('channels do not belong');
+      expect(bad.text).toContain('destinations do not belong');
       const rules = await db.selectFrom('sigma_rules').select('id').where('organization_id', '=', ctx.organization.id).execute();
       expect(rules).toHaveLength(0);
       expect(await auditCount(ctx.organization.id)).toBe(0);

@@ -192,15 +192,15 @@
                 </Notice>
 
                 <div class="space-y-2">
-                    <Label>Notification channels (optional)</Label>
+                    <Label>Notification destinations (optional)</Label>
                     <ChannelSelector
                         selectedIds={selectedChannelIds}
                         onSelectionChange={(ids) => (selectedChannelIds = ids)}
                         disabled={syncing}
-                        placeholder="Select channels"
+                        placeholder="Select destinations"
                     />
                     <p class="text-xs text-muted-foreground">
-                        These channels are told about matches of rules in Production. Leave blank to send no notifications.
+                        These destinations are told about matches of rules in Production. Leave blank to send no notifications.
                     </p>
                 </div>
             </div>
