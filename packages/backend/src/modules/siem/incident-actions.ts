@@ -9,6 +9,7 @@ import { stricterTlp, type DetectionGroupRef, type IncidentHistoryAction, type S
 import { db } from '../../database/connection.js';
 import type { PendingNoticeRow } from '../../database/types.js';
 import { withIncidentActor } from '../incidents/actor.js';
+import { adminsOnly } from '../incidents/people.js';
 import { IncidentError } from '../incidents/types.js';
 import { inheritedLabel, noteInheritedLabel } from '../incidents/inherited-label.js';
 import { USER_RISK_TITLE, userRiskIncidents } from './risk/outgoing.js';
@@ -44,6 +45,8 @@ export interface DetectionSelection {
   detectionIds?: string[];
   /** Rows of the grouped list: everything they stand for. */
   groups?: DetectionGroupRef[];
+  /** Incidents whose detections this person may not know of, nor move. */
+  hidden?: string[];
 }
 
 interface Actor {
@@ -76,13 +79,18 @@ async function select(trx: Trx, selection: DetectionSelection): Promise<Detectio
   }
   for (const group of selection.groups ?? []) {
     const ruleId = group.ruleId ?? group.sigmaRuleId;
-    if (!ruleId) continue;
+    if (!ruleId || (group.incidentId && selection.hidden?.includes(group.incidentId))) continue;
     const found = await base()
       .where(fromSources([ruleId]))
       .where('service', '=', group.service)
       .where('severity', '=', group.severity)
       .where('project_id', group.projectId === null ? 'is' : '=', group.projectId)
-      .where('incident_id', group.incidentId === null ? 'is' : '=', group.incidentId)
+      .where((eb) =>
+        group.incidentId !== null
+          ? eb('incident_id', '=', group.incidentId)
+          : // The list shows the hidden ones as if in no incident.
+            eb.or([eb('incident_id', 'is', null), sql<boolean>`incident_id = ANY(${selection.hidden ?? []}::uuid[])`])
+      )
       .where('primary_entity_type', group.entity === null ? 'is' : '=', group.entity?.type ?? null)
       .where('primary_entity_value', group.entity === null ? 'is' : '=', group.entity?.value ?? null)
       .where('time', '>=', new Date(group.from))
@@ -155,7 +163,10 @@ async function writeHistory(
  */
 async function lockForMove(trx: Trx, selection: DetectionSelection, targetId: string | null, move: boolean) {
   const { organizationId } = selection;
-  const keys = keysOf(organizationId, await select(trx, selection));
+  const chosen = await select(trx, selection);
+  // Also when it is closed: its count would tell which ones left.
+  if ([targetId, ...chosen.map((r) => r.incident_id)].some((id) => id && selection.hidden?.includes(id))) throw adminsOnly();
+  const keys = keysOf(organizationId, chosen);
   await lockNames(trx, [...keys.keys()]);
   const rows = (await select(trx, selection)).filter((r) => targetId === null || r.incident_id !== targetId);
   const holders = [...new Set(rows.map((r) => r.incident_id))].filter((id): id is string => id !== null);

@@ -13,6 +13,7 @@ import { auditTargetOf, findSources } from './detection-source-lookup.js';
 import { parseRange } from './grouping/address.js';
 import { suggestProxies } from './grouping/proxies.js';
 import { DAY_MS } from './grouping/thresholds.js';
+import { hiddenIncidentsFor } from '../incidents/people.js';
 
 const organizationsService = new OrganizationsService();
 
@@ -126,7 +127,7 @@ export async function detectionRoutes(fastify: FastifyInstance): Promise<void> {
   fastify.get('/api/v1/siem/detections', READ, async (request, reply) => {
     const query = listSchema.parse(request.query);
     if (!(await allow(request, reply, query.organizationId))) return reply;
-    const filters = filtersOf(query);
+    const filters = { ...filtersOf(query), hidden: await hiddenIncidentsFor(query.organizationId, request.user!.id) };
     if (query.like) {
       const like = await rowOf(filters, query.like);
       if (!like) return reply.send({ detections: [], total: 0 });
@@ -138,7 +139,8 @@ export async function detectionRoutes(fastify: FastifyInstance): Promise<void> {
   fastify.get('/api/v1/siem/detections/groups', READ, async (request, reply) => {
     const query = groupsSchema.parse(request.query);
     if (!(await allow(request, reply, query.organizationId))) return reply;
-    return reply.send(await groupedDetections(filtersOf(query), { limit: query.limit, offset: query.offset }));
+    const hidden = await hiddenIncidentsFor(query.organizationId, request.user!.id);
+    return reply.send(await groupedDetections({ ...filtersOf(query), hidden }, { limit: query.limit, offset: query.offset }));
   });
 
   // The name behind the source id of a filter: a Sigma rule, a detector or a rule of an external tool.

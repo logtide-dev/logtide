@@ -400,6 +400,8 @@ export class RuleManagementService {
     offset: number;
     days: number;
     test?: boolean;
+    /** See DetectionFilters. */
+    hidden?: string[];
   }): Promise<{ matches: DetectionEvent[]; total: number }> {
     const { detections, total } = await listDetections(
       {
@@ -407,6 +409,7 @@ export class RuleManagementService {
         ruleIds: [input.ruleId],
         from: new Date(Date.now() - input.days * 24 * 60 * 60 * 1000),
         test: input.test,
+        hidden: input.hidden,
       },
       { limit: input.limit, offset: input.offset }
     );

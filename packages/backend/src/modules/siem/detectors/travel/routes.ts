@@ -1,6 +1,7 @@
 /** What only travel detectors have: ready sources, known places, addresses, erasing a person. */
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { seesPeople, withoutPersonIncidents } from '../../../incidents/people.js';
 import type { DetectorRouteTools } from '../types.js';
 import * as analyst from './analyst.js';
 import { SIGN_IN_DEFINITIONS } from './definitions.js';
@@ -65,7 +66,11 @@ export function travelRoutes(fastify: FastifyInstance, { allow, audit, answer }:
     const { id } = idSchema.parse(request.params);
     const { organizationId } = orgSchema.parse(request.query);
     if (!(await allow(request, reply, organizationId))) return reply;
-    return answer(reply, async () => reply.send({ addresses: await analyst.listAddresses(organizationId, id) }));
+    return answer(reply, async () => {
+      const addresses = await analyst.listAddresses(organizationId, id);
+      const sees = await seesPeople(organizationId, request.user!.id);
+      return reply.send({ addresses: sees ? addresses : await withoutPersonIncidents(organizationId, addresses) });
+    });
   });
 
   fastify.put(`${base}/:id/addresses`, WRITE, async (request, reply) => {

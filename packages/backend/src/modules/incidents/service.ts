@@ -263,6 +263,7 @@ export class IncidentsService {
             .where(fromSources([filters.ruleId], 'de'))
         )
       );
+      if (filters.hidden?.length) conditions.push(sql<SqlBool>`incidents.id <> ALL(${filters.hidden}::uuid[])`);
     }
 
     return conditions.length > 0 ? eb.and(conditions) : null;

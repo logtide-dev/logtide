@@ -37,6 +37,8 @@ export interface DetectionFilters {
   to?: Date;
   /** Only the detections of the grouped row this detection belongs to. */
   like?: LikeRow;
+  /** Incidents the reader may not connect with their detections: shown and filtered as if in none. */
+  hidden?: string[];
 }
 
 /** The columns a row of the grouped list is made of, besides the period. */
@@ -50,6 +52,12 @@ export interface LikeRow extends SourceColumns {
 }
 
 const TOP = 50;
+
+/** The incident as the reader may know it. A literal: the same text must stand in SELECT and GROUP BY. */
+const incidentFor = (hidden: string[] | undefined): RawBuilder<string | null> =>
+  hidden?.length
+    ? sql`(CASE WHEN incident_id = ANY(${sql.lit(`{${hidden.join(',')}}`)}::uuid[]) THEN NULL ELSE incident_id END)`
+    : sql`incident_id`;
 
 /** Detections made in test have a table of their own; read with the columns of the real ones. */
 const TEST_DETECTIONS = sql`(SELECT t.*, NULL::uuid AS incident_id, NULL::text AS grouping_state FROM test_detections t)`.as(
@@ -94,7 +102,7 @@ function filtered(filters: DetectionFilters) {
     );
   }
   if (filters.incidentId) query = query.where('incident_id', '=', filters.incidentId);
-  if (filters.withoutIncident) query = query.where('incident_id', 'is', null);
+  if (filters.withoutIncident) query = query.where(sql<SqlBool>`${incidentFor(filters.hidden)} IS NULL`);
   if (filters.from) query = query.where('time', '>=', filters.from);
   if (filters.to) query = query.where('time', '<=', filters.to);
   const like = filters.like;
@@ -104,7 +112,11 @@ function filtered(filters: DetectionFilters) {
       .where('service', '=', like.service)
       .where('severity', '=', like.severity)
       .where('project_id', like.project_id === null ? 'is' : '=', like.project_id)
-      .where('incident_id', like.incident_id === null ? 'is' : '=', like.incident_id)
+      .where(
+        like.incident_id === null
+          ? sql<SqlBool>`${incidentFor(filters.hidden)} IS NULL`
+          : sql<SqlBool>`incident_id = ${like.incident_id}`
+      )
       .where('primary_entity_type', like.primary_entity_type === null ? 'is' : '=', like.primary_entity_type)
       .where('primary_entity_value', like.primary_entity_value === null ? 'is' : '=', like.primary_entity_value);
   }
@@ -113,11 +125,12 @@ function filtered(filters: DetectionFilters) {
 
 /** The row of the grouped list a detection belongs to, within the organization and the period. */
 export async function rowOf(filters: DetectionFilters, detectionId: string): Promise<LikeRow | null> {
-  const { organizationId, from, to, test } = filters;
+  const { organizationId, from, to, test, hidden } = filters;
   const row = await filtered({ organizationId, from, to, test })
     .select([
-      ...SOURCE_COLUMNS, 'project_id', 'service', 'severity', 'primary_entity_type', 'primary_entity_value', 'incident_id',
+      ...SOURCE_COLUMNS, 'project_id', 'service', 'severity', 'primary_entity_type', 'primary_entity_value',
     ])
+    .select(incidentFor(hidden).as('incident_id'))
     .where('id', '=', detectionId)
     .executeTakeFirst();
   return row ?? null;
@@ -137,7 +150,12 @@ export async function listDetections(
       .execute(),
     filtered(filters).select(sql<number>`count(*)::int`.as('n')).executeTakeFirstOrThrow(),
   ]);
-  const detections = rows.map((row) => ({ ...mapDetectionEvent(row), ...(filters.test ? { isTest: true } : {}) }));
+  const hidden = new Set(filters.hidden);
+  const detections = rows.map((row) => ({
+    ...mapDetectionEvent(row),
+    ...(row.incident_id && hidden.has(row.incident_id) && { incidentId: null }),
+    ...(filters.test ? { isTest: true } : {}),
+  }));
   return { detections: await withRuleAuthors(filters.organizationId, detections), total: count.n };
 }
 
@@ -147,11 +165,13 @@ export async function groupedDetections(
   page: { limit: number; offset: number }
 ): Promise<{ groups: DetectionGroup[]; total: number }> {
   const by = [
-    ...SOURCE_COLUMNS, 'project_id', 'service', 'severity', 'primary_entity_type', 'primary_entity_value', 'incident_id',
+    ...SOURCE_COLUMNS, 'project_id', 'service', 'severity', 'primary_entity_type', 'primary_entity_value',
   ] as const;
+  const incident = incidentFor(filters.hidden);
   const rows = await filtered(filters)
     .select(by)
     .select([
+      incident.as('incident_id'),
       sql<string>`(array_agg(rule_title ORDER BY time DESC))[1]`.as('rule_title'),
       sql<PackCategory>`max(category)`.as('category'),
       sql<string>`(array_agg(id ORDER BY time DESC))[1]`.as('latest_id'),
@@ -161,6 +181,7 @@ export async function groupedDetections(
       sql<number>`count(*) OVER ()::int`.as('total'),
     ])
     .groupBy(by)
+    .groupBy(incident)
     .orderBy(sql`max(time)`, 'desc')
     .orderBy(sql`(array_agg(id ORDER BY time DESC))[1]`)
     .limit(page.limit)

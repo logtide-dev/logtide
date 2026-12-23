@@ -23,6 +23,15 @@ import {
   withoutNames,
 } from '@logtide/shared';
 import { hiddenNames } from './hidden-names.js';
+import {
+  assertNotAboutPerson,
+  errorForMembers,
+  hiddenIncidentsFor,
+  historyForMembers,
+  incidentsForMembers,
+  PERSON_DETECTIONS_NOTE,
+  seesPeople,
+} from './people.js';
 import { riskAccounts } from '../siem/risk/account.js';
 import { USER_RISK_TITLE, userRiskIncidents } from '../siem/risk/outgoing.js';
 import { auditTargetOf, findSources } from '../siem/detection-source-lookup.js';
@@ -71,18 +80,31 @@ async function withOutsideTitles<T extends { id: string; title: string; tlp?: st
   );
 }
 
-/** Adds whom a risk score opened an incident for, when the caller is an owner or admin right now. */
-async function withRiskAccounts(
+/**
+ * Incidents as the caller may read them right now: owners and admins also get
+ * whom a risk score opened one for, members nothing that leads there.
+ */
+async function forReader(
   request: FastifyRequest,
   organizationId: string,
   incidents: IncidentListItem[]
 ): Promise<IncidentListItem[]> {
   const ids = incidents.filter((i) => i.source === 'sigma').map((i) => i.id);
-  if (ids.length === 0 || !(await organizationsService.isOwnerOrAdmin(organizationId, currentUser(request).id))) {
-    return incidents;
-  }
+  if (ids.length === 0) return incidents;
+  if (!(await seesPeople(organizationId, currentUser(request).id))) return incidentsForMembers(organizationId, incidents);
   const accounts = await riskAccounts(organizationId, ids);
   return incidents.map((i) => (accounts.has(i.id) ? { ...i, riskAccount: accounts.get(i.id) } : i));
+}
+
+async function itemForReader(request: FastifyRequest, organizationId: string, id: string): Promise<IncidentListItem | null> {
+  const incident = await incidentsService.getItem(id, organizationId);
+  return incident && (await forReader(request, organizationId, [incident]))[0];
+}
+
+/** Members read of an incident about a person only how many detections it has. */
+async function detectionsWithheld(request: FastifyRequest, organizationId: string, id: string): Promise<boolean> {
+  if ((await userRiskIncidents(organizationId, [id])).size === 0) return false;
+  return !(await seesPeople(organizationId, currentUser(request).id));
 }
 
 const listQuerySchema = z.object({
@@ -243,9 +265,12 @@ async function requireMember(
  * other error carrying a numeric `statusCode` (e.g. CapabilityError) goes to
  * the global handler, everything else -> 500 with `fallback`.
  */
-function handleError(error: unknown, request: FastifyRequest, reply: FastifyReply, fallback: string) {
+async function handleError(error: unknown, request: FastifyRequest, reply: FastifyReply, fallback: string) {
   if (error instanceof z.ZodError) {
     return reply.status(400).send({ error: 'Validation error', details: error.issues });
+  }
+  if (error instanceof IncidentError) {
+    error = await errorForReader(error, request);
   }
   if (error instanceof IncidentError) {
     return reply.status(error.statusCode).send({ error: error.message, code: error.code, ...error.details });
@@ -255,6 +280,14 @@ function handleError(error: unknown, request: FastifyRequest, reply: FastifyRepl
   }
   request.log.error({ err: error }, fallback);
   return reply.status(500).send({ error: fallback });
+}
+
+async function errorForReader(error: IncidentError, request: FastifyRequest): Promise<IncidentError> {
+  if (Object.keys(error.details).length === 0) return error;
+  // Both were checked before the service could refuse.
+  const { organizationId } = orgQuerySchema.parse(request.body ?? request.query);
+  if (await seesPeople(organizationId, currentUser(request).id)) return error;
+  return errorForMembers(organizationId, (request.params as { id?: string }).id ?? null, error);
 }
 
 function auditActor(request: FastifyRequest) {
@@ -295,6 +328,7 @@ async function listFilters(
     service: query.service,
     technique: query.technique,
     ruleId: query.ruleId,
+    hidden: query.ruleId ? await hiddenIncidentsFor(query.organizationId, currentUser(request).id) : undefined,
     sort: query.sort ?? defaultSort,
     order: query.order ?? 'desc',
     limit: query.limit,
@@ -312,7 +346,7 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
       if (!(await requireMember(request, reply, query.organizationId))) return reply;
 
       const page = await incidentsService.list(await listFilters(request, query, opts.defaultSort));
-      return reply.send({ ...page, incidents: await withRiskAccounts(request, query.organizationId, page.incidents) });
+      return reply.send({ ...page, incidents: await forReader(request, query.organizationId, page.incidents) });
     } catch (error) {
       return handleError(error, request, reply, 'Failed to list incidents');
     }
@@ -362,6 +396,7 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
             organizationId,
             detectionIds: body.detectionEventIds,
             groups: body.detectionGroups,
+            hidden: await hiddenIncidentsFor(organizationId, userId),
             move: body.move,
             projectId: body.projectId,
             title: body.title,
@@ -397,7 +432,7 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
         organizationId,
         actor: auditActor(request),
       });
-      return reply.status(201).send(await incidentsService.getItem(id, organizationId));
+      return reply.status(201).send(await itemForReader(request, organizationId, id));
     } catch (error) {
       return handleError(error, request, reply, 'Failed to create incident');
     }
@@ -409,8 +444,11 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
       const query = incidentDetectionsQuerySchema.parse(request.query);
       const { organizationId } = query;
       if (!(await requireMember(request, reply, organizationId))) return reply;
-      if (!(await incidentsService.getItem(id, organizationId))) {
-        return reply.status(404).send({ error: 'Incident not found' });
+      const incident = await incidentsService.getItem(id, organizationId);
+      if (!incident) return reply.status(404).send({ error: 'Incident not found' });
+      if (await detectionsWithheld(request, organizationId, id)) {
+        // The same count whatever the filters: they would tell what is in it.
+        return reply.send({ detections: [], total: incident.detectionCount, withheld: PERSON_DETECTIONS_NOTE });
       }
       return reply.send(
         await listDetections(
@@ -431,7 +469,13 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
       if (!(await requireMember(request, reply, organizationId))) return reply;
       const added = await addDetections(
         id,
-        { organizationId, detectionIds: body.detectionEventIds, groups: body.detectionGroups, move: body.move },
+        {
+          organizationId,
+          detectionIds: body.detectionEventIds,
+          groups: body.detectionGroups,
+          hidden: await hiddenIncidentsFor(organizationId, currentUser(request).id),
+          move: body.move,
+        },
         { userId: currentUser(request).id }
       );
       if (added === null) return reply.status(404).send({ error: 'Incident not found' });
@@ -445,7 +489,7 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
           metadata: { detectionsAdded: added },
         });
       }
-      return reply.send({ added, incident: await incidentsService.getItem(id, organizationId) });
+      return reply.send({ added, incident: await itemForReader(request, organizationId, id) });
     } catch (error) {
       return handleError(error, request, reply, 'Failed to add detections');
     }
@@ -456,6 +500,9 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
       const { id } = idParamsSchema.parse(request.params);
       const { organizationId, otherIncidentId } = mergeBodySchema.parse(request.body);
       if (!(await requireMember(request, reply, organizationId))) return reply;
+      if (!(await seesPeople(organizationId, currentUser(request).id))) {
+        await assertNotAboutPerson(organizationId, [id, otherIncidentId]);
+      }
       const merged = await mergeIncidents(organizationId, [id, otherIncidentId], { userId: currentUser(request).id });
       if (!merged) return reply.status(404).send({ error: 'Incident not found' });
       await auditLogService.record({
@@ -466,7 +513,7 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
         metadata: { absorbedIncidentId: merged.absorbedId },
       });
       return reply.send({
-        incident: await incidentsService.getItem(merged.targetId, organizationId),
+        incident: await itemForReader(request, organizationId, merged.targetId),
         absorbedIncidentId: merged.absorbedId,
       });
     } catch (error) {
@@ -482,6 +529,9 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
       if (!(await requireMember(request, reply, organizationId))) return reply;
       if (!(await incidentsService.getItem(id, organizationId))) {
         return reply.status(404).send({ error: 'Incident not found' });
+      }
+      if (await detectionsWithheld(request, organizationId, id)) {
+        return reply.send({ proposals: [], withheld: PERSON_DETECTIONS_NOTE });
       }
       return reply.send({ proposals: await proposeExceptions(organizationId, id) });
     } catch (error) {
@@ -527,7 +577,8 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
           metadata: { exception: 'added', exceptionId: exception.id, incidentId: id },
         });
       }
-      return reply.send(result);
+      const [incident] = result.incident ? await forReader(request, organizationId, [result.incident]) : [null];
+      return reply.send({ ...result, incident });
     } catch (error) {
       return handleError(error, request, reply, 'Failed to mark the incident as false positive');
     }
@@ -572,11 +623,13 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
       const { organizationId } = orgQuerySchema.parse(request.query);
       if (!(await requireMember(request, reply, organizationId))) return reply;
 
+      const withheld = await detectionsWithheld(request, organizationId, id);
+      const seesAll = await seesPeople(organizationId, currentUser(request).id);
       const [incident, detections, detectionSummary, mute, comments, history, sourceEvents] = await Promise.all([
         incidentsService.getItem(id, organizationId),
-        siemService.getIncidentDetections(id, organizationId, DETECTIONS_PER_PAGE),
-        summarizeIncident(organizationId, id),
-        muteEffectOf(organizationId, id),
+        withheld ? [] : siemService.getIncidentDetections(id, organizationId, DETECTIONS_PER_PAGE),
+        withheld ? undefined : summarizeIncident(organizationId, id),
+        withheld ? null : muteEffectOf(organizationId, id),
         incidentsService.listComments(id, organizationId),
         incidentsService.listHistory(id, organizationId),
         incidentsService.listSourceEvents(id, organizationId),
@@ -602,13 +655,14 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
       );
 
       const response: IncidentDetailResponse = {
-        incident: (await withRiskAccounts(request, organizationId, [incident]))[0],
+        incident: (await forReader(request, organizationId, [incident]))[0],
         ...(withheldNames.length > 0 && { withheldNames }),
         detections,
-        detectionSummary,
-        ...(incident.source === 'sigma' && { mute }),
+        ...(withheld
+          ? { detectionsWithheld: { reason: PERSON_DETECTIONS_NOTE, count: incident.detectionCount } }
+          : { detectionSummary, ...(incident.source === 'sigma' && { mute }) }),
         comments: comments ?? [],
-        history: history ?? [],
+        history: seesAll ? (history ?? []) : await historyForMembers(organizationId, id, history ?? []),
         sourceEvents: sourceEvents ?? [],
         ...(metricAlert && { metricAlert }),
       };
@@ -657,7 +711,7 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
         },
       });
 
-      return reply.send(incident);
+      return reply.send((await forReader(request, body.organizationId, [incident]))[0]);
     } catch (error) {
       return handleError(error, request, reply, 'Failed to update incident');
     }
@@ -710,7 +764,8 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
       if (!history) {
         return reply.status(404).send({ error: 'Incident not found' });
       }
-      return reply.send({ history });
+      const seesAll = await seesPeople(organizationId, currentUser(request).id);
+      return reply.send({ history: seesAll ? history : await historyForMembers(organizationId, id, history) });
     } catch (error) {
       return handleError(error, request, reply, 'Failed to get incident history');
     }
