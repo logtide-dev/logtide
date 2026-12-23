@@ -269,7 +269,14 @@ export class ErrorIssuesService {
     return !!row;
   }
 
-  async create(organizationId: string, userId: string, groupId: string, input: CreateIssueInput): Promise<CreateOutcome> {
+  async create(
+    organizationId: string,
+    userId: string,
+    groupId: string,
+    input: CreateIssueInput,
+    /** Added to the audit log entry: which way the request came. */
+    via: Record<string, unknown> = {}
+  ): Promise<CreateOutcome> {
     const group = await this.group(organizationId, groupId);
     const target = await this.destination(organizationId, group.project_id);
     if (!target) throw new IntegrationError(409, 'This project has no issue destination');
@@ -333,7 +340,7 @@ export class ErrorIssuesService {
       if (error instanceof IntegrationError) throw error;
       result = { ok: false, kind: 'unknown', detail: 'The request to the tracker failed' };
     }
-    return this.settle(organizationId, groupId, connection, taken, result, !!input.attempt);
+    return this.settle(organizationId, groupId, connection, taken, result, !!input.attempt, via);
   }
 
   private async settle(
@@ -342,7 +349,8 @@ export class ErrorIssuesService {
     connection: Connection,
     taken: { id: string; claim: string },
     result: CreateResult,
-    retried: boolean
+    retried: boolean,
+    via: Record<string, unknown>
   ): Promise<CreateOutcome> {
     const audit = (ok: boolean, metadata: Record<string, unknown>) =>
       auditLogService.record({
@@ -350,7 +358,7 @@ export class ErrorIssuesService {
         target: { type: 'error_group', id: groupId },
         outcome: ok ? 'success' : 'failure',
         organizationId,
-        metadata: { integrationId: connection.row.id, provider: connection.row.provider, ...metadata },
+        metadata: { integrationId: connection.row.id, provider: connection.row.provider, ...metadata, ...via },
       });
     const update = (
       changes: Partial<
@@ -510,7 +518,13 @@ export class ErrorIssuesService {
   }
 
   /** Link an issue that already exists, also to settle an unclear outcome. */
-  async link(organizationId: string, userId: string, groupId: string, url: string): Promise<ErrorGroupIssue> {
+  async link(
+    organizationId: string,
+    userId: string,
+    groupId: string,
+    url: string,
+    via: Record<string, unknown> = {}
+  ): Promise<ErrorGroupIssue> {
     const group = await this.group(organizationId, groupId);
     const before = await this.row(organizationId, groupId);
     if (before && toIssue(before).state !== 'needs_check') throw new IntegrationError(409, EXISTS, { issue: toIssue(before) });
@@ -558,7 +572,7 @@ export class ErrorIssuesService {
       action: 'errorgroup.issue_linked',
       target: { type: 'error_group', id: groupId },
       organizationId,
-      metadata: { integrationId: found.integrationId, provider: found.provider, issue: found.ref.key },
+      metadata: { integrationId: found.integrationId, provider: found.provider, issue: found.ref.key, ...via },
     });
     return toIssue(row);
   }
