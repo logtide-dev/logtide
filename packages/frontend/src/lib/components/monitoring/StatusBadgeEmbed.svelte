@@ -7,6 +7,7 @@
   import { getApiUrl } from '$lib/config';
   import { SelectField } from '$lib/components/ui/select';
   import Copy from '@lucide/svelte/icons/copy';
+  import { Button } from '$lib/components/ui/button';
 
   type BadgeStyle = 'flat' | 'flat-square' | 'plastic' | 'for-the-badge' | 'minimal';
 
@@ -111,14 +112,10 @@
   <div class="space-y-1.5">
     <div class="flex items-center justify-between">
       <label class="text-xs font-medium" for="badge-html">HTML</label>
-      <button
-        type="button"
-        class="flex items-center gap-1 text-xs text-primary-text hover:underline"
-        onclick={() => copy(htmlSnippet, 'HTML snippet')}
-      >
+      <Button size="sm" variant="ghost" class="h-7 px-2 text-xs max-md:h-11" onclick={() => copy(htmlSnippet, 'HTML snippet')}>
         <Copy class="h-3 w-3" />
         Copy
-      </button>
+      </Button>
     </div>
     <textarea
       id="badge-html"
@@ -134,14 +131,10 @@
   <div class="space-y-1.5">
     <div class="flex items-center justify-between">
       <label class="text-xs font-medium" for="badge-md">Markdown</label>
-      <button
-        type="button"
-        class="flex items-center gap-1 text-xs text-primary-text hover:underline"
-        onclick={() => copy(markdownSnippet, 'Markdown snippet')}
-      >
+      <Button size="sm" variant="ghost" class="h-7 px-2 text-xs max-md:h-11" onclick={() => copy(markdownSnippet, 'Markdown snippet')}>
         <Copy class="h-3 w-3" />
         Copy
-      </button>
+      </Button>
     </div>
     <input
       id="badge-md"
@@ -157,14 +150,10 @@
   <div class="space-y-1.5">
     <div class="flex items-center justify-between">
       <label class="text-xs font-medium" for="badge-json">JSON endpoint</label>
-      <button
-        type="button"
-        class="flex items-center gap-1 text-xs text-primary-text hover:underline"
-        onclick={() => copy(jsonUrl, 'JSON URL')}
-      >
+      <Button size="sm" variant="ghost" class="h-7 px-2 text-xs max-md:h-11" onclick={() => copy(jsonUrl, 'JSON URL')}>
         <Copy class="h-3 w-3" />
         Copy
-      </button>
+      </Button>
     </div>
     <input
       id="badge-json"

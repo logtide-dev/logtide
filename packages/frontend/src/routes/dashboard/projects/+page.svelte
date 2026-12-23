@@ -26,12 +26,12 @@
   import Plus from "@lucide/svelte/icons/plus";
   import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
   import Gauge from "@lucide/svelte/icons/gauge";
-  import { Alert, AlertDescription } from "$lib/components/ui/alert";
   import { layoutStore } from "$lib/stores/layout";
   import RefreshControl from "$lib/components/app/RefreshControl.svelte";
   import { createAutoRefresh } from "$lib/utils/auto-refresh.svelte";
   import { getCapabilityUsage } from "$lib/api/usage";
   import { isAtLimit, projectLimitMessage, usageOfLimit } from "$lib/utils/limits";
+  import Notice from "$lib/components/app/Notice.svelte";
 
   // Deleted projects are purged this many days after deletion.
   const HARD_DELETE_GRACE_DAYS = 30;
@@ -273,22 +273,11 @@
 
   <div class="space-y-6">
     {#if atProjectLimit}
-      <Alert data-testid="project-limit-reached" class="border-warning/40 bg-warning/10">
-        <Gauge class="size-4 text-warning-text" />
-        <AlertDescription>
-          <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-            <span>{projectLimitNotice}</span>
-            {#if canManageOrg}
-              <a
-                href="/dashboard/settings/usage"
-                class="text-sm font-medium underline underline-offset-4 hover:text-foreground"
-              >
-                View plan and usage
-              </a>
-            {/if}
-          </div>
-        </AlertDescription>
-      </Alert>
+      <Notice tone="warning" icon={Gauge} text={projectLimitNotice} data-testid="project-limit-reached">
+        {#snippet actions()}
+          {#if canManageOrg}<Button size="sm" variant="outline" class="h-8 max-md:h-11" href="/dashboard/settings/usage">View plan and usage</Button>{/if}
+        {/snippet}
+      </Notice>
     {/if}
 
     {#if $currentOrganization}

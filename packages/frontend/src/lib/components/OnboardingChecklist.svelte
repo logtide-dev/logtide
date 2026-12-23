@@ -24,6 +24,7 @@
   import Rocket from '@lucide/svelte/icons/rocket';
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import type { OrganizationWithRole } from '@logtide/shared';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   // Use $ prefix for store subscriptions in Svelte 5
   const checklistState = $derived($checklistStore);
@@ -149,26 +150,11 @@
     {/if}
   </Card>
 {:else if complete && !checklistState.dismissed}
-  <Card class="border-success/20 bg-success/5">
-    <CardContent class="py-4">
-      <div class="flex items-center gap-3">
-        <div class="w-10 h-10 rounded-full bg-success/20 flex items-center justify-center">
-          <CheckCircle2 class="w-5 h-5 text-success-text" />
-        </div>
-        <div class="flex-1">
-          <p class="text-sm font-medium text-success-text">Setup complete</p>
-          <p class="text-xs text-muted-foreground">You've completed all getting started tasks</p>
-        </div>
-        <Button
-          variant="ghost"
-          size="icon"
-          class="h-6 w-6 text-muted-foreground hover:text-foreground"
-          onclick={dismiss}
-          aria-label="Dismiss checklist"
-        >
-          <X class="w-4 h-4" />
-        </Button>
-      </div>
-    </CardContent>
-  </Card>
+  <Notice
+    tone="success"
+    title="Setup complete"
+    text="You've completed all getting started tasks"
+    onDismiss={dismiss}
+    dismissLabel="Dismiss checklist"
+  />
 {/if}

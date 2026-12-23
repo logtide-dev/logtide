@@ -13,6 +13,7 @@
   import type { LogFacet } from '$lib/api/logs';
   import { getFieldValues } from './query-edit';
   import { BUILTIN_FACET_KEYS, MAX_METADATA_FACETS } from './facet-keys';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   type Mode = 'include' | 'exclude';
   type ValueState = 'included' | 'excluded' | 'none';
@@ -150,10 +151,7 @@
   {#if !isCollapsed}
     <div id="{uid}-lists" class="space-y-4">
       {#if error}
-        <div role="alert" class="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm">
-          <p class="font-medium text-destructive-text">Could not load facets</p>
-          <p class="mt-1 break-words text-xs text-muted-foreground">{error}</p>
-        </div>
+        <Notice tone="danger" compact title="Could not load facets" text={error} />
       {:else if loading && ordered.length === 0}
         <p class="text-sm text-muted-foreground" role="status">Loading facets</p>
       {:else}

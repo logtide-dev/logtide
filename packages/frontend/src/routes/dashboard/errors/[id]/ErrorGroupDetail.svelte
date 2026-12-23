@@ -54,6 +54,8 @@
 	import FileText from '@lucide/svelte/icons/file-text';
 	import Key from '@lucide/svelte/icons/key';
 	import GitMerge from '@lucide/svelte/icons/git-merge';
+	import Notice from '$lib/components/app/Notice.svelte';
+	import GoLink from '$lib/components/app/GoLink.svelte';
 
 	const TREND_BUCKETS = 48;
 	const MAX_TREND_RANGE_MS = 90 * 24 * 60 * 60 * 1000;
@@ -425,24 +427,21 @@
 		{/key}
 
 		{#if duplicates.length > 0}
-			<div class="mb-4 flex flex-col gap-3 rounded-lg border border-warning/40 bg-warning/10 p-4 sm:flex-row sm:items-center sm:justify-between">
-				<div class="flex items-start gap-2">
-					<GitMerge class="mt-0.5 h-5 w-5 shrink-0 text-warning-text" aria-hidden="true" />
-					<div>
-						<p class="text-sm font-medium">
-							{duplicates.length.toLocaleString('en-US')} duplicate {duplicates.length === 1 ? 'error' : 'errors'} found
-						</p>
-						<p class="text-xs text-muted-foreground">
-							Same exception type and message, split by stack fingerprint. Merge them into this error
-							({duplicates.reduce((n, d) => n + d.occurrenceCount, 0).toLocaleString('en-US')} extra occurrences).
-						</p>
-					</div>
-				</div>
-				<Button size="sm" onclick={() => (mergeOpen = true)} disabled={merging}>
-					<GitMerge class="mr-1.5 h-4 w-4" aria-hidden="true" />
-					{merging ? 'Merging' : `Merge ${duplicates.length.toLocaleString('en-US')}`}
-				</Button>
-			</div>
+			<Notice
+				tone="warning"
+				class="mb-4"
+				icon={GitMerge}
+				title="{duplicates.length.toLocaleString('en-US')} duplicate {duplicates.length === 1 ? 'error' : 'errors'} found"
+			>
+				Same exception type and message, split by stack fingerprint. Merge them into this error
+				({duplicates.reduce((n, d) => n + d.occurrenceCount, 0).toLocaleString('en-US')} extra occurrences).
+				{#snippet actions()}
+					<Button size="sm" variant="outline" class="h-8 max-md:h-11" onclick={() => (mergeOpen = true)} disabled={merging}>
+						<GitMerge aria-hidden="true" />
+						{merging ? 'Merging' : `Merge ${duplicates.length.toLocaleString('en-US')}`}
+					</Button>
+				{/snippet}
+			</Notice>
 		{/if}
 
 		<Card class="mb-4">
@@ -513,19 +512,13 @@
 											</div>
 											<div class="flex flex-shrink-0 items-center gap-1">
 												{#if log.traceId}
-													<a
-														href={buildTraceHref(log.traceId, group.projectId)}
-														class="rounded-sm px-2 py-1 text-sm text-primary-text hover:underline"
-													>
+													<GoLink class="px-2" href={buildTraceHref(log.traceId, group.projectId)}>
 														View trace
-													</a>
+													</GoLink>
 												{/if}
-												<a
-													href={buildLogsWindowHref({ projectId: group.projectId, time: log.time, logId: log.id })}
-													class="rounded-sm px-2 py-1 text-sm text-primary-text hover:underline"
-												>
+												<GoLink class="px-2" href={buildLogsWindowHref({ projectId: group.projectId, time: log.time, logId: log.id })}>
 													View log
-												</a>
+												</GoLink>
 											</div>
 										</div>
 										<p class="mt-2 line-clamp-2 font-mono text-sm">{log.message}</p>

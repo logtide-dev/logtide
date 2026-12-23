@@ -14,6 +14,7 @@
   } from './monitor-form-state';
 
   import type { DomainPreview } from '$lib/api/monitoring';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     values: MonitorFormValues;
@@ -184,13 +185,12 @@
     {#if errors.target}<p class="text-xs text-destructive-text">{errors.target}</p>{/if}
   </div>
 {:else if values.type === 'heartbeat'}
-  <div class="rounded-md border border-info/30 bg-info/15 px-3 py-2 text-sm text-info-text sm:col-span-2">
-    <p class="mb-1 font-medium">Push-based heartbeat</p>
-    <p class="text-xs">
-      After you create this monitor you get an endpoint URL. Your service must send a request to it on
-      a schedule.
-    </p>
-  </div>
+  <Notice
+    compact
+    class="sm:col-span-2"
+    title="Push-based heartbeat"
+    text="After you create this monitor you get an endpoint URL. Your service must send a request to it on a schedule."
+  />
 {:else if values.type === 'log_heartbeat'}
   <div class="space-y-1.5">
     <Label for={id('target')}>Service name</Label>

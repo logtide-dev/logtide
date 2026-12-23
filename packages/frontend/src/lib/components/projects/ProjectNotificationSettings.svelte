@@ -13,6 +13,7 @@
   import Label from '$lib/components/ui/label/label.svelte';
   import { Checkbox } from '$lib/components/ui/checkbox';
   import Spinner from '$lib/components/Spinner.svelte';
+  import GoLink from '$lib/components/app/GoLink.svelte';
 
   interface Props {
     projectId: string;
@@ -142,9 +143,9 @@
     <fieldset class="space-y-3" disabled={!canManage}>
       <legend class="text-sm font-medium">Health notification channels</legend>
       {#if channels.length === 0}
-        <p class="text-sm text-muted-foreground">
-          No enabled channels yet.
-          <a href="/dashboard/settings/channels" class="text-primary-text hover:underline">Add a channel</a>
+        <p class="flex flex-wrap items-center gap-x-3 text-sm text-muted-foreground">
+          <span>No enabled channels yet.</span>
+          <GoLink href="/dashboard/settings/channels">Add a channel</GoLink>
         </p>
       {:else}
         <ul class="grid gap-2 sm:grid-cols-2">
@@ -165,9 +166,9 @@
         </ul>
       {/if}
       {#if selected.length === 0 && preview}
-        <p class="text-sm text-muted-foreground" data-testid="org-defaults">
-          Using organization defaults: <span class="text-foreground">{defaultsText}</span>.
-          <a href="/dashboard/settings/notifications/routing" class="text-primary-text hover:underline">Edit routing</a>
+        <p class="flex flex-wrap items-center gap-x-3 text-sm text-muted-foreground" data-testid="org-defaults">
+          <span>Using organization defaults: <span class="text-foreground">{defaultsText}</span>.</span>
+          <GoLink href="/dashboard/settings/notifications/routing">Edit routing</GoLink>
         </p>
       {/if}
     </fieldset>

@@ -34,7 +34,7 @@ describe('detectors list', () => {
   it('shows what waits for a decision, the state in words and a way to answer', async () => {
     render(Page);
     await waitFor(() => expect(screen.getByText(/2 addresses of "SSH travel"/)).toBeInTheDocument());
-    expect(screen.getByRole('link', { name: 'Decide' })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /^Decide: / })).toHaveAttribute(
       'href',
       '/dashboard/security/detectors/d1#decisions',
     );

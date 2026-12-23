@@ -31,6 +31,7 @@
     import * as Dialog from "$lib/components/ui/dialog";
     import { Search, UserPlus } from "@lucide/svelte";
     import { toastStore } from "$lib/stores/toast";
+    import Notice from "$lib/components/app/Notice.svelte";
 
     const LIMIT = 50;
     const DEFAULT_SORT: DataTableSort = { key: "created_at", dir: "desc" };
@@ -316,10 +317,9 @@
                 </AdminUsersTable>
             </div>
             {#if error}
-                <p class="text-sm text-destructive-text" role="alert">
-                    {error}
-                    <button type="button" class="underline underline-offset-4" onclick={() => loadUsers()}>Retry</button>
-                </p>
+                <Notice tone="danger" compact text={error}>
+                    {#snippet actions()}<Button size="sm" variant="outline" class="h-8 max-md:h-11" onclick={() => loadUsers()}>Retry</Button>{/snippet}
+                </Notice>
             {/if}
         </div>
     {/if}

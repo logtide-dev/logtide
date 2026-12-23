@@ -2,6 +2,8 @@
   import KeyValueTable from '$lib/components/app/KeyValueTable.svelte';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
   import { traceDetailUrl } from '$lib/utils/trace-links';
+  import GoLink from '$lib/components/app/GoLink.svelte';
+  import { Button } from '$lib/components/ui/button';
 
   interface Props {
     /** `span.links` as stored: records with trace_id, span_id and attributes. */
@@ -64,25 +66,16 @@
         <div class="mt-2">
           {#if sameTrace}
             {#if isKnown(link.spanId)}
-              <button
-                type="button"
-                class="text-xs font-medium text-primary-text underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                aria-label="Go to span {link.spanId}"
-                onclick={() => onSelectSpan(link.spanId)}
-              >
+              <Button size="sm" variant="outline" class="h-7 px-2 text-xs max-md:h-11" aria-label="Go to span {link.spanId}" onclick={() => onSelectSpan(link.spanId)}>
                 Go to span in this trace
-              </button>
+              </Button>
             {:else}
               <span class="text-xs text-muted-foreground">Span not loaded</span>
             {/if}
           {:else}
-            <a
-              class="text-xs font-medium text-primary-text underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              aria-label="Open trace {link.traceId}"
-              href={traceDetailUrl(link.traceId, projectId, link.spanId)}
-            >
+            <GoLink class="text-xs" aria-label="Open trace {link.traceId}" href={traceDetailUrl(link.traceId, projectId, link.spanId)}>
               Open linked trace
-            </a>
+            </GoLink>
           {/if}
         </div>
         {#if Object.keys(link.attributes).length > 0}

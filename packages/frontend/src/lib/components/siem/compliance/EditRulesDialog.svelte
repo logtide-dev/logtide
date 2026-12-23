@@ -116,9 +116,9 @@
         </section>
 
         {#if Math.max(suggested.length, confirmed.length) > SHOWN}
-          <button type="button" class="text-sm text-primary-text hover:underline max-md:min-h-11" aria-expanded={showAll} onclick={() => (showAll = !showAll)}>
+          <Button size="sm" variant="outline" class="h-8 max-md:h-11" aria-expanded={showAll} onclick={() => (showAll = !showAll)}>
             {showAll ? 'Show fewer' : `Show all ${control.rules.length.toLocaleString('en-US')} rules`}
-          </button>
+          </Button>
         {/if}
 
         {#if canManage}

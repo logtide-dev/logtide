@@ -9,6 +9,7 @@
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     organizationId: string;
@@ -117,7 +118,7 @@
 {/if}
 
 {#if error}
-  <p class="rounded-md bg-destructive/10 p-3 text-sm text-destructive-text" role="alert">{error}</p>
+  <Notice tone="danger" compact text={error} />
 {/if}
 
 <div role="status" class="text-sm text-muted-foreground">

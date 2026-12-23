@@ -11,6 +11,7 @@
   import { formatDuration } from './format';
   import { parseHttpMethod, methodBadgeFor } from './trace-row';
   import { canExclude, withSelected, type DurationPreset } from './facet-model';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     facets: TraceFacets | null;
@@ -181,9 +182,9 @@
     {#if raw.length >= MAX_PAGE && expanded[section]}
       <p class="px-2 py-1 text-xs text-muted-foreground">Showing the top {MAX_PAGE}</p>
     {:else if raw.length >= FIRST_PAGE && !expanded[section]}
-      <button type="button" class="px-2 py-1 text-xs text-primary-text hover:underline" aria-label="Show more {section}" onclick={() => onExpand(section, true)}>Show more</button>
+      <Button size="sm" variant="ghost" class="h-7 px-2 text-xs max-md:h-11" aria-label="Show more {section}" onclick={() => onExpand(section, true)}>Show more</Button>
     {:else if expanded[section] && raw.length > FIRST_PAGE}
-      <button type="button" class="px-2 py-1 text-xs text-primary-text hover:underline" aria-label="Show fewer {section}" onclick={() => onExpand(section, false)}>Show fewer</button>
+      <Button size="sm" variant="ghost" class="h-7 px-2 text-xs max-md:h-11" aria-label="Show fewer {section}" onclick={() => onExpand(section, false)}>Show fewer</Button>
     {/if}
   {/if}
 {/snippet}
@@ -212,11 +213,9 @@
   {#if !collapsed}
   <div class="space-y-4">
   {#if error}
-    <div role="alert" class="space-y-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm">
-      <p class="font-medium text-destructive-text">Could not load facets</p>
-      <p class="break-words text-xs text-muted-foreground">{error}</p>
-      <Button variant="outline" size="sm" onclick={() => onRetry?.()}>Retry</Button>
-    </div>
+    <Notice tone="danger" compact title="Could not load facets" text={error}>
+      {#snippet actions()}<Button size="sm" variant="outline" class="h-8 max-md:h-11" onclick={() => onRetry?.()}>Retry</Button>{/snippet}
+    </Notice>
   {/if}
 
   {#if !facetsFailed}

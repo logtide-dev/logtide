@@ -38,6 +38,7 @@
     valuesFromMonitor,
     type MonitorFormValues,
   } from './monitor-form-state';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     open: boolean;
@@ -425,15 +426,13 @@
       <fieldset class="space-y-3 border-t pt-4 sm:col-span-2">
         <legend class="pr-2 text-sm font-medium">Public status page</legend>
         {#if noStatusPage}
-          <p class="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground" data-testid="no-status-page">
-            This project has no public status page yet, so visitors see neither of these.
-            <a
-              href="/dashboard/uptime?tab=status-page&project={selectedProjectId}"
-              target="_blank"
-              rel="noopener"
-              class="text-primary-text underline underline-offset-2"
-            >Set it up (opens in a new tab)</a>
-          </p>
+          <Notice compact text="This project has no public status page yet, so visitors see neither of these." data-testid="no-status-page">
+            {#snippet actions()}
+              <Button size="sm" variant="outline" class="h-8 max-md:h-11" href="/dashboard/uptime?tab=status-page&project={selectedProjectId}" target="_blank" rel="noopener">
+                Set it up (opens in a new tab)
+              </Button>
+            {/snippet}
+          </Notice>
         {/if}
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div class="space-y-1.5">

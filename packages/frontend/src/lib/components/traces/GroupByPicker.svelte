@@ -20,6 +20,7 @@
     parseGroupBy,
     type GroupDim,
   } from './analyze-model';
+  import { Button } from '$lib/components/ui/button';
 
   interface Props {
     /** Encoded dimensions, as in the URL (`service`, `attr:http.route`). */
@@ -226,13 +227,9 @@
             {:else if status === 'error'}
               <div class="flex items-center gap-2 px-2 py-1.5 text-xs text-muted-foreground">
                 <span class="min-w-0 flex-1">Could not load attribute keys</span>
-                <button
-                  type="button"
-                  class="rounded px-2 py-1 text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  onclick={() => void load()}
-                >
+                <Button size="sm" variant="ghost" class="h-7 px-2 text-xs max-md:h-11" onclick={() => void load()}>
                   Retry
-                </button>
+                </Button>
               </div>
             {:else if shownKeys.length === 0}
               <p class="px-2 py-1.5 text-xs text-muted-foreground">

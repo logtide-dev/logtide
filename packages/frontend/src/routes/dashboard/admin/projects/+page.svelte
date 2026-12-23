@@ -32,6 +32,7 @@
     import { toastStore } from "$lib/stores/toast";
     import { formatCount } from "$lib/utils/format-number";
     import { PROJECT_TRASH_DIALOG_TEXT, PROJECT_TRASH_TOAST } from "$lib/utils/project-trash";
+    import Notice from "$lib/components/app/Notice.svelte";
 
     const LIMIT = 50;
     const DEFAULT_SORT: DataTableSort = { key: "created_at", dir: "desc" };
@@ -343,10 +344,9 @@
                 </AdminProjectsTable>
             </div>
             {#if error}
-                <p class="text-sm text-destructive-text" role="alert">
-                    {error}
-                    <button type="button" class="underline underline-offset-4" onclick={() => loadProjects()}>Retry</button>
-                </p>
+                <Notice tone="danger" compact text={error}>
+                    {#snippet actions()}<Button size="sm" variant="outline" class="h-8 max-md:h-11" onclick={() => loadProjects()}>Retry</Button>{/snippet}
+                </Notice>
             {/if}
         </div>
     {/if}

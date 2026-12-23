@@ -7,6 +7,7 @@
   import { Button } from '$lib/components/ui/button';
   import TestFigures from './TestFigures.svelte';
   import { trialError } from './trial-error';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   /** What the server takes in one request. */
   const MAX_SUMMARIES = 200;
@@ -96,7 +97,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div tabindex="0" role="region" aria-label="Before you move" class="max-h-[50vh] space-y-3 overflow-y-auto text-sm">
     {#if cannotMatch > 0}
-      <p role="status" class="rounded-md border border-warning/50 bg-warning/10 px-3 py-2">
+      <Notice tone="warning" compact>
         {#if total === 1}
           It cannot match your logs as they are now. {cannotMatchReason} It can still be moved, and will find
           nothing until that changes.
@@ -104,7 +105,7 @@
           {n(cannotMatch)} of these rules cannot match your logs as they are now. They can still be moved, and
           will find nothing until that changes.
         {/if}
-      </p>
+      </Notice>
     {/if}
     {#if error}
       <p role="alert" class="text-destructive-text">The figures could not be loaded: {error}</p>

@@ -2,6 +2,8 @@
   import { untrack, onDestroy } from 'svelte';
   import { capabilitiesStore } from '$lib/stores/capabilities';
   import PauseCircle from '@lucide/svelte/icons/circle-pause';
+  import Notice from '$lib/components/app/Notice.svelte';
+  import { Button } from '$lib/components/ui/button';
 
   interface Props {
     organizationId: string;
@@ -57,15 +59,13 @@
 </script>
 
 {#if paused}
-  <div
-    role="status"
+  <Notice
+    bar
+    tone="warning"
+    icon={PauseCircle}
+    text="This organization is paused: data ingestion and uptime checks are stopped."
     data-testid="organization-paused-banner"
-    class="flex flex-wrap items-center gap-3 border-b border-warning/30 bg-warning/10 px-4 py-2 text-sm"
   >
-    <PauseCircle class="h-4 w-4 shrink-0 text-warning-text" />
-    <span>This organization is paused: data ingestion and uptime checks are stopped.</span>
-    <button type="button" class="underline underline-offset-2 hover:no-underline" onclick={checkAgain}>
-      Check again
-    </button>
-  </div>
+    {#snippet actions()}<Button size="sm" variant="outline" class="h-8 max-md:h-11" onclick={checkAgain}>Check again</Button>{/snippet}
+  </Notice>
 {/if}

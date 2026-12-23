@@ -26,6 +26,7 @@
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import MoreActions from '$lib/components/app/MoreActions.svelte';
   import Trash2 from '@lucide/svelte/icons/trash-2';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   const orgId = $derived($organizationStore.currentOrganization?.id ?? null);
   const role = $derived($organizationStore.currentOrganization?.role ?? null);
@@ -342,9 +343,7 @@
   {/if}
 
   {#if seenUnavailable && !loading}
-    <p role="status" class="rounded-md border border-warning/40 px-3 py-2 text-sm text-muted-foreground">
-      The models called in the last 7 days could not be read. Only those with a price of yours are listed.
-    </p>
+    <Notice tone="warning" compact text="The models called in the last 7 days could not be read. Only those with a price of yours are listed." />
   {/if}
 
   <Card>

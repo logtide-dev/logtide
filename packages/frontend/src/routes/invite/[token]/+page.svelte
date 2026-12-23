@@ -16,8 +16,8 @@
   import Clock from '@lucide/svelte/icons/clock';
   import CheckCircle from '@lucide/svelte/icons/check-circle';
   import XCircle from '@lucide/svelte/icons/x-circle';
-  import AlertCircle from '@lucide/svelte/icons/alert-circle';
   import LogIn from '@lucide/svelte/icons/log-in';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface InvitationPreview {
     email: string;
@@ -222,28 +222,14 @@
           </div>
 
           {#if emailMismatch}
-            <div class="flex items-start gap-3 p-4 bg-warning/10 border border-warning/30 rounded-lg">
-              <AlertCircle class="w-5 h-5 text-warning-text flex-shrink-0 mt-0.5" />
-              <div class="text-sm mt-4">
-                <p class="font-medium text-warning-text">Email mismatch</p>
-                <p class="text-muted-foreground mt-1">
-                  This invitation was sent to <strong>{invitation.email}</strong>, but you're logged in as <strong>{user?.email}</strong>.
-                </p>
-                <p class="text-muted-foreground mt-1">
-                  Please log out and log in with the correct account to accept this invitation.
-                </p>
-              </div>
-            </div>
+            <Notice tone="warning" title="Email mismatch">
+              <p>This invitation was sent to <strong>{invitation.email}</strong>, but you're logged in as <strong>{user?.email}</strong>.</p>
+              <p class="mt-1">Please log out and log in with the correct account to accept this invitation.</p>
+            </Notice>
           {/if}
 
           {#if error}
-            <div class="flex items-start gap-3 p-4 bg-destructive/10 border border-destructive/30 rounded-lg">
-              <XCircle class="w-5 h-5 text-destructive-text flex-shrink-0 mt-0.5" />
-              <div class="text-sm mt-4">
-                <p class="font-medium text-destructive-text">Error</p>
-                <p class="text-muted-foreground mt-1">{error}</p>
-              </div>
-            </div>
+            <Notice tone="danger" title="Error" text={error} />
           {/if}
         </CardContent>
 

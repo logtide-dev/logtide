@@ -31,10 +31,10 @@
   import Bell from '@lucide/svelte/icons/bell';
   import BellOff from '@lucide/svelte/icons/bell-off';
   import Check from '@lucide/svelte/icons/check';
-  import Info from '@lucide/svelte/icons/info';
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
+  import Notice from '$lib/components/app/Notice.svelte';
+  import GoLink from '$lib/components/app/GoLink.svelte';
 
   const EVENTS_LIMIT = 50;
 
@@ -267,33 +267,19 @@
       </div>
 
       {#if host.status === 'stale'}
-        <div
-          class="flex items-start gap-3 rounded-lg border border-warning/30 bg-warning/10 p-4 text-sm"
-          role="status"
-          data-testid="stale-banner"
-        >
-          <TriangleAlert class="mt-0.5 h-4 w-4 shrink-0 text-warning-text" aria-hidden="true" />
-          <p>
+        <Notice tone="warning" data-testid="stale-banner">
             <!-- The space is written out: Svelte drops the one at the start of a block. -->
             This host stopped reporting{#if host.lastSeenAt}{' '}(last data <Timestamp value={host.lastSeenAt} relative />){/if}.
             The agent may be stopped or the host may be down. The values below are the last known ones.
-          </p>
-        </div>
+        </Notice>
       {/if}
 
       {#if host.isVirtual}
-        <div
-          class="flex items-start gap-3 rounded-lg border border-info/30 bg-info/10 p-4 text-sm"
-          role="status"
-          data-testid="vm-banner"
-        >
-          <Info class="mt-0.5 h-4 w-4 shrink-0 text-info-text" aria-hidden="true" />
-          <p>
+        <Notice data-testid="vm-banner">
             This host is a virtual machine. Disk SMART data, temperatures, fans and power sensors are not
             exposed inside a VM, so those sections stay empty. Run the agent on the hypervisor to monitor the
             physical hardware.
-          </p>
-        </div>
+        </Notice>
       {/if}
 
       <HardwareFindings findings={host.findings} muted={host.muted} />
@@ -337,12 +323,9 @@
       <section class="rounded-lg border bg-card" aria-labelledby="hw-events-title" data-testid="events-section">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
           <h2 id="hw-events-title" class="text-sm font-medium">Recent hardware events</h2>
-          <a
-            class="text-xs text-primary-text hover:underline"
-            href={buildHardwareLogsUrl(host.projectId, host.hostName)}
-          >
+          <GoLink class="text-xs" href={buildHardwareLogsUrl(host.projectId, host.hostName)}>
             View in Logs
-          </a>
+          </GoLink>
         </div>
         {#if eventsError}
           <p class="px-4 py-3 text-sm text-destructive-text" role="alert">Could not load events: {eventsError}</p>
@@ -353,12 +336,9 @@
         {:else}
           <HardwareEventsList {events} />
         {/if}
-        <div class="border-t px-4 py-3 text-xs text-muted-foreground">
-          Get notified about kernel and BMC hardware events:
-          <a class="text-primary-text underline underline-offset-2" href={HARDWARE_PACK_URL} data-testid="pack-link">
-            enable the Hardware Health detection pack
-          </a>
-          in Alerts.
+        <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t px-4 py-3 text-xs text-muted-foreground">
+          <span>To be notified about kernel and BMC hardware events, enable the Hardware Health detection pack.</span>
+          <GoLink class="text-xs" href={HARDWARE_PACK_URL} data-testid="pack-link">Open the detection pack</GoLink>
         </div>
       </section>
     </div>
