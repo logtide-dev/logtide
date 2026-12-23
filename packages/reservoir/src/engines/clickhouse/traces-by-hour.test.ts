@@ -841,7 +841,9 @@ describe('ClickHouse traces by hour (integration)', { timeout: slow(30_000) }, (
   }, slow(60_000));
 
   it('a traces_hourly of a build before the index on end_time gets it', async () => {
-    await start();
+    // its own pass must not bring the index back in between
+    await start({ tracesByHourOptions: { ...FAST, passMs: 1e9 } });
+    await settledDown();
     await command(`ALTER TABLE ${HOURLY} DROP INDEX end_min`);
     const indexed = async () => count('system.data_skipping_indices', `database = currentDatabase() AND table = '${HOURLY}' AND name = 'end_min'`);
     expect(await indexed()).toBe(0);
