@@ -44,7 +44,7 @@ describe('incidents about a person, for members', () => {
   async function scored(user = NAME, title?: string) {
     const s = await setup();
     await enable(s, { users: true });
-    const rules = await Promise.all(times(20, (i) => s.rule('low', i === 0 ? title : undefined)));
+    const rules = await Promise.all(times(20, () => s.rule('low', title)));
     await batch(s, rules.map((rule) => ({ rule, metadata: { user } })));
     const [incident] = await riskIncidents(s.orgId);
     expect(incident.detection_count).toBe(20);

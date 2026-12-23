@@ -253,7 +253,7 @@ export async function registerSiemSseRoutes(fastify: FastifyInstance) {
         };
 
         const forReader = async (rows: IncidentListItem[]) =>
-          rows.length === 0 || (await seesPeople(query.organizationId, user.id))
+          !rows.some((i) => i.source === 'sigma') || (await seesPeople(query.organizationId, user.id))
             ? rows
             : incidentsForMembers(query.organizationId, rows);
 
