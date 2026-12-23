@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { actsNow, productionActions, servicesInWords, settingsInWords } from './detector-text';
+import { actsNow, KIND_TEXT, productionActions, servicesInWords, settingsInWords, silenceCondition } from './detector-text';
 import { testResult } from './test-text';
 
 const travel = (over = {}, config = {}) => ({
@@ -30,8 +30,20 @@ describe('a detector in words', () => {
     expect(settingsInWords({ ...travel(), type: 'log_volume', config: { services, timezone: 'UTC', sensitivity: 'low' } }, '')).toEqual({
       watches: '4 services: api, web and 2 more.',
       limits: 'Sensitivity low, compared with the same hour of the week (UTC).',
-      then: 'Severity High, tells the alert channels of the organization.',
+      then: 'Severity High, tells owners and admins in the app and the alert channels of the organization.',
     });
+  });
+
+  it('says who a volume detector tells, what silence it hears and what misleads it', () => {
+    const volume = { type: 'log_volume' as const, opensIncident: false, channelIds: ['a'] };
+    expect(actsNow(volume)).toBe('Tells owners and admins in the app, and 1 chosen channel.');
+    expect(productionActions({ ...volume, channelIds: [] })).toBe(
+      'It will tell owners and admins in the app, and the alert channels of the organization (owners and admins by email if there are none).',
+    );
+    expect(KIND_TEXT.log_volume.fires).toMatch(/in-app notice/);
+    expect(KIND_TEXT.log_volume.cannotSee.join(' ')).toMatch(/no calendar/);
+    expect(silenceCondition('medium')).toContain('9 of every 10');
+    expect(silenceCondition('low')).toContain('20 logs or more');
   });
 
   it('counts the services and what a test found', () => {

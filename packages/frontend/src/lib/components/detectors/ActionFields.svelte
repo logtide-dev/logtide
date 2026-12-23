@@ -51,7 +51,8 @@
     <ChannelSelector selectedIds={channelIds} onSelectionChange={(ids) => (channelIds = ids)} />
     {#if type === 'log_volume'}
       <p class="text-sm text-muted-foreground">
-        With none chosen, the alert channels of the organization are told, or owners and admins by email.
+        Owners and admins always get an in-app notice. With no channel chosen, the alert channels of the organization are
+        told, or owners and admins by email if there are none.
       </p>
     {/if}
   </div>

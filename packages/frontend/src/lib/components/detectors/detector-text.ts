@@ -7,6 +7,9 @@ export const KIND_LABELS: Record<DetectorType, string> = {
   log_volume: 'Log volume',
 };
 
+/** As the server allows (MAX_DETECTORS_PER_ORGANIZATION). */
+export const MAX_DETECTORS = 20;
+
 export interface KindText {
   sees: string;
   /** One case it would notice, for somebody who has never used one. */
@@ -27,11 +30,13 @@ export const KIND_TEXT: Record<DetectorType, KindText> = {
       'Users whose name is redacted in your logs.',
       'With masked IP addresses, the lists of VPN and office addresses cannot be applied.',
     ],
-    fires: 'Opens a security incident and, if you choose channels, tells them.',
+    fires:
+      'Opens a security incident, announced like any new one: in the app to every member if it is high or critical, else to owners and admins, and to channels or by email. With incidents off, only the channels you choose are told.',
   },
   log_volume: {
     sees: 'A service that writes far more logs or far more errors than usual, or that stops writing, compared with the same hour of the week.',
-    example: 'The nightly export usually writes 2,000 logs on Monday at 3:00. This Monday it wrote none.',
+    example:
+      'The checkout service writes logs around the clock, about 2,000 every 15 minutes on a Monday morning. This Monday at 9:00 it writes none.',
     needs: 'At least 14 days of logs for the service. You choose the services one by one and try each on its own past first.',
     cannotSee: [
       'Anything written inside the logs: only how many there are, and how many are errors.',
@@ -40,8 +45,10 @@ export const KIND_TEXT: Record<DetectorType, KindText> = {
       'Slow growth (about 10 percent a week), or a new level seen on 3 days out of 7: it becomes the usual.',
       'Services that write in irregular bursts would raise too many alerts and are marked "too irregular".',
       'The silence of a quiet or part time service. It is told only for services that write in at least 9 of 10 windows, at hours where they always wrote and usually write 10 logs or more in 15 minutes (20 on Low). For a job that runs now and then, a "log heartbeat" monitor is made for that.',
+      'Holidays: there is no calendar of them, so a service that stops on a holiday, and usually writes on that day of the week, can be told as silent.',
     ],
-    fires: 'Tells your channels. It never opens a security incident. In test, nothing is sent.',
+    fires:
+      'Owners and admins get an in-app notice, and the channels you choose are told, else the alert channels of the organization, else owners and admins by email. It never opens a security incident. In test, nothing is sent.',
   },
 };
 
@@ -70,8 +77,8 @@ function actions(detector: Acting, tell: string, open: string, record: string): 
   const told = `${channels} chosen ${channels === 1 ? 'channel' : 'channels'}`;
   if (detector.type === 'log_volume') {
     return channels
-      ? `${tell} ${told}.`
-      : `${tell} the alert channels of the organization, or owners and admins by email if there are none.`;
+      ? `${tell} owners and admins in the app, and ${told}.`
+      : `${tell} owners and admins in the app, and the alert channels of the organization (owners and admins by email if there are none).`;
   }
   if (detector.opensIncident) {
     return channels
@@ -109,7 +116,7 @@ export function settingsInWords(detector: Pick<Detector, 'type' | 'config' | 'se
     return {
       watches: `${count(names.length, 'service')}: ${few(names)}.`,
       limits: `Sensitivity ${c.sensitivity}, compared with the same hour of the week (${c.timezone}).`,
-      then: `${severity}, tells ${channels ? count(channels, 'channel') : 'the alert channels of the organization'}.`,
+      then: `${severity}, tells owners and admins in the app and ${channels ? count(channels, 'channel') : 'the alert channels of the organization'}.`,
     };
   }
   const c = detector.config as unknown as TravelConfig;
@@ -146,6 +153,10 @@ export function servicesInWords(services: VolumeStatus['services']): string {
     .map(([n, text]) => `${n.toLocaleString('en-US')} ${text}`)
     .join(', ');
 }
+
+/** Which services can be told as silent: said where they are chosen. */
+export const silenceCondition = (sensitivity: Sensitivity) =>
+  `A silence is noticed only for a service that writes in at least 9 of every 10 windows of 15 minutes, at hours where it always wrote and usually writes ${sensitivity === 'low' ? 20 : 10} logs or more.`;
 
 export const SENSITIVITY_TEXT: Record<Sensitivity, string> = {
   low: 'Low: fewer alerts. At least 200 logs or 50 errors in 15 minutes, and far above usual.',

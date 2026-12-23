@@ -24,7 +24,7 @@
   import CircleCheck from '@lucide/svelte/icons/circle-check';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import Hourglass from '@lucide/svelte/icons/hourglass';
-  import { SENSITIVITY_TEXT } from './detector-text';
+  import { SENSITIVITY_TEXT, silenceCondition } from './detector-text';
 
   interface Props {
     organizationId: string;
@@ -208,6 +208,8 @@
       <p class="text-sm text-muted-foreground">Monday at 9 is compared with other Mondays at 9 in this zone.</p>
     </div>
   </div>
+
+  <p class="text-sm text-muted-foreground">{silenceCondition(sensitivity)}</p>
 
   {#if error}
     <p role="alert" class="text-sm text-destructive-text">{error}</p>
