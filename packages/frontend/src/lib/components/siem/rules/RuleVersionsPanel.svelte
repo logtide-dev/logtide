@@ -195,7 +195,7 @@
             {#if detailError}
               <p role="alert" class="text-sm text-destructive-text">
                 {detailError}
-                <button type="button" class="underline underline-offset-2" onclick={() => show(v.version)}>Retry</button>
+                <Button variant="outline" size="sm" class="ml-1 h-7 px-2 text-xs max-md:h-11" onclick={() => show(v.version)}>Retry</Button>
               </p>
             {:else if !detail}
               <p class="flex items-center gap-2 text-sm text-muted-foreground"><Spinner size="sm" /> Loading changes</p>

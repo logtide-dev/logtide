@@ -2,6 +2,7 @@
   import type { SigmaRuleDetail } from '@logtide/shared';
   import { sigmaTuningAPI } from '$lib/api/sigma-tuning';
   import { toastStore } from '$lib/stores/toast';
+  import Notice from '$lib/components/app/Notice.svelte';
   import { Button } from '$lib/components/ui/button';
   import { Checkbox } from '$lib/components/ui/checkbox';
   import Spinner from '$lib/components/Spinner.svelte';
@@ -45,9 +46,8 @@
   }
 </script>
 
-<div class="max-w-3xl space-y-3 rounded-md border border-warning/50 bg-warning/10 px-3 py-3 text-sm">
+<Notice compact tone="warning" title="Webhook address without effect">
   <div class="space-y-1">
-    <h3 class="font-semibold">Webhook address without effect</h3>
     <p>
       An earlier version stored a webhook address{#if host}{' '}(<span class="break-all font-mono">{host}</span>){/if} on this rule. LogTide never calls it.
     </p>
@@ -60,16 +60,18 @@
       <p>An owner or admin can make a notification channel of it.</p>
     {/if}
   </div>
-  {#if canManage}
-    {#if others > 0}
-      <label class="flex items-center gap-2">
-        <Checkbox checked={all} onCheckedChange={(v) => (all = v === true)} />
-        Also for the {others === 1 ? 'other rule' : `${others.toLocaleString('en-US')} other rules`} with this address
-      </label>
-    {/if}
-    <Button variant="outline" onclick={convert} disabled={saving}>
-      {#if saving}<Spinner size="sm" />{/if}
-      Make a channel of it
-    </Button>
+  {#if canManage && others > 0}
+    <label class="mt-2 flex items-center gap-2 max-md:min-h-11">
+      <Checkbox checked={all} onCheckedChange={(v) => (all = v === true)} />
+      Also for the {others === 1 ? 'other rule' : `${others.toLocaleString('en-US')} other rules`} with this address
+    </label>
   {/if}
-</div>
+  {#snippet actions()}
+    {#if canManage}
+      <Button variant="outline" size="sm" class="max-md:h-11" onclick={convert} disabled={saving}>
+        {#if saving}<Spinner size="sm" />{/if}
+        Make a channel of it
+      </Button>
+    {/if}
+  {/snippet}
+</Notice>

@@ -16,6 +16,7 @@
   import { exceptionSentence } from '$lib/components/siem/shared/exception-text';
   import RowMenu from '$lib/components/siem/shared/RowMenu.svelte';
   import * as Dialog from '$lib/components/ui/dialog';
+  import Notice from '$lib/components/app/Notice.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import { Button } from '$lib/components/ui/button';
@@ -120,7 +121,9 @@
 </script>
 
   {#if error}
-    <p role="alert" class="text-sm text-destructive-text">{error} <Button variant="link" onclick={load}>Retry</Button></p>
+    <Notice compact tone="danger" title="Could not load the exceptions" text={error}>
+      {#snippet actions()}<Button variant="outline" size="sm" class="max-md:h-11" onclick={load}>Retry</Button>{/snippet}
+    </Notice>
   {:else if exceptions.length > 0}
     <ul class="divide-y divide-border rounded-md border text-sm" aria-label="Exceptions of this detector">
       {#each exceptions as e (e.id)}
