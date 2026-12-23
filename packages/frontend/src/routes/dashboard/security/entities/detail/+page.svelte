@@ -160,7 +160,7 @@
       breadcrumbs={[{ label: 'Entities', href: '/dashboard/security/entities' }, { label: entity.value }]}
       primary={newestOpen ? asSnippet(incidentButton) : undefined}
       more={[
-        { label: 'All its detections', href: detectionsHref({ entity: { type: entity.type, value: entity.value } }) },
+        { label: 'Its detections', href: detectionsHref({ entity: { type: entity.type, value: entity.value } }) },
         ...(canManage
           ? [
               entity.excluded
