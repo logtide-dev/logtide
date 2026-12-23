@@ -10,11 +10,13 @@
     detector: Detector;
     /** What it did in test: undefined while it is read, null when it cannot be. */
     summary: SigmaRuleTestSummary | null | undefined;
-    /** Volume detectors only: when the background job last judged this one. */
-    lastPassAt: string | null;
+    /** Volume detectors only: when the background job last judged this one, null before the first time, undefined when not known. */
+    lastPassAt?: string | null;
+    /** The checks have a problem, told at the top of the page. */
+    stale?: boolean;
   }
 
-  let { detector, summary, lastPassAt }: Props = $props();
+  let { detector, summary, lastPassAt, stale = false }: Props = $props();
 
   const live = $derived(detector.state === 'test' || detector.state === 'production');
 </script>
@@ -46,12 +48,10 @@
       {:else}
         Has not fired yet.
       {/if}
-      {#if detector.type === 'log_volume'}
-        {#if lastPassAt}
-          Last checked <Timestamp value={lastPassAt} relative />.
-        {:else}
-          Not checked yet: the first check comes within a few minutes.
-        {/if}
+      {#if lastPassAt}
+        Last checked <Timestamp value={lastPassAt} relative />.
+      {:else if lastPassAt === null}
+        Not checked yet{stale ? '' : ': the first check comes within a few minutes'}.
       {/if}
     </p>
   {/if}

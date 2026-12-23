@@ -252,7 +252,7 @@
     {#if volume}<VolumeNotices status={volume.status} {problem} />{/if}
 
     <div class="space-y-4">
-      <DetectorSummary {detector} summary={testSummary} lastPassAt={volume?.status.lastPassAt ?? null} />
+      <DetectorSummary {detector} summary={testSummary} lastPassAt={volume?.status.lastPassAt} stale={problem !== null} />
 
       {#if volume}
         <VolumeStatus status={volume.status} stale={problem !== null} />
