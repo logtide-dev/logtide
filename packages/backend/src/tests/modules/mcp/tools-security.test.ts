@@ -181,10 +181,19 @@ describe('MCP security tools', () => {
     const w = await world();
     const tools = (b: { result: { tools: { name: string }[] } }) => b.result.tools.map((t) => t.name).sort();
     expect(tools(await rpc(await token(w, [w.p1.id]), 'tools/list'))).toEqual([
+      'get_attack_coverage',
+      'get_attack_technique',
+      'get_compliance_report',
+      'get_coverage_next_steps',
+      'get_detector',
+      'get_entity',
       'get_incident',
       'get_sigma_rule',
       'list_detection_packs',
       'list_detections',
+      'list_detectors',
+      'list_entities',
+      'list_exceptions',
       'list_incidents',
       'list_projects',
       'list_sigma_rules',

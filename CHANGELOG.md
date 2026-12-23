@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **MCP: the detection features of this version**. New tools read detectors with their questions, addresses, hosts and accounts by risk score with the reason of each score (`get_entity`), exceptions, ATT&CK coverage with what to do next, and the evidence for a compliance standard; Sigma rules say whether they can match, and errors show their linked issue. With write access an assistant can add an exception (`create_exception`), answer the question of a detector about an address, and create or link the issue of an error: creating shows the draft first and sends it only when confirmed. These four need a personal access token. Scores of people, and the account behind a risk incident, are shown to owners and admins only. See `https://logtide.dev/docs/mcp/`.
+
 ### Fixed
 
 - **Syslog in RFC 5424 and in the forward format of rsyslog was read wrong** (wrong host and time, text cut at the first colon), and RFC 3164 lines without a colon after the program lost part of their text. The format is now read line by line, and a line that matches none arrives whole. With the `logging` profile, take `fluent-bit.conf`, `parsers.conf` and `map_syslog_level.lua` together from this version and recreate the `fluent-bit` container: replacing the compose file does not update them.
