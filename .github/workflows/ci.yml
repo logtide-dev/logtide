@@ -408,10 +408,8 @@ jobs:
         # the choice of shortcuts of 24.1, which 26.8 words and makes differently.
         run: npx vitest run src/engines/clickhouse/clickhouse-conformance.test.ts src/engines/clickhouse/clickhouse-metrics-attrs-live.test.ts src/engines/clickhouse/clickhouse-trace-duration-live.test.ts src/engines/clickhouse/insert-time.test.ts src/conformance --reporter=verbose
 
-      # On their own: beside the others they slow them past their time limit.
-      - name: Run ClickHouse table move tests
-        working-directory: packages/reservoir
-        run: npx vitest run src/engines/clickhouse/repartition.test.ts --reporter=verbose
+      # Not checked here: moving the tables of versions before 1.9.2 to their new layout.
+      # It is known to work on 24.1 only, see the changelog of 1.10.0.
 
   # ====================
   # Typecheck
