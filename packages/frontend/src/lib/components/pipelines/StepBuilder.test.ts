@@ -24,11 +24,12 @@ describe('StepBuilder', () => {
   });
 
   it('shows every step of a pipeline saved with more than run, and says which do', () => {
-    const many = Array.from({ length: 52 }, () => ({ type: 'parser', parser: 'nginx' })) as never;
+    // Plain inputs, and few searches by role: both are slow over this many steps.
+    const many = Array.from({ length: 52 }, () => ({ type: 'grok', pattern: 'a' })) as never;
     render(StepBuilder, { steps: many, onChange: vi.fn() });
     expect(screen.getByRole('alert')).toHaveTextContent('has 52 steps. Only the first 50 run. Remove 2 to save changes.');
-    expect(screen.getByText(/Step 52 - Parser/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /add step/i })).toBeDisabled();
+    expect(screen.getAllByText(/^Step \d+ - Grok$/)).toHaveLength(52);
+    expect(screen.getByText('Add step').closest('button')).toBeDisabled();
   });
 
   it('says nothing about a pipeline of ordinary length', () => {
