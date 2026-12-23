@@ -484,14 +484,14 @@ describe('risk score beside rule grouping', () => {
     expect(await rows()).toEqual([]);
   });
 
-  it('says who a risk incident of a user is about only inside LogTide', async () => {
+  it('does not say in a notice who a risk incident of a user is about', async () => {
     const s = await setup();
     await enable(s, { users: true });
     const rules = [];
     for (let i = 0; i < 20; i++) rules.push(await s.rule('low'));
     await batch(s, times(20, (i) => ({ rule: rules[i], metadata: { user: 'mario' } })));
     const [incident] = await riskIncidents(s.orgId);
-    expect(incident.title).toBe('High risk user: mario');
+    expect(incident.title).toBe('A user account reached the risk threshold');
     await flushNotices(s.orgId);
 
     const channel = await notificationChannelsService.createChannel(s.orgId, {
@@ -506,11 +506,11 @@ describe('risk score beside rule grouping', () => {
 
     expect(sent).toHaveBeenCalled();
     const out = JSON.stringify(sent.mock.calls);
-    expect(out).toContain('High risk user');
+    expect(out).toContain('A user account reached the risk threshold');
     expect(out).toContain(incident.id);
     expect(out).not.toContain('mario');
     const inApp = await db.selectFrom('notifications').select('title').where('organization_id', '=', s.orgId).execute();
-    expect(inApp.map((n) => n.title)).toContain('High risk user: mario');
+    expect(inApp.map((n) => n.title)).toContain('A user account reached the risk threshold');
   });
 
   it('computes the list once a minute, until something changes it', async () => {

@@ -17,11 +17,13 @@ import {
   SEVERITIES,
   type IncidentBulkResult,
   type IncidentDetailResponse,
+  type IncidentListItem,
   type IncidentSortKey,
   createExceptionSchema,
   withoutNames,
 } from '@logtide/shared';
 import { hiddenNames } from './hidden-names.js';
+import { riskAccounts } from '../siem/risk/account.js';
 import { USER_RISK_TITLE, userRiskIncidents } from '../siem/risk/outgoing.js';
 import { auditTargetOf, findSources } from '../siem/detection-source-lookup.js';
 import { db } from '../../database/index.js';
@@ -67,6 +69,20 @@ async function withOutsideTitles<T extends { id: string; title: string; tlp?: st
   return incidents.map((i) =>
     i.tlp === 'RED' ? i : { ...i, title: scored.has(i.id) ? USER_RISK_TITLE : withoutNames(i.title, names) }
   );
+}
+
+/** Adds whom a risk score opened an incident for, when the caller is an owner or admin right now. */
+async function withRiskAccounts(
+  request: FastifyRequest,
+  organizationId: string,
+  incidents: IncidentListItem[]
+): Promise<IncidentListItem[]> {
+  const ids = incidents.filter((i) => i.source === 'sigma').map((i) => i.id);
+  if (ids.length === 0 || !(await organizationsService.isOwnerOrAdmin(organizationId, currentUser(request).id))) {
+    return incidents;
+  }
+  const accounts = await riskAccounts(organizationId, ids);
+  return incidents.map((i) => (accounts.has(i.id) ? { ...i, riskAccount: accounts.get(i.id) } : i));
 }
 
 const listQuerySchema = z.object({
@@ -295,7 +311,8 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
       const query = listQuerySchema.parse(request.query);
       if (!(await requireMember(request, reply, query.organizationId))) return reply;
 
-      return reply.send(await incidentsService.list(await listFilters(request, query, opts.defaultSort)));
+      const page = await incidentsService.list(await listFilters(request, query, opts.defaultSort));
+      return reply.send({ ...page, incidents: await withRiskAccounts(request, query.organizationId, page.incidents) });
     } catch (error) {
       return handleError(error, request, reply, 'Failed to list incidents');
     }
@@ -585,7 +602,7 @@ export function registerIncidentRoutes(fastify: FastifyInstance, opts: IncidentR
       );
 
       const response: IncidentDetailResponse = {
-        incident,
+        incident: (await withRiskAccounts(request, organizationId, [incident]))[0],
         ...(withheldNames.length > 0 && { withheldNames }),
         detections,
         detectionSummary,

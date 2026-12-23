@@ -7,8 +7,9 @@
  * sorted, then the incident (see grouping/store.ts). Two entities that share a
  * detection therefore never decide at the same time.
  */
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
+import { withoutNames } from '@logtide/shared';
 import { db } from '../../../database/connection.js';
 import type { PendingNoticeRow } from '../../../database/types.js';
 import { sourceIdOf } from '../detection-source.js';
@@ -34,6 +35,7 @@ import {
   type Trx,
 } from '../grouping/store.js';
 import { highestSeverity, isMoreSevere, opensIncident } from '../grouping/thresholds.js';
+import { entityPath, marker, nameOf } from './account.js';
 import { groupedScore, type GroupedScore } from './grouped.js';
 import { listGroups, standings, type Standing } from './groups.js';
 import {
@@ -53,6 +55,7 @@ import {
   type EntityRef,
   type HistoryRow,
 } from './history.js';
+import { USER_RISK_TITLE } from './outgoing.js';
 import { opensNow, POINTS, scoreAt } from './score.js';
 import { loadRiskSettings, scoredSince, shareSettingsLock } from './settings.js';
 import type { Contribution } from './types.js';
@@ -592,9 +595,6 @@ async function takeKeys(trx: Trx, scope: Scope, entity: EntityRef, incidentId: s
   }
 }
 
-/** Entity names are not written in the history: a user's is deleted with their score. */
-const marker = (entity: EntityRef) => createHash('sha256').update(riskKey(entity.type, entity.value)).digest('hex');
-
 /** Whether rule grouping would open an incident from what a key received in the last hour. */
 async function wouldOpen(trx: Trx, scope: Scope, key: string, incidentId: string): Promise<boolean> {
   const rows = await trx
@@ -706,25 +706,14 @@ async function tellOfJoined(
   return news.length > 0;
 }
 
-/** A value masking replaced by its hash is not shown raw. */
-function nameOf(entity: EntityRef): string {
-  const hashed = /^\[HASH:([0-9a-f]+)\]$/.exec(entity.value);
-  return hashed ? `hidden value ${hashed[1].slice(0, 8)}` : entity.value;
-}
-
+/** The score of a person is for owners and admins: every member reads a title. */
 function titleOf(entity: EntityRef): string {
+  if (entity.type === 'user') return USER_RISK_TITLE;
   const who = nameOf(entity);
   const kind = entity.type === 'ip' ? 'address' : entity.type;
   // eslint-disable-next-line no-control-regex
   const title = `High risk ${kind}: ${who}`.replace(/[\u0000-\u001f\u007f]+/g, ' ');
   return title.length > 500 ? `${title.slice(0, 497)}...` : title;
-}
-
-/** Where the pages show what made the score. */
-function entityPath(entity: EntityRef, projectId: string | null): string {
-  const params = new URLSearchParams({ type: entity.type, value: entity.value });
-  if (projectId) params.set('projectId', projectId);
-  return `/dashboard/security/entities/detail?${params}`;
 }
 
 const minute = (at: Date) => at.toISOString().slice(0, 16).replace('T', ' ');
@@ -760,17 +749,20 @@ async function openIncident(
 ): Promise<string> {
   const id = randomUUID();
   const worst = highestSeverity(parts.map((p) => p.contribution.severity));
-  const rules = describeRules(parts.map((p) => p.row.ruleTitle));
-  // The score of a person is not written where every member reads it.
-  const reached =
-    history.entity.type === 'user'
-      ? 'The risk score of this user reached its threshold.'
-      : `The risk score reached ${score} (threshold ${standing.threshold}).`;
+  const ofUser = history.entity.type === 'user';
+  // Rules of external tools can spell the name in their title.
+  const rules = withoutNames(
+    describeRules(parts.map((p) => p.row.ruleTitle)),
+    ofUser ? [history.entity.value] : []
+  );
   const gathered = spread(parts);
   if (partial) gathered.text = `At least ${gathered.text}`;
   const path = entityPath(history.entity, scope.projectId);
   // The link early: notices cut long descriptions.
-  const why = `${reached} ${gathered.text} What made it: ${getFrontendUrl()}${path}`;
+  // Neither the score of a person nor who it is: every member reads this.
+  const why = ofUser
+    ? `The risk score of a user account reached its threshold. ${gathered.text} Owners and admins can see which account.`
+    : `The risk score reached ${score} (threshold ${standing.threshold}). ${gathered.text} What made it: ${getFrontendUrl()}${path}`;
   const facts = rows.length > 0 ? summarize(rows) : null;
   // Also what made earlier scores: whatever still names the entity.
   const own = await liveKeys(trx, scope, ownKeys(history.entity));
@@ -811,7 +803,7 @@ async function openIncident(
       metadata: {
         reason: 'risk_score',
         entityType: history.entity.type,
-        entityPath: path,
+        ...(!ofUser && { entityPath: path }),
         riskCrossed: marker(history.entity),
       },
     })

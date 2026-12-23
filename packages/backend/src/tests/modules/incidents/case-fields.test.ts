@@ -200,7 +200,7 @@ describe('CSV export', () => {
     expect(res.body).not.toContain('payroll-db');
     expect(res.body).not.toContain('maria.rossi');
     expect(res.body).toContain('Disk full on [name withheld]');
-    expect(res.body).toContain('High risk user,');
+    expect(res.body).toContain('A user account reached the risk threshold,');
     expect(res.body).toContain('Disk full on web-01');
   });
 

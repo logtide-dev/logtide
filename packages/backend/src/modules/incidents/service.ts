@@ -470,7 +470,8 @@ export class IncidentsService {
       fieldName: row.field_name,
       oldValue: row.old_value,
       newValue: row.new_value,
-      metadata: row.metadata,
+      // A hash of whom the score is about: a name one can think of could be checked against it.
+      metadata: row.metadata?.riskCrossed ? { ...row.metadata, riskCrossed: true } : row.metadata,
       createdAt: row.created_at,
       userName: row.user_name ?? undefined,
       userEmail: row.user_email ?? undefined,

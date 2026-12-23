@@ -66,7 +66,16 @@ export interface IncidentSourceRef {
   name: string;
 }
 
+/** The account whose risk score opened an incident. */
+export interface IncidentRiskAccount {
+  name: string;
+  /** Its page under Entities; null when the name is too long to be kept. */
+  path: string | null;
+}
+
 export interface IncidentListItem extends Incident {
+  /** Only in the list and the detail, and only for owners and admins. */
+  riskAccount?: IncidentRiskAccount;
   assignee: IncidentUserRef | null;
   project: IncidentProjectRef | null;
   /** null for sigma and manual incidents, or when the rule, monitor or hardware host was deleted. */
