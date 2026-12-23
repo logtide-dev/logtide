@@ -42,4 +42,10 @@ describe('Sigma |re safety', () => {
   it('still matches ordinary patterns', () => {
     expect(SigmaFieldMatcher.match('error 42', 'error [0-9]+', { modifier: 're' })).toBe(true);
   });
+
+  it('takes an expression that does not compile for one that matches nothing', () => {
+    for (const pattern of ['[b-a]', 'a{2,1}', '(?<n>a)(?<n>b)']) {
+      expect(SigmaFieldMatcher.match('ab', pattern, { modifier: 're' })).toBe(false);
+    }
+  });
 });

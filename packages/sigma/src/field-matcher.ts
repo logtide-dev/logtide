@@ -15,11 +15,13 @@
 import { BlockList, isIP } from 'node:net';
 import isSafeRegex from 'safe-regex2';
 import { boundedRegexTest, isRegexPoisoned } from './regex-guard.js';
+import { INLINE_STEPS, mayMatch, regexShape, type RegexShape } from './regex-shape.js';
 import { MAX_REGEX_PATTERN_LENGTH, splitInlineFlags } from './regex-source.js';
 import { parseFieldKey, type Comparator, type ParsedKey } from './modifiers.js';
 import { literalText, textMatcher, tooLongToMatch, WINDASH_CHARS, type Tick, type TextMatcher } from './value-pattern.js';
 
-const regexCache = new Map<string, boolean>();
+/** Null for an expression that is not run at all. */
+const regexCache = new Map<string, { shape: RegexShape | null; regex?: RegExp | null } | null>();
 const cidrCache = new Map<string, BlockList | null>();
 /** Every text of a log, for keywords. */
 const textCache = new WeakMap<object, Compared>();
@@ -48,6 +50,14 @@ export class ComparisonBudgetError extends Error {
   constructor() {
     super('The rule needs too many comparisons on this log and could not be evaluated: use fewer or simpler values');
     this.name = 'ComparisonBudgetError';
+  }
+}
+
+function compiled(pattern: string, flags: string): RegExp | null {
+  try {
+    return new RegExp(pattern, flags);
+  } catch {
+    return null;
   }
 }
 
@@ -156,6 +166,36 @@ const foldedTexts = (c: Compared) => (c.folded ??= c.texts.map((t) => t.toLowerC
 function textSet(c: Compared, cased: boolean): Set<string> {
   const present = (texts: string[]) => new Set(texts.filter((_, i) => c.values[i] !== null && c.values[i] !== undefined));
   return cased ? (c.set ??= present(c.texts)) : (c.foldedSet ??= present(foldedTexts(c)));
+}
+
+function collectText(value: unknown, into: string[], depth: number): void {
+  if (typeof value === 'string') into.push(value);
+  else if (typeof value === 'number') into.push(String(value));
+  else if (value && typeof value === 'object' && depth < MAX_TEXT_DEPTH) {
+    for (const inner of Object.values(value)) collectText(inner, into, depth + 1);
+  }
+}
+
+/** Every text of a log, wherever it is. */
+function everyText(logData: Record<string, any>): Compared {
+  let texts = textCache.get(logData);
+  if (!texts) {
+    const raw: string[] = [];
+    collectText(logData, raw, 0);
+    // Metadata is in a flattened log twice over, by path and by name: once is enough.
+    const distinct = [...new Set(raw)];
+    textCache.set(logData, (texts = { values: distinct, texts: distinct, present: true }));
+  }
+  return texts;
+}
+
+/** The texts keywords are searched in, in lower case. */
+export const foldedLogTexts = (logData: Record<string, any>): string[] => foldedTexts(everyText(logData));
+
+/** The texts a field is compared as, in lower case; null when the log does not have it. */
+export function foldedFieldTexts(logData: Record<string, any>, field: string, budget: Budget): string[] | null {
+  const found = compared(logData, field, budget);
+  return found.present ? foldedTexts(found) : null;
 }
 
 /** The rule values under one key, ready to be compared. */
@@ -379,14 +419,7 @@ export class SigmaFieldMatcher {
     issues?: MatchIssues,
     budget: Budget = newBudget()
   ): boolean {
-    let texts = textCache.get(logData);
-    if (!texts) {
-      const raw: string[] = [];
-      this.collectText(logData, raw, 0);
-      // Metadata is in a flattened log twice over, by path and by name: once is enough.
-      const distinct = [...new Set(raw)];
-      textCache.set(logData, (texts = { values: distinct, texts: distinct, present: true }));
-    }
+    const texts = everyText(logData);
     const context: ScalarContext = {
       key: { ...key, comparator: key.comparator ?? 'contains' },
       cased: caseSensitive || key.cased,
@@ -395,14 +428,6 @@ export class SigmaFieldMatcher {
     };
     const wanted = wantedFor(keywords, `keywords ${[key.comparator, key.windash, key.all, key.encodings, key.reFlags].join()}`, context.key, context.cased);
     return this.holds(texts, wanted, context, budget);
-  }
-
-  private static collectText(value: unknown, into: string[], depth: number): void {
-    if (typeof value === 'string') into.push(value);
-    else if (typeof value === 'number') into.push(String(value));
-    else if (value && typeof value === 'object' && depth < MAX_TEXT_DEPTH) {
-      for (const inner of Object.values(value)) this.collectText(inner, into, depth + 1);
-    }
   }
 
   /** One field value against one rule value. */
@@ -487,17 +512,27 @@ export class SigmaFieldMatcher {
 
     const pattern = inline.pattern;
     const key = `${flags}/${pattern}`;
-    let allowed = regexCache.get(key);
-    if (allowed === undefined) {
+    let known = regexCache.get(key);
+    if (known === undefined) {
       // Cheap static pre-filter. It is NOT sufficient (overlapping alternation
       // like (a|aa)+$ passes it), so the match itself is also time-boxed.
-      allowed = pattern.length <= MAX_REGEX_PATTERN_LENGTH && isSafeRegex(pattern);
+      const allowed = pattern.length <= MAX_REGEX_PATTERN_LENGTH && isSafeRegex(pattern);
+      known = allowed ? { shape: regexShape(pattern) } : null;
       if (regexCache.size >= 1000) regexCache.clear();
-      regexCache.set(key, allowed);
+      regexCache.set(key, known);
     }
-    if (!allowed) {
+    if (!known) {
       context.issues?.push('A regular expression is invalid or too expensive and was not run');
       return false;
+    }
+    const { shape } = known;
+    if (shape) {
+      if (!mayMatch(shape, value)) return false;
+      // Cheap whatever the text: no need to ask the worker, which costs more than the search.
+      if (shape.steps(value.length) <= INLINE_STEPS) {
+        if (known.regex === undefined) known.regex = compiled(pattern, flags);
+        return known.regex?.test(value) ?? false;
+      }
     }
     const matched = boundedRegexTest(pattern, flags, value);
     if (!matched && isRegexPoisoned(pattern, flags, undefined, value)) {

@@ -1,3 +1,4 @@
+import { CandidateIndex } from './candidate-index.js';
 import { SigmaConditionEvaluator } from './condition-evaluator.js';
 import { parseCondition, referencedSelections, selectionNames } from './condition-parser.js';
 import { ComparisonBudgetError, SigmaFieldMatcher } from './field-matcher.js';
@@ -121,13 +122,15 @@ export function loadRules(yaml: string | readonly string[], options: LoadOptions
     })
   );
   const list = [...rules.values()];
+  const index = new CandidateIndex(list.map((rule) => rule.detection));
 
   const evaluate = (event: SigmaEvent): Evaluation =>
     scoped(() => {
       const view = viewOf(event);
       const matches: RuleMatch[] = [];
       const undecided: UndecidedRule[] = [];
-      for (const rule of list) {
+      for (const position of index.candidates(view)) {
+        const rule = list[position];
         const { result, notes } = judge(rule.detection, view);
         if (result === null) undecided.push({ rule, reason: notes[0] });
         else if (result) {

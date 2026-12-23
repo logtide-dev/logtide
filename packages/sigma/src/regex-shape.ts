@@ -1,0 +1,203 @@
+/**
+ * Reads a regular expression without running it, to know which texts it cannot
+ * do without and how many steps it can take at worst. Expressions it does not
+ * understand have no shape, and are treated as if they could do anything.
+ */
+export interface RegexShape {
+  /** Every one of these lists has a text, in lower case, that a match contains. */
+  required: string[][];
+  /** The most steps a search of a text this long can take. */
+  steps(length: number): number;
+}
+
+/** An expression that takes no more than this may run on the calling thread: about a millisecond. */
+export const INLINE_STEPS = 1_000_000;
+
+/**
+ * `ways * length ** degree` is the most ways there are to match from one
+ * position, `size` the steps between two choices.
+ */
+interface Part {
+  required: string[][];
+  ways: number;
+  degree: number;
+  size: number;
+  /** The one character it stands for, when it is that simple. */
+  literal?: string;
+  /** Matches a position, not a character. */
+  zeroWidth?: boolean;
+}
+
+class NotUnderstood extends Error {}
+
+const ESCAPED: Record<string, string> = { t: '\t', n: '\n', r: '\r', f: '\f', v: '\v', 0: '\0' };
+
+class Reader {
+  private i = 0;
+  private depth = 0;
+
+  constructor(private readonly source: string) {}
+
+  read(): Part {
+    const part = this.alternatives();
+    if (this.i < this.source.length) throw new NotUnderstood();
+    return part;
+  }
+
+  private alternatives(): Part {
+    if (++this.depth > 32) throw new NotUnderstood();
+    const all = [this.sequence()];
+    while (this.source[this.i] === '|') {
+      this.i++;
+      all.push(this.sequence());
+    }
+    this.depth--;
+    if (all.length === 1) return all[0];
+    // One of the alternatives matches: the longest text of each will do.
+    const longest = all.map(({ required }) =>
+      required.reduce<string[] | null>((best, texts) => (!best || shortest(texts) > shortest(best) ? texts : best), null)
+    );
+    return {
+      required: longest.every((texts) => texts !== null) ? [[...new Set((longest as string[][]).flat())]] : [],
+      ways: all.reduce((sum, p) => sum + p.ways, 0),
+      degree: Math.max(...all.map((p) => p.degree)),
+      size: all.reduce((sum, p) => sum + p.size, 0),
+    };
+  }
+
+  private sequence(): Part {
+    const whole: Part = { required: [], ways: 1, degree: 0, size: 1 };
+    let run = '';
+    const endRun = () => {
+      if (run !== '') whole.required.push([run]);
+      run = '';
+    };
+    while (this.i < this.source.length && this.source[this.i] !== '|' && this.source[this.i] !== ')') {
+      const part = this.repeated(this.atom());
+      whole.ways *= part.ways;
+      whole.degree += part.degree;
+      whole.size += part.size;
+      if (part.literal !== undefined) {
+        run += part.literal;
+      } else if (!part.zeroWidth) {
+        endRun();
+        whole.required.push(...part.required);
+      }
+    }
+    endRun();
+    return whole;
+  }
+
+  private repeated(part: Part): Part {
+    const found = /^(?:([*+?])|\{(\d{1,4})(?:(,)(\d{1,4})?)?\})(\??)/.exec(this.source.slice(this.i, this.i + 12));
+    if (!found) return part;
+    if (part.zeroWidth) throw new NotUnderstood();
+    this.i += found[0].length;
+    const [, sign, low, comma, high] = found;
+    const min = sign ? (sign === '+' ? 1 : 0) : Number(low);
+    const max = sign ? (sign === '?' ? 1 : Infinity) : comma ? (high === undefined ? Infinity : Number(high)) : min;
+    const required = min === 0 ? [] : part.literal !== undefined ? [[part.literal]] : part.required;
+    const size = part.size * (min + 1);
+    if (part.ways === 1 && part.degree === 0) {
+      return max === Infinity
+        ? { required, ways: 2, degree: 1, size }
+        : { required, ways: Math.max(1, max - min + 1), degree: 0, size };
+    }
+    // Several ways each time around: they multiply.
+    return { required, ways: (max - min + 1) * part.ways ** max, degree: part.degree === 0 ? 0 : part.degree * max, size };
+  }
+
+  private atom(): Part {
+    const c = this.source[this.i++];
+    switch (c) {
+      case '(':
+        return this.group();
+      case '[':
+        return this.charClass();
+      case '.':
+        return any();
+      case '^':
+      case '$':
+        return position();
+      case '*':
+      case '+':
+      case '?':
+        throw new NotUnderstood();
+      case '\\':
+        return this.escape();
+      default:
+        return character(c);
+    }
+  }
+
+  private group(): Part {
+    const start = /^\?(?::|=|!|<=|<!|<[A-Za-z_]\w*>)/.exec(this.source.slice(this.i, this.i + 64))?.[0];
+    if (start) this.i += start.length;
+    else if (this.source[this.i] === '?') throw new NotUnderstood();
+    const inside = this.alternatives();
+    if (this.source[this.i++] !== ')') throw new NotUnderstood();
+    const look = start !== undefined && /^\?<?[=!]$/.test(start);
+    return look ? { ...inside, required: [], zeroWidth: true } : inside;
+  }
+
+  private charClass(): Part {
+    if (this.source[this.i] === '^') this.i++;
+    for (; this.i < this.source.length; this.i++) {
+      const c = this.source[this.i];
+      if (c === '\\') this.i++;
+      else if (c === ']') {
+        this.i++;
+        return any();
+      }
+    }
+    throw new NotUnderstood();
+  }
+
+  private escape(): Part {
+    const c = this.source[this.i++];
+    if (c === undefined) throw new NotUnderstood();
+    if ('dDwWsS'.includes(c)) return any();
+    if (c === 'b' || c === 'B') return position();
+    if (c === 'x' || c === 'u') {
+      const digits = this.source.slice(this.i, this.i + (c === 'x' ? 2 : 4));
+      if (digits.length !== (c === 'x' ? 2 : 4) || !/^[0-9a-fA-F]+$/.test(digits)) throw new NotUnderstood();
+      this.i += digits.length;
+      return character(String.fromCharCode(parseInt(digits, 16)));
+    }
+    if (c === '0' && /\d/.test(this.source[this.i] ?? '')) throw new NotUnderstood();
+    if (Object.prototype.hasOwnProperty.call(ESCAPED, c)) return character(ESCAPED[c]);
+    // Back references, \p, \c and \k among them.
+    if (/[A-Za-z0-9]/.test(c)) throw new NotUnderstood();
+    return character(c);
+  }
+}
+
+const any = (): Part => ({ required: [], ways: 1, degree: 0, size: 1 });
+const position = (): Part => ({ required: [], ways: 1, degree: 0, size: 1, zeroWidth: true });
+/** Beyond ASCII, capitals do not always pair up one to one. */
+const character = (c: string): Part => (c.charCodeAt(0) < 128 ? { ...any(), literal: c.toLowerCase() } : any());
+
+const shortest = (texts: string[]) => Math.min(...texts.map((t) => t.length));
+
+export function regexShape(pattern: string): RegexShape | null {
+  let whole: Part;
+  try {
+    whole = new Reader(pattern).read();
+  } catch (error) {
+    if (error instanceof NotUnderstood) return null;
+    throw error;
+  }
+  const { ways, degree, size, required } = whole;
+  return {
+    required,
+    // From every position, along every way, there and back. "^" is not trusted to save any.
+    steps: (length) => (length + 1) * ways * Math.max(1, length) ** degree * size * 2,
+  };
+}
+
+/** Whether a text has what the expression cannot do without. */
+export function mayMatch(shape: RegexShape, text: string): boolean {
+  if (shape.required.length === 0) return true;
+  const lower = text.toLowerCase();
+  return shape.required.every((texts) => texts.some((t) => lower.includes(t)));
+}
