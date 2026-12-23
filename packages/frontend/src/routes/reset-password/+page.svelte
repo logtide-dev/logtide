@@ -5,13 +5,13 @@
   import { authStore } from '$lib/stores/auth';
   import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '$lib/components/ui/card';
   import Button from '$lib/components/ui/button/button.svelte';
-  import { Alert, AlertDescription } from '$lib/components/ui/alert';
   import Spinner from '$lib/components/Spinner.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import CircleCheck from '@lucide/svelte/icons/circle-check';
   import PasswordStrengthField from '$lib/components/auth/PasswordStrengthField.svelte';
   import { isStrongPassword } from '$lib/utils/password-check';
   import { smallLogoPath } from '$lib/utils/theme';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   let token = $state<string | null>(null);
   let view = $state<'form' | 'success' | 'invalid'>('form');
@@ -106,9 +106,7 @@
       </CardHeader>
       <CardContent class="space-y-4">
         {#if errorMessage}
-          <Alert variant="destructive">
-            <AlertDescription>{errorMessage}</AlertDescription>
-          </Alert>
+          <Notice tone="danger" compact text={errorMessage} />
         {/if}
         <form onsubmit={handleSubmit} class="space-y-4" novalidate>
           <PasswordStrengthField

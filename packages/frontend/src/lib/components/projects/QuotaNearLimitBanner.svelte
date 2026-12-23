@@ -1,7 +1,8 @@
 <script lang="ts">
   import { getCapabilityUsage, type CapabilityUsage } from '$lib/api/usage';
-  import { Alert, AlertDescription } from '$lib/components/ui/alert';
   import Gauge from '@lucide/svelte/icons/gauge';
+  import Notice from '$lib/components/app/Notice.svelte';
+  import { Button } from '$lib/components/ui/button';
 
   interface Props {
     organizationId: string;
@@ -47,19 +48,12 @@
 </script>
 
 {#if canSee && near.length > 0}
-  <Alert data-testid="quota-near-limit-banner" class="border-amber-500/40 bg-amber-500/5">
-    <Gauge class="size-4 text-amber-600 dark:text-amber-400" />
-    <AlertDescription>
-      <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-        <ul class="space-y-0.5">
-          {#each near as cap (cap.capability)}
-            <li>{cap.description} is at {cap.percent.toLocaleString('en-US')}% of your plan limit.</li>
-          {/each}
-        </ul>
-        <a href={manageHref} class="text-sm font-medium underline underline-offset-4 hover:text-foreground">
-          View usage
-        </a>
-      </div>
-    </AlertDescription>
-  </Alert>
+  <Notice tone="warning" icon={Gauge} data-testid="quota-near-limit-banner">
+    <ul class="space-y-0.5">
+      {#each near as cap (cap.capability)}
+        <li>{cap.description} is at {cap.percent.toLocaleString('en-US')}% of your plan limit.</li>
+      {/each}
+    </ul>
+    {#snippet actions()}<Button size="sm" variant="outline" class="h-8 max-md:h-11" href={manageHref}>View usage</Button>{/snippet}
+  </Notice>
 {/if}

@@ -17,6 +17,7 @@
 	import { SelectField } from '$lib/components/ui/select';
 	import { Input } from '$lib/components/ui/input';
 	import Button from '$lib/components/ui/button/button.svelte';
+	import GoLink from '$lib/components/app/GoLink.svelte';
 
 	interface Props {
 		incident: IncidentListItem;
@@ -107,8 +108,8 @@
 		{/if}
 	</form>
 	{#if referenceLink}
-		<a class="col-start-2 truncate text-xs text-primary-text hover:underline" href={referenceLink} target="_blank" rel="noopener noreferrer">
+		<GoLink class="col-start-2 text-xs" href={referenceLink} target="_blank">
 			Open the reference
-		</a>
+		</GoLink>
 	{/if}
 </div>

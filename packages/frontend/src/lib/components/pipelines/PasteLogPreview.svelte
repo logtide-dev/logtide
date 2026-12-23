@@ -7,6 +7,7 @@
   import FlaskConical from '@lucide/svelte/icons/flask-conical';
   import CheckCircle from '@lucide/svelte/icons/check-circle';
   import AlertCircle from '@lucide/svelte/icons/alert-circle';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     organizationId: string;
@@ -59,10 +60,7 @@
 </Button>
 
 {#if error}
-  <div class="flex items-start gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive-text" role="alert">
-    <AlertCircle class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-    {error}
-  </div>
+  <Notice tone="danger" compact text={error} />
 {/if}
 
 {#if result}

@@ -33,6 +33,7 @@
     sortByLastDesc,
     valueRange,
   } from '$lib/utils/metrics-series';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     response: MetricQueryResponse | null;
@@ -98,12 +99,10 @@
 
 <div class="space-y-3">
   {#each queryErrors as q (q.id)}
-    <p class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive-text" role="alert">
-      Query {q.id}: {q.error}
-    </p>
+    <Notice tone="danger" compact text="Query {q.id}: {q.error}" />
   {/each}
   {#each warnings as w, i (i)}
-    <p class="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning-text" role="status">{w}</p>
+    <Notice tone="warning" compact text={w} />
   {/each}
   {#each capped as q (q.id)}
     <p class="text-sm text-muted-foreground" role="status">

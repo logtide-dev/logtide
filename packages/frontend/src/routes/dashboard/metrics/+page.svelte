@@ -52,6 +52,7 @@
     type KindFilter,
     type StatusFilter,
   } from '$lib/components/metrics/sources/source-model';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   // A background refresh that has not answered after this long stops counting.
   const STUCK_MS = 3 * 60_000;
@@ -496,7 +497,7 @@
     </ListFilters>
 
     {#if error}
-      <p class="text-sm text-destructive-text" role="alert">Could not refresh the list: {error}</p>
+      <Notice tone="danger" compact text="Could not refresh the list: {error}" />
     {/if}
 
     {#if nothingVisible}

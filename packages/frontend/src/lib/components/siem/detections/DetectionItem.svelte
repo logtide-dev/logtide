@@ -9,6 +9,8 @@
 	import { logLink } from '$lib/components/siem/shared/log-link';
 	import { buildTraceUrl } from '$lib/components/siem/incidents/incident-model';
 	import { detectionHref, detectionsHref, ENTITY_LABEL, entityText, SOURCE_LABEL, sourceHref, travelAnswerHref } from './detections-model';
+	import GoLink from '$lib/components/app/GoLink.svelte';
+	import { Button } from '$lib/components/ui/button';
 
 	interface Props {
 		detection: DetectionEvent;
@@ -66,16 +68,17 @@
 					{ENTITY_LABEL[e.type]}: {entityText(e.value)}
 				</a>
 			{/each}
-			<a class="text-primary-text hover:underline" href={logLink({ logId: d.logId, projectId: d.projectId, time: at })}>
+			<GoLink class="text-xs" href={logLink({ logId: d.logId, projectId: d.projectId, time: at })}>
 				Open log
-			</a>
-			<a class="text-primary-text hover:underline" href={detectionHref(d.id)}>Open detection</a>
+			</GoLink>
+			<GoLink class="text-xs" href={detectionHref(d.id)}>Open detection</GoLink>
 			{#if travelAnswerHref(d)}
-				<a class="text-primary-text hover:underline" href={travelAnswerHref(d)}>VPN, office or known place? Answer</a>
+				<Button size="sm" variant="outline" class="h-7 px-2 text-xs max-md:h-11" href={travelAnswerHref(d)}>VPN, office or known place? Answer</Button>
 			{/if}
-			<button
-				type="button"
-				class="inline-flex items-center gap-1 rounded-sm text-primary-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+			<Button
+				size="sm"
+				variant="ghost"
+				class="-mx-2 h-6 gap-1 px-2 text-xs max-md:h-11"
 				aria-expanded={open}
 				aria-controls="{uid}-details"
 				onclick={() => (open = !open)}
@@ -85,7 +88,7 @@
 				{:else}
 					<ChevronDown class="size-3.5" aria-hidden="true" /> Show details
 				{/if}
-			</button>
+			</Button>
 		</div>
 		{#if open}
 			<div id="{uid}-details" class="mt-3 space-y-3">

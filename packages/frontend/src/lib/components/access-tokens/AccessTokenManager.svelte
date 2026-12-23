@@ -24,7 +24,6 @@
   import Label from '$lib/components/ui/label/label.svelte';
   import { Checkbox } from '$lib/components/ui/checkbox';
   import { SelectField } from '$lib/components/ui/select';
-  import * as Alert from '$lib/components/ui/alert';
   import Spinner from '$lib/components/Spinner.svelte';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
@@ -38,6 +37,7 @@
   import McpConfigSnippet from './McpConfigSnippet.svelte';
   import Plus from '@lucide/svelte/icons/plus';
   import Trash2 from '@lucide/svelte/icons/trash-2';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     mode: 'organization' | 'personal';
@@ -372,7 +372,7 @@
   </div>
 
   {#if loadError}
-    <div class="text-sm text-destructive-text bg-destructive/10 p-3 rounded-md" role="alert">{loadError}</div>
+    <Notice tone="danger" compact text={loadError} />
   {:else}
     <ListPanel label="Access tokens" count={tokens.length} noun={['token', 'tokens']} {loading}>
     <DataTable {columns} rows={tokens} rowKey={(t: AccessTokenDto) => t.id} {loading} mobileRow={asCell<AccessTokenDto>(mobileRow)}>
@@ -448,9 +448,7 @@
             Pick at least one. Read lets the agent look at the data. Read and write also lets it change it.
           </p>
           {#if writeScopes.length > 0}
-            <Alert.Root variant="destructive">
-              <Alert.Description>{WRITE_WARNING}</Alert.Description>
-            </Alert.Root>
+            <Notice tone="warning" compact text={WRITE_WARNING} />
           {/if}
         </fieldset>
 
@@ -534,7 +532,7 @@
         </div>
 
         {#if error}
-          <div class="text-sm text-destructive-text bg-destructive/10 p-3 rounded-md" role="alert">{error}</div>
+          <Notice tone="danger" compact text={error} />
         {/if}
         </div>
 
@@ -561,13 +559,10 @@
       </DialogHeader>
 
       <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">
-        <Alert.Root variant="destructive">
-          <Alert.Title>Save this token now</Alert.Title>
-          <Alert.Description>
+        <Notice tone="warning" compact title="Save this token now">
             This is the only time you'll see this token. It will not be shown again. Copy it and store it
             securely. If you lose it, create a new one.
-          </Alert.Description>
-        </Alert.Root>
+          </Notice>
 
         <div class="space-y-2">
           <Label>Your access token</Label>

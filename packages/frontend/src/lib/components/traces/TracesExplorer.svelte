@@ -85,6 +85,7 @@
   import { compareUrl, traceDetailUrl } from '$lib/utils/trace-links';
   import { resolveTraceProject } from '$lib/utils/trace-resolve';
   import { stateTone } from '$lib/utils/severity';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   const LIVE_LIMIT_KEY = 'logtide_traces_livetail_limit';
   const RAIL_KEY = 'logtide_traces_rail';
@@ -1808,7 +1809,7 @@
       <p class="w-full text-xs text-muted-foreground md:text-right">
         <span id="traces-live-tail-why">{liveBlockedReason}</span>
         {#if liveSorted}
-          <button type="button" class="ml-1 text-primary-text hover:underline max-md:min-h-11" onclick={() => list.patch({ sortBy: 'start_time', sortOrder: 'desc' })}>Sort newest first</button>
+          <Button size="sm" variant="ghost" class="h-7 px-2 text-xs max-md:h-11" onclick={() => list.patch({ sortBy: 'start_time', sortOrder: 'desc' })}>Sort newest first</Button>
         {/if}
       </p>
     {/if}
@@ -1942,16 +1943,14 @@
 
         <div class="mb-4 space-y-2">
             {#if volumeError}
-              <div class="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-xs" role="alert">
-                <span class="text-muted-foreground">Could not load the volume chart: {volumeError}</span>
-                <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry volume" onclick={() => loadVolume()}>Retry</Button>
-              </div>
+              <Notice tone="warning" role="alert" compact text="Could not load the volume chart: {volumeError}">
+                {#snippet actions()}<Button size="sm" variant="outline" class="h-8 max-md:h-11" aria-label="Retry volume" onclick={() => loadVolume()}>Retry</Button>{/snippet}
+              </Notice>
             {/if}
             {#if histogramError}
-              <div class="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-xs" role="alert">
-                <span class="text-muted-foreground">Could not load the latency histogram: {histogramError}</span>
-                <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry histogram" onclick={() => loadHistogram()}>Retry</Button>
-              </div>
+              <Notice tone="warning" role="alert" compact text="Could not load the latency histogram: {histogramError}">
+                {#snippet actions()}<Button size="sm" variant="outline" class="h-8 max-md:h-11" aria-label="Retry histogram" onclick={() => loadHistogram()}>Retry</Button>{/snippet}
+              </Notice>
             {/if}
             {#if $isMobile}
               <Button

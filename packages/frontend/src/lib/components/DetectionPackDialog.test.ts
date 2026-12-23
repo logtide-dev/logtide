@@ -135,11 +135,11 @@ describe('DetectionPackDialog', () => {
     expect(selector.compareDocumentPosition(will) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('uses sentence case for the actions and mentions the Detection rules page', () => {
+  it('uses sentence case for the actions and mentions the Rules page', () => {
     render(DetectionPackDialog, { ...base, pack: pack() });
     expect(screen.getByRole('button', { name: 'Enable pack' })).toBeInTheDocument();
     expect(screen.getByText('Notification settings')).toBeInTheDocument();
-    expect(screen.getByText(/Detection rules page/)).toBeInTheDocument();
+    expect(screen.getByText(/from the Rules page/)).toBeInTheDocument();
   });
 
   it('enabled pack offers Disable pack and Save changes without the channel selector', () => {

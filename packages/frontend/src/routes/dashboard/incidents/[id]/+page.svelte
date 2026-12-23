@@ -46,6 +46,8 @@
 		isListOfRules,
 		isAlertCount,
 	} from '$lib/components/siem/incidents/incident-model';
+	import Notice from '$lib/components/app/Notice.svelte';
+	import GoLink from '$lib/components/app/GoLink.svelte';
 
 	let maxWidthClass = $state('max-w-7xl');
 	let containerPadding = $state('px-6 py-8');
@@ -446,15 +448,14 @@
 		</PageHeader>
 
 		{#if incident.mergedIntoIncidentId}
-			<p class="mb-4 rounded-lg border bg-muted/50 px-4 py-3 text-sm" role="status">
-				This incident was merged into another one.
-				<a class="text-primary-text underline" href="/dashboard/incidents/{incident.mergedIntoIncidentId}">
-					Open the incident that holds it now
-				</a>
-			</p>
+			<Notice class="mb-4" text="This incident was merged into another one.">
+				{#snippet actions()}
+					<Button size="sm" variant="outline" class="h-8 max-md:h-11" href="/dashboard/incidents/{incident!.mergedIntoIncidentId}">Open the incident that holds it now</Button>
+				{/snippet}
+			</Notice>
 		{/if}
 		{#if incident.status === 'false_positive' && mute?.until}
-			<p class="mb-4 rounded-lg border bg-muted/50 px-4 py-3 text-sm" role="status">
+			<Notice class="mb-4">
 				{mute.silenced.toLocaleString('en-US')}
 				{mute.silenced === 1 ? 'detection was' : 'detections were'} silenced since this was marked as false positive.
 				{#if new Date(mute.until).getTime() > Date.now()}
@@ -463,7 +464,7 @@
 				{:else}
 					They are no longer silenced.
 				{/if}
-			</p>
+			</Notice>
 		{/if}
 
 		{#if orgId}
@@ -483,14 +484,15 @@
 				>
 					{#snippet notes()}
 						{#if scorePath}
-							<p class="text-sm">
-								Opened by the risk score. <a class="text-primary-text underline" href={scorePath}>See what made the score</a>
+							<p class="flex flex-wrap items-center gap-x-3 text-sm">
+								<span>Opened by the risk score.</span>
+								<GoLink href={scorePath}>See what made the score</GoLink>
 							</p>
 						{/if}
 						{#if incident!.previousIncidentId}
-							<p class="text-sm text-muted-foreground">
-								The same attacker had an earlier incident.
-								<a class="text-primary-text underline" href="/dashboard/incidents/{incident!.previousIncidentId}">Open the previous incident</a>
+							<p class="flex flex-wrap items-center gap-x-3 text-sm text-muted-foreground">
+								<span>The same attacker had an earlier incident.</span>
+								<GoLink href="/dashboard/incidents/{incident!.previousIncidentId}">Open the previous incident</GoLink>
 							</p>
 						{/if}
 					{/snippet}

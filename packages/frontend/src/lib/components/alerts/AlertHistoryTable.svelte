@@ -182,14 +182,9 @@
 	{:else if r.data.error}
 		<span class="inline-flex flex-col items-start gap-1">
 			<StateBadge state="failed" label="Failed" testid="result-failed" />
-			<button
-				type="button"
-				class="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
-				aria-expanded={expandedErrors.has(r.key)}
-				onclick={() => toggleError(r.key)}
-			>
+			<Button size="sm" variant="ghost" class="-ml-2 h-6 px-2 text-xs max-md:h-11" aria-expanded={expandedErrors.has(r.key)} onclick={() => toggleError(r.key)}>
 				{expandedErrors.has(r.key) ? 'Hide error' : 'Show error'}
-			</button>
+			</Button>
 			{#if expandedErrors.has(r.key)}
 				<span class="max-w-xs whitespace-normal break-all font-mono text-xs text-destructive-text">{r.data.error}</span>
 			{/if}

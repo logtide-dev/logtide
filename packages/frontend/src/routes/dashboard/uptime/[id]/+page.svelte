@@ -58,6 +58,7 @@
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import XCircle from '@lucide/svelte/icons/x-circle';
+  import GoLink from '$lib/components/app/GoLink.svelte';
 
   const monitorId = $derived(page.params.id);
   const org = $derived($currentOrganization);
@@ -223,12 +224,9 @@
             </span>
           </div>
           {#if monitor.status?.incidentId}
-            <a
-              href="/dashboard/incidents/{monitor.status.incidentId}"
-              class="mt-2 inline-block text-xs text-destructive-text hover:underline"
-            >
+            <GoLink class="mt-2 text-xs" href="/dashboard/incidents/{monitor.status.incidentId}">
               View incident
-            </a>
+            </GoLink>
           {/if}
         </div>
         {#if !isDomain}

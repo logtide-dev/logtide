@@ -298,7 +298,7 @@
               With a commit, the rules stay as they are there. Empty it to follow the branch again.
             </p>
             {#if repository.currentCommit && commit.trim().toLowerCase() !== repository.currentCommit}
-              <Button variant="link" size="sm" class="h-auto p-0 max-md:min-h-11" onclick={() => (commit = repository?.currentCommit ?? '')}>
+              <Button variant="outline" size="sm" class="h-8 max-md:h-11" onclick={() => (commit = repository?.currentCommit ?? '')}>
                 Use the current commit, {shortCommit(repository.currentCommit)}
               </Button>
             {/if}

@@ -291,7 +291,7 @@
                       {change.previousPath ? `${change.previousPath} to ` : ''}{change.path}
                     </p>
                   </div>
-                  <Button data-list-open variant="link" size="sm" class="h-auto p-0 max-md:min-h-11" aria-expanded={!!detail} aria-label="{detail ? 'Hide' : 'Show'} the difference for {name}" onclick={() => toggle(change)}>
+                  <Button data-list-open variant="ghost" size="sm" class="h-8 max-md:h-11" aria-expanded={!!detail} aria-label="{detail ? 'Hide' : 'Show'} the difference for {name}" onclick={() => toggle(change)}>
                     {detail ? 'Hide' : 'Show difference'}
                   </Button>
                 </div>

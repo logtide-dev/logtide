@@ -13,7 +13,6 @@
     import * as Select from "$lib/components/ui/select";
     import { adminAPI, type UserBasic } from "$lib/api/admin";
     import { toastStore } from "$lib/stores/toast";
-    import { TriangleAlert } from "@lucide/svelte";
     import {
         defaultUserOptions,
         settingsFromResponse,
@@ -28,6 +27,7 @@
         type SettingsSectionKey,
     } from "$lib/components/admin/settings-sections";
     import Timestamp from "$lib/components/app/Timestamp.svelte";
+    import Notice from "$lib/components/app/Notice.svelte";
 
     // The admin layout already blocks this page until the user is confirmed as admin.
 
@@ -236,22 +236,17 @@
                 />
             </div>
             {#if !form.signupEnabled}
-                <p class="mt-4 rounded-md border border-warning/20 bg-warning/10 p-3 text-sm text-warning-text">
-                    Sign-ups are disabled. Users can only be added by invitation or by an admin.
-                </p>
+                <Notice tone="warning" compact class="mt-4" text="Sign-ups are disabled. Users can only be added by invitation or by an admin." />
             {/if}
             {@render sectionFooter("signups")}
         </SettingsSection>
 
         <!-- Authentication -->
         <SettingsSection title="Authentication" description="How users sign in to this instance">
-            <div class="mb-4 flex items-start gap-3 rounded-md border border-destructive/20 bg-destructive/5 p-3">
-                <TriangleAlert class="mt-0.5 size-4 shrink-0 text-destructive-text" aria-hidden="true" />
-                <p class="text-sm text-muted-foreground">
+            <Notice tone="warning" compact class="mb-4">
                     Authentication changes affect all users immediately. Auth-free mode skips sign-in entirely: use it
                     only on trusted, single-user instances, never on one reachable from the internet.
-                </p>
-            </div>
+                </Notice>
 
             <div class="space-y-4">
                 <div class="space-y-2">
@@ -275,21 +270,16 @@
                 </div>
 
                 {#if form.authMode === "none"}
-                    <div class="space-y-3 rounded-md border border-warning/20 bg-warning/10 p-3">
-                        <p class="text-sm font-medium text-warning-text">Auth-free mode</p>
-                        <p class="text-sm text-muted-foreground">
+                    <Notice tone="warning" compact title="Auth-free mode">
                             Every request is processed as the default user below. Login and registration pages
                             redirect to the dashboard. The default user needs access to the organizations and
                             projects you want to expose.
-                        </p>
-                    </div>
+                        </Notice>
 
                     <div class="space-y-2">
                         <Label>Default user</Label>
                         {#if usersList.length === 0}
-                            <p class="rounded-md border border-warning/20 bg-warning/10 p-3 text-sm text-warning-text">
-                                No eligible users. Create an active admin user before enabling auth-free mode.
-                            </p>
+                            <Notice tone="warning" compact text="No eligible users. Create an active admin user before enabling auth-free mode." />
                         {:else}
                             <Select.Root
                                 type="single"
@@ -324,9 +314,7 @@
                         {/if}
                     </div>
                 {:else}
-                    <p class="rounded-md border border-info/20 bg-info/10 p-3 text-sm text-info-text">
-                        Users sign in with email and password, or with any enabled OIDC or LDAP provider.
-                    </p>
+                    <Notice compact text="Users sign in with email and password, or with any enabled OIDC or LDAP provider." />
                 {/if}
             </div>
             {@render sectionFooter("auth")}

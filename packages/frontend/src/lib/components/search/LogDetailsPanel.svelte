@@ -16,18 +16,16 @@
   import X from '@lucide/svelte/icons/x';
   import ListFilter from '@lucide/svelte/icons/list-filter';
   import Ban from '@lucide/svelte/icons/ban';
-  import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import TextSearch from '@lucide/svelte/icons/text-search';
   import ListTree from '@lucide/svelte/icons/list-tree';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Settings2 from '@lucide/svelte/icons/settings-2';
-  import Download from '@lucide/svelte/icons/download';
   import Copy from '@lucide/svelte/icons/copy';
-  import Check from '@lucide/svelte/icons/check';
   import JsonView from '$lib/components/app/JsonView.svelte';
   import { logPermalink } from './explorer-url';
   import { detailsMetadata, logBreadcrumbs, logHostname, metadataFilterValue } from './log-fields';
+  import GoLink from '$lib/components/app/GoLink.svelte';
 
   interface Props {
     log: LogEntry | null;
@@ -238,21 +236,13 @@
                 <span class="truncate font-mono text-xs" title={chip.value}>{chip.value}</span>
               {/if}
               {#if chip.key === 'trace'}
-                <a
-                  href={traceHref(log)}
-                  class="inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-xs text-primary-text hover:underline"
-                >
+                <GoLink class="shrink-0 text-xs" href={traceHref(log)}>
                   Open trace
-                  <ArrowUpRight class="size-3" aria-hidden="true" />
-                </a>
+                </GoLink>
               {:else if chip.key === 'session'}
-                <a
-                  href={sessionHref(log)}
-                  class="inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-xs text-primary-text hover:underline"
-                >
+                <GoLink class="shrink-0 text-xs" href={sessionHref(log)}>
                   Open session
-                  <ArrowUpRight class="size-3" aria-hidden="true" />
-                </a>
+                </GoLink>
               {/if}
             </span>
             <span class="flex shrink-0 items-center">

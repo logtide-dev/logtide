@@ -18,6 +18,7 @@
   import Moon from '@lucide/svelte/icons/moon';
   import Laptop from '@lucide/svelte/icons/laptop';
   import Plug from '@lucide/svelte/icons/plug';
+  import { Button } from '$lib/components/ui/button';
 
   const BROWSER_VALUE = '__browser__';
 
@@ -148,9 +149,9 @@
     title="Connect an app"
     description="Send logs from your application to a project."
   >
-    <a href={connectHref} class="inline-flex items-center gap-2 text-sm font-medium text-primary-text hover:underline">
-      <Plug class="h-4 w-4" aria-hidden="true" />
+    <Button size="sm" variant="outline" class="max-md:h-11" href={connectHref}>
+      <Plug aria-hidden="true" />
       Connect an app
-    </a>
+    </Button>
   </SettingsSection>
 </div>

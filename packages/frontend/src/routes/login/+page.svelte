@@ -12,7 +12,6 @@
   import Input from '$lib/components/ui/input/input.svelte';
   import Label from '$lib/components/ui/label/label.svelte';
   import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '$lib/components/ui/card';
-  import { Alert, AlertDescription } from '$lib/components/ui/alert';
   import Spinner from '$lib/components/Spinner.svelte';
   import Footer from '$lib/components/Footer.svelte';
   import ProviderSelector from '$lib/components/auth/ProviderSelector.svelte';
@@ -20,6 +19,7 @@
   import { extensionLoginDiscovery, safeExternalUrl } from '$lib/extensions/registry';
   import { logoPath } from '$lib/utils/theme';
   import { isSafeInternalPath, rememberPostAuthRedirect, rememberSignInStart, safeRedirect } from '$lib/utils/redirect';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   // Get redirect URL and error from query params
   let redirectUrl = $derived(page.url.searchParams.get('redirect'));
@@ -310,9 +310,7 @@
 
       <CardContent class="space-y-4">
         {#if error}
-          <Alert variant="destructive">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
+          <Notice tone="danger" compact text={error} />
         {/if}
 
         {#if mode === 'select'}

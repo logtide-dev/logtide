@@ -66,7 +66,7 @@ describe('a rule LogTide cannot run', () => {
     await type('title: x');
     expect(screen.getByText(/LogTide cannot run this rule/)).toBeInTheDocument();
     expect(screen.getByText(/Aggregations in the condition/)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'create an alert with a threshold' })).toHaveAttribute('href', '/dashboard/alerts');
+    expect(screen.getByRole('link', { name: 'Create an alert' })).toHaveAttribute('href', '/dashboard/alerts');
     expect(screen.queryByText(/Valid rule/)).toBeNull();
     expect(screen.getByText(/There is nothing to try/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Run preview' })).toBeNull();

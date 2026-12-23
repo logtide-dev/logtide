@@ -11,10 +11,9 @@
   import FirstSignalWaiter from '$lib/components/connect/FirstSignalWaiter.svelte';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
-  import { Alert, AlertDescription } from '$lib/components/ui/alert';
   import Spinner from '$lib/components/Spinner.svelte';
   import Plug from '@lucide/svelte/icons/plug';
-  import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   const KEY_NAME = 'Onboarding key';
 
@@ -148,9 +147,7 @@
   </div>
 
   {#if keyError}
-    <Alert variant="destructive">
-      <TriangleAlert class="h-4 w-4" aria-hidden="true" />
-      <AlertDescription>
+    <Notice tone="danger">
         <p>{keyError}</p>
         {#if projectId}
           <p class="mt-1">
@@ -162,8 +159,7 @@
             >.
           </p>
         {/if}
-      </AlertDescription>
-    </Alert>
+    </Notice>
   {/if}
 
   {#if loadingKeys || creating}

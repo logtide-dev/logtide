@@ -14,7 +14,6 @@
   import { instanceUpgradeEnabled, loadUpgradeAvailability } from '$lib/utils/upgrade-availability';
   import UpgradeButton from '$lib/components/UpgradeButton.svelte';
   import { getCapabilityUsage } from '$lib/api/usage';
-  import { Alert, AlertDescription } from '$lib/components/ui/alert';
   import Gauge from '@lucide/svelte/icons/gauge';
   import type { Monitor } from '$lib/api/monitoring';
   import { ProjectsAPI } from '$lib/api/projects';
@@ -40,6 +39,7 @@
   import CalendarClock from '@lucide/svelte/icons/calendar-clock';
   import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
   import Settings from '@lucide/svelte/icons/settings';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   const org = $derived($currentOrganization);
   const monitorList = $derived($monitors);
@@ -303,25 +303,14 @@
 
     <Tabs.Content value="monitors" class="mt-4 space-y-4">
       {#if atMonitorLimit}
-        <Alert data-testid="monitor-limit-reached" class="border-warning/40 bg-warning/10">
-          <Gauge class="size-4 text-warning-text" />
-          <AlertDescription>
-            <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-              <span>{monitorLimitNotice}</span>
-              {#if canManageOrg}
-                <span class="flex items-center gap-3">
-                  <UpgradeButton canManage={canManageOrg} />
-                  <a
-                    href="/dashboard/settings/usage"
-                    class="text-sm font-medium underline underline-offset-4 hover:text-foreground"
-                  >
-                    View plan and usage
-                  </a>
-                </span>
-              {/if}
-            </div>
-          </AlertDescription>
-        </Alert>
+        <Notice tone="warning" icon={Gauge} text={monitorLimitNotice} data-testid="monitor-limit-reached">
+          {#snippet actions()}
+            {#if canManageOrg}
+              <UpgradeButton canManage={canManageOrg} />
+              <Button size="sm" variant="outline" class="h-8 max-md:h-11" href="/dashboard/settings/usage">View plan and usage</Button>
+            {/if}
+          {/snippet}
+        </Notice>
       {/if}
       {#if !projectsLoaded}
         <PageSkeleton label="Loading monitors" rowClass="h-32" />

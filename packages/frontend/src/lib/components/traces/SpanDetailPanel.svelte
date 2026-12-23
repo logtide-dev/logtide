@@ -25,6 +25,7 @@
   import type { TraceViewState } from './trace-view-state.svelte';
   import { formatDuration } from './format';
   import { describeSkew } from '$lib/utils/clock-skew';
+  import GoLink from '$lib/components/app/GoLink.svelte';
 
   interface Props {
     state: TraceViewState;
@@ -246,12 +247,9 @@
             {/each}
             {#if group}
               <div class="mt-1.5 flex flex-wrap items-center gap-2 text-muted-foreground">
-                <a
-                  class="font-medium text-primary-text underline-offset-2 hover:underline"
-                  href={errorGroupUrl(group.errorGroupId, group.projectId || projectId)}
-                >
+                <GoLink class="text-xs" href={errorGroupUrl(group.errorGroupId, group.projectId || projectId)}>
                   Open error group
-                </a>
+                </GoLink>
                 <SeverityBadge kind="state" value={group.status} />
               </div>
             {/if}

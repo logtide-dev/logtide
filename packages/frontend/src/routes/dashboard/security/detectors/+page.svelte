@@ -21,7 +21,7 @@
   import StateBadge from '$lib/components/detectors/StateBadge.svelte';
   import { KIND_LABELS, STATE_TEXT } from '$lib/components/detectors/detector-text';
   import Plus from '@lucide/svelte/icons/plus';
-  import Bell from '@lucide/svelte/icons/bell';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   let detectors = $state<DetectorListItem[]>([]);
   let projects = $state<Record<string, string>>({});
@@ -90,7 +90,6 @@
   }
 
   // svelte-check sees two copies of the Snippet type.
-  const asSnippet = (s: unknown) => s as Snippet;
   const snip = (s: unknown) => s as Snippet<[DetectorListItem]>;
   const columns = $derived<DataTableColumn<DetectorListItem>[]>([
     { key: 'name', header: 'Name', class: 'w-full max-w-0 min-w-52', cell: snip(nameCell) },
@@ -176,13 +175,27 @@
       </div>
     {/if}
 
+    {#if !error}
+      {#each waiting as d (d.id)}
+        {@const n = travel(d)!.proposedAddresses}
+        <Notice
+          tone="warning"
+          title="{count(n, 'address', 'addresses')} of &quot;{d.name}&quot; {n === 1 ? 'waits' : 'wait'} for a decision"
+          text="{n === 1 ? 'Is it' : 'Are they'} an office, a VPN or an attack? Your answer tells the detector how to treat {n === 1 ? 'it' : 'them'}."
+        >
+          {#snippet actions()}
+            <Button size="sm" variant="outline" class="max-md:h-11" aria-label="{canManage ? 'Decide' : 'See'}: {d.name}" href="{hrefOf(d)}#decisions">{canManage ? 'Decide' : 'See'}</Button>
+          {/snippet}
+        </Notice>
+      {/each}
+    {/if}
+
     <ListPanel
       label="Detectors"
       count={error ? null : shown.length}
       noun={['detector', 'detectors']}
       note={canManage ? undefined : 'Only owners and admins can change detectors'}
       {loading}
-      notices={!error && waiting.length > 0 ? asSnippet(decisions) : undefined}
     >
       {#if error}
         <EmptyState variant="error" title="Could not load detectors" description={error}>
@@ -220,21 +233,6 @@
     </ListPanel>
   </div>
 </div>
-
-{#snippet decisions()}
-  <ul class="space-y-1" aria-label="Waiting for a decision">
-    {#each waiting as d (d.id)}
-      <li class="flex flex-wrap items-center justify-between gap-2 text-sm">
-        <span class="flex items-center gap-2">
-          <Bell class="size-4 shrink-0 text-warning-text" aria-hidden="true" />
-          {count(travel(d)!.proposedAddresses, 'address', 'addresses')} of "{d.name}"
-          {travel(d)!.proposedAddresses === 1 ? 'waits' : 'wait'} for a decision.
-        </span>
-        <a class="font-medium underline underline-offset-2" href="{hrefOf(d)}#decisions">{canManage ? 'Decide' : 'See'}</a>
-      </li>
-    {/each}
-  </ul>
-{/snippet}
 
 {#snippet nameCell(d: DetectorListItem)}
   <a

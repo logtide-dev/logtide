@@ -8,9 +8,9 @@
   import Button from '$lib/components/ui/button/button.svelte';
   import Input from '$lib/components/ui/input/input.svelte';
   import Label from '$lib/components/ui/label/label.svelte';
-  import { Alert, AlertDescription } from '$lib/components/ui/alert';
   import Spinner from '$lib/components/Spinner.svelte';
   import Building2 from '@lucide/svelte/icons/building-2';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   const PROJECT_SUGGESTIONS = ['Production', 'Staging', 'Development'];
   const PERSONAL_DOMAINS = ['gmail', 'hotmail', 'yahoo', 'outlook'];
@@ -90,9 +90,7 @@
 
   <form onsubmit={handleSubmit} class="space-y-5 rounded-lg border bg-card p-6">
     {#if errorMessage}
-      <Alert variant="destructive">
-        <AlertDescription>{errorMessage}</AlertDescription>
-      </Alert>
+      <Notice tone="danger" compact text={errorMessage} />
     {/if}
 
     {#if storedOrganizationId}

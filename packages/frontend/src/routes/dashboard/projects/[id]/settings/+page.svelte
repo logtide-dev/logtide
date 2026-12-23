@@ -49,6 +49,7 @@
   import Plus from '@lucide/svelte/icons/plus';
   import ScrollText from '@lucide/svelte/icons/scroll-text';
   import { BrandIcon } from '$lib/components/brand';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   let project = $state<any>(null);
   let loading = $state(false);
@@ -610,9 +611,7 @@
           </dl>
 
           {#if sessionKey}
-            <div class="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-warning-text" role="status">
-              The snippets below use the key you just created. It is shown once: copy it now, it is gone when you leave this page.
-            </div>
+            <Notice tone="warning" compact text="The snippets below use the key you just created. It is shown once: copy it now, it is gone when you leave this page." />
           {/if}
 
           <ConnectSnippets apiKey={sessionKey} service={project.slug ?? 'my-app'} />
@@ -638,17 +637,12 @@
       <SettingsSection title="API keys" description="Manage API keys for sending data to this project">
         <div class="space-y-4">
           <div class="space-y-2">
-            <p class="text-sm text-muted-foreground">
-              Full-access keys can also be used by AI agents through the MCP endpoint.
-              <button
-                type="button"
-                class="underline underline-offset-2 hover:text-foreground"
-                aria-expanded={showMcpConfig}
-                onclick={() => (showMcpConfig = !showMcpConfig)}
-              >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p class="text-sm text-muted-foreground">Full-access keys can also be used by AI agents through the MCP endpoint.</p>
+              <Button size="sm" variant="outline" class="h-8 max-md:h-11" aria-expanded={showMcpConfig} onclick={() => (showMcpConfig = !showMcpConfig)}>
                 {showMcpConfig ? "Hide MCP configuration" : "Show MCP configuration"}
-              </button>
-            </p>
+              </Button>
+            </div>
             {#if showMcpConfig}
               <McpConfigSnippet />
             {/if}

@@ -22,7 +22,6 @@
 	import { tick } from 'svelte';
 	import MessagingChannelFields from './MessagingChannelFields.svelte';
 	import { MESSAGING_FIELDS, isMessagingType } from './messaging-fields';
-	import * as Alert from '$lib/components/ui/alert';
 	import {
 		getDestinationType,
 		displayTypeOf,
@@ -32,6 +31,7 @@
 	import Check from '@lucide/svelte/icons/check';
 	import X from '@lucide/svelte/icons/x';
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+	import Notice from '$lib/components/app/Notice.svelte';
 
 	interface Props {
 		open: boolean;
@@ -498,9 +498,7 @@
 				}}
 			>
 				{#if secretNotice}
-					<Alert.Root variant={secretNotice.urgent ? 'destructive' : 'default'}>
-						<Alert.Description>{secretNotice.text}</Alert.Description>
-					</Alert.Root>
+					<Notice tone={secretNotice.urgent ? 'danger' : 'info'} compact text={secretNotice.text} />
 				{/if}
 
 				<div class="space-y-2">

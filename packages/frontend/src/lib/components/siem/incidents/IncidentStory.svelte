@@ -5,6 +5,7 @@
 	import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
 	import EntityChip from '$lib/components/siem/detections/EntityChip.svelte';
 	import { SOURCE_LABEL, sourceHref } from '$lib/components/siem/detections/detections-model';
+	import GoLink from '$lib/components/app/GoLink.svelte';
 
 	interface Props {
 		story: string;
@@ -56,9 +57,9 @@
 					<span class="ml-auto flex items-center gap-3 text-xs">
 						<span class="tabular-nums text-muted-foreground">{rule.count.toLocaleString('en-US')} {rule.count === 1 ? 'time' : 'times'}</span>
 						{#if href}
-							<a class="leading-6 text-primary-text hover:underline" {href}>
+							<GoLink class="text-xs" {href}>
 								{rule.sourceKind === 'detector' ? 'Open detector' : 'Open rule'}<span class="sr-only"> {rule.title}</span>
-							</a>
+							</GoLink>
 						{:else}
 							<span class="text-muted-foreground">
 								{rule.deleted ? (rule.sourceKind === 'detector' ? 'Detector deleted' : 'Rule deleted') : SOURCE_LABEL.external}

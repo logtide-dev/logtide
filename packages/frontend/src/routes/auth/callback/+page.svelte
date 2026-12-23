@@ -9,10 +9,10 @@
   import { OrganizationsAPI } from '$lib/api/organizations';
   import Spinner from '$lib/components/Spinner.svelte';
   import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '$lib/components/ui/card';
-  import { Alert, AlertDescription } from '$lib/components/ui/alert';
   import Button from '$lib/components/ui/button/button.svelte';
   import { smallLogoPath } from '$lib/utils/theme';
   import { takePostAuthRedirect, takeSignInStart } from '$lib/utils/redirect';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   let loading = $state(true);
   let error = $state<string | null>(null);
@@ -133,9 +133,7 @@
         <Spinner size="lg" />
         <p class="text-sm text-muted-foreground">{status}</p>
       {:else if error}
-        <Alert variant="destructive" class="w-full">
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
+        <Notice tone="danger" compact text={error} />
         <Button href="/login" class="w-full">
           Back to login
         </Button>

@@ -5,7 +5,6 @@
   import Input from '$lib/components/ui/input/input.svelte';
   import Label from '$lib/components/ui/label/label.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
-  import * as Alert from '$lib/components/ui/alert';
   import Plus from '@lucide/svelte/icons/plus';
   import Copy from '@lucide/svelte/icons/copy';
   import Check from '@lucide/svelte/icons/check';
@@ -22,6 +21,7 @@
     ReceiverTestInput,
     ReceiverTestResult,
   } from '$lib/api/receivers';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   interface Props {
     onSubmit: (data: {
@@ -251,9 +251,7 @@
         />
 
         {#if error}
-          <div class="text-sm text-destructive-text bg-destructive/10 p-3 rounded-md">
-            {error}
-          </div>
+          <Notice tone="danger" compact text={error} />
         {/if}
 
         <DialogFooter>
@@ -278,13 +276,10 @@
       </DialogHeader>
 
       <div class="space-y-4 py-4">
-        <Alert.Root variant="destructive">
-          <Alert.Title>Save this URL now</Alert.Title>
-          <Alert.Description>
+        <Notice tone="warning" compact title="Save this URL now">
             The URL contains the receiver token and is the only credential the external system needs.
             This is the only time it will be shown. If you lose it, delete the receiver and create a new one.
-          </Alert.Description>
-        </Alert.Root>
+          </Notice>
 
         <div class="space-y-2">
           {#if adapterType === 'wazuh'}<WazuhSetup />{/if}

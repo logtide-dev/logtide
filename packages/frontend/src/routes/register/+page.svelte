@@ -12,7 +12,6 @@
   import Input from '$lib/components/ui/input/input.svelte';
   import Label from '$lib/components/ui/label/label.svelte';
   import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '$lib/components/ui/card';
-  import { Alert, AlertDescription } from '$lib/components/ui/alert';
   import Spinner from '$lib/components/Spinner.svelte';
   import Footer from '$lib/components/Footer.svelte';
   import ProviderSelector from '$lib/components/auth/ProviderSelector.svelte';
@@ -21,6 +20,7 @@
   import PasswordStrengthField from '$lib/components/auth/PasswordStrengthField.svelte';
   import { isStrongPassword } from '$lib/utils/password-check';
   import { isSafeInternalPath, rememberPostAuthRedirect, rememberSignInStart, safeRedirect } from '$lib/utils/redirect';
+  import Notice from '$lib/components/app/Notice.svelte';
 
   // Get redirect URL from query params (e.g., for invitation flow)
   let redirectUrl = $derived(page.url.searchParams.get('redirect'));
@@ -250,11 +250,7 @@
             </div>
         </CardHeader>
         <CardContent class="space-y-4">
-          <Alert variant="destructive">
-            <AlertDescription>
-              User registration is currently disabled. Please contact an administrator if you need access.
-            </AlertDescription>
-          </Alert>
+          <Notice text="User registration is currently disabled. Please contact an administrator if you need access." />
         </CardContent>
         <CardFooter class="flex flex-col gap-4">
           <p class="text-sm text-muted-foreground text-center">
@@ -275,9 +271,7 @@
 
       <CardContent class="space-y-4">
         {#if error}
-          <Alert variant="destructive">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
+          <Notice tone="danger" compact text={error} />
         {/if}
 
         {#if mode === 'select'}
