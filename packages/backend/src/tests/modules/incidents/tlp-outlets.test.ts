@@ -811,7 +811,7 @@ describe('first notice of an incident that goes on from a labelled one', () => {
     await processIncidentNotification(job({ ...base, kind: 'updated', noticeId: 'n1', incidentId: risk.id }));
     await expectNobody();
     await processIncidentNotification(
-      job({ ...base, title: '1 more incident', kind: 'summary', noticeId: 'n2', incidentId: null, incidents: [{ id: risk.id, title: risk.title }] })
+      job({ ...base, title: '1 more incident', description: 'Too many to send one message each.', kind: 'summary', noticeId: 'n2', incidentId: null, incidents: [{ id: risk.id, title: risk.title }] })
     );
     await expectNobody();
   });
