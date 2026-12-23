@@ -5,7 +5,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'fs';
-import { checkRuleSupport, SigmaConditionEvaluator, SigmaParser, valueWarnings } from '@logtide/sigma';
+import { checkRuleSupport, loadRules, SigmaConditionEvaluator, SigmaParser, valueWarnings } from '@logtide/sigma';
 import { SIGMAHQ_CASES } from '../../fixtures/sigmahq/cases.js';
 
 interface Outcome {
@@ -47,5 +47,19 @@ describe('Sigma engine outcomes', () => {
     expect(issues).toEqual([]); // nothing skipped for time
     expect(Object.keys(outcomes).length).toBeGreaterThanOrEqual(40);
     expect(outcomes).toEqual(recorded);
+  });
+
+  it('gives the same answers through loadRules', () => {
+    const recorded: Record<string, Outcome> = JSON.parse(readFileSync(recordedFile, 'utf8'));
+    const names = Object.keys(recorded);
+    const set = loadRules(names.map((name) => readFileSync(new URL(`${name}.yml`, rulesDir), 'utf8')));
+    expect(set.problems).toEqual([]);
+    const matches: Record<string, number[]> = Object.fromEntries(names.map((name) => [name, []]));
+    events.forEach((event, i) => {
+      const { matches: hits, undecided } = set.evaluate(event);
+      expect(undecided).toEqual([]);
+      for (const hit of hits) matches[names[set.rules.indexOf(hit.rule)]].push(i);
+    });
+    expect(matches).toEqual(Object.fromEntries(names.map((name) => [name, recorded[name].matches])));
   });
 });

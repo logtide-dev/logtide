@@ -17,3 +17,18 @@ export { MAX_REGEX_PATTERN_LENGTH, pcreOnlyConstruct, splitInlineFlags } from '.
 export { SUPPORT_VERSION, checkRuleSupport, isTooLarge, valueWarnings, type SupportResult } from './support-check.js';
 export type { ParsedSigmaRule, SigmaDetection, SigmaLogSource, SigmaRule, SigmaSelection } from './types.js';
 export { hasWildcard, textMatcher, tokenize } from './value-pattern.js';
+export {
+  loadRules,
+  type Evaluation,
+  type Explanation,
+  type FieldExplanation,
+  type ItemExplanation,
+  type LoadOptions,
+  type RuleMatch,
+  type RuleProblem,
+  type RuleSet,
+  type SelectionExplanation,
+  type SigmaEvent,
+  type UndecidedRule,
+  type Verdict,
+} from './rule-set.js';
