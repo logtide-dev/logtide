@@ -56,4 +56,12 @@ describe('Sheet', () => {
     expect(document.activeElement).not.toBe(outside);
     expect(screen.getByTestId('sheet-content').contains(document.activeElement)).toBe(true);
   });
+
+  it('lies under the dialogs, whichever of the two was drawn first', () => {
+    render(SheetHarness, { open: true });
+    for (const part of [screen.getByTestId('sheet-content'), document.querySelector('[data-sheet-overlay]')!]) {
+      expect(part.className).toContain('z-[45]');
+      expect(part.className).not.toContain('z-50');
+    }
+  });
 });

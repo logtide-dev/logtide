@@ -42,14 +42,15 @@
 
 <Dialog.Portal {...portalProps}>
 	{#if modal}
-		<Dialog.Overlay data-sheet-overlay="" />
+		<!-- Under the dialogs: one that asks about what is in the panel must never open behind it. -->
+		<Dialog.Overlay class="z-[45]" data-sheet-overlay="" />
 	{/if}
 	<DialogPrimitive.Content
 		bind:ref
 		data-sheet-side={side}
 		data-nonmodal={modal ? undefined : ''}
 		class={cn(
-			"bg-background fixed z-50 flex flex-col overflow-y-auto shadow-lg",
+			"bg-background fixed z-[45] flex flex-col overflow-y-auto shadow-lg",
 			sideClass[side],
 			className
 		)}
