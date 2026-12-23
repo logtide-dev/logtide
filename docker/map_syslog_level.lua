@@ -145,15 +145,15 @@ function split_octet_frames(tag, timestamp, record)
     if type(line) ~= "string" then return 0, timestamp, record end
 
     -- Fluent Bit 4.2 reads a message again, one character shorter each time,
-    -- when an empty line follows it (fluent-bit issue 12476). Up to 4 shorter: it
-    -- leaves out the copies that begin in the middle of a UTF-8 character.
+    -- when an empty line follows it (fluent-bit issue 12476). Up to 4 shorter: a
+    -- copy that begins in the middle of a UTF-8 character is not readable.
     if tag == "syslog.tcp" then
         local cut = repeated and #repeated - #line or 0
         if cut >= 1 and cut <= 4 and line == repeated:sub(cut + 1) then
             repeated = line
             return -1, timestamp, record
         end
-        repeated = line:match("^[%d ]*<%d") and line
+        if line:match("^[%d ]*<%d") then repeated = line end
     end
 
     local frames = octet_frames(line)

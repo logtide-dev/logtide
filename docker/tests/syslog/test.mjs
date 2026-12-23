@@ -250,22 +250,24 @@ await report('514, counts without line breaks', 514, [frame('<14>one'), frame('<
 await report('514, 300 kB of them', 514, Array.from({ length: 10 }, () => frame(`<14>${'x'.repeat(290)}`).repeat(100)));
 await report('514, two counted messages in a line', 514, [`${frame('<14>one')}${frame('<14>two')}\n`]);
 {
-  const s = await connect();
-  s.write(Array.from({ length: 20 }, (_, i) => `<14>line ${i} ${'y'.repeat(90)}\n`).join('') + '\n');
-  await sleep(1000);
-  s.write('<14>one more\n');
-  await settle();
-  console.log(`--  514, 20 lines of 100 characters and an empty line in a packet, then one line: ${got.splice(0).length} records`);
-  s.destroy();
-}
-{
   // after all of that both ports still work
   const a = await connect(601); const b = await connect();
   a.write(frame('<14>last framed')); b.write('<14>last line\n');
   await settle();
   const all = got.splice(0).map((r) => r.message).sort();
   checked++;
-  if (!isDeepStrictEqual(all, ['<14>last framed', '<14>last line'])) failures.push(`after the wrong senders: ${JSON.stringify(all)}`);
+  if (!isDeepStrictEqual(all, ['<14>last framed', '<14>last line'])) failures.push(`after the wrong senders: ${all.length} records, ${JSON.stringify(all.slice(0, 5))}`);
+}
+{
+  // Several lines before the empty one: Fluent Bit 4.2 repeats those too, which nothing here can stop
+  const s = await connect();
+  s.write(Array.from({ length: 20 }, (_, i) => `<14>line ${i} ${'y'.repeat(90)}\n`).join('') + '\n');
+  await sleep(1000);
+  s.write('<14>one more\n');
+  await sleep(15000);
+  await settle();
+  console.log(`--  514, 20 lines of 100 characters and an empty line in a packet, then one line: ${got.splice(0).length} records`);
+  s.destroy();
 }
 
 await stop(fb);

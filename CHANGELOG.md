@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Syslog in RFC 5424 and in the forward format of rsyslog was read wrong** (wrong host and time, text cut at the first colon), and RFC 3164 lines without a colon after the program lost part of their text. The format is now read line by line, and a line that matches none arrives whole. With the `logging` profile, take `fluent-bit.conf`, `parsers.conf` and `map_syslog_level.lua` together from this version and recreate the `fluent-bit` container: replacing the compose file does not update them.
-- **A syslog message followed by an empty line arrived many times**, one character shorter each time (a defect of Fluent Bit 4.2). The copies are now left out.
+- **A syslog message followed by an empty line arrived many times over TCP**, one character shorter each time (a defect of Fluent Bit 4.2). The copies are now left out. Several messages received together before one empty line are still repeated.
 - **Fluent Bit dropped logs after three attempts** while LogTide was not answering, less than a minute. It now keeps them in memory and tries for about eight minutes.
 ### Changed
 - **Syslog times without a zone (RFC 3164) follow `TZ`**, summer time included, when `SYSLOG_TZ_OFFSET` is not set. If you set `TZ` and no offset, these lines were read as UTC until now: they are read in that zone from this version on. If your devices send UTC, set `SYSLOG_TZ_OFFSET=0`. An offset that is set wins over `TZ`, 0 included, and times that carry a zone are not touched. It needs both the compose file and the Fluent Bit files of this version.

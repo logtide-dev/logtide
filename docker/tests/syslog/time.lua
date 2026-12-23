@@ -99,5 +99,13 @@ for _, c in ipairs({
     result(ok, "octet counting: " .. c[1])
 end
 
+-- a message read again, shorter each time, is left out; the next one is not
+local kept = {}
+for _, line in ipairs({ "<14>\195\168 one", "14>\195\168 one", "4>\195\168 one", ">\195\168 one", "\195\168 one", "",
+    " one", "one", "ne", "e", "<14>two", "<14>two", "text" }) do
+    if split_octet_frames("syslog.tcp", 0, { line = line }) ~= -1 then kept[#kept + 1] = line end
+end
+result(table.concat(kept, "|") == "<14>\195\168 one||<14>two|<14>two|text", "repeated message: " .. table.concat(kept, "|"))
+
 print(string.format("time.lua TZ=%s SYSLOG_TZ_OFFSET=%s: %d passed, %d failed", tz, offset, passed, failed))
 os.exit(failed == 0 and 0 or 1)
