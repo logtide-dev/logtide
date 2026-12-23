@@ -368,6 +368,9 @@ services:
       # Syslog ports - uncomment to receive syslog from external devices
       - "${SYSLOG_PORT:-514}:514/udp"
       - "${SYSLOG_PORT:-514}:514/tcp"
+      # Syslog over TCP with octet counting (RFC 6587). Not published by default:
+      # remove the "#" if a sender needs it, and send only that framing to it.
+      # - "${SYSLOG_FRAMED_PORT:-601}:601/tcp"
     volumes:
       # fluent-bit.conf, parsers.conf and map_syslog_level.lua belong together:
       # at an upgrade take all three from the same version.
@@ -382,9 +385,9 @@ services:
       <<: *tz-conf
       LOGTIDE_API_KEY: ${FLUENT_BIT_API_KEY:-}
       LOGTIDE_API_HOST: backend
-      # Timezone offset for RFC3164 syslog (hours from UTC)
-      # Examples: 1 for CET, 2 for CEST, -5 for EST
-      SYSLOG_TZ_OFFSET: ${SYSLOG_TZ_OFFSET:-0}
+      # RFC 3164 times have no zone. Empty: they are read in the zone of TZ, summer
+      # time included. A number of hours (1, -5, 0 for UTC) wins over TZ.
+      SYSLOG_TZ_OFFSET: ${SYSLOG_TZ_OFFSET:-}
     depends_on:
       - backend
     restart: unless-stopped

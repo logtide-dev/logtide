@@ -229,8 +229,10 @@ INTERNAL_LOGGING_ENABLED=false
 # The logging profile also provides the syslog listener (port 514 UDP/TCP) for
 # network devices; it does NOT start by default, see "Useful commands" below.
 # FLUENT_BIT_API_KEY=
-# Timezone offset in hours for RFC 3164 syslog timestamps (e.g. 2 for CEST, 8 for UTC+8)
-# SYSLOG_TZ_OFFSET=0
+# Time zone of the containers. Syslog times without a zone (RFC 3164) are read in it.
+# TZ=Europe/Rome
+# Only if the syslog devices use another zone: a fixed number of hours, wins over TZ
+# SYSLOG_TZ_OFFSET=8
 
 # Hardware agent (Optional - SMART, ECC, temperatures, fans, IPMI on bare-metal hosts)
 # Project-scoped ingestion key; falls back to FLUENT_BIT_API_KEY when empty.
