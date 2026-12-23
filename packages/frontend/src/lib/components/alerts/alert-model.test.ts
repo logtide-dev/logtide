@@ -348,6 +348,9 @@ describe('describeRule', () => {
     [{ service: 'cart', level: ['warn', 'critical'], timeWindow: 120 }, 'checkout-service / cart, 15 or more warnings or critical logs in 2 h'],
     [{ level: [], timeWindow: 1440, threshold: 1000 }, 'checkout-service, 1,000 or more logs in 1 d'],
     [{ service: 'checkout-service' }, 'checkout-service, 15 or more errors in 5 min'],
+    [{ query: ' timeout OR refused ' }, 'checkout-service, 15 or more errors matching timeout OR refused in 5 min'],
+    [{ level: [], metadataFilters: [{}] }, 'checkout-service, 15 or more logs with 1 field filter in 5 min'],
+    [{ query: 'timeout', metadataFilters: [{}, {}] }, 'checkout-service, 15 or more errors matching timeout with 2 field filters in 5 min'],
     [{ alertType: 'rate_of_change' }, 'checkout-service, errors 3x above 7-day rolling avg'],
   ])('%j', (over, text) => {
     expect(of(over)).toBe(text);

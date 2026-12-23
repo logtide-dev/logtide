@@ -29,6 +29,8 @@ describe('cost of the risk score', () => {
           jsonb_build_array(jsonb_build_object('type', 'host', 'value', 'h' || (i % ${ENTITIES}), 'isPublicIp', false)),
           'host', 'h' || (i % ${ENTITIES}), 'apart', 'rule:x:host:h' || (i % ${ENTITIES})
         FROM generate_series(1, ${rows}) AS i`.execute(db);
+    // Other files of the run may have left chunks of this table compressed.
+    await sql`SELECT decompress_chunk(c, if_compressed => true) FROM show_chunks('detection_events') c`.execute(db);
     await seed(0, 13.9, ROWS);
     await seed(22, 6, ROWS / 2);
     await sql`SELECT compress_chunk(c, if_not_compressed => true) FROM show_chunks('detection_events', older_than => INTERVAL '14 days') c`.execute(db);

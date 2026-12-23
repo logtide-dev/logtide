@@ -93,7 +93,7 @@ test.describe('SIEM Journey', () => {
 
     // The detection we caused is listed in the recent events and in the top threats
     await expect(page.getByText('Recent security events')).toBeVisible();
-    await expect(page.getByRole('button', { name: sigmaRuleTitle })).toBeVisible();
+    await expect(page.getByRole('button', { name: sigmaRuleTitle }).first()).toBeVisible();
     await expect(page.getByRole('table').getByText(sigmaRuleTitle, { exact: true })).toBeVisible();
   });
 
@@ -127,7 +127,7 @@ test.describe('SIEM Journey', () => {
     await expect(rowOf(page, resolvedTitle)).toHaveCount(0);
 
     // Narrow to Acknowledged only
-    await page.getByRole('button', { name: /Status:/ }).click();
+    await page.getByRole('button', { name: /^Status:/ }).click();
     await page.getByRole('checkbox', { name: 'Open', exact: true }).click();
     await page.keyboard.press('Escape');
     await expect(page).toHaveURL(/[?&]status=investigating(&|$)/);
@@ -136,7 +136,7 @@ test.describe('SIEM Journey', () => {
     await expect(rowOf(page, resolvedTitle)).toHaveCount(0);
 
     // Add Resolved
-    await page.getByRole('button', { name: /Status:/ }).click();
+    await page.getByRole('button', { name: /^Status:/ }).click();
     await page.getByRole('checkbox', { name: 'Resolved', exact: true }).click();
     await page.keyboard.press('Escape');
     await expect(page).toHaveURL(/status=investigating(%2C|,)resolved/);
@@ -153,7 +153,7 @@ test.describe('SIEM Journey', () => {
     await expect(rowOf(page, lowTitle)).toHaveCount(1, { timeout: 15000 });
     await expect(rowOf(page, manualTitle)).toHaveCount(1);
 
-    await page.getByRole('button', { name: /Severity:/ }).click();
+    await page.getByRole('button', { name: /^Severity:/ }).click();
     await page.getByRole('checkbox', { name: 'Low', exact: true }).click();
     await page.keyboard.press('Escape');
 
@@ -237,7 +237,7 @@ test.describe('SIEM Journey', () => {
     await expect(detection.getByRole('link', { name: 'siem-service', exact: true })).toBeVisible();
 
     await detection.getByRole('button', { name: 'Show details' }).click();
-    await expect(detection.getByText(sigmaLogMessage, { exact: true })).toBeVisible();
+    await expect(detection.getByRole('paragraph').filter({ hasText: sigmaLogMessage })).toBeVisible();
     await expect(detection.getByRole('link', { name: 'Open log' })).toBeVisible();
 
     const detail = await apiClient.getSiemIncident(sigmaIncidentId, organizationId);

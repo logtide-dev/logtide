@@ -91,17 +91,21 @@ function shortWindow(minutes: number): string {
 
 /** What a rule watches, in one quiet line: "checkout-service, 15 or more errors in 5 min". */
 export function describeRule(
-  rule: Parameters<typeof summarizeRule>[0] & Pick<AlertRule, 'service' | 'level'>,
+  rule: Parameters<typeof summarizeRule>[0] & Pick<AlertRule, 'service' | 'level'> & Partial<Pick<AlertRule, 'query' | 'metadataFilters'>>,
   scope: string
 ): string {
   const where = rule.service && rule.service !== scope ? `${scope} / ${rule.service}` : scope;
   if (rule.alertType === 'metric' || rule.alertType === 'span') return `${where}, ${summarizeRule(rule)}`;
   const levels = (rule.level ?? []).filter((l) => LEVEL_WORDS[l]);
   // All levels, or none, is any log.
-  const what =
+  const which =
     levels.length === 0 || levels.length === VALID_LEVELS.length
       ? 'logs'
       : levels.map((l) => LEVEL_WORDS[l]).join(' or ');
+  // Without them the line would promise more than the rule watches.
+  const query = rule.query?.trim();
+  const filters = rule.metadataFilters?.length ?? 0;
+  const what = `${which}${query ? ` matching ${query}` : ''}${filters ? ` with ${filters} ${filters === 1 ? 'field filter' : 'field filters'}` : ''}`;
   if (rule.alertType === 'rate_of_change') return `${where}, ${what} ${summarizeRule(rule)}`;
   const count = rule.threshold.toLocaleString('en-US');
   return `${where}, ${count} or more ${what} in ${shortWindow(rule.timeWindow)}`;

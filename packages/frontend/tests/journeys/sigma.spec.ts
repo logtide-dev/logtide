@@ -180,7 +180,7 @@ test.describe('Sigma Journey', () => {
 
     // And the detection is visible on the security overview
     await page.goto(`${TEST_FRONTEND_URL}/dashboard/security`);
-    await expect(page.getByRole('button', { name: ruleTitle })).toBeVisible({ timeout: 30000 });
+    await expect(page.getByRole('button', { name: ruleTitle }).first()).toBeVisible({ timeout: 30000 });
     await expect(page.getByRole('table').getByText(ruleTitle, { exact: true })).toBeVisible();
   });
 

@@ -8,25 +8,25 @@ const members = [
 ];
 
 async function openMenu() {
-  const trigger = screen.getByRole('button', { name: 'Assign error' });
+  const trigger = screen.getByRole('button', { name: /^Assignee: / });
   await fireEvent.keyDown(trigger, { key: 'Enter' });
   return trigger;
 }
 
 describe('AssigneePicker', () => {
-  it('trigger has aria-label Assign error', () => {
+  it('the button says who is assigned', () => {
     render(AssigneePicker, { members, value: null, onChange: vi.fn() });
-    expect(screen.getByRole('button', { name: 'Assign error' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Assignee: / })).toBeInTheDocument();
   });
 
   it('shows the current assignee on the trigger', () => {
     render(AssigneePicker, { members, value: 'u2', onChange: vi.fn() });
-    expect(screen.getByRole('button', { name: 'Assign error' })).toHaveTextContent('Grace Hopper');
+    expect(screen.getByRole('button', { name: /^Assignee: / })).toHaveTextContent('Grace Hopper');
   });
 
   it('shows Unassigned when nobody is assigned', () => {
     render(AssigneePicker, { members, value: null, onChange: vi.fn() });
-    expect(screen.getByRole('button', { name: 'Assign error' })).toHaveTextContent('Unassigned');
+    expect(screen.getByRole('button', { name: /^Assignee: / })).toHaveTextContent('Unassigned');
   });
 
   it('lists members and Unassigned', async () => {
