@@ -53,7 +53,7 @@ test.describe('Alert to incident journey', () => {
     await dialog.locator('#alert-window').fill('5');
 
     // A rule needs a destination: pick the email channel created above
-    await dialog.getByRole('button', { name: 'Select channels...' }).click();
+    await dialog.getByRole('button', { name: 'Select destinations...' }).click();
     await page.getByRole('button', { name: new RegExp(channelName) }).click();
     await page.keyboard.press('Escape');
     await dialog.locator('button[type="submit"]').click();

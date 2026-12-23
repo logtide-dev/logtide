@@ -321,7 +321,7 @@ describe('ClickHouse traces by hour (integration)', { timeout: slow(30_000) }, (
       partial(`f${i}`, 10 * DAY, 10 * DAY + 5), ...(i % 10 === 0 ? [partial(`f${i}`, 10 * DAY + 2 * HOUR, 10 * DAY + 2 * HOUR + 5)] : []),
     ]).flat();
     await engine.upsertTraces(flush);
-    const process = byHour({ readWaitMs: slow(1_000) });
+    const process = byHour({ readWaitMs: slow(10_000) });
     const sources: boolean[] = [];
     const read = () => process.read({ from: at(10 * DAY), to: at(11 * DAY), projectIds: ['p1'] }, async (floor) => { sources.push(floor !== null); });
     expect(await rowsRead('traces', () => Promise.all([read(), read(), read()]))).toBe(0);

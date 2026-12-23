@@ -84,7 +84,7 @@ test.describe('Alert Journey', () => {
     await dialog.locator('input#alert-threshold').fill('3');
     await dialog.locator('input#alert-window').fill('5');
 
-    await dialog.getByRole('button', { name: 'Select channels...' }).click();
+    await dialog.getByRole('button', { name: 'Select destinations...' }).click();
     await page.getByRole('button', { name: new RegExp(channelName) }).click();
     await page.keyboard.press('Escape');
     await expect(dialog).toBeVisible();

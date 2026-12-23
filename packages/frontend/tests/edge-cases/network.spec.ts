@@ -172,7 +172,7 @@ test.describe('Network Edge Cases', () => {
 
     // Valid input: the server rejects it and the message is shown while the dialog stays open
     await dialog.getByRole('textbox', { name: 'Alert name' }).fill('Network edge rule');
-    await dialog.getByRole('button', { name: 'Select channels...' }).click();
+    await dialog.getByRole('button', { name: 'Select destinations...' }).click();
     await page.getByRole('button', { name: new RegExp(channelName) }).click();
     await page.keyboard.press('Escape');
     await expect(dialog).toBeVisible();
