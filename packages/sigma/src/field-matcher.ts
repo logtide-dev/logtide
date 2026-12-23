@@ -210,7 +210,14 @@ interface Wanted {
   costs: number[];
 }
 
-const wantedCache = new WeakMap<object, Map<string, Wanted>>();
+interface Known {
+  name: string;
+  cased: boolean;
+  wanted: Wanted;
+  next?: Known;
+}
+
+const wantedCache = new WeakMap<object, Known>();
 
 function prepare(pattern: unknown[], key: ParsedKey, cased: boolean): Wanted {
   const plain: string[] = [];
@@ -258,12 +265,14 @@ function prepare(pattern: unknown[], key: ParsedKey, cased: boolean): Wanted {
 
 function wantedFor(pattern: unknown, name: string, key: ParsedKey, cased: boolean): Wanted {
   if (!Array.isArray(pattern)) return prepare([pattern], key, cased);
-  let keys = wantedCache.get(pattern);
-  if (!keys) wantedCache.set(pattern, (keys = new Map()));
-  const id = `${cased ? 1 : 0}|${name}`;
-  let wanted = keys.get(id);
-  if (!wanted) keys.set(id, (wanted = prepare(pattern, key, cased)));
-  return wanted;
+  let known = wantedCache.get(pattern);
+  // Nearly every list is under one key: a few string comparisons find it.
+  while (known && (known.name !== name || known.cased !== cased)) known = known.next;
+  if (!known) {
+    known = { name, cased, wanted: prepare(pattern, key, cased), next: wantedCache.get(pattern) };
+    wantedCache.set(pattern, known);
+  }
+  return known.wanted;
 }
 
 /** |windash before base64 writes out every combination, for this many dashes. */

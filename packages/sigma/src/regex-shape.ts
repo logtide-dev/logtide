@@ -6,6 +6,8 @@
 export interface RegexShape {
   /** Every one of these lists has a text, in lower case, that a match contains. */
   required: string[][];
+  /** The characters of the shortest match. */
+  minLength: number;
   /** The most steps a search of a text this long can take. */
   steps(length: number): number;
 }
@@ -22,6 +24,7 @@ interface Part {
   ways: number;
   degree: number;
   size: number;
+  minLength: number;
   /** The one character it stands for, when it is that simple. */
   literal?: string;
   /** Matches a position, not a character. */
@@ -62,11 +65,12 @@ class Reader {
       ways: all.reduce((sum, p) => sum + p.ways, 0),
       degree: Math.max(...all.map((p) => p.degree)),
       size: all.reduce((sum, p) => sum + p.size, 0),
+      minLength: Math.min(...all.map((p) => p.minLength)),
     };
   }
 
   private sequence(): Part {
-    const whole: Part = { required: [], ways: 1, degree: 0, size: 1 };
+    const whole: Part = { required: [], ways: 1, degree: 0, size: 1, minLength: 0 };
     let run = '';
     const endRun = () => {
       if (run !== '') whole.required.push([run]);
@@ -77,6 +81,7 @@ class Reader {
       whole.ways *= part.ways;
       whole.degree += part.degree;
       whole.size += part.size;
+      whole.minLength += part.minLength;
       if (part.literal !== undefined) {
         run += part.literal;
       } else if (!part.zeroWidth) {
@@ -98,13 +103,15 @@ class Reader {
     const max = sign ? (sign === '?' ? 1 : Infinity) : comma ? (high === undefined ? Infinity : Number(high)) : min;
     const required = min === 0 ? [] : part.literal !== undefined ? [[part.literal]] : part.required;
     const size = part.size * (min + 1);
+    const minLength = part.minLength * min;
     if (part.ways === 1 && part.degree === 0) {
       return max === Infinity
-        ? { required, ways: 2, degree: 1, size }
-        : { required, ways: Math.max(1, max - min + 1), degree: 0, size };
+        ? { required, ways: 2, degree: 1, size, minLength }
+        : { required, ways: Math.max(1, max - min + 1), degree: 0, size, minLength };
     }
     // Several ways each time around: they multiply.
-    return { required, ways: (max - min + 1) * part.ways ** max, degree: part.degree === 0 ? 0 : part.degree * max, size };
+    const degree = part.degree === 0 ? 0 : part.degree * max;
+    return { required, ways: (max - min + 1) * part.ways ** max, degree, size, minLength };
   }
 
   private atom(): Part {
@@ -137,10 +144,16 @@ class Reader {
     const inside = this.alternatives();
     if (this.source[this.i++] !== ')') throw new NotUnderstood();
     const look = start !== undefined && /^\?<?[=!]$/.test(start);
-    return look ? { ...inside, required: [], zeroWidth: true } : inside;
+    return look ? { ...inside, required: [], minLength: 0, zeroWidth: true } : inside;
   }
 
   private charClass(): Part {
+    // "[Rr]" is how some rules write a letter in either case, "[.]" a plain character.
+    const single = /^(?:([A-Za-z])([A-Za-z])|([^\\\]^]))\]/.exec(this.source.slice(this.i, this.i + 3));
+    if (single && (single[3] !== undefined || (single[1] !== single[2] && single[1].toLowerCase() === single[2].toLowerCase()))) {
+      this.i += single[0].length;
+      return character(single[3] ?? single[1]);
+    }
     if (this.source[this.i] === '^') this.i++;
     for (; this.i < this.source.length; this.i++) {
       const c = this.source[this.i];
@@ -172,8 +185,8 @@ class Reader {
   }
 }
 
-const any = (): Part => ({ required: [], ways: 1, degree: 0, size: 1 });
-const position = (): Part => ({ required: [], ways: 1, degree: 0, size: 1, zeroWidth: true });
+const any = (): Part => ({ required: [], ways: 1, degree: 0, size: 1, minLength: 1 });
+const position = (): Part => ({ required: [], ways: 1, degree: 0, size: 1, minLength: 0, zeroWidth: true });
 /** Beyond ASCII, capitals do not always pair up one to one. */
 const character = (c: string): Part => (c.charCodeAt(0) < 128 ? { ...any(), literal: c.toLowerCase() } : any());
 
@@ -187,9 +200,10 @@ export function regexShape(pattern: string): RegexShape | null {
     if (error instanceof NotUnderstood) return null;
     throw error;
   }
-  const { ways, degree, size, required } = whole;
+  const { ways, degree, size, required, minLength } = whole;
   return {
     required,
+    minLength,
     // From every position, along every way, there and back. "^" is not trusted to save any.
     steps: (length) => (length + 1) * ways * Math.max(1, length) ** degree * size * 2,
   };
@@ -197,6 +211,7 @@ export function regexShape(pattern: string): RegexShape | null {
 
 /** Whether a text has what the expression cannot do without. */
 export function mayMatch(shape: RegexShape, text: string): boolean {
+  if (text.length < shape.minLength) return false;
   if (shape.required.length === 0) return true;
   const lower = text.toLowerCase();
   return shape.required.every((texts) => texts.some((t) => lower.includes(t)));

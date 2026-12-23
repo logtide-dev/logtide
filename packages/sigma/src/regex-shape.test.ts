@@ -18,6 +18,8 @@ describe('what a regular expression needs', () => {
     ['[abc]def', [['def']]],
     ['^\\x41\\u0042$', [['ab']]],
     ['Straße', [['stra'], ['e']]],
+    ['[Rr][uU]n[.][eE]x[ab]', [['run.ex']]],
+    ['[^a]b[k-k]', [['b']]],
   ])('%s', (pattern, required) => {
     expect(regexShape(pattern)?.required).toEqual(required);
   });
@@ -26,6 +28,23 @@ describe('what a regular expression needs', () => {
     const shape = regexShape('echo.*clip.*&&')!;
     expect(mayMatch(shape, 'ECHO x | clip && y')).toBe(true);
     expect(mayMatch(shape, 'echo x && y')).toBe(false);
+  });
+});
+
+describe('how long a match is at least', () => {
+  it.each([
+    ['(.){200,}', 200],
+    ['a{3}(?:bc|d)?e+', 4],
+    ['(?=abc)x|yz', 1],
+    ['^\\b$', 0],
+    ['(?:ab|c){2,}', 2],
+  ])('%s', (pattern, least) => {
+    expect(regexShape(pattern)?.minLength).toBe(least);
+  });
+
+  it('rules out a text that is too short', () => {
+    expect(mayMatch(regexShape('(.){200,}')!, 'x'.repeat(199))).toBe(false);
+    expect(mayMatch(regexShape('(.){200,}')!, 'x'.repeat(200))).toBe(true);
   });
 });
 
@@ -54,7 +73,7 @@ describe('random regular expressions', () => {
   const atom = (depth: number): string =>
     depth > 0 && random(3) === 0
       ? `(${pick(['', '?:', '?=', '?!'])}${expression(depth - 1)})`
-      : pick(['a', 'b', 'A', 'ab', '.', '[ab]', '[^a]', '\\w', '\\.', '\\b', '-']);
+      : pick(['a', 'b', 'A', 'ab', '.', '[ab]', '[aA]', '[bB]', '[^a]', '\\w', '\\.', '\\b', '-']);
   const sequence = (depth: number): string =>
     Array.from({ length: 1 + random(4) }, () => {
       const a = atom(depth);

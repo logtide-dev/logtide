@@ -122,7 +122,8 @@ export function loadRules(yaml: string | readonly string[], options: LoadOptions
     })
   );
   const list = [...rules.values()];
-  const index = new CandidateIndex(list.map((rule) => rule.detection));
+  const prepared = list.map((rule) => ({ rule, detection: listed(rule.detection), parts: undefined as Part[] | undefined }));
+  const index = new CandidateIndex(prepared.map((p) => p.detection));
 
   const evaluate = (event: SigmaEvent): Evaluation =>
     scoped(() => {
@@ -130,11 +131,12 @@ export function loadRules(yaml: string | readonly string[], options: LoadOptions
       const matches: RuleMatch[] = [];
       const undecided: UndecidedRule[] = [];
       for (const position of index.candidates(view)) {
-        const rule = list[position];
-        const { result, notes } = judge(rule.detection, view);
+        const known = prepared[position];
+        const { rule, detection } = known;
+        const { result, notes } = judge(detection, view);
         if (result === null) undecided.push({ rule, reason: notes[0] });
         else if (result) {
-          matches.push({ rule, matchedFields: matchedFields(rule.detection, view), ...(notes.length > 0 ? { notes } : {}) });
+          matches.push({ rule, matchedFields: matchedFields((known.parts ??= partsOf(detection)), view), ...(notes.length > 0 ? { notes } : {}) });
         }
       }
       return { matches, undecided };
@@ -258,19 +260,51 @@ function itemsOf(selection: unknown): Array<{ map: Detection } | { keywords: unk
   return [...selection.filter(isMap).map((map) => ({ map })), ...(keywords.length > 0 ? [{ keywords }] : [])];
 }
 
-function matchedFields(detection: Detection, event: SigmaEvent): Record<string, unknown> {
+/** One map of a selection, ready to be judged on its own. */
+interface Part {
+  detection: Detection;
+  fields: string[];
+}
+
+const partsOf = (detection: Detection): Part[] =>
+  usedSelections(detection).flatMap((name) =>
+    itemsOf(detection[name]).flatMap((item) =>
+      'map' in item
+        ? [
+            {
+              detection: { part: item.map, condition: 'part' },
+              fields: Object.keys(item.map)
+                .map((key) => parseFieldKey(key).field)
+                .filter((field) => field !== ''),
+            },
+          ]
+        : []
+    )
+  );
+
+function matchedFields(parts: Part[], event: SigmaEvent): Record<string, unknown> {
   const found: Record<string, unknown> = {};
-  for (const name of usedSelections(detection)) {
-    for (const item of itemsOf(detection[name])) {
-      if (!('map' in item) || holds(item.map, event) !== true) continue;
-      for (const key of Object.keys(item.map)) {
-        const { field } = parseFieldKey(key);
-        const value = field === '' ? undefined : SigmaFieldMatcher.getNestedField(event, field);
-        if (value !== undefined) found[field] = value;
-      }
+  for (const { detection, fields } of parts) {
+    if (fields.length === 0 || judge(detection, event).result !== true) continue;
+    for (const field of fields) {
+      const value = SigmaFieldMatcher.getNestedField(event, field);
+      if (value !== undefined) found[field] = value;
     }
   }
   return found;
+}
+
+/** With every single value as a list of one: the matcher prepares a list once and keeps it. */
+function listed(detection: Detection): Detection {
+  const map = (selection: unknown): unknown => {
+    if (Array.isArray(selection)) return selection.map((item) => (isMap(item) ? map(item) : item));
+    if (!isMap(selection)) return selection;
+    return Object.fromEntries(
+      Object.entries(selection).map(([key, value]) => [key, Array.isArray(value) || parseFieldKey(key).exists ? value : [value]])
+    );
+  };
+  const names = new Set(selectionNames(detection));
+  return Object.fromEntries(Object.entries(detection).map(([k, v]) => [k, names.has(k) ? map(v) : v]));
 }
 
 function explainRule(rule: ParsedSigmaRule, event: SigmaEvent): Explanation {
