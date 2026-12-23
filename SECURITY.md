@@ -39,6 +39,7 @@ We thank the following researchers for responsibly disclosing security issues:
 - **tonghuaroot** — SSRF in the alert/Sigma webhook delivery path, which still used the bypassable inline filter instead of the centralized `safeFetch` guard (incomplete-fix sibling-gap of the 0.9.6 hardening). Fixed in 0.9.7. (GHSA-7v53-pw6r-99vj)
 - **KIberblick.de** ([kiberblick.de](https://kiberblick.de)) — cross-tenant read on the dashboard API endpoints (organization taken from the attacker-supplied query string under API-key auth) and stored XSS via OTLP `service.name` in the service map; plus an open redirect on the auth-free login/register path, a DNS-rebinding gap in the SSRF guard's HTTP path, a first-admin bootstrap promotion race, and a capability-limit check-then-act race. Fixed in 1.0.3.
 - **kta1kri** ([github.com/kta1kri](https://github.com/kta1kri)): path traversal in the source map `release` field (CWE-22), which let an authenticated user delete the source map storage of every organization on the instance. Fixed in 1.8.1.
+- **Ugur Celik (ucsurf)** ([uc.surf](https://uc.surf)): IPv6 forms of loopback and private addresses, uncompressed or with an IPv4 address inside, passed the SSRF guard, so an owner or admin could point a monitor at internal hosts. Fixed in 1.10.0.
 
 ## Supported Versions
 
