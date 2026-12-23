@@ -308,16 +308,32 @@ services:
       MONGODB_AUTH: ${MONGODB_AUTH:-}
       MONGODB_AUTH_SOURCE: ${MONGODB_AUTH_SOURCE:-}
     # Creates the user of .env when the database has none (a new volume, or one
-    # that never had a user), then requires authentication. A database whose
-    # users were made by hand starts as it did before.
+    # that never had a user), then requires authentication. With users made by
+    # hand it requires authentication when the user of .env can sign in, or when
+    # a command of your own has --auth. Options of such a command are kept.
     entrypoint:
       - bash
       - -c
       - |
         set -e
+        own=()
+        own_auth=""
+        bind="--bind_ip_all"
+        case "$$0" in
+          bash|mongod) ;;
+          *) set -- "$$0" "$$@" ;;
+        esac
+        for option in "$$@"; do
+          case "$$option" in
+            --auth) own_auth=1 ;;
+            --bind_ip_all) ;;
+            --bind_ip|--bind_ip=*) bind=""; own+=("$$option") ;;
+            *) own+=("$$option") ;;
+          esac
+        done
         if [ "$$MONGODB_AUTH" = "none" ]; then
           echo "LogTide: MongoDB runs without authentication (MONGODB_AUTH=none)."
-          exec docker-entrypoint.sh mongod --bind_ip_all
+          exec docker-entrypoint.sh mongod $$bind "$${own[@]}"
         fi
         if [ -z "$$MONGODB_USERNAME" ] || [ -z "$$MONGODB_PASSWORD" ]; then
           echo "LogTide: set MONGODB_USERNAME and MONGODB_PASSWORD in .env, the user is created at the first start." >&2
@@ -334,15 +350,22 @@ services:
             touch .logtide-auth
             mongosh --quiet --eval 'db.getSiblingDB(process.env.MONGODB_AUTH_SOURCE || process.env.MONGODB_DATABASE).createUser({ user: process.env.MONGODB_USERNAME, pwd: process.env.MONGODB_PASSWORD, roles: [{ role: "root", db: "admin" }] })' >/dev/null
             echo "LogTide: created the MongoDB user of .env."
+          elif mongosh --quiet --eval 'db.getSiblingDB(process.env.MONGODB_AUTH_SOURCE || process.env.MONGODB_DATABASE).auth(process.env.MONGODB_USERNAME, process.env.MONGODB_PASSWORD)' >/dev/null 2>&1; then
+            touch .logtide-auth
+            echo "LogTide: the MongoDB user of .env exists, authentication is required."
           fi
           if [ -e .logtide-auth ]; then touch .logtide-auth-ready; fi
           gosu mongodb mongod --dbpath /data/db --shutdown >/dev/null
         fi
         if [ -e .logtide-auth-ready ]; then
-          exec docker-entrypoint.sh mongod --auth --bind_ip_all
+          exec docker-entrypoint.sh mongod --auth $$bind "$${own[@]}"
         fi
-        echo "LogTide: this database has users that were made by hand, it starts without --auth as before."
-        exec docker-entrypoint.sh mongod --bind_ip_all
+        echo "LogTide: MongoDB has users made by hand and the user of .env cannot sign in. Correct MONGODB_USERNAME, MONGODB_PASSWORD and MONGODB_AUTH_SOURCE." >&2
+        if [ -n "$$own_auth" ]; then
+          exec docker-entrypoint.sh mongod --auth $$bind "$${own[@]}"
+        fi
+        echo "LogTide: until then MongoDB starts WITHOUT authentication." >&2
+        exec docker-entrypoint.sh mongod $$bind "$${own[@]}"
     # Only this host: the containers reach it on their own network. Up to 1.9 it
     # was open on every interface. Another machine that used this port no longer
     # reaches it: set DATABASE_BIND_ADDRESS=0.0.0.0 in .env to open it again.
