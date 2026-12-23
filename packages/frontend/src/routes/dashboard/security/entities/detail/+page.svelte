@@ -240,8 +240,13 @@
             <ul class="list-disc space-y-1 pl-5 text-muted-foreground">
               <li>Each detection brings points by severity: Info 1, Low 6, Medium 15, High 40, Critical 100.</li>
               <li>Points halve every 24 hours and are gone after 7 days.</li>
-              <li>File changes reported by Wazuh below high count as one rule.</li>
-              <li>A detection marked false positive on its incident counts nothing.</li>
+              <li>Repeats of a rule are counted over 7 days, and each one counts less than the one before.</li>
+              <li>
+                Different rules seeing different stages of an attack raise all points by 25% for each stage after the first,
+                up to double. Info detections do not count for this.
+              </li>
+              <li>File changes reported by Wazuh below high count as one rule and add at most 50 points.</li>
+              <li>A detection marked false positive on its incident counts nothing, and keeps its place among the repeats.</li>
             </ul>
           </div>
           {#if entity.resets.length > 0}
