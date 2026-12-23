@@ -2,7 +2,7 @@
 # Sends syslog lines over UDP and TCP to the Fluent Bit files of docker/ and compares what would
 # reach LogTide. Runs inside the debug image of Fluent Bit (the version of docker-compose.yml):
 #
-#   docker run --rm -v "$PWD":/w:ro fluent/fluent-bit:4.2.2-debug sh /w/docker/tests/syslog/run.sh
+#   docker run --rm -v "$PWD":/w:ro fluent/fluent-bit:5.2.2-debug sh /w/docker/tests/syslog/run.sh
 #
 # With "senders" at the end it runs senders.mjs in place of test.mjs: the real rsyslog and syslog-ng,
 # set up as the documentation says, while Fluent Bit and LogTide stop for a minute (5 minutes in all).

@@ -383,7 +383,7 @@ services:
       - logtide-network
 
   fluent-bit:
-    image: ${FLUENT_BIT_IMAGE:-fluent/fluent-bit:4.2.2}
+    image: ${FLUENT_BIT_IMAGE:-fluent/fluent-bit:5.2.2}
     container_name: logtide-fluent-bit
     profiles:
       - logging
@@ -418,7 +418,7 @@ services:
       - logtide-network
 
   fluent-bit-metrics:
-    image: ${FLUENT_BIT_IMAGE:-fluent/fluent-bit:4.2.2}
+    image: ${FLUENT_BIT_IMAGE:-fluent/fluent-bit:5.2.2}
     container_name: logtide-fluent-bit-metrics
     profiles:
       - metrics

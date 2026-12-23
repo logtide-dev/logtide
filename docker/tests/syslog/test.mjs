@@ -259,15 +259,29 @@ await report('514, two counted messages in a line', 514, [`${frame('<14>one')}${
   if (!isDeepStrictEqual(all, ['<14>last framed', '<14>last line'])) failures.push(`after the wrong senders: ${all.length} records, ${JSON.stringify(all.slice(0, 5))}`);
 }
 {
-  // Several lines before the empty one: Fluent Bit 4.2 repeats those too, which nothing here can stop
+  // Several lines before an empty one: Fluent Bit 4.2 made 21,165 records of these 21
   const s = await connect();
   s.write(Array.from({ length: 20 }, (_, i) => `<14>line ${i} ${'y'.repeat(90)}\n`).join('') + '\n');
   await sleep(1000);
   s.write('<14>one more\n');
   await sleep(15000);
   await settle();
-  console.log(`--  514, 20 lines of 100 characters and an empty line in a packet, then one line: ${got.splice(0).length} records`);
+  const n = got.splice(0).length;
+  checked++;
+  if (n !== 21) failures.push(`20 lines and an empty line in a packet, then one line: ${n} records`);
   s.destroy();
+}
+
+{
+  // More senders than the 64 connections Fluent Bit 5.2 takes by default, all of them open
+  const many = [];
+  for (let i = 0; i < 150; i++) many.push(await connect());
+  many.forEach((s, i) => s.write(`<14>sender ${i}\n`));
+  await settle();
+  const n = new Set(got.splice(0).map((r) => r.message)).size;
+  checked++;
+  if (n !== 150) failures.push(`150 open connections: messages of ${n} arrived`);
+  many.forEach((s) => s.destroy());
 }
 
 await stop(fb);
