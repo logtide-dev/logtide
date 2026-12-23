@@ -26,6 +26,16 @@ export function toDateTime64(date: Date): number {
   return Math.max(date.getTime() / 1000, 0.001);
 }
 
+/**
+ * A time in a row to insert: seconds with three decimals, as text. ClickHouse
+ * up to 26.3 reads a bare number as milliseconds, 26.8 as seconds, which put
+ * every row into the year 9999. The text is read alike by all of them, in any
+ * time zone of the server.
+ */
+export function insertTime(date: Date): string {
+  return (date.getTime() / 1000).toFixed(3).padStart(14, '0');
+}
+
 const INTERVAL_MAP: Record<AggregationInterval, string> = {
   '1m': '1 MINUTE',
   '5m': '5 MINUTE',

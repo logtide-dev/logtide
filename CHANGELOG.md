@@ -110,6 +110,7 @@ Read this part first, then follow `https://logtide.dev/docs/upgrade-1-10/`.
 - **Logs with `null` in an optional field were refused**, which stopped most logs of the Kotlin and Java SDK up to 0.10. They now arrive without changing the SDK; what was refused before is not recovered.
 - **Hardware health**: a failed power supply is no longer hidden by one with the same name, a sensor no longer appears twice with two temperatures, and findings name the sensor.
 - **OTLP over HTTP answers protobuf requests in protobuf**.
+- **ClickHouse 26.8 stored every new row in the year 9999**, because it reads our times in another unit. The bundled version, 24.1, was not affected, nor were 24.8 to 26.3. Rows already stored that way are not repaired.
 - **Traces longer than 49.7 days on ClickHouse** showed a wrong duration.
 - **Sessions show their true totals and duration**, not those of the events loaded so far.
 - **"Customize" on a dashboard made a new copy each time**: it now opens the one you have.

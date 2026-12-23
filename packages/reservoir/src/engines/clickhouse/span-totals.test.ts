@@ -10,6 +10,7 @@ import type { SpanKind, SpanRecord, SpanStatusCode } from '../../core/types.js';
 import { ClickHouseEngine, type ClickHouseEngineOptions } from './clickhouse-engine.js';
 import { spansTableDdl } from './daily-tables.js';
 import { OLD_SPANS_SORTING_KEY, SPANS_SORTING_KEY, type RepartitionRunner } from './repartition.js';
+import { insertTime } from './query-translator.js';
 import { addSpanTotalsSql, SPAN_TOTALS_DDL, SPAN_TOTALS_PROJECTION, SpanTotals, totalsHours, totalsQuantilesSql } from './span-totals.js';
 
 const addSpanTotalsSqlForTest = () => addSpanTotalsSql('spans');
@@ -396,8 +397,8 @@ describe('ClickHouse span totals (integration)', () => {
       await client.insert({
         table: 'spans', format: 'JSONEachRow',
         values: randomSpans(seed, 100).map((s) => ({
-          time: s.time.getTime(), span_id: s.spanId, trace_id: s.traceId, parent_span_id: s.parentSpanId ?? null, project_id: s.projectId, service_name: s.serviceName,
-          operation_name: s.operationName, start_time: s.startTime.getTime(), end_time: s.endTime.getTime(), duration_ms: s.durationMs, kind: s.kind ?? null, status_code: s.statusCode ?? null,
+          time: insertTime(s.time), span_id: s.spanId, trace_id: s.traceId, parent_span_id: s.parentSpanId ?? null, project_id: s.projectId, service_name: s.serviceName,
+          operation_name: s.operationName, start_time: insertTime(s.startTime), end_time: insertTime(s.endTime), duration_ms: s.durationMs, kind: s.kind ?? null, status_code: s.statusCode ?? null,
         })),
       });
     };

@@ -100,7 +100,7 @@ describe('ClickHouseEngine metric operations (unit)', () => {
       );
     });
 
-    it('should convert time to epoch milliseconds', async () => {
+    it('should write the time as text in seconds, which every ClickHouse reads alike', async () => {
       mockInsert.mockResolvedValueOnce(undefined);
       const metric = makeMetric({ time: new Date('2024-06-15T10:30:00Z') });
 
@@ -108,7 +108,7 @@ describe('ClickHouseEngine metric operations (unit)', () => {
 
       const insertCall = mockInsert.mock.calls[0][0];
       const row = insertCall.values[0];
-      expect(row.time).toBe(new Date('2024-06-15T10:30:00Z').getTime());
+      expect(row.time).toBe('1718447400.000');
     });
 
     it('should convert is_monotonic to 1/0/null', async () => {

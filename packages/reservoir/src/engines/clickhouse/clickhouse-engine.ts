@@ -175,7 +175,7 @@ import {
 import { attachSpanSeries, buildServiceDependencies, decodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { mergeTraceSummaries } from '../../core/trace-merge.js';
 import { readSpanDurationMs, spanDurationUs } from '../../core/span-duration.js';
-import { ClickHouseQueryTranslator, toDateTime64 } from './query-translator.js';
+import { ClickHouseQueryTranslator, insertTime, toDateTime64 } from './query-translator.js';
 import {
   assembleFacets,
   assembleHistogram,
@@ -1791,7 +1791,7 @@ export class ClickHouseEngine extends StorageEngine {
 
   private toClickHouseRow(log: LogRecord): Record<string, unknown> {
     const row: Record<string, unknown> = {
-      time: log.time.getTime(),
+      time: insertTime(log.time),
       project_id: log.projectId,
       service: log.service,
       level: log.level,
@@ -1819,7 +1819,7 @@ export class ClickHouseEngine extends StorageEngine {
     try {
       const ingestedAt = Date.now();
       const values = spans.map((span) => ({
-        time: span.time.getTime(),
+        time: insertTime(span.time),
         span_id: span.spanId,
         trace_id: span.traceId,
         parent_span_id: span.parentSpanId ?? null,
@@ -1827,8 +1827,8 @@ export class ClickHouseEngine extends StorageEngine {
         project_id: span.projectId,
         service_name: span.serviceName,
         operation_name: span.operationName,
-        start_time: span.startTime.getTime(),
-        end_time: span.endTime.getTime(),
+        start_time: insertTime(span.startTime),
+        end_time: insertTime(span.endTime),
         duration_ms: uint32(span.durationMs),
         kind: span.kind ?? null,
         status_code: span.statusCode ?? null,
@@ -1868,8 +1868,8 @@ export class ClickHouseEngine extends StorageEngine {
         service_name: trace.serviceName,
         root_service_name: trace.rootServiceName ?? null,
         root_operation_name: trace.rootOperationName ?? null,
-        start_time: trace.startTime.getTime(),
-        end_time: trace.endTime.getTime(),
+        start_time: insertTime(trace.startTime),
+        end_time: insertTime(trace.endTime),
         span_count: trace.spanCount,
         error: trace.error ? 1 : 0,
       })),
@@ -2533,7 +2533,7 @@ export class ClickHouseEngine extends StorageEngine {
         const hasExemplars = (metric.exemplars?.length ?? 0) > 0;
 
         metricRows.push({
-          time: metric.time.getTime(),
+          time: insertTime(metric.time),
           id: metricId,
           organization_id: metric.organizationId ?? null,
           project_id: metric.projectId,
@@ -2552,12 +2552,12 @@ export class ClickHouseEngine extends StorageEngine {
           for (const ex of metric.exemplars) {
             exemplarOf.push(index);
             exemplarRows.push({
-              time: metric.time.getTime(),
+              time: insertTime(metric.time),
               metric_id: metricId,
               organization_id: metric.organizationId ?? null,
               project_id: metric.projectId,
               exemplar_value: ex.exemplarValue,
-              exemplar_time: ex.exemplarTime ? ex.exemplarTime.getTime() : null,
+              exemplar_time: ex.exemplarTime ? insertTime(ex.exemplarTime) : null,
               trace_id: ex.traceId ?? null,
               span_id: ex.spanId ?? null,
               attributes: ex.attributes ? JSON.stringify(ex.attributes) : '{}',
