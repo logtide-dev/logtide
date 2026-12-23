@@ -221,7 +221,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
     for (const p of projectTags) {
       const key = `${tag}${p}`;
       // Three digits, so that no address is the beginning of another.
-      const host = 100 + (tag.charCodeAt(0) - 65) * 10 + Number(p);
+      const lastByte = 100 + (tag.charCodeAt(0) - 65) * 10 + Number(p);
       const project = await createTestProject({ organizationId: org.id, userId: owner.id, name: `ZZPROJ${key}` });
       const apiKey = await createTestApiKey({ projectId: project.id });
       const logMarker = `ZZLOG${key}`;
@@ -384,7 +384,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
         } as never)
         .execute();
       await complianceTag(projectRule.id);
-      const entityIp = `81.2.69.${host}`;
+      const entityIp = `81.2.69.${lastByte}`;
       const entityUser = `zzaccount${key.toLowerCase()}`;
       const scored = { orgId: org.id, projectId: project.id } as Parameters<typeof batch>[0];
       await enable(scored, { entities: true, users: true });
@@ -394,7 +394,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       ]);
       await exception(projectRule.id, entityIp, `ZZEXC${key}`);
       const detectorId = await detector(project.id, `ZZDET${key}`);
-      const questionIp = `203.0.113.${host}`;
+      const questionIp = `203.0.113.${lastByte}`;
       await db
         .insertInto('detector_addresses')
         .values({
