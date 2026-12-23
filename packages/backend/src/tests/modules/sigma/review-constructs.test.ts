@@ -4,7 +4,7 @@ vi.mock('../../../database/connection.js', () => ({ db: {} }));
 
 import { planRuleUpgrade, withoutCount } from '../../../modules/sigma/rule-upgrade.js';
 import { SigmaDetectionEngine } from '../../../modules/sigma/detection-engine.js';
-import { SigmaConditionEvaluator } from '../../../modules/sigma/condition-evaluator.js';
+import { SigmaConditionEvaluator } from '@logtide/sigma';
 import { oldCondition } from '../../fixtures/sigma-old/condition.js';
 
 const plan = (detection: Record<string, unknown>, extra: Record<string, unknown> = {}) =>

@@ -26,7 +26,7 @@ vi.mock('../../../modules/sigma/logsource/mapping-service.js', () => ({ loadLogs
 
 import { SigmaDetectionEngine, organizationLimit, type RuleErrorSummary } from '../../../modules/sigma/detection-engine.js';
 import { SigmaParser } from '../../../modules/sigma/parser.js';
-import { resetRegexGuard } from '../../../modules/sigma/regex-guard.js';
+import { resetRegexGuard } from '@logtide/sigma';
 import { planRuleUpgrade, withoutCount } from '../../../modules/sigma/rule-upgrade.js';
 import { canRun } from '../../../modules/sigma/support-state.js';
 

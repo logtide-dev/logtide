@@ -21,7 +21,7 @@ import { keepAttribution } from './attribution.js';
 import { classifySource, reconstructYaml } from './yaml.js';
 import { recordVersion } from './rule-versions.js';
 import { storedRuleSupport, supportColumns, unsupportedNotes } from './support-state.js';
-import { checkRuleSupport } from './support-check.js';
+import { checkRuleSupport } from '@logtide/sigma';
 import { ignoresCount, isStale, planRuleUpgrade } from './rule-upgrade.js';
 import type { ParsedSigmaRule } from './types.js';
 

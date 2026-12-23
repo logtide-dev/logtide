@@ -1,6 +1,6 @@
 import { describe, it, expect, afterAll } from 'vitest';
-import { SigmaFieldMatcher } from '../../../modules/sigma/field-matcher.js';
-import { resetRegexGuard } from '../../../modules/sigma/regex-guard.js';
+import { SigmaFieldMatcher } from './field-matcher.js';
+import { resetRegexGuard } from './regex-guard.js';
 
 describe('Sigma |re safety', () => {
   afterAll(() => resetRegexGuard());

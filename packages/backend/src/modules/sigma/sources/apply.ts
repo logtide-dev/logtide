@@ -20,7 +20,7 @@ import { assertRoomForRules, closeStoppedAlerts, setRuleState, switchOffWithin }
 import { UPGRADE_QUIET_MS } from '../rule-upgrade.js';
 import { recordVersion, yamlOf } from '../rule-versions.js';
 import { startingState } from '../service.js';
-import { checkRuleSupport, type SupportResult } from '../support-check.js';
+import { checkRuleSupport, type SupportResult } from '@logtide/sigma';
 import { canRun, planSourceUpdate, supportColumns, unsupportedNotes } from '../support-state.js';
 import type { SyncEntry } from '../sync-results.js';
 import { isRunning, type ParsedSigmaRule } from '../types.js';

@@ -5,9 +5,8 @@
  */
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'fs';
-import { SigmaConditionEvaluator } from '../../../modules/sigma/condition-evaluator.js';
+import { checkRuleSupport, SigmaConditionEvaluator, valueWarnings } from '@logtide/sigma';
 import { SigmaParser } from '../../../modules/sigma/parser.js';
-import { checkRuleSupport, valueWarnings } from '../../../modules/sigma/support-check.js';
 import { SIGMAHQ_CASES } from '../../fixtures/sigmahq/cases.js';
 
 interface Outcome {

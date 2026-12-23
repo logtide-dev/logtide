@@ -6,7 +6,7 @@
  * as it does without any mapping, and only then with these.
  */
 
-import { SigmaFieldMatcher } from '../field-matcher.js';
+import { SigmaFieldMatcher } from '@logtide/sigma';
 import { builtInAliases, sourceFamilies, type LogsourceTarget } from './aliases.js';
 
 export type { LogsourceTarget } from './aliases.js';

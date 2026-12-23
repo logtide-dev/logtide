@@ -12,7 +12,7 @@ import { trySamples } from './rule-samples.js';
 import { auditActionFor, setRuleState, stateForEnabled } from './rule-state.js';
 import { SigmaParser } from './parser.js';
 import { SigmaConverter } from './converter.js';
-import { checkRuleSupport, valueWarnings } from './support-check.js';
+import { checkRuleSupport, valueWarnings } from '@logtide/sigma';
 import { listSyncRuns, listSyncEntries, syncEntriesCsv } from './sync-results.js';
 import { YamlTooLargeError, assertYamlWithinLimit } from './yaml.js';
 import { hiddenIncidentsFor } from '../incidents/people.js';

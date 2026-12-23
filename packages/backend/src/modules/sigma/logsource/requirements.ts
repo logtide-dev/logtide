@@ -3,8 +3,14 @@
  * only presence is looked at, never values, and filters ("not") ask nothing.
  */
 
-import { parseCondition, selectionNames, selectionsMatching, resolveSelectionName, type ConditionNode } from '../condition-parser.js';
-import { parseFieldKey } from '../modifiers.js';
+import {
+  type ConditionNode,
+  parseCondition,
+  parseFieldKey,
+  resolveSelectionName,
+  selectionNames,
+  selectionsMatching,
+} from '@logtide/sigma';
 
 /** Past this many alternatives a rule is described by what they all share. */
 const MAX_BRANCHES = 64;

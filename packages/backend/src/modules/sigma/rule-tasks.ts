@@ -27,7 +27,7 @@ import {
   tryStoredSamples,
   type SampleOutcome,
 } from './rule-samples.js';
-import { checkRuleSupport } from './support-check.js';
+import { checkRuleSupport } from '@logtide/sigma';
 import type { ParsedSigmaRule } from './types.js';
 import { assertYamlWithinLimit, YamlTooLargeError } from './yaml.js';
 

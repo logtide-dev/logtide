@@ -22,7 +22,7 @@ import { assertRoomForRuleBytes } from './organization-size.js';
 import { trySamples, type SampleRun } from './rule-samples.js';
 import { recordVersion, yamlOf } from './rule-versions.js';
 import { isRunning } from './types.js';
-import { checkRuleSupport } from './support-check.js';
+import { checkRuleSupport } from '@logtide/sigma';
 import { planSourceUpdate, supportColumns, unsupportedNotes } from './support-state.js';
 import { UPGRADE_QUIET_MS } from './rule-upgrade.js';
 import { saveSyncRun, type SyncEntry } from './sync-results.js';

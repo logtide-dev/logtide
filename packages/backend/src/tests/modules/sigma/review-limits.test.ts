@@ -17,8 +17,14 @@ vi.mock('../../../modules/sigma/logsource/mapping-service.js', () => ({ loadLogs
 
 import { SigmaDetectionEngine } from '../../../modules/sigma/detection-engine.js';
 import { SigmaParser } from '../../../modules/sigma/parser.js';
-import { checkRuleSupport, valueWarnings } from '../../../modules/sigma/support-check.js';
-import { boundedRegexTest, isRegexPoisoned, resetRegexGuard, POISON_TTL_MS } from '../../../modules/sigma/regex-guard.js';
+import {
+  boundedRegexTest,
+  checkRuleSupport,
+  isRegexPoisoned,
+  POISON_TTL_MS,
+  resetRegexGuard,
+  valueWarnings,
+} from '@logtide/sigma';
 import { matchesLogsource } from '../../../modules/sigma/logsource/resolver.js';
 
 const rule = (detection: Record<string, unknown>, logsource: Record<string, unknown> = {}) =>
@@ -120,6 +126,16 @@ describe('a regular expression that times out', () => {
     vi.setSystemTime(Date.now() + POISON_TTL_MS + 1000);
     expect(isRegexPoisoned(pattern, '', 'org-a', evil)).toBe(false);
     vi.useRealTimers();
+  });
+
+  it('is blocked for the same organization in the engine and in the package it comes from', () => {
+    const slow = '^(b|bb)+$';
+    const value = 'b'.repeat(40) + '!';
+    const owned = { ...rule(sel({ 'a|re': slow })), organizationId: 'org-shared' };
+    expect(isRegexPoisoned(slow, '', 'org-shared', value)).toBe(false);
+    expect(SigmaDetectionEngine.matchRule(owned, { service: 's', level: 'info', message: 'm', metadata: { a: value } })).toBeNull();
+    expect(isRegexPoisoned(slow, '', 'org-shared', value)).toBe(true);
+    expect(isRegexPoisoned(slow, '', 'org-other', value)).toBe(false);
   });
 });
 

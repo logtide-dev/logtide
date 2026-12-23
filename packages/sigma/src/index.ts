@@ -1,2 +1,18 @@
+export { SigmaConditionEvaluator, UNCHECKED_FILTER_NOTE } from './condition-evaluator.js';
+export {
+  UNDEFINED_SELECTION,
+  parseCondition,
+  referencedSelections,
+  resolveSelectionName,
+  selectionNames,
+  selectionsMatching,
+  type ConditionNode,
+} from './condition-parser.js';
 export { DocumentTooLargeError, loadYaml, writtenOutBytes, type YamlLimits } from './document-size.js';
+export { MIN_GIVE_UP_WORK, RULE_LOG_LIMIT_MS, SigmaFieldMatcher, newBudget } from './field-matcher.js';
+export { parseFieldKey } from './modifiers.js';
+export { POISON_TTL_MS, boundedRegexTest, isRegexPoisoned, resetRegexGuard, withRegexScope } from './regex-guard.js';
+export { MAX_REGEX_PATTERN_LENGTH, pcreOnlyConstruct, splitInlineFlags } from './regex-source.js';
+export { SUPPORT_VERSION, checkRuleSupport, isTooLarge, valueWarnings, type SupportResult } from './support-check.js';
 export type { ParsedSigmaRule, SigmaDetection, SigmaLogSource, SigmaRule, SigmaSelection } from './types.js';
+export { hasWildcard, textMatcher, tokenize } from './value-pattern.js';
