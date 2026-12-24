@@ -18,6 +18,9 @@
   "bin": {
     "logtide-sigma-engine": "./dist/bin.js"
   },
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "dev": "tsc --watch",
     "build": "tsc",

@@ -7,7 +7,7 @@ import { asJson, asJunit, asText, summary } from './report.js';
 
 const HELP = `Checks Sigma rules and tries them on sample events.
 
-Usage: logtide-sigma-engine test <file or folder>... [options]
+Usage: npx @logtide/sigma-engine test <file or folder>... [options]
 
 The cases of rule.yml are in rule.test.yml next to it:
 
@@ -44,7 +44,7 @@ export function main(args: string[], io: Terminal): number {
     return run(args, io);
   } catch (error) {
     if (!(error instanceof UsageError)) throw error;
-    io.err(`${error.message}\nTry: logtide-sigma-engine --help\n`);
+    io.err(`${error.message}\nTry: npx @logtide/sigma-engine --help\n`);
     return 2;
   }
 }
