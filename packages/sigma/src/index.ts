@@ -19,6 +19,7 @@ export type { ParsedSigmaRule, SigmaDetection, SigmaLogSource, SigmaRule, SigmaS
 export { hasWildcard, textMatcher, tokenize } from './value-pattern.js';
 export {
   loadRules,
+  type Correlator,
   type Evaluation,
   type Explanation,
   type FieldExplanation,
@@ -41,3 +42,10 @@ export {
   type CheckReport,
   type SourceFile,
 } from './check.js';
+export type {
+  CorrelateOptions,
+  CorrelationMatch,
+  CorrelationRule,
+  CorrelationStats,
+  CorrelationType,
+} from './correlation.js';

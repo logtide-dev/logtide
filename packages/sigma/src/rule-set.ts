@@ -1,6 +1,17 @@
 import { CandidateIndex } from './candidate-index.js';
 import { SigmaConditionEvaluator } from './condition-evaluator.js';
 import { parseCondition, referencedSelections, selectionNames } from './condition-parser.js';
+import {
+  baseOf,
+  CorrelationState,
+  readCorrelation,
+  splitCount,
+  type CorrelateOptions,
+  type CorrelationMatch,
+  type CorrelationRule,
+  type CorrelationStats,
+  type Source,
+} from './correlation.js';
 import { ComparisonBudgetError, SigmaFieldMatcher } from './field-matcher.js';
 import { parseFieldKey } from './modifiers.js';
 import { SigmaParser } from './parser.js';
@@ -80,9 +91,21 @@ export interface Explanation {
   notes: string[];
 }
 
+/** Follows events over time. It holds what it needs in memory: keep one for as long as the events go on. */
+export interface Correlator {
+  /**
+   * Takes the next event. Each correlation fires at most once per time span for
+   * each group. Rules that only feed a correlation are not in `matches`.
+   */
+  push(event: SigmaEvent): Evaluation & { correlations: CorrelationMatch[] };
+  readonly stats: Readonly<CorrelationStats>;
+}
+
 export interface RuleSet {
-  /** The rules that are evaluated. */
+  /** The rules that are evaluated on each event. */
   readonly rules: readonly ParsedSigmaRule[];
+  /** Rules about several events, count() included: only correlate() follows them. */
+  readonly correlations: readonly CorrelationRule[];
   /** Why a text or a rule was left out. */
   readonly problems: readonly RuleProblem[];
   /** Rules that are evaluated, but may not mean what they say. */
@@ -91,6 +114,9 @@ export interface RuleSet {
   match(event: SigmaEvent): RuleMatch[];
   evaluate(event: SigmaEvent): Evaluation;
   explain(event: SigmaEvent, ruleId: string): Explanation;
+  correlate(options: CorrelateOptions): Correlator;
+  /** Position of the text a rule or correlation comes from. */
+  sourceOf(ruleId: string): number | undefined;
 }
 
 type Detection = Record<string, any>;
@@ -106,44 +132,85 @@ export function loadRules(yaml: string | readonly string[], options: LoadOptions
   const scoped = <T>(work: () => T) => withRegexScope(scope, work);
 
   const texts = typeof yaml === 'string' ? [yaml] : yaml;
+  const sources = new Map<string, number>();
+  const bases = new Map<string, ParsedSigmaRule>();
+  const pending: CorrelationRule[] = [];
+  /** Whether a rule with this id may be loaded: the first one wins. */
+  const claim = (id: string, about: Omit<RuleProblem, 'code' | 'message'>): boolean => {
+    if (sources.has(id)) {
+      problems.push({ ...about, code: 'duplicate_id', message: 'Another rule with this id is already loaded' });
+      return false;
+    }
+    sources.set(id, about.source);
+    return true;
+  };
   scoped(() =>
     texts.forEach((text, source) => {
       for (const document of documents(text)) {
-        const rule = read(document, options.fields, (problem) => problems.push({ source, ...problem }));
-        if (!rule) continue;
-        const about = { source, ruleId: rule.id, ruleTitle: rule.title };
-        if (rules.has(rule.id)) {
-          problems.push({ ...about, code: 'duplicate_id', message: 'Another rule with this id is already loaded' });
-          continue;
+        const found = read(document, options.fields, (problem) => problems.push({ source, ...problem }));
+        if (!found) continue;
+        const { rule, correlation } = found;
+        const { id, title } = (correlation ?? rule)!;
+        const about = { source, ruleId: id, ruleTitle: title };
+        if (!claim(id, about)) continue;
+        if (rule) {
+          for (const message of valueWarnings(rule.detection)) warnings.push({ ...about, code: 'value_warning', message });
         }
-        rules.set(rule.id, rule);
-        for (const message of valueWarnings(rule.detection)) warnings.push({ ...about, code: 'value_warning', message });
+        if (correlation) {
+          pending.push(correlation);
+          if (rule) bases.set(baseOf(id), rule);
+        } else {
+          rules.set(id, rule!);
+        }
       }
     })
   );
   const list = [...rules.values()];
-  const prepared = list.map((rule) => ({ rule, detection: listed(rule.detection), parts: undefined as Part[] | undefined }));
+  const named = new Map<string, string>();
+  for (const { id, name } of [...list, ...pending]) if (typeof name === 'string' && !named.has(name)) named.set(name, id);
+  const known = (id: string) => rules.has(id) || bases.has(id);
+  const correlations = linked(pending, known, named, (rule, message) =>
+    problems.push({ source: sources.get(rule.id)!, ruleId: rule.id, ruleTitle: rule.title, code: 'unknown_rule', message })
+  );
+  problems.sort((a, b) => a.source - b.source);
+
+  const prepared = [...list.map((rule) => [rule.id, rule] as const), ...bases].map(([key, rule]) => ({
+    key,
+    rule,
+    /** Only feeds an old count() rule: it says nothing by itself. */
+    hidden: bases.has(key),
+    detection: listed(rule.detection),
+    parts: undefined as Part[] | undefined,
+  }));
   const index = new CandidateIndex(prepared.map((p) => p.detection));
 
-  const evaluate = (event: SigmaEvent): Evaluation =>
+  /** `matched` is told every rule that matches, hidden ones included. */
+  const evaluateView = (view: SigmaEvent, matched?: (key: string) => void): Evaluation =>
     scoped(() => {
-      const view = viewOf(event);
       const matches: RuleMatch[] = [];
       const undecided: UndecidedRule[] = [];
       for (const position of index.candidates(view)) {
-        const known = prepared[position];
-        const { rule, detection } = known;
+        const entry = prepared[position];
+        const { rule, detection, hidden, key } = entry;
+        if (hidden && !matched) continue;
         const { result, notes } = judge(detection, view);
         if (result === null) undecided.push({ rule, reason: notes[0] });
-        else if (result) {
-          matches.push({ rule, matchedFields: matchedFields((known.parts ??= partsOf(detection)), view), ...(notes.length > 0 ? { notes } : {}) });
-        }
+        if (!result) continue;
+        matched?.(key);
+        if (hidden) continue;
+        const fields = matchedFields((entry.parts ??= partsOf(detection)), view);
+        matches.push({ rule, matchedFields: fields, ...(notes.length > 0 ? { notes } : {}) });
       }
       return { matches, undecided };
     });
+  const evaluate = (event: SigmaEvent) => evaluateView(viewOf(event));
+
+  const path = (field: string) =>
+    options.fields && Object.prototype.hasOwnProperty.call(options.fields, field) ? options.fields[field] : field;
 
   return {
     rules: list,
+    correlations,
     problems,
     warnings,
     evaluate,
@@ -151,10 +218,67 @@ export function loadRules(yaml: string | readonly string[], options: LoadOptions
     explain: (event, ruleId) =>
       scoped(() => {
         const rule = rules.get(ruleId);
+        if (!rule && correlations.some((c) => c.id === ruleId)) {
+          throw new Error(`"${ruleId}" is a correlation: it is about several events, use correlate()`);
+        }
         if (!rule) throw new Error(`No rule with id "${ruleId}" is loaded`);
         return explainRule(rule, viewOf(event));
       }),
+    sourceOf: (ruleId) => (rules.has(ruleId) || correlations.some((c) => c.id === ruleId) ? sources.get(ruleId) : undefined),
+    correlate: (settings) => {
+      const nameOf = new Map([...named].map(([name, id]) => [id, name]));
+      const state = new CorrelationState(correlations, (id) => nameOf.get(id), settings);
+      const quiet = new Set(correlations.filter((c) => !c.generate).flatMap((c) => c.rules));
+      for (const c of correlations) if (c.generate) for (const id of c.rules) quiet.delete(id);
+      return {
+        stats: state.stats,
+        push: (event) => {
+          const view = viewOf(event);
+          const field: Source = (name) => SigmaFieldMatcher.getNestedField(view, path(name));
+          const fed = new Map<string, Source>();
+          const { matches, undecided } = evaluateView(view, (key) => fed.set(key, field));
+          const time = typeof settings.time === 'function' ? settings.time(event) : SigmaFieldMatcher.getNestedField(view, settings.time);
+          return {
+            matches: matches.filter((m) => !quiet.has(m.rule.id)),
+            undecided,
+            correlations: fed.size > 0 && correlations.length > 0 ? state.add(time, fed) : [],
+          };
+        },
+      };
+    },
   };
+}
+
+/**
+ * The correlations whose rules are all there, by id instead of by name, each
+ * after the ones it is about.
+ */
+function linked(
+  pending: CorrelationRule[],
+  known: (id: string) => boolean,
+  named: Map<string, string>,
+  tell: (rule: CorrelationRule, message: string) => void
+): CorrelationRule[] {
+  const done = new Map<string, CorrelationRule>();
+  const idOf = (reference: string) => (known(reference) || done.has(reference) ? reference : named.get(reference));
+  const isThere = (reference: string) => {
+    const id = idOf(reference);
+    return id !== undefined && (known(id) || done.has(id));
+  };
+  let left = pending;
+  for (let before = Infinity; left.length < before; ) {
+    before = left.length;
+    left = left.filter((rule) => {
+      if (!rule.rules.every(isThere)) return true;
+      done.set(rule.id, { ...rule, rules: rule.rules.map((r) => idOf(r)!) });
+      return false;
+    });
+  }
+  for (const rule of left) {
+    const missing = rule.rules.filter((r) => !isThere(r));
+    tell(rule, `The correlation is about ${missing.join(', ')}, which is not loaded, not supported, or depends on this rule`);
+  }
+  return [...done.values()];
 }
 
 /** The documents of a YAML text that hold something. A line starting with "---" always separates two. */
@@ -164,7 +288,13 @@ function documents(text: string): string[] {
 
 type Tell = (problem: Omit<RuleProblem, 'source'>) => void;
 
-function read(text: string, fields: LoadOptions['fields'], tell: Tell): ParsedSigmaRule | null {
+/** A rule, a correlation, or both for the old count(). */
+interface Loaded {
+  rule?: ParsedSigmaRule;
+  correlation?: CorrelationRule;
+}
+
+function read(text: string, fields: LoadOptions['fields'], tell: Tell): Loaded | null {
   let raw: SigmaRule;
   try {
     raw = SigmaParser.parseYaml(text);
@@ -176,24 +306,42 @@ function read(text: string, fields: LoadOptions['fields'], tell: Tell): ParsedSi
     ...(raw.id === undefined || raw.id === null ? {} : { ruleId: String(raw.id) }),
     ...(typeof raw.title === 'string' ? { ruleTitle: raw.title } : {}),
   };
-  // Correlation and filter documents have no detection: the support check names them.
-  if (raw.correlation === undefined && raw.filter === undefined) {
+  if (raw.correlation !== undefined) {
+    const correlation = readCorrelation(raw, about.ruleId ?? SigmaParser.normalize(raw).id, (code, message) =>
+      tell({ ...about, code, message })
+    );
+    return correlation && { correlation };
+  }
+  // Filter documents have no detection: the support check names them.
+  if (raw.filter === undefined) {
     const { errors } = SigmaParser.validate(raw);
     for (const message of errors) tell({ ...about, code: 'invalid_rule', message });
     if (errors.length > 0) return null;
   }
-  const rule = SigmaParser.normalize({ ...raw, ...(about.ruleId ? { id: about.ruleId } : {}) });
+  const whole = SigmaParser.normalize({ ...raw, ...(about.ruleId ? { id: about.ruleId } : {}) });
+  const split = raw.filter === undefined ? splitCount(whole) : null;
+  if (!split && raw.filter === undefined && ([] as unknown[]).concat(raw.detection.condition).some((c) => String(c).includes('|'))) {
+    tell({
+      ...about,
+      code: 'aggregation',
+      message: 'Of the aggregations only "count() > 5" or "count(field) by other >= 5" with a timeframe such as 5m is supported',
+      path: 'detection.condition',
+    });
+    return null;
+  }
+  const rule = split?.base ?? whole;
+  const correlation = split ? { correlation: split.correlation } : {};
   const { supported, problems } = checkRuleSupport(rule);
   for (const problem of problems) tell({ ...about, ...problem });
   if (!supported) return null;
-  if (!fields) return rule;
+  if (!fields) return { rule, ...correlation };
 
   const detection = renamed(rule.detection, fields);
   if (typeof detection === 'string') {
     tell({ ...about, code: 'field_collision', message: `Two conditions of one selection would both read "${detection}"` });
     return null;
   }
-  return { ...rule, detection };
+  return { rule: { ...rule, detection }, ...correlation };
 }
 
 /** The detection with its fields renamed, or the key two conditions would share. */

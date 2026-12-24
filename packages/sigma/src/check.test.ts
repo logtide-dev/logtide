@@ -94,4 +94,49 @@ describe('checkRules', () => {
     const report = checkRules([file('s.yml', rule), file('s.test.yml', `no_match:\n  - CommandLine: ${'k'.repeat(40)}!\n`)]);
     expect(report.files[0].rules[0].cases[0]).toMatchObject({ ok: false, reason: expect.stringContaining('could not be decided') });
   });
+
+  describe('correlations', () => {
+    const BRUTE = `title: Brute force
+id: brute
+correlation: { type: event_count, rules: [r1], group-by: [host], timespan: 5m, condition: { gte: 3 } }
+`;
+    const event = (time?: string, host = 'a') => ({ CommandLine: 'x -enc', host, ...(time ? { timestamp: time } : {}) });
+    const cases = (value: unknown) => file('b/brute.test.json', JSON.stringify(value));
+    const files = [file('b/brute.yml', BRUTE), file('a/enc.yml', RULE)];
+
+    it('are tried on sequences of events, with rules from any file', () => {
+      const report = checkRules([
+        ...files,
+        cases({
+          // without a time, each event happens together with the one before
+          match: [[event(), event(), event()], [event('2026-12-24T10:00:00Z'), event('2026-12-24T10:01:00Z'), event()]],
+          no_match: [[event(), event()], [event(), event(undefined, 'b'), event()], [event('2026-12-24T10:00:00Z'), event(), event('2026-12-24T10:06:00Z')]],
+        }),
+      ]);
+      expect(report).toMatchObject({ ok: true, rules: 2, cases: 5, problems: [] });
+    });
+
+    it('say why they fail', () => {
+      const report = checkRules([...files, cases({ match: [[event(), event()]], no_match: [[event(), event(), event()]] })]);
+      expect(report.files.find((f) => f.path === 'b/brute.yml')!.rules[0].cases.map((c) => c.reason)).toEqual([
+        'did not fire on these 2 events: r1 matched 2 of them',
+        'fired on event 3, with host "a"',
+      ]);
+    });
+
+    it('read the time from another field when told', () => {
+      const at = (when: string) => ({ ...event(), when });
+      const sequence = [at('2026-12-24T10:00:00Z'), at('2026-12-24T10:01:00Z'), at('2026-12-24T10:09:00Z')];
+      expect(checkRules([...files, cases({ no_match: [sequence] })], { time: 'when' }).ok).toBe(true);
+      expect(checkRules([...files, cases({ no_match: [sequence] })]).ok).toBe(false);
+    });
+
+    it('refuse cases of the wrong kind and times that cannot be read', () => {
+      const codes = (files: { path: string; text: string }[]) => checkRules(files).problems.map((p) => p.code);
+      expect(codes([...files, cases({ match: [event()] })])).toEqual(['invalid_cases']);
+      expect(codes([...files, cases({ match: [[]] })])).toEqual(['invalid_cases']);
+      expect(codes([...files, cases({ match: [[event('soon')]] })])).toEqual(['invalid_cases']);
+      expect(codes([file('enc.yml', RULE), file('enc.test.json', JSON.stringify({ match: [[event()]] }))])).toEqual(['invalid_cases']);
+    });
+  });
 });

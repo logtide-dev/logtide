@@ -16,10 +16,13 @@ The cases of rule.yml are in rule.test.yml next to it:
   no_match:
     - CommandLine: notepad
 
+A correlation is about several events: each of its cases is a list of them.
+
 Options:
   --format <text|json|junit>  text by default
   --output <file>             write the report to a file, and only the totals here
   --fields <file>             YAML or JSON with the names of your fields: { CommandLine: process.command_line }
+  --time <field>              where correlations read the time of an event, "timestamp" by default
   --allow-unsupported         do not fail on rules this engine cannot evaluate
   --require-cases             fail on rules without cases
   --help, --version
@@ -67,6 +70,7 @@ function run(args: string[], io: Terminal): number {
   const allowUnsupported = values['allow-unsupported'] === true;
   const report = checkRules(files, {
     fields: values.fields === undefined ? undefined : fieldNames(resolve(io.cwd, values.fields)),
+    time: values.time,
     allowUnsupported,
     requireCases: values['require-cases'] === true,
   });
@@ -89,6 +93,7 @@ function options(args: string[]) {
         format: { type: 'string' },
         output: { type: 'string' },
         fields: { type: 'string' },
+        time: { type: 'string' },
         'allow-unsupported': { type: 'boolean' },
         'require-cases': { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
