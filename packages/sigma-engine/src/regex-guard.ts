@@ -10,16 +10,15 @@
  * and never blocks the event loop again. A timed out pattern never matches.
  *
  * The same code path serves the preview endpoint (API process) and ingest-time
- * matching (worker process).
+ * matching (worker process). In a browser regex-guard.browser.ts takes its place.
  */
 
 import { MessageChannel, Worker, receiveMessageOnPort, type MessagePort } from 'node:worker_threads';
+import { REGEX_TIME_BUDGET_MS, clearPoisoned, isBlocked, poison, poisonKey } from './regex-poison.js';
 
-export const REGEX_TIME_BUDGET_MS = 100;
+export { POISON_TTL_MS, REGEX_TIME_BUDGET_MS, isRegexPoisoned, withRegexScope } from './regex-poison.js';
+
 const WORKER_START_BUDGET_MS = 5_000;
-const MAX_POISONED = 1_000;
-/** How long a pattern that ran over its budget is skipped. */
-export const POISON_TTL_MS = 5 * 60_000;
 
 const WORKER_SOURCE = `
 const { parentPort, workerData } = require('node:worker_threads');
@@ -60,39 +59,6 @@ Atomics.notify(ctl, 0);
 let worker: Worker | null = null;
 let ctl: Int32Array | null = null;
 let groupsPort: MessagePort | null = null;
-/**
- * Patterns that ran over the budget, per scope (the organization): the length
- * of the value that did it, and until when. A value at most half as long is
- * still tried.
- */
-const poisoned = new Map<string, { length: number; until: number }>();
-let currentScope = '';
-
-/** Run a synchronous piece of work on behalf of one organization. */
-export function withRegexScope<T>(scope: string | undefined, work: () => T): T {
-  const previous = currentScope;
-  currentScope = scope ?? previous;
-  try {
-    return work();
-  } finally {
-    currentScope = previous;
-  }
-}
-
-function isBlocked(key: string, value?: string): boolean {
-  const entry = poisoned.get(key);
-  if (!entry) return false;
-  if (Date.now() >= entry.until) {
-    poisoned.delete(key);
-    return false;
-  }
-  return value === undefined || value.length * 2 > entry.length;
-}
-
-function poison(key: string, value: string): void {
-  if (poisoned.size >= MAX_POISONED) poisoned.delete(poisoned.keys().next().value!);
-  poisoned.set(key, { length: value.length, until: Date.now() + POISON_TTL_MS });
-}
 
 function startWorker(): boolean {
   try {
@@ -152,9 +118,9 @@ export function boundedRegexTest(
   flags: string,
   value: string,
   budgetMs: number = REGEX_TIME_BUDGET_MS,
-  scope: string = currentScope
+  scope?: string
 ): boolean {
-  const key = `${scope}\u0000${flags}/${pattern}`;
+  const key = poisonKey(pattern, flags, scope);
   if (isBlocked(key, value)) return false;
   if (!worker || !ctl) {
     if (!startWorker() || !worker || !ctl) return false;
@@ -183,7 +149,7 @@ export function boundedRegexGroups(
   value: string,
   budgetMs: number = REGEX_TIME_BUDGET_MS
 ): Record<string, string | undefined> | null {
-  const key = `${currentScope}\u0000${flags}/${pattern}`;
+  const key = poisonKey(pattern, flags);
   if (isBlocked(key, value)) return null;
   if (!worker || !ctl || !groupsPort) {
     if (!startWorker() || !worker || !ctl || !groupsPort) return null;
@@ -222,18 +188,8 @@ export function boundedRegexCompiles(pattern: string, flags: string): boolean {
   return Atomics.load(view, 1) === 1;
 }
 
-/** True when the pattern is skipped for now (for this value, when given). */
-export function isRegexPoisoned(
-  pattern: string,
-  flags: string,
-  scope: string = currentScope,
-  value?: string
-): boolean {
-  return isBlocked(`${scope}\u0000${flags}/${pattern}`, value);
-}
-
 /** Test hook: drop the worker and the blacklist. */
 export function resetRegexGuard(): void {
   killWorker();
-  poisoned.clear();
+  clearPoisoned();
 }

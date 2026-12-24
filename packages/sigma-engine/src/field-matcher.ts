@@ -12,17 +12,17 @@
  * |cased. What the matcher cannot do correctly is refused by support-check.ts.
  */
 
-import { BlockList, isIP } from 'node:net';
 import isSafeRegex from 'safe-regex2';
 import { boundedRegexTest, isRegexPoisoned } from './regex-guard.js';
 import { INLINE_STEPS, mayMatch, regexShape, type RegexShape } from './regex-shape.js';
 import { MAX_REGEX_PATTERN_LENGTH, splitInlineFlags } from './regex-source.js';
 import { parseFieldKey, type Comparator, type ParsedKey } from './modifiers.js';
+import { base64, concat, fromUtf8, ipFamily, ipRange, latin1, utf16be, utf16le, utf8, type IpRange } from './portable.js';
 import { literalText, textMatcher, tooLongToMatch, WINDASH_CHARS, type Tick, type TextMatcher } from './value-pattern.js';
 
 /** Null for an expression that is not run at all. */
 const regexCache = new Map<string, { shape: RegexShape | null; regex?: RegExp | null } | null>();
-const cidrCache = new Map<string, BlockList | null>();
+const cidrCache = new Map<string, IpRange | null>();
 /** Every text of a log, for keywords. */
 const textCache = new WeakMap<object, Compared>();
 /** Addresses and numbers read from values, so that a long value is read once. */
@@ -474,32 +474,30 @@ export class SigmaFieldMatcher {
   /** The strings a value can look like once the transforms are applied. */
   static encode(pattern: string, key: ParsedKey): string[] {
     const text = literalText(pattern) ?? pattern;
-    let items: Buffer[] = (key.windash ? this.windashVariants(text) : [text]).map((t) => Buffer.from(t, 'utf8'));
+    let items = (key.windash ? this.windashVariants(text) : [text]).map(utf8);
     const results: string[] = [];
 
     for (const encoding of key.encodings) {
       switch (encoding) {
         case 'utf16le':
         case 'wide':
-          items = items.map((b) => Buffer.from(b.toString('utf8'), 'utf16le'));
+          items = items.map((b) => utf16le(fromUtf8(b)));
           break;
         case 'utf16':
-          items = items.map((b) =>
-            Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(b.toString('utf8'), 'utf16le')])
-          );
+          items = items.map((b) => concat(new Uint8Array([0xff, 0xfe]), utf16le(fromUtf8(b))));
           break;
         case 'utf16be':
-          items = items.map((b) => Buffer.from(b.toString('utf8'), 'utf16le').swap16());
+          items = items.map((b) => utf16be(fromUtf8(b)));
           break;
         case 'base64':
-          results.push(...items.map((b) => b.toString('base64')));
+          results.push(...items.map(base64));
           break;
         case 'base64offset':
           results.push(...items.flatMap((b) => this.base64Offsets(b)));
           break;
       }
     }
-    return results.length > 0 ? results : items.map((b) => b.toString('latin1'));
+    return results.length > 0 ? results : items.map(latin1);
   }
 
   private static windashVariants(text: string): string[] {
@@ -558,15 +556,15 @@ export class SigmaFieldMatcher {
     if (!parsed) {
       const address = normalizeIp(value);
       if (addressCache.size >= 1000) addressCache.clear();
-      addressCache.set(value, (parsed = { address, family: isIP(address) }));
+      addressCache.set(value, (parsed = { address, family: ipFamily(address) }));
     }
     const { address, family } = parsed;
     if (family === 0) return false;
-    return list.check(address, family === 4 ? 'ipv4' : 'ipv6');
+    return list(address);
   }
 
-  /** The range as a BlockList, or null when it is not a valid CIDR or address. */
-  static cidrList(cidr: string): BlockList | null {
+  /** The range, or null when it is not a valid CIDR or address. */
+  static cidrList(cidr: string): IpRange | null {
     let list = cidrCache.get(cidr);
     if (list === undefined) {
       list = buildCidr(cidr);
@@ -604,14 +602,14 @@ export class SigmaFieldMatcher {
    * SigmaHQ base64offset: produce the three encodings covering the possible
    * byte alignments of the pattern inside a larger base64 blob.
    */
-  private static base64Offsets(buf: Buffer): string[] {
+  private static base64Offsets(bytes: Uint8Array): string[] {
     const startOffsets = [0, 2, 3];
     const results: string[] = [];
 
     for (let i = 0; i < 3; i++) {
-      const encoded = Buffer.concat([Buffer.alloc(i, 0x20), buf]).toString('base64');
+      const encoded = base64(concat(new Uint8Array(i).fill(0x20), bytes));
       // The trailing characters depend on what follows the value.
-      const end = [0, 3, 2][(buf.length + i) % 3];
+      const end = [0, 3, 2][(bytes.length + i) % 3];
       results.push(encoded.slice(startOffsets[i], encoded.length - end));
     }
 
@@ -698,22 +696,20 @@ function candidates(value: unknown): unknown[] {
   return out;
 }
 
-/** Drop a zone id and leading zeros, which node:net refuses. */
+/** Drop a zone id and leading zeros, which are not part of an address. */
 function normalizeIp(value: string): string {
   const address = value.trim().split('%')[0];
   return address.includes('.') ? address.replace(/(^|[.:])0+(?=\d)/g, '$1') : address;
 }
 
-function buildCidr(cidr: string): BlockList | null {
+function buildCidr(cidr: string): IpRange | null {
   const [network, prefix, extra] = cidr.trim().split('/');
   const address = normalizeIp(network);
-  const family = isIP(address);
+  const family = ipFamily(address);
   if (family === 0 || extra !== undefined) return null;
   const max = family === 4 ? 32 : 128;
   if (prefix !== undefined && !/^\d{1,3}$/.test(prefix)) return null;
   const bits = prefix === undefined ? max : Number(prefix);
   if (bits > max) return null;
-  const list = new BlockList();
-  list.addSubnet(address, bits, family === 4 ? 'ipv4' : 'ipv6');
-  return list;
+  return ipRange(address, bits);
 }

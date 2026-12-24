@@ -1,5 +1,5 @@
-import { randomUUID } from 'crypto';
 import { DocumentTooLargeError, loadYaml } from './document-size.js';
+import { randomId } from './portable.js';
 import type { SigmaRule, ParsedSigmaRule } from './types.js';
 
 /** One rule. The largest SigmaHQ rule, a list of drivers, takes 233 KB. */
@@ -96,7 +96,7 @@ export class SigmaParser {
   static normalize(rule: SigmaRule): ParsedSigmaRule {
     return {
       ...rule,
-      id: rule.id || randomUUID(),
+      id: rule.id || randomId(),
       level: rule.level || 'medium',
       status: rule.status || 'stable',
     };

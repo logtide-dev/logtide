@@ -12,6 +12,9 @@
       "import": "./dist/index.js"
     }
   },
+  "browser": {
+    "./dist/regex-guard.js": "./dist/regex-guard.browser.js"
+  },
   "bin": {
     "logtide-sigma-engine": "./dist/bin.js"
   },
@@ -30,6 +33,7 @@
   "devDependencies": {
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^20.19.25",
+    "esbuild": "^0.25.12",
     "typescript": "^5.9.3",
     "vitest": "^4.1.12"
   },

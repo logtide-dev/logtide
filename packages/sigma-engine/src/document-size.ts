@@ -4,6 +4,7 @@
  * document works on the written out form.
  */
 import yaml from 'js-yaml';
+import { byteLength } from './portable.js';
 
 const MAX_DEPTH = 32;
 /**
@@ -18,7 +19,7 @@ export function writtenOutBytes(value: unknown, stopAt: number): number {
   let bytes = 0;
   const walk = (node: unknown, depth: number): boolean => {
     if (depth > MAX_DEPTH) return false;
-    if (typeof node === 'string') bytes += Buffer.byteLength(node) + 3;
+    if (typeof node === 'string') bytes += byteLength(node) + 3;
     else if (node === null || typeof node !== 'object' || node instanceof Date) bytes += 8;
     else if (Array.isArray(node)) {
       bytes += 2;
@@ -26,7 +27,7 @@ export function writtenOutBytes(value: unknown, stopAt: number): number {
     } else {
       bytes += 2;
       for (const [key, item] of Object.entries(node)) {
-        bytes += Buffer.byteLength(key) + 4;
+        bytes += byteLength(key) + 4;
         if (bytes > stopAt || !walk(item, depth + 1)) return false;
       }
     }
@@ -50,7 +51,7 @@ export interface YamlLimits {
  */
 export function loadYaml(text: string, limits: YamlLimits): unknown {
   const { maxTextBytes, maxWrittenBytes, schema } = limits;
-  if (maxTextBytes !== undefined && Buffer.byteLength(text) > maxTextBytes) {
+  if (maxTextBytes !== undefined && byteLength(text) > maxTextBytes) {
     throw new DocumentTooLargeError(`The YAML is larger than ${sizeLabel(maxTextBytes)}`);
   }
   const tooLarge = () =>
@@ -65,7 +66,7 @@ export function loadYaml(text: string, limits: YamlLimits): unknown {
   let total = 0;
   const maxTotalBytes = Math.min(LEVELS_COUNTED * maxWrittenBytes, MAX_TOTAL_BYTES);
   const sizeOf = (node: unknown): number => {
-    if (typeof node === 'string') return Buffer.byteLength(node) + 3;
+    if (typeof node === 'string') return byteLength(node) + 3;
     if (node === null || typeof node !== 'object' || node instanceof Date) return 8;
     return sizes.get(node) ?? writtenOutBytes(node, maxWrittenBytes);
   };
@@ -86,7 +87,7 @@ export function loadYaml(text: string, limits: YamlLimits): unknown {
         for (const item of result) if ((bytes += sizeOf(item)) > maxWrittenBytes) break;
       } else {
         for (const [key, item] of Object.entries(result)) {
-          if ((bytes += Buffer.byteLength(key) + 4 + sizeOf(item)) > maxWrittenBytes) break;
+          if ((bytes += byteLength(key) + 4 + sizeOf(item)) > maxWrittenBytes) break;
         }
       }
       total += bytes;
