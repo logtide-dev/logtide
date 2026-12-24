@@ -10,7 +10,7 @@ import { ruleListQuerySchema } from './rule-query.js';
 import { rulesCsv } from './rule-export.js';
 import { trySamples } from './rule-samples.js';
 import { auditActionFor, setRuleState, stateForEnabled } from './rule-state.js';
-import { checkRuleSupport, SigmaParser, valueWarnings } from '@logtide/sigma';
+import { checkRuleSupport, SigmaParser, valueWarnings } from '@logtide/sigma-engine';
 import { SigmaConverter } from './converter.js';
 import { listSyncRuns, listSyncEntries, syncEntriesCsv } from './sync-results.js';
 import { YamlTooLargeError, assertYamlWithinLimit } from './yaml.js';

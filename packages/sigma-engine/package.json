@@ -1,5 +1,5 @@
 {
-  "name": "@logtide/sigma",
+  "name": "@logtide/sigma-engine",
   "version": "1.10.0",
   "private": true,
   "description": "Sigma rule engine used by LogTide",
@@ -13,7 +13,7 @@
     }
   },
   "bin": {
-    "logtide-sigma": "./dist/bin.js"
+    "logtide-sigma-engine": "./dist/bin.js"
   },
   "scripts": {
     "dev": "tsc --watch",

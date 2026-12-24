@@ -11,7 +11,7 @@
 
 import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
-import { SUPPORT_VERSION } from '@logtide/sigma';
+import { SUPPORT_VERSION } from '@logtide/sigma-engine';
 import { recordVersion } from './rule-versions.js';
 import { canRun, supportColumns, unsupportedNotes } from './support-state.js';
 import { isRunning } from './types.js';

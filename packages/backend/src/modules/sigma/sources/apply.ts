@@ -14,7 +14,7 @@ import { CapabilityError } from '../../../capabilities/errors.js';
 import { withLimitLockWhenCapped } from '../../../capabilities/index.js';
 import { db } from '../../../database/connection.js';
 import { MITREMapper } from '../mitre-mapper.js';
-import { checkRuleSupport, SigmaParser, type SupportResult } from '@logtide/sigma';
+import { checkRuleSupport, SigmaParser, type SupportResult } from '@logtide/sigma-engine';
 import { trySamples, type SampleRun } from '../rule-samples.js';
 import { assertRoomForRules, closeStoppedAlerts, setRuleState, switchOffWithin } from '../rule-state.js';
 import { UPGRADE_QUIET_MS } from '../rule-upgrade.js';

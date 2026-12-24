@@ -2,7 +2,7 @@
  * Runs batches of values against a user-supplied pattern on worker threads.
  *
  * The caller awaits a promise and the event loop is never blocked (contrast
- * with regex-guard.ts in packages/sigma, whose callers wait synchronously). A pattern that
+ * with regex-guard.ts in packages/sigma-engine, whose callers wait synchronously). A pattern that
  * backtracks cannot be interrupted from inside its thread, so the main thread
  * watches the clock: the worker writes the start time of the value it is on to
  * shared memory and posts each result as soon as it has it. When a value or

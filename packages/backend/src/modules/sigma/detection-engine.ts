@@ -7,7 +7,7 @@ import {
   SigmaFieldMatcher,
   UNCHECKED_FILTER_NOTE,
   withRegexScope,
-} from '@logtide/sigma';
+} from '@logtide/sigma-engine';
 import { ignoresCount, isStale, planRuleUpgrade, withoutCount } from './rule-upgrade.js';
 import { matchesLogsource, viewOf, mappedLog, type LogsourceContext, type MappedLog } from './logsource/resolver.js';
 import { loadLogsourceResolver } from './logsource/mapping-service.js';

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import yaml from 'js-yaml';
 import { planRuleUpgrade, resultChanges } from '../../../modules/sigma/rule-upgrade.js';
-import { SigmaConditionEvaluator } from '@logtide/sigma';
+import { SigmaConditionEvaluator } from '@logtide/sigma-engine';
 import { DETECTION_PACKS } from '../../../modules/detection-packs/pack-definitions.js';
 
 const row = (detection: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({

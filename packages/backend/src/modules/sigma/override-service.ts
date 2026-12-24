@@ -16,7 +16,7 @@ import type { Database } from '../../database/types.js';
 import { notificationChannelsService } from '../notification-channels/service.js';
 import { requestReadiness } from './logsource/readiness-queue.js';
 import { assertRoomForRuleBytes } from './organization-size.js';
-import { checkRuleSupport, SigmaParser } from '@logtide/sigma';
+import { checkRuleSupport, SigmaParser } from '@logtide/sigma-engine';
 import { keepAttribution } from './attribution.js';
 import { classifySource, reconstructYaml } from './yaml.js';
 import { recordVersion } from './rule-versions.js';
