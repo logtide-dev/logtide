@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- sigma engine moved to an internal package, no change in how rules match
+- **The Sigma engine is a package of its own**, `packages/sigma-engine`. Rules match as before.
+- **Regular expressions in Sigma rules cost less**: simple ones run in place instead of going through a separate thread. The limits for slow expressions stay the same.
 
 ## [1.10.0] - 2026-12-23
 

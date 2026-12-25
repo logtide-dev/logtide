@@ -79,8 +79,8 @@ cd logtide
 # Install dependencies
 pnpm install
 
-# Build shared package
-pnpm build:shared
+# Build the packages the backend needs
+pnpm --filter '@logtide/backend^...' build
 
 # Start development environment
 docker compose -f docker/docker-compose.dev.yml up -d  # Start PostgreSQL and Redis
@@ -95,7 +95,8 @@ logtide/
 │   ├── backend/      # Fastify API server and worker
 │   ├── frontend/     # SvelteKit dashboard
 │   ├── reservoir/    # Storage abstraction (TimescaleDB, ClickHouse, MongoDB)
-│   └── shared/       # Shared types and schemas
+│   ├── shared/       # Shared types and schemas
+│   └── sigma-engine/ # Sigma rule engine, without database or product code
 ├── docker/           # Docker Compose profiles
 ├── load-tests/       # k6 load-test scenarios
 └── docs/             # Documentation
@@ -141,6 +142,7 @@ pnpm test:e2e
 - Write tests for new features, and a regression test for every bug fix
 - Backend coverage must stay at or above 80% (lines, functions, branches, statements); CI enforces it, including patch coverage on the lines you change
 - Changes to `packages/reservoir` must be tested on all three engines; start the ClickHouse and MongoDB containers with `docker compose -f packages/reservoir/docker-compose.test.yml up -d`
+- Changes to `packages/sigma-engine` must not change which events a rule matches, unless that is the point of the PR; `engine-outcomes.json` in the backend tests records the answers for a set of SigmaHQ rules
 - Use descriptive test names that explain the expected behavior
 
 ### Language

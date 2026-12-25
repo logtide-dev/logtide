@@ -1,6 +1,6 @@
 {
   "name": "@logtide/sigma-engine",
-  "version": "1.10.0",
+  "version": "1.10.1",
   "private": true,
   "description": "Sigma rule engine used by LogTide",
   "type": "module",
@@ -27,6 +27,7 @@
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist",
     "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
     "test:watch": "vitest"
   },
   "dependencies": {
@@ -37,6 +38,7 @@
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^20.19.25",
     "@types/pg": "^8.15.6",
+    "@vitest/coverage-v8": "^4.1.12",
     "esbuild": "^0.25.12",
     "pg": "^8.16.3",
     "typescript": "^5.9.3",

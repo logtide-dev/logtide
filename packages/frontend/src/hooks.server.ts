@@ -85,7 +85,7 @@ function sdkHandle(): Handle {
     dsn,
     service: 'logtide-frontend',
     environment: privateEnv?.NODE_ENV || 'production',
-    release: process.env.npm_package_version || '1.10.0',
+    release: process.env.npm_package_version || '1.10.1',
   }) as unknown as Handle;
   scrubClient(hub.getClient());
   return sdk;

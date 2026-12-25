@@ -90,6 +90,16 @@ it('tries rules that find something and leave something out', () => {
   expect(useful.length).toBeGreaterThan(detections.length * 0.8);
 });
 
+it.each(['postgres', 'clickhouse'] as const)('keeps every value out of the text of the query: %s', (dialect) => {
+  for (const detection of detections) {
+    const { sql, params } = toSql(wanted(detection).rule, { ...options, dialect });
+    const used = new Set(dialect === 'postgres' ? sql.match(/\$\d+/g) : sql.match(/\{p\d+:/g));
+    expect(used.size, detection).toBe(Object.keys(params).length);
+    // Only our own words and column names: no quotes a value could have come in with.
+    expect(sql.replaceAll("'::ffff:'", '').replace(/'(?:g)?'/g, ''), detection).not.toContain("'");
+  }
+});
+
 describe.skipIf(!POSTGRES)('on PostgreSQL', () => {
   const client = new pg.Client({ connectionString: POSTGRES });
   beforeAll(async () => {
