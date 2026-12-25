@@ -1,3 +1,5 @@
+import isSafeRegex from 'safe-regex2';
+
 /**
  * Reads a regular expression without running it, to know which texts it cannot
  * do without and how many steps it can take at worst. Expressions it does not
@@ -29,13 +31,21 @@ interface Part {
   literal?: string;
   /** Matches a position, not a character. */
   zeroWidth?: boolean;
+  /** Holds a repeat that can go more than one way. */
+  varies?: boolean;
 }
 
 class NotUnderstood extends Error {}
 
 const ESCAPED: Record<string, string> = { t: '\t', n: '\n', r: '\r', f: '\f', v: '\v', 0: '\0' };
 
+/** Repeats an expression may have, and how often one with another inside may go around. */
+const MAX_REPEATS = 25;
+
 class Reader {
+  /** A repeat inside one that goes around without end, or nearly: the work can double at each character. */
+  runaway = false;
+  repeats = 0;
   private i = 0;
   private depth = 0;
 
@@ -66,6 +76,7 @@ class Reader {
       degree: Math.max(...all.map((p) => p.degree)),
       size: all.reduce((sum, p) => sum + p.size, 0),
       minLength: Math.min(...all.map((p) => p.minLength)),
+      varies: all.some((p) => p.varies),
     };
   }
 
@@ -82,6 +93,7 @@ class Reader {
       whole.degree += part.degree;
       whole.size += part.size;
       whole.minLength += part.minLength;
+      whole.varies ||= part.varies;
       if (part.literal !== undefined) {
         run += part.literal;
       } else if (!part.zeroWidth) {
@@ -98,20 +110,23 @@ class Reader {
     if (!found) return part;
     if (part.zeroWidth) throw new NotUnderstood();
     this.i += found[0].length;
+    this.repeats++;
     const [, sign, low, comma, high] = found;
     const min = sign ? (sign === '+' ? 1 : 0) : Number(low);
     const max = sign ? (sign === '?' ? 1 : Infinity) : comma ? (high === undefined ? Infinity : Number(high)) : min;
+    if (part.varies && max > MAX_REPEATS) this.runaway = true;
+    const varies = part.varies || max !== min;
     const required = min === 0 ? [] : part.literal !== undefined ? [[part.literal]] : part.required;
     const size = part.size * (min + 1);
     const minLength = part.minLength * min;
     if (part.ways === 1 && part.degree === 0) {
       return max === Infinity
-        ? { required, ways: 2, degree: 1, size, minLength }
-        : { required, ways: Math.max(1, max - min + 1), degree: 0, size, minLength };
+        ? { required, ways: 2, degree: 1, size, minLength, varies }
+        : { required, ways: Math.max(1, max - min + 1), degree: 0, size, minLength, varies };
     }
     // Several ways each time around: they multiply.
     const degree = part.degree === 0 ? 0 : part.degree * max;
-    return { required, ways: (max - min + 1) * part.ways ** max, degree, size, minLength };
+    return { required, ways: (max - min + 1) * part.ways ** max, degree, size, minLength, varies };
   }
 
   private atom(): Part {
@@ -191,6 +206,23 @@ const position = (): Part => ({ required: [], ways: 1, degree: 0, size: 1, minLe
 const character = (c: string): Part => (c.charCodeAt(0) < 128 ? { ...any(), literal: c.toLowerCase() } : any());
 
 const shortest = (texts: string[]) => Math.min(...texts.map((t) => t.length));
+
+/**
+ * Whether an expression may be run at all, always within the time limit.
+ * safe-regex2 refuses every repeat inside another; one that goes around a few
+ * times at most, as in "(\\d{1,3},){2}", is fine.
+ */
+export function isAcceptable(pattern: string): boolean {
+  if (isSafeRegex(pattern)) return true;
+  const reader = new Reader(pattern);
+  try {
+    reader.read();
+  } catch (error) {
+    if (error instanceof NotUnderstood) return false;
+    throw error;
+  }
+  return !reader.runaway && reader.repeats <= MAX_REPEATS;
+}
 
 export function regexShape(pattern: string): RegexShape | null {
   let whole: Part;

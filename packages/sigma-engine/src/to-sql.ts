@@ -206,6 +206,8 @@ class Writer {
           if (!Object.prototype.hasOwnProperty.call(columns, key.field)) {
             throw new Refusal('unknown_column', `No column is given for the field "${key.field}"`);
           }
+          // Its two sides would have to be folded in the database, which knows only A to Z.
+          if (key.fieldRef) throw new Refusal('fieldref', '|fieldref cannot be converted');
           const field = this.field(columns[key.field]);
           if (key.exists) return `${field.sql} IS ${value === true ? 'NOT ' : ''}NULL`;
           return this.comparisons([field], wanted, key);

@@ -69,6 +69,24 @@ function staleRules() {
     .where((eb) => eb.or([eb('support_version', 'is', null), eb('support_version', '<', SUPPORT_VERSION)]));
 }
 
+/**
+ * Looks again at rules that are off because an earlier version refused them,
+ * for reasons this one no longer has. Raising SUPPORT_VERSION instead would
+ * look at every rule, and keep running ones quiet for no reason.
+ */
+async function reopenRefused(): Promise<void> {
+  // tenant-scope-ok: the instance's own pass, over every organization
+  await db
+    .updateTable('sigma_rules')
+    .set({ support_version: SUPPORT_VERSION - 1 })
+    .where('support_version', '=', SUPPORT_VERSION)
+    .where('state', '=', 'off')
+    .where(
+      sql<boolean>`jsonb_path_exists(support_problems, '$[*] ? (@.code == "unsafe_regex" || @.message like_regex "fieldref")')`
+    )
+    .execute();
+}
+
 /** Check one batch. Returns how many rules it looked at. */
 export async function recheckRuleBatch(limit: number = RECHECK_BATCH_SIZE, now: Date = new Date()): Promise<number> {
   return db.transaction().execute(async (trx) => {
@@ -342,6 +360,7 @@ export async function runSupportRecheck(
 ): Promise<{ checked: number; notices: number }> {
   const { batchSize = RECHECK_BATCH_SIZE, pauseMs = 200, shouldStop = () => false } = options;
   let checked = 0;
+  if (!shouldStop()) await reopenRefused();
   for (;;) {
     if (shouldStop()) return { checked, notices: 0 };
     const n = await recheckRuleBatch(batchSize);

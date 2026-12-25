@@ -12,9 +12,8 @@
  * |cased. What the matcher cannot do correctly is refused by support-check.ts.
  */
 
-import isSafeRegex from 'safe-regex2';
 import { boundedRegexTest, isRegexPoisoned } from './regex-guard.js';
-import { INLINE_STEPS, mayMatch, regexShape, type RegexShape } from './regex-shape.js';
+import { INLINE_STEPS, isAcceptable, mayMatch, regexShape, type RegexShape } from './regex-shape.js';
 import { MAX_REGEX_PATTERN_LENGTH, splitInlineFlags } from './regex-source.js';
 import { parseFieldKey, type Comparator, type ParsedKey } from './modifiers.js';
 import { base64, concat, fromUtf8, ipFamily, ipRange, latin1, utf16be, utf16le, utf8, type IpRange } from './portable.js';
@@ -380,10 +379,38 @@ export class SigmaFieldMatcher {
         reCased: true,
         issues,
       };
+      if (key.fieldRef) return this.matchField(logData, pattern, key, context.cased, budget);
       const found = compared(logData, key.field, budget);
       const wanted = wantedFor(pattern, name, key, context.cased);
       return this.holds(found, wanted, context, budget);
     });
+  }
+
+  /** Whether a field holds what another one (with |all: each other one) holds. An absent field equals nothing. */
+  private static matchField(logData: Record<string, any>, names: unknown, key: ParsedKey, cased: boolean, budget: Budget): boolean {
+    const textsOf = (field: string) => {
+      const found = compared(logData, field, budget);
+      return (cased ? found.texts : foldedTexts(found)).filter((_, i) => found.values[i] !== null && found.values[i] !== undefined);
+    };
+    const own = textsOf(key.field);
+    const sameAs = (name: unknown) =>
+      textsOf(String(name)).some((other) =>
+        own.some((text) => {
+          spend(budget, textCost(text));
+          switch (key.comparator) {
+            case 'contains':
+              return text.includes(other);
+            case 'startswith':
+              return text.startsWith(other);
+            case 'endswith':
+              return text.endsWith(other);
+            default:
+              return text === other;
+          }
+        })
+      );
+    const list = Array.isArray(names) ? names : [names];
+    return key.all ? list.every(sameAs) : list.some(sameAs);
   }
 
   /** Whether the values of a field hold one (with |all: each) of the rule values. */
@@ -523,7 +550,7 @@ export class SigmaFieldMatcher {
     if (known === undefined) {
       // Cheap static pre-filter. It is NOT sufficient (overlapping alternation
       // like (a|aa)+$ passes it), so the match itself is also time-boxed.
-      const allowed = pattern.length <= MAX_REGEX_PATTERN_LENGTH && isSafeRegex(pattern);
+      const allowed = pattern.length <= MAX_REGEX_PATTERN_LENGTH && isAcceptable(pattern);
       known = allowed ? { shape: regexShape(pattern) } : null;
       if (regexCache.size >= 1000) regexCache.clear();
       regexCache.set(key, known);

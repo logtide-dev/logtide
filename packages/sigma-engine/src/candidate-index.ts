@@ -143,6 +143,7 @@ class NeedReader {
   private value(field: string, pattern: unknown, key: ParsedKey): Need {
     // "field: null" is about a field that is not there.
     if (pattern === null || pattern === undefined) return null;
+    if (key.fieldRef) return this.present(field);
     const { comparator, encodings, cased, windash } = key;
     if (comparator === 're') {
       const required = regexShape(splitInlineFlags(String(pattern)).pattern)?.required ?? [];

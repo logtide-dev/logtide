@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The Sigma engine is a package of its own**, `packages/sigma-engine`. Rules match as before.
 - **Regular expressions in Sigma rules cost less**: simple ones run in place instead of going through a separate thread. The limits for slow expressions stay the same.
+- **12 more SigmaHQ rules can be turned on**: rules that compare two fields (`fieldref`) and rules whose regular expression repeats a group a few times. Copies that were refused are checked again after the upgrade and stay off until you turn them on.
 
 ### Fixed
 

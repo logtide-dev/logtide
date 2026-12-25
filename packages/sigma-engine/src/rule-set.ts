@@ -352,10 +352,11 @@ function renamed(detection: Detection, fields: Record<string, string>): ParsedSi
     if (!isMap(selection)) return selection;
     const out: Detection = {};
     for (const [key, value] of Object.entries(selection)) {
-      const { field } = parseFieldKey(key);
-      const name = Object.prototype.hasOwnProperty.call(fields, field) ? fields[field] + key.slice(field.length) : key;
+      const { field, fieldRef } = parseFieldKey(key);
+      const called = (name: string) => (Object.prototype.hasOwnProperty.call(fields, name) ? fields[name] : name);
+      const name = called(field) + key.slice(field.length);
       if (Object.prototype.hasOwnProperty.call(out, name)) collision ??= name;
-      out[name] = value;
+      out[name] = !fieldRef ? value : Array.isArray(value) ? value.map((v) => called(String(v))) : called(String(value));
     }
     return out;
   };
@@ -421,8 +422,11 @@ const partsOf = (detection: Detection): Part[] =>
         ? [
             {
               detection: { part: item.map, condition: 'part' },
-              fields: Object.keys(item.map)
-                .map((key) => parseFieldKey(key).field)
+              fields: Object.entries(item.map)
+                .flatMap(([key, value]) => {
+                  const { field, fieldRef } = parseFieldKey(key);
+                  return fieldRef ? [field, ...[value].flat().map(String)] : [field];
+                })
                 .filter((field) => field !== ''),
             },
           ]

@@ -4,7 +4,6 @@
  * detection packs, preview and enabling all go through it.
  */
 
-import isSafeRegex from 'safe-regex2';
 import {
   parseCondition,
   referencedSelections,
@@ -16,6 +15,7 @@ import {
 } from './condition-parser.js';
 import { parseFieldKey, type ParsedKey } from './modifiers.js';
 import { boundedRegexCompiles } from './regex-guard.js';
+import { isAcceptable } from './regex-shape.js';
 import { MAX_REGEX_PATTERN_LENGTH, pcreOnlyConstruct, splitInlineFlags } from './regex-source.js';
 import { SigmaFieldMatcher, MAX_ENCODED_DASHES } from './field-matcher.js';
 import { literalText, tokenize, tooLongToMatch, MAX_WILDCARD_VALUE, WINDASH_CHARS } from './value-pattern.js';
@@ -196,6 +196,10 @@ function checkValue(value: unknown, key: ParsedKey, path: string, report: Report
     if (typeof value !== 'boolean') invalid('|exists takes true or false');
     return;
   }
+  if (key.fieldRef) {
+    if (typeof value !== 'string' || value === '') invalid('|fieldref takes the name of another field');
+    return;
+  }
   if (value === null) {
     if (key.field === '' || key.comparator || key.encodings.length > 0) invalid('null can only be a plain field value');
     return;
@@ -249,7 +253,7 @@ function regexVerdict(pattern: string, flags: string): [string, string] | null {
     const foreign = pcreOnlyConstruct(pattern);
     if (foreign) verdict = ['unsupported_regex', `The regular expression uses ${foreign}, which is not supported`];
     else if (!boundedRegexCompiles(pattern, flags)) verdict = ['invalid_regex', 'The regular expression cannot be compiled'];
-    else if (!isSafeRegex(pattern)) verdict = ['unsafe_regex', 'The regular expression can take too long to run and is not allowed'];
+    else if (!isAcceptable(pattern)) verdict = ['unsafe_regex', 'The regular expression can take too long to run and is not allowed'];
     else verdict = null;
     if (regexVerdicts.size >= 2000) regexVerdicts.clear();
     regexVerdicts.set(key, verdict);
