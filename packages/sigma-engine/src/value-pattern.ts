@@ -4,9 +4,9 @@
  * with many wildcards cannot backtrack exponentially.
  */
 
-const ANY_ONE = 1;
-const ANY_MANY = 2;
-const DASH = 3;
+export const ANY_ONE = 1;
+export const ANY_MANY = 2;
+export const DASH = 3;
 
 export type Token = string | typeof ANY_ONE | typeof ANY_MANY | typeof DASH;
 

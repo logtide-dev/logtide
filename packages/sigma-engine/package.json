@@ -36,7 +36,9 @@
   "devDependencies": {
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^20.19.25",
+    "@types/pg": "^8.15.6",
     "esbuild": "^0.25.12",
+    "pg": "^8.16.3",
     "typescript": "^5.9.3",
     "vitest": "^4.1.12"
   },

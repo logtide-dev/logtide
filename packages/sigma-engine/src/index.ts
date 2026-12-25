@@ -49,3 +49,13 @@ export type {
   CorrelationStats,
   CorrelationType,
 } from './correlation.js';
+export {
+  SqlConversionError,
+  toSql,
+  type SqlColumn,
+  type SqlColumnType,
+  type SqlDialect,
+  type SqlOptions,
+  type SqlProblem,
+  type SqlQuery,
+} from './to-sql.js';

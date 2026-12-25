@@ -128,6 +128,21 @@ export function ipRange(network: string, bits: number): IpRange | null {
   };
 }
 
+/** The first and last address of a range such as "10.0.0.0/8", as IPv6, or null when it is not one. */
+export function ipBounds(network: string, bits: number): [string, string] | null {
+  const parsed = parse(network);
+  if (!parsed) return null;
+  const length = parsed.length === 4 ? bits + 96 : bits;
+  const edge = (fill: number) => {
+    const bytes = asV6(parsed).map((b, i) => {
+      const mask = (0xff00 >> Math.min(8, Math.max(0, length - i * 8))) & 0xff;
+      return (b & mask) | (fill & ~mask & 0xff);
+    });
+    return Array.from({ length: 8 }, (_, i) => ((bytes[i * 2] << 8) | bytes[i * 2 + 1]).toString(16)).join(':');
+  };
+  return [edge(0), edge(0xff)];
+}
+
 /** A random UUID. `crypto.randomUUID` is missing on pages served without https. */
 export function randomId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));

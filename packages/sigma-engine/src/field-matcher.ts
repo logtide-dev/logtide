@@ -702,7 +702,8 @@ function normalizeIp(value: string): string {
   return address.includes('.') ? address.replace(/(^|[.:])0+(?=\d)/g, '$1') : address;
 }
 
-function buildCidr(cidr: string): IpRange | null {
+/** The network and prefix length of a rule value, or null when it is not a range. */
+export function readCidr(cidr: string): [network: string, bits: number] | null {
   const [network, prefix, extra] = cidr.trim().split('/');
   const address = normalizeIp(network);
   const family = ipFamily(address);
@@ -711,5 +712,10 @@ function buildCidr(cidr: string): IpRange | null {
   if (prefix !== undefined && !/^\d{1,3}$/.test(prefix)) return null;
   const bits = prefix === undefined ? max : Number(prefix);
   if (bits > max) return null;
-  return ipRange(address, bits);
+  return [address, bits];
+}
+
+function buildCidr(cidr: string): IpRange | null {
+  const range = readCidr(cidr);
+  return range && ipRange(...range);
 }

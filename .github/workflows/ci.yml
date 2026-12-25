@@ -461,11 +461,33 @@ jobs:
         run: pnpm --filter '@logtide/frontend' typecheck
 
   # ====================
-  # Sigma Engine Tests (no database)
+  # Sigma Engine Tests (databases only for the SQL conversion)
   # ====================
   sigma-test:
     name: Sigma Engine Tests
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: timescale/timescaledb:latest-pg16
+        env:
+          POSTGRES_PASSWORD: test_password
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      clickhouse:
+        image: clickhouse/clickhouse-server:24.1
+        ports:
+          - 18123:8123
+        options: >-
+          --health-cmd "clickhouse-client --query 'SELECT 1'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
 
     steps:
       - name: Checkout
@@ -490,6 +512,9 @@ jobs:
 
       - name: Run tests
         run: pnpm --filter '@logtide/sigma-engine' test
+        env:
+          SIGMA_TEST_POSTGRES: postgres://postgres:test_password@127.0.0.1:5433/postgres
+          SIGMA_TEST_CLICKHOUSE: http://127.0.0.1:18123
 
   # ====================
   # Shared + Frontend Unit Tests
