@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Sigma engine is a package of its own**, `packages/sigma-engine`. Rules match as before.
 - **Regular expressions in Sigma rules cost less**: simple ones run in place instead of going through a separate thread. The limits for slow expressions stay the same.
 
+### Fixed
+
+- **Codes with leading zeros in Sigma rules stay text**: `00000429` was read as the number 429, so a rule could miss the code or match longer numbers. Of the SigmaHQ rules this changes "Suspicious Keyboard Layout Load". Rules already imported keep the old reading until they are saved or synchronized again.
+
 ## [1.10.0] - 2026-12-23
 
 ### Upgrading

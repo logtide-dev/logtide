@@ -1,9 +1,25 @@
+import yaml from 'js-yaml';
 import { DocumentTooLargeError, loadYaml } from './document-size.js';
 import { randomId } from './portable.js';
 import type { SigmaRule, ParsedSigmaRule } from './types.js';
 
 /** One rule. The largest SigmaHQ rule, a list of drivers, takes 233 KB. */
 export const MAX_RULE_BYTES = 256 * 1024;
+
+// Missing from the type definitions of js-yaml.
+const { int, float } = (yaml as unknown as { types: { int: yaml.Type; float: yaml.Type } }).types;
+
+/** A number type that leaves out codes such as 00000429, which then stay the text they are. */
+const withoutCodes = (tag: string, type: yaml.Type) =>
+  new yaml.Type(tag, {
+    kind: 'scalar',
+    resolve: (data: unknown) => type.resolve(data) && !/^[-+]?0\d+$/.test(String(data)),
+    construct: (data: unknown) => type.construct(data),
+  });
+
+const RULE_SCHEMA = yaml.DEFAULT_SCHEMA.extend({
+  implicit: [withoutCodes('tag:yaml.org,2002:int', int), withoutCodes('tag:yaml.org,2002:float', float)],
+});
 
 /**
  * Parse and validate Sigma YAML
@@ -14,7 +30,7 @@ export class SigmaParser {
    */
   static parseYaml(yamlContent: string): SigmaRule {
     try {
-      const parsed = loadYaml(yamlContent, { maxWrittenBytes: MAX_RULE_BYTES }) as SigmaRule;
+      const parsed = loadYaml(yamlContent, { maxWrittenBytes: MAX_RULE_BYTES, schema: RULE_SCHEMA }) as SigmaRule;
 
       if (!parsed || typeof parsed !== 'object') {
         throw new Error('Invalid YAML: expected object');

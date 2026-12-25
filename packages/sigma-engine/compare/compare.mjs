@@ -56,12 +56,23 @@ async function agree() {
     return set.match(event).map((m) => `${m.rule.id} ${event._row}`);
   });
   const others = { 'sigma-cli': (await python).flatMap((p) => p.pairs), rsigma: (await rust).pairs };
-  const said = [...new Set([...(await python).map((p) => p.stderr), (await rust).stderr].join('\n').split('\n'))];
-  console.log('messages:', said.filter((l) => /warn|skip|error|unsupported/i.test(l)).slice(0, 20));
+  const said = new Set([...(await python).map((p) => p.stderr), (await rust).stderr].join('\n').split('\n'));
+  /** Rules another engine says it leaves out. */
+  const skipped = new Set();
+  for (const line of said) {
+    const title = /Skipped rule '(.*?)':/.exec(line)?.[1];
+    if (title) skipped.add(title);
+    if (title) console.log(line);
+  }
 
+  /** sigma-cli searches keywords in the text of the whole line, names of the fields and escapes included. */
+  const isKeywords = (part) => Array.isArray(part) ? part.some((v) => v === null || typeof v !== 'object') : Object.keys(part ?? {}).some((k) => k.startsWith('|'));
+  const keywordRules = new Set(set.rules.filter((r) => Object.entries(r.detection).some(([n, p]) => n !== 'condition' && isKeywords(p))).map((r) => r.id));
   const titles = new Map(set.rules.map((r) => [r.id, r.title]));
   const missing = new Map(set.problems.map((p) => [p.ruleId, p.message]));
   console.log(`rules ${texts.length}, evaluated here ${set.rules.length}, events ${lines.length}`);
+  const why = Map.groupBy(set.problems, (p) => p.code);
+  for (const [code, list] of why) console.log(`  not evaluated here, ${code}: ${list.length}, such as "${list[0].ruleTitle}"`);
   const own = new Set(mine);
   for (const [name, pairs] of Object.entries(others)) {
     const theirs = new Set(pairs);
@@ -70,8 +81,13 @@ async function agree() {
       ...[...theirs].filter((p) => !own.has(p)).map((p) => [`only ${name}`, p]),
     ];
     const left = differences.filter(([, p]) => missing.has(p.split(' ')[0]));
-    const real = differences.filter(([, p]) => !missing.has(p.split(' ')[0]));
-    console.log(`${name}: ${theirs.size} matches, here ${own.size}, different ${real.length}, of rules not evaluated here ${left.length}`);
+    const compared = differences.filter(([side, p]) => !missing.has(p.split(' ')[0]) && !(side === 'only here' && skipped.has(titles.get(p.split(' ')[0]))));
+    const words = name === 'sigma-cli' ? compared.filter(([, p]) => keywordRules.has(p.split(' ')[0])) : [];
+    const real = compared.filter((d) => !words.includes(d));
+    console.log(
+      `${name}: ${theirs.size} matches, here ${own.size}, different ${real.length}` +
+        `, in keyword rules ${words.length}, of rules not evaluated here ${left.length}`
+    );
     const byRule = Map.groupBy(real, ([side, p]) => `${side}: ${titles.get(p.split(' ')[0]) ?? p}`);
     for (const [what, list] of [...byRule].slice(0, 40)) {
       const row = list[0][1].split(' ')[1];
