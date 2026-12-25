@@ -67,6 +67,8 @@ function startWorker(): boolean {
     const channel = new MessageChannel();
     const w = new Worker(WORKER_SOURCE, {
       eval: true,
+      // Options of this process, such as --input-type=module, would keep the worker from starting.
+      execArgv: [],
       workerData: { sab, port: channel.port2 },
       transferList: [channel.port2],
     });
