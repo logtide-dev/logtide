@@ -11,7 +11,7 @@
  */
 
 import type { SigmaRuleState } from '@logtide/shared';
-import type { SupportResult } from '@logtide/sigma-engine';
+import type { SupportResult } from '@logtide/sigma-engine/internals';
 import type { InvalidRule, SourceRule, SourceRules } from './rule-files.js';
 
 export interface StoredRule {

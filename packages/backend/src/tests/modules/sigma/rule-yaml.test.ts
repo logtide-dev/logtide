@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { SigmaParser } from '@logtide/sigma-engine';
+import { SigmaParser } from '@logtide/sigma-engine/internals';
 import {
   reconstructYaml,
   assertYamlWithinLimit,

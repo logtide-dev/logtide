@@ -5,7 +5,13 @@
  */
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'fs';
-import { checkRuleSupport, loadRules, SigmaConditionEvaluator, SigmaParser, valueWarnings } from '@logtide/sigma-engine';
+import { loadRules } from '@logtide/sigma-engine';
+import {
+  checkRuleSupport,
+  SigmaConditionEvaluator,
+  SigmaParser,
+  valueWarnings,
+} from '@logtide/sigma-engine/internals';
 import { SIGMAHQ_CASES } from '../../fixtures/sigmahq/cases.js';
 
 interface Outcome {

@@ -105,9 +105,6 @@ jobs:
       - name: Build reservoir package
         run: pnpm --filter '@logtide/reservoir' build
 
-      - name: Build sigma package
-        run: pnpm --filter '@logtide/sigma-engine' build
-
       - name: Run backend tests (shard ${{ matrix.shard }}/6)
         working-directory: packages/backend
         env:
@@ -445,9 +442,6 @@ jobs:
       - name: Build reservoir package
         run: pnpm --filter '@logtide/reservoir' build
 
-      - name: Build sigma package
-        run: pnpm --filter '@logtide/sigma-engine' build
-
       - name: Typecheck backend
         run: pnpm --filter '@logtide/backend' typecheck
 
@@ -459,62 +453,6 @@ jobs:
         env:
           PUBLIC_API_URL: http://localhost:8080
         run: pnpm --filter '@logtide/frontend' typecheck
-
-  # ====================
-  # Sigma Engine Tests (databases only for the SQL conversion)
-  # ====================
-  sigma-test:
-    name: Sigma Engine Tests
-    runs-on: ubuntu-latest
-
-    services:
-      postgres:
-        image: timescale/timescaledb:latest-pg16
-        env:
-          POSTGRES_PASSWORD: test_password
-        ports:
-          - 5433:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      clickhouse:
-        image: clickhouse/clickhouse-server:24.1
-        ports:
-          - 18123:8123
-        options: >-
-          --health-cmd "clickhouse-client --query 'SELECT 1'"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: ${{ env.PNPM_VERSION }}
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Typecheck
-        run: pnpm --filter '@logtide/sigma-engine' typecheck
-
-      - name: Run tests
-        run: pnpm --filter '@logtide/sigma-engine' test:coverage
-        env:
-          SIGMA_TEST_POSTGRES: postgres://postgres:test_password@127.0.0.1:5433/postgres
-          SIGMA_TEST_CLICKHOUSE: http://127.0.0.1:18123
 
   # ====================
   # Shared + Frontend Unit Tests

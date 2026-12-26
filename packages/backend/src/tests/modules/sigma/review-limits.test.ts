@@ -24,7 +24,7 @@ import {
   resetRegexGuard,
   SigmaParser,
   valueWarnings,
-} from '@logtide/sigma-engine';
+} from '@logtide/sigma-engine/internals';
 import { matchesLogsource } from '../../../modules/sigma/logsource/resolver.js';
 
 const rule = (detection: Record<string, unknown>, logsource: Record<string, unknown> = {}) =>

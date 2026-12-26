@@ -9,7 +9,7 @@ import { SigmaService } from '../../../modules/sigma/service.js';
 import { SigmaSyncService } from '../../../modules/sigma/sync-service.js';
 import { detectionPacksService } from '../../../modules/detection-packs/service.js';
 import { setSigmaRuleEnabledChecked } from '../../../modules/sigma/rule-commands.js';
-import { SUPPORT_VERSION } from '@logtide/sigma-engine';
+import { SUPPORT_VERSION } from '@logtide/sigma-engine/internals';
 import { recheckRuleBatch, runSupportRecheck, sendSupportNotices } from '../../../modules/sigma/support-recheck.js';
 import { listSyncEntries, listSyncRuns, syncEntriesCsv } from '../../../modules/sigma/sync-results.js';
 import { noticeRuleErrors } from '../../../modules/sigma/rule-error-notices.js';

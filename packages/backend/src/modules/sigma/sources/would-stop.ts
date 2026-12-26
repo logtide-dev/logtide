@@ -1,4 +1,4 @@
-import { SigmaParser } from '@logtide/sigma-engine';
+import { SigmaParser } from '@logtide/sigma-engine/internals';
 import { planSourceUpdate } from '../support-state.js';
 import type { WhyItWouldStop } from './diff.js';
 

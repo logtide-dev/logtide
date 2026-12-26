@@ -4,7 +4,13 @@
  */
 import type { SigmaRuleState } from '@logtide/shared';
 
-export type { ParsedSigmaRule, SigmaDetection, SigmaLogSource, SigmaRule, SigmaSelection } from '@logtide/sigma-engine';
+export type {
+  ParsedSigmaRule,
+  SigmaDetection,
+  SigmaLogSource,
+  SigmaRule,
+  SigmaSelection,
+} from '@logtide/sigma-engine';
 
 /** States in which the engine evaluates a rule, and in which it counts towards the plan limit. */
 export const RUNNING_STATES = ['test', 'production'] as const satisfies readonly SigmaRuleState[];

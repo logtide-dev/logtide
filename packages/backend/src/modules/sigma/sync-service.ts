@@ -5,7 +5,7 @@
  */
 
 import { sigmahqClient, type SigmaRuleFile } from './github-client.js';
-import { checkRuleSupport, SigmaParser } from '@logtide/sigma-engine';
+import { checkRuleSupport, SigmaParser } from '@logtide/sigma-engine/internals';
 import { isReservedPackSigmaId, RESERVED_PACK_SIGMA_ID_PREFIX } from './pack-ids.js';
 import { SigmaConverter } from './converter.js';
 import { MITREMapper } from './mitre-mapper.js';

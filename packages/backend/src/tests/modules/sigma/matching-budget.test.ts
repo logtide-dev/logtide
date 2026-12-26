@@ -20,7 +20,12 @@ import {
   RULE_BATCH_ALLOWANCE_MS,
   type RuleErrorSummary,
 } from '../../../modules/sigma/detection-engine.js';
-import { MIN_GIVE_UP_WORK, RULE_LOG_LIMIT_MS, SigmaFieldMatcher, SigmaParser } from '@logtide/sigma-engine';
+import {
+  MIN_GIVE_UP_WORK,
+  RULE_LOG_LIMIT_MS,
+  SigmaFieldMatcher,
+  SigmaParser,
+} from '@logtide/sigma-engine/internals';
 
 const rule = (detection: Record<string, unknown>, id = 'r') =>
   ({ id, title: 't', level: 'medium', status: 'stable', logsource: {}, detection }) as any;

@@ -10,7 +10,7 @@ import {
   resolveSelectionName,
   selectionNames,
   selectionsMatching,
-} from '@logtide/sigma-engine';
+} from '@logtide/sigma-engine/internals';
 
 /** Past this many alternatives a rule is described by what they all share. */
 const MAX_BRANCHES = 64;

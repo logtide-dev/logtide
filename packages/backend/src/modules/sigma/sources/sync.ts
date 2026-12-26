@@ -10,7 +10,7 @@ import { sql } from 'kysely';
 import { db } from '../../../database/connection.js';
 import { auditLogService } from '../../audit-log/service.js';
 import { missingRoom } from '../organization-size.js';
-import { SigmaParser } from '@logtide/sigma-engine';
+import { SigmaParser } from '@logtide/sigma-engine/internals';
 import { loadedBytes } from '../rule-size.js';
 import { countChanges, saveEntries, saveSyncRun } from '../sync-results.js';
 import { applyChanges, emptyResult, type AppliedChanges, type ApplyTarget } from './apply.js';

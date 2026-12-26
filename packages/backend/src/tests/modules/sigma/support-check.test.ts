@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { checkRuleSupport } from '@logtide/sigma-engine';
+import { checkRuleSupport } from '@logtide/sigma-engine/internals';
 import { DETECTION_PACKS } from '../../../modules/detection-packs/pack-definitions.js';
 
 const rule = (detection: Record<string, unknown>, extra: Record<string, unknown> = {}) =>

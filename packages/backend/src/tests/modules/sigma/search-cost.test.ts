@@ -25,7 +25,7 @@ import {
   COSTLY_MARK_MS,
   type RuleErrorSummary,
 } from '../../../modules/sigma/detection-engine.js';
-import { textMatcher } from '@logtide/sigma-engine';
+import { textMatcher } from '@logtide/sigma-engine/internals';
 
 function run(detection: Record<string, unknown>, metadata: Record<string, unknown>, message = 'm') {
   const errors: string[] = [];

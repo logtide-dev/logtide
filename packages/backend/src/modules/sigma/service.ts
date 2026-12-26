@@ -1,6 +1,11 @@
 import { db } from '../../database/connection.js';
 import type { SigmaRuleState } from '@logtide/shared';
-import { checkRuleSupport, SigmaParser, type SupportResult, valueWarnings } from '@logtide/sigma-engine';
+import {
+  checkRuleSupport,
+  SigmaParser,
+  type SupportResult,
+  valueWarnings,
+} from '@logtide/sigma-engine/internals';
 import { isReservedPackSigmaId, RESERVED_PACK_SIGMA_ID_PREFIX } from './pack-ids.js';
 import { SigmaConverter } from './converter.js';
 import { isRunning, type SigmaRuleRecord, type ParsedSigmaRule } from './types.js';

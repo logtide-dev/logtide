@@ -5,7 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { isTooLarge, SigmaParser } from '@logtide/sigma-engine';
+import { isTooLarge, SigmaParser } from '@logtide/sigma-engine/internals';
 import { isReservedPackSigmaId } from '../pack-ids.js';
 import { DocumentTooLargeError, loadYaml, writtenOutBytes } from '../../../utils/document-size.js';
 import { loadedBytes, MAX_RULE_BYTES, MAX_SOURCE_BYTES } from '../rule-size.js';

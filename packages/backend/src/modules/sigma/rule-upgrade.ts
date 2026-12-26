@@ -30,7 +30,7 @@ import {
   type SupportResult,
   tokenize,
   UNDEFINED_SELECTION,
-} from '@logtide/sigma-engine';
+} from '@logtide/sigma-engine/internals';
 import isSafeRegex from 'safe-regex2';
 import { isReservedPackSigmaId } from './pack-ids.js';
 import type { ParsedSigmaRule } from './types.js';

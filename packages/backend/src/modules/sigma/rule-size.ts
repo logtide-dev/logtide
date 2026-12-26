@@ -6,7 +6,7 @@
 
 import { writtenOutBytes } from '../../utils/document-size.js';
 
-export { MAX_RULE_BYTES } from '@logtide/sigma-engine';
+export { MAX_RULE_BYTES } from '@logtide/sigma-engine/internals';
 
 /** What the engine loads for the rules of one source, and for all those of an organization. */
 export const MAX_SOURCE_BYTES = 16 * 2 ** 20;
