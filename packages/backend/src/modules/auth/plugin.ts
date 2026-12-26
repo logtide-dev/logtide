@@ -33,6 +33,8 @@ const authPlugin: FastifyPluginAsync = async (fastify) => {
   fastify.decorateRequest('apiKeyId', undefined);
   fastify.decorateRequest('apiKeyType', undefined);
 
+  // A rejection returns the reply: without it Fastify goes on to the next hook
+  // while the answer is still being sent.
   fastify.addHook('onRequest', async (request: FastifyRequest, reply: FastifyReply) => {
     // Skip auth for public routes and session-based auth routes
     if (
@@ -69,20 +71,18 @@ const authPlugin: FastifyPluginAsync = async (fastify) => {
     if (ticketParam) {
       const userId = await streamTicketService.consumeTicket(ticketParam);
       if (!userId) {
-        reply.code(401).send({
+        return reply.code(401).send({
           error: 'Unauthorized',
           message: 'Invalid or expired stream ticket',
         });
-        return;
       }
 
       const user = await usersService.getUserById(userId);
       if (!user) {
-        reply.code(401).send({
+        return reply.code(401).send({
           error: 'Unauthorized',
           message: 'Invalid or expired stream ticket',
         });
-        return;
       }
 
       request.authenticated = true;
@@ -95,11 +95,10 @@ const authPlugin: FastifyPluginAsync = async (fastify) => {
       const user = await usersService.validateSession(tokenParam);
 
       if (!user) {
-        reply.code(401).send({
+        return reply.code(401).send({
           error: 'Unauthorized',
           message: 'Invalid or expired session token',
         });
-        return;
       }
 
       request.authenticated = true;
@@ -120,11 +119,10 @@ const authPlugin: FastifyPluginAsync = async (fastify) => {
         // Attribute attempts with a revoked key to its project (health check).
         // The response stays identical: never disclose that the key was revoked.
         await apiKeysService.recordRevokedKeyAttempt(apiKey);
-        reply.code(401).send({
+        return reply.code(401).send({
           error: 'Unauthorized',
           message: 'Invalid API key',
         });
-        return;
       }
 
       // Origin/IP allowlist check
@@ -133,11 +131,10 @@ const authPlugin: FastifyPluginAsync = async (fastify) => {
         // Name the address we matched: behind a reverse proxy it is the
         // proxy's own address until TRUST_PROXY is set, and the caller (who
         // holds a valid key) has no other way to see that.
-        reply.code(403).send({
+        return reply.code(403).send({
           error: 'Forbidden',
           message: `Request origin or IP not in API key allowlist (request IP: ${request.ip ? normalizeIp(request.ip) : 'unknown'})`,
         });
-        return;
       }
 
       // Decorate request with project and organization context
@@ -164,11 +161,10 @@ const authPlugin: FastifyPluginAsync = async (fastify) => {
       const user = await usersService.validateSession(token);
 
       if (!user) {
-        reply.code(401).send({
+        return reply.code(401).send({
           error: 'Unauthorized',
           message: 'Invalid or expired session token',
         });
-        return;
       }
 
       // Session is valid - set user and projectId comes from query params
@@ -190,7 +186,7 @@ const authPlugin: FastifyPluginAsync = async (fastify) => {
     }
 
     // No auth provided
-    reply.code(401).send({
+    return reply.code(401).send({
       error: 'Unauthorized',
       message: 'Missing X-API-Key header or Authorization token',
     });

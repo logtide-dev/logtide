@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The Sigma engine now comes from the public npm package `@logtide/sigma-engine` instead of a copy in this repository. Rules match exactly as before.
 
+### Fixed
+
+- **An unknown address was answered twice when the request had no valid credentials**: the log filled with "Reply was already sent" errors, mostly from bots, and the client got a 404 instead of the 401. No existing route was affected.
+
 ## [1.10.1] - 2026-12-26
 
 ### Changed
