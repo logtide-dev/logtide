@@ -26,6 +26,8 @@ export interface ParsedKey {
   cased: boolean;
   windash: boolean;
   exists: boolean;
+  /** The rule value is the name of another field, whose value is compared. */
+  fieldRef: boolean;
   /** Regex flags from |i, |m and |s. */
   reFlags: string;
   problems: Array<{ code: 'unknown_modifier' | 'unsupported_modifier' | 'modifier_combination'; message: string }>;
@@ -35,7 +37,6 @@ const COMPARATORS = new Set<string>(['contains', 'startswith', 'endswith', 're',
 const ENCODINGS = new Set<string>(['base64', 'base64offset', 'utf16le', 'utf16', 'utf16be', 'wide']);
 const NOT_SUPPORTED = new Set<string>([
   'neq',
-  'fieldref',
   'expand',
   'minute',
   'hour',
@@ -78,6 +79,7 @@ function parse(key: string): ParsedKey {
     cased: false,
     windash: false,
     exists: false,
+    fieldRef: false,
     reFlags: '',
     problems: [],
   };
@@ -96,6 +98,7 @@ function parse(key: string): ParsedKey {
     else if (m === 'cased') result.cased = true;
     else if (m === 'windash') result.windash = true;
     else if (m === 'exists') result.exists = true;
+    else if (m === 'fieldref') result.fieldRef = true;
     else if (m === 'i' || m === 'm' || m === 's') {
       if (result.comparator !== 're') combination(`|${m} is only valid after |re`);
       else if (!result.reFlags.includes(m)) result.reFlags += m;
@@ -113,6 +116,13 @@ function parse(key: string): ParsedKey {
   }
 
   if (result.exists && modifiers.length > 1) combination('|exists cannot be combined with other modifiers');
+
+  if (result.fieldRef) {
+    if (field === '') combination('|fieldref needs a field to compare');
+    if (result.windash || result.encodings.length > 0 || !['contains', 'startswith', 'endswith'].includes(result.comparator ?? 'contains')) {
+      combination('|fieldref can only be combined with |contains, |startswith, |endswith, |cased and |all');
+    }
+  }
 
   const base64 = result.encodings.filter((e) => e === 'base64' || e === 'base64offset');
   if (result.encodings.length > 0) {

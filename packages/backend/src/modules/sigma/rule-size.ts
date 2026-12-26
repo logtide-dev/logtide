@@ -6,8 +6,8 @@
 
 import { writtenOutBytes } from '../../utils/document-size.js';
 
-/** One rule. The largest SigmaHQ rule, a list of drivers, takes 233 KB. */
-export const MAX_RULE_BYTES = 256 * 1024;
+export { MAX_RULE_BYTES } from '@logtide/sigma-engine';
+
 /** What the engine loads for the rules of one source, and for all those of an organization. */
 export const MAX_SOURCE_BYTES = 16 * 2 ** 20;
 export const MAX_ORGANIZATION_BYTES = 32 * 2 ** 20;

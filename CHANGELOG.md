@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [1.10.1] - 2026-12-26
+
+### Changed
+
+- **The Sigma engine is a package of its own**, `packages/sigma-engine`. Rules match as before.
+- **Regular expressions in Sigma rules cost less**: simple ones run in place instead of going through a separate thread. The limits for slow expressions stay the same.
+- **12 more SigmaHQ rules can be turned on**: rules that compare two fields (`fieldref`) and rules whose regular expression repeats a group a few times. Copies that were refused are checked again after the upgrade and stay off until you turn them on.
+
+### Fixed
+
+- **Codes with leading zeros in Sigma rules stay text**: `00000429` was read as the number 429, so a rule could miss the code or match longer numbers. Of the SigmaHQ rules this changes "Suspicious Keyboard Layout Load". Rules already imported keep the old reading until they are saved or synchronized again.
+
 ## [1.10.0] - 2026-12-23
 
 ### Upgrading

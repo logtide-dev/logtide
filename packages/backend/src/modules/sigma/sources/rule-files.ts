@@ -5,10 +5,10 @@
  */
 
 import { createHash } from 'node:crypto';
-import { isReservedPackSigmaId, SigmaParser } from '../parser.js';
+import { isTooLarge, SigmaParser } from '@logtide/sigma-engine';
+import { isReservedPackSigmaId } from '../pack-ids.js';
 import { DocumentTooLargeError, loadYaml, writtenOutBytes } from '../../../utils/document-size.js';
 import { loadedBytes, MAX_RULE_BYTES, MAX_SOURCE_BYTES } from '../rule-size.js';
-import { isTooLarge } from '../support-check.js';
 import type { SigmaRule } from '../types.js';
 
 export type RawFile = { path: string; content: Uint8Array } | { path: string; problem: string };

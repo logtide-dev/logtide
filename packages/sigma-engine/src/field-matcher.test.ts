@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { SigmaFieldMatcher } from '../../../modules/sigma/field-matcher.js';
+import { SigmaFieldMatcher } from './field-matcher.js';
 
 // Note: These are unit tests that don't require database
 // They test pure field matching logic

@@ -8,7 +8,7 @@ import type { PreviewRange, SigmaRulePreviewResult, SigmaRuleSample } from '@log
 import { sigmaExceptionsService } from './exceptions-service.js';
 import { previewMappingImpact, type ImpactInput, type MappingImpact } from './logsource/impact.js';
 import { MappingError } from './logsource/mapping-service.js';
-import { SigmaParser } from './parser.js';
+import { checkRuleSupport, SigmaParser } from '@logtide/sigma-engine';
 import {
   loadPreviewContexts,
   loadPreviewResolvers,
@@ -27,7 +27,6 @@ import {
   tryStoredSamples,
   type SampleOutcome,
 } from './rule-samples.js';
-import { checkRuleSupport } from './support-check.js';
 import type { ParsedSigmaRule } from './types.js';
 import { assertYamlWithinLimit, YamlTooLargeError } from './yaml.js';
 

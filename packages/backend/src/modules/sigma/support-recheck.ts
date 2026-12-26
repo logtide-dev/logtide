@@ -11,7 +11,7 @@
 
 import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
-import { SUPPORT_VERSION } from './support-check.js';
+import { SUPPORT_VERSION } from '@logtide/sigma-engine';
 import { recordVersion } from './rule-versions.js';
 import { canRun, supportColumns, unsupportedNotes } from './support-state.js';
 import { isRunning } from './types.js';
@@ -20,7 +20,7 @@ import { DETECTION_PACKS } from '../detection-packs/pack-definitions.js';
 import { config, isSmtpConfigured } from '../../config/index.js';
 import { createQueue } from '../../queue/connection.js';
 import { SIGMA_NOTICE_QUEUE, type SigmaNoticeEmailData } from '../../queue/jobs/sigma-notice-email.js';
-import { isReservedPackSigmaId } from './parser.js';
+import { isReservedPackSigmaId } from './pack-ids.js';
 
 export const RECHECK_BATCH_SIZE = 100;
 /** Rule titles listed in the notification before "and N more". */
@@ -67,6 +67,24 @@ function staleRules() {
   return db
     .selectFrom('sigma_rules')
     .where((eb) => eb.or([eb('support_version', 'is', null), eb('support_version', '<', SUPPORT_VERSION)]));
+}
+
+/**
+ * Looks again at rules that are off because an earlier version refused them,
+ * for reasons this one no longer has. Raising SUPPORT_VERSION instead would
+ * look at every rule, and keep running ones quiet for no reason.
+ */
+async function reopenRefused(): Promise<void> {
+  // tenant-scope-ok: the instance's own pass, over every organization
+  await db
+    .updateTable('sigma_rules')
+    .set({ support_version: SUPPORT_VERSION - 1 })
+    .where('support_version', '=', SUPPORT_VERSION)
+    .where('state', '=', 'off')
+    .where(
+      sql<boolean>`jsonb_path_exists(support_problems, '$[*] ? (@.code == "unsafe_regex" || @.message like_regex "fieldref")')`
+    )
+    .execute();
 }
 
 /** Check one batch. Returns how many rules it looked at. */
@@ -342,6 +360,7 @@ export async function runSupportRecheck(
 ): Promise<{ checked: number; notices: number }> {
   const { batchSize = RECHECK_BATCH_SIZE, pauseMs = 200, shouldStop = () => false } = options;
   let checked = 0;
+  if (!shouldStop()) await reopenRefused();
   for (;;) {
     if (shouldStop()) return { checked, notices: 0 };
     const n = await recheckRuleBatch(batchSize);

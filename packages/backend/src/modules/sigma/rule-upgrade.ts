@@ -11,22 +11,28 @@
 import yaml from 'js-yaml';
 import { loadYaml } from '../../utils/document-size.js';
 import { MAX_SOURCE_BYTES } from './rule-size.js';
-import { checkRuleSupport, isTooLarge, SUPPORT_VERSION, type SupportResult } from './support-check.js';
-import { parseFieldKey } from './modifiers.js';
 import {
-  parseCondition,
-  referencedSelections,
+  checkRuleSupport,
   type ConditionNode,
+  hasWildcard,
+  isTooLarge,
+  MAX_REGEX_PATTERN_LENGTH,
+  parseCondition,
+  parseFieldKey,
+  pcreOnlyConstruct,
+  referencedSelections,
   resolveSelectionName,
   selectionNames,
   selectionsMatching,
+  SigmaFieldMatcher,
+  splitInlineFlags,
+  SUPPORT_VERSION,
+  type SupportResult,
+  tokenize,
   UNDEFINED_SELECTION,
-} from './condition-parser.js';
+} from '@logtide/sigma-engine';
 import isSafeRegex from 'safe-regex2';
-import { MAX_REGEX_PATTERN_LENGTH, pcreOnlyConstruct, splitInlineFlags } from './regex-source.js';
-import { SigmaFieldMatcher } from './field-matcher.js';
-import { hasWildcard, tokenize } from './value-pattern.js';
-import { isReservedPackSigmaId } from './parser.js';
+import { isReservedPackSigmaId } from './pack-ids.js';
 import type { ParsedSigmaRule } from './types.js';
 
 /** How long a rule whose result may have changed stays quiet. */

@@ -7,7 +7,7 @@ import { build } from '../../../server.js';
 import { SigmaDetectionEngine } from '../../../modules/sigma/detection-engine.js';
 import { SigmaSyncService } from '../../../modules/sigma/sync-service.js';
 import { countRunningRules, setRuleState } from '../../../modules/sigma/rule-state.js';
-import { SUPPORT_VERSION } from '../../../modules/sigma/support-check.js';
+import { SUPPORT_VERSION } from '@logtide/sigma-engine';
 import { recheckRuleBatch } from '../../../modules/sigma/support-recheck.js';
 import { duplicateAsCustom } from '../../../modules/sigma/override-service.js';
 import { alertsService } from '../../../modules/alerts/service.js';

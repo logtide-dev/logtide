@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { checkRuleSupport } from '../../../modules/sigma/support-check.js';
+import { checkRuleSupport } from '@logtide/sigma-engine';
 import { DETECTION_PACKS } from '../../../modules/detection-packs/pack-definitions.js';
 
 const rule = (detection: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
@@ -33,7 +33,8 @@ describe('checkRuleSupport', () => {
     ['pattern without selections', sel({ a: 'x' }, 'sel and not 1 of filter*'), 'unknown_selection'],
     ['unknown modifier', sel({ 'a|foo': 'x' }), 'unknown_modifier'],
     ['neq', sel({ 'a|neq': 'x' }), 'unsupported_modifier'],
-    ['fieldref', sel({ 'a|fieldref': 'b' }), 'unsupported_modifier'],
+    ['fieldref with a number', sel({ 'a|fieldref': 5 }), 'invalid_value'],
+    ['fieldref with a regex', sel({ 'a|fieldref|re': 'b' }), 'modifier_combination'],
     ['expand', sel({ 'a|expand': '%admins%' }), 'unsupported_modifier'],
     ['time modifier', sel({ 'a|hour': 3 }), 'unsupported_modifier'],
     ['two comparators', sel({ 'a|contains|startswith': 'x' }), 'modifier_combination'],

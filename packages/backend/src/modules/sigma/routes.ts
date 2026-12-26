@@ -27,7 +27,7 @@ import { OverrideError, setNoticeCooldown, setOverrideChannels } from './overrid
 import { hostOnly, ignoredWebhookWarnings } from './webhook-address.js';
 import { ruleManagementService } from './rule-management-service.js';
 import { ruleListQuerySchema } from './rule-query.js';
-import { SigmaParser } from './parser.js';
+import { SigmaParser } from '@logtide/sigma-engine';
 import { SigmaRuleUnsupportedError } from './support-state.js';
 import { YamlTooLargeError, assertYamlWithinLimit } from './yaml.js';
 import { channelIdsSchema, emailRecipientsSchema } from '../../utils/input-limits.js';

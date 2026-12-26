@@ -1,5 +1,18 @@
 import { describe, it, expect } from 'vitest';
-import { SigmaParser } from '../../../modules/sigma/parser.js';
+import { SigmaParser } from './parser.js';
+
+describe('numbers with leading zeros', () => {
+  const read = (value: string) =>
+    SigmaParser.parse(`title: t\nlogsource:\n  product: windows\ndetection:\n  sel:\n    Details: ${value}\n  condition: sel\n`).rule?.detection.sel.Details;
+
+  it.each(['00000429', '007', '-007', '00'])('keeps %s as it is written', (value) => {
+    expect(read(value)).toBe(value);
+  });
+
+  it.each([['0', 0], ['429', 429], ['-5', -5], ['0.5', 0.5], ['0x10', 16]])('still reads %s as a number', (value, number) => {
+    expect(read(value)).toBe(number);
+  });
+});
 
 describe('Sigma Parser', () => {
     describe('parseYaml', () => {

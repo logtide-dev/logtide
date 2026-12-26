@@ -3,8 +3,14 @@
  * only presence is looked at, never values, and filters ("not") ask nothing.
  */
 
-import { parseCondition, selectionNames, selectionsMatching, resolveSelectionName, type ConditionNode } from '../condition-parser.js';
-import { parseFieldKey } from '../modifiers.js';
+import {
+  type ConditionNode,
+  parseCondition,
+  parseFieldKey,
+  resolveSelectionName,
+  selectionNames,
+  selectionsMatching,
+} from '@logtide/sigma-engine';
 
 /** Past this many alternatives a rule is described by what they all share. */
 const MAX_BRANCHES = 64;
@@ -37,6 +43,9 @@ function selectionBranches(selection: unknown): Branches {
     if (key.field === '' || value === null) continue;
     if (key.exists && value !== true) continue;
     fields.push(key.field);
+    // With several names, any of them will do unless |all asks for each.
+    const names = ([] as unknown[]).concat(value).map(String);
+    if (key.fieldRef && (key.all || names.length === 1)) fields.push(...names);
   }
   return [fields];
 }
@@ -75,9 +84,10 @@ export function ruleFields(detection: Record<string, unknown>): Set<string> {
   for (const name of selectionNames(detection)) {
     for (const item of ([] as unknown[]).concat(detection[name])) {
       if (typeof item !== 'object' || item === null) continue;
-      for (const key of Object.keys(item)) {
-        const { field } = parseFieldKey(key);
+      for (const [key, value] of Object.entries(item)) {
+        const { field, fieldRef } = parseFieldKey(key);
         if (field !== '') fields.add(field);
+        if (fieldRef) for (const name of ([] as unknown[]).concat(value)) fields.add(String(name));
       }
     }
   }

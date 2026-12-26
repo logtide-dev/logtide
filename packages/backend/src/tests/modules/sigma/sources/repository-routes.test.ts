@@ -19,7 +19,7 @@ import { notificationChannelsService } from '../../../../modules/notification-ch
 import { runDueSources } from '../../../../modules/sigma/sources/sync.js';
 import { createTestSession } from '../../../helpers/auth.js';
 import { createTestContext, createTestProject } from '../../../helpers/factories.js';
-import { SigmaParser } from '../../../../modules/sigma/parser.js';
+import { SigmaParser } from '@logtide/sigma-engine';
 import { createOrgMemberWithSession } from '../../../helpers/roles.js';
 
 const TOKEN = 'ghp_SECRETTOKENthatMustNeverAppear';
