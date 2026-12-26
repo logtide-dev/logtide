@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import yaml from 'js-yaml';
-import { DocumentTooLargeError, loadYaml, writtenOutBytes } from '../../utils/document-size.js';
+import { DocumentTooLargeError, loadYaml, writtenOutBytes } from './document-size.js';
 
 const MB = 1024 * 1024;
 

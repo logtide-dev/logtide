@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { sql } from 'kysely';
 import { vi } from 'vitest';
 import type { Severity } from '@logtide/shared';
 import { db } from '../../../../database/index.js';
@@ -64,12 +65,21 @@ export async function record(
     entities: (match) => entitiesOf(logs[match.logIndex], opts.context ?? { proxies: [] }),
   });
   if (opts.ago) {
-    await db
-      .updateTable('detection_events')
-      .set({ time: new Date(Date.now() - opts.ago) })
-      .where('organization_id', '=', s.orgId)
-      .where('id', 'in', ids as string[])
-      .execute();
+    // Stored again rather than updated: a row cannot move to another week of the
+    // table, and every Thursday "an hour ago" can be last week.
+    await sql`
+      WITH moved AS (
+        DELETE FROM detection_events
+        WHERE organization_id = ${s.orgId} AND id = ANY(${ids as string[]}::uuid[])
+        RETURNING *
+      )
+      INSERT INTO detection_events
+      SELECT r.*
+      FROM moved, jsonb_populate_record(
+        NULL::detection_events,
+        to_jsonb(moved) || jsonb_build_object('time', ${new Date(Date.now() - opts.ago)}::timestamptz)
+      ) r
+    `.execute(db);
   }
   return ids as string[];
 }

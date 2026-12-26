@@ -1,10 +1,14 @@
 import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
-import { SigmaConditionEvaluator, UNCHECKED_FILTER_NOTE } from './condition-evaluator.js';
-import { SigmaFieldMatcher, newBudget } from './field-matcher.js';
-import { parseFieldKey } from './modifiers.js';
+import {
+  newBudget,
+  parseFieldKey,
+  SigmaConditionEvaluator,
+  SigmaFieldMatcher,
+  UNCHECKED_FILTER_NOTE,
+  withRegexScope,
+} from '@logtide/sigma-engine';
 import { ignoresCount, isStale, planRuleUpgrade, withoutCount } from './rule-upgrade.js';
-import { withRegexScope } from './regex-guard.js';
 import { matchesLogsource, viewOf, mappedLog, type LogsourceContext, type MappedLog } from './logsource/resolver.js';
 import { loadLogsourceResolver } from './logsource/mapping-service.js';
 import type { StoredLogRecord } from '@logtide/reservoir';

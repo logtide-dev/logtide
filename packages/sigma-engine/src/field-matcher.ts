@@ -12,15 +12,16 @@
  * |cased. What the matcher cannot do correctly is refused by support-check.ts.
  */
 
-import { BlockList, isIP } from 'node:net';
-import isSafeRegex from 'safe-regex2';
 import { boundedRegexTest, isRegexPoisoned } from './regex-guard.js';
+import { INLINE_STEPS, isAcceptable, mayMatch, regexShape, type RegexShape } from './regex-shape.js';
 import { MAX_REGEX_PATTERN_LENGTH, splitInlineFlags } from './regex-source.js';
 import { parseFieldKey, type Comparator, type ParsedKey } from './modifiers.js';
+import { base64, concat, fromUtf8, ipFamily, ipRange, latin1, utf16be, utf16le, utf8, type IpRange } from './portable.js';
 import { literalText, textMatcher, tooLongToMatch, WINDASH_CHARS, type Tick, type TextMatcher } from './value-pattern.js';
 
-const regexCache = new Map<string, boolean>();
-const cidrCache = new Map<string, BlockList | null>();
+/** Null for an expression that is not run at all. */
+const regexCache = new Map<string, { shape: RegexShape | null; regex?: RegExp | null } | null>();
+const cidrCache = new Map<string, IpRange | null>();
 /** Every text of a log, for keywords. */
 const textCache = new WeakMap<object, Compared>();
 /** Addresses and numbers read from values, so that a long value is read once. */
@@ -48,6 +49,14 @@ export class ComparisonBudgetError extends Error {
   constructor() {
     super('The rule needs too many comparisons on this log and could not be evaluated: use fewer or simpler values');
     this.name = 'ComparisonBudgetError';
+  }
+}
+
+function compiled(pattern: string, flags: string): RegExp | null {
+  try {
+    return new RegExp(pattern, flags);
+  } catch {
+    return null;
   }
 }
 
@@ -158,6 +167,36 @@ function textSet(c: Compared, cased: boolean): Set<string> {
   return cased ? (c.set ??= present(c.texts)) : (c.foldedSet ??= present(foldedTexts(c)));
 }
 
+function collectText(value: unknown, into: string[], depth: number): void {
+  if (typeof value === 'string') into.push(value);
+  else if (typeof value === 'number') into.push(String(value));
+  else if (value && typeof value === 'object' && depth < MAX_TEXT_DEPTH) {
+    for (const inner of Object.values(value)) collectText(inner, into, depth + 1);
+  }
+}
+
+/** Every text of a log, wherever it is. */
+function everyText(logData: Record<string, any>): Compared {
+  let texts = textCache.get(logData);
+  if (!texts) {
+    const raw: string[] = [];
+    collectText(logData, raw, 0);
+    // Metadata is in a flattened log twice over, by path and by name: once is enough.
+    const distinct = [...new Set(raw)];
+    textCache.set(logData, (texts = { values: distinct, texts: distinct, present: true }));
+  }
+  return texts;
+}
+
+/** The texts keywords are searched in, in lower case. */
+export const foldedLogTexts = (logData: Record<string, any>): string[] => foldedTexts(everyText(logData));
+
+/** The texts a field is compared as, in lower case; null when the log does not have it. */
+export function foldedFieldTexts(logData: Record<string, any>, field: string, budget: Budget): string[] | null {
+  const found = compared(logData, field, budget);
+  return found.present ? foldedTexts(found) : null;
+}
+
 /** The rule values under one key, ready to be compared. */
 interface Wanted {
   /** Plain equality: looked up in the set of the log's values. */
@@ -170,7 +209,14 @@ interface Wanted {
   costs: number[];
 }
 
-const wantedCache = new WeakMap<object, Map<string, Wanted>>();
+interface Known {
+  name: string;
+  cased: boolean;
+  wanted: Wanted;
+  next?: Known;
+}
+
+const wantedCache = new WeakMap<object, Known>();
 
 function prepare(pattern: unknown[], key: ParsedKey, cased: boolean): Wanted {
   const plain: string[] = [];
@@ -218,12 +264,14 @@ function prepare(pattern: unknown[], key: ParsedKey, cased: boolean): Wanted {
 
 function wantedFor(pattern: unknown, name: string, key: ParsedKey, cased: boolean): Wanted {
   if (!Array.isArray(pattern)) return prepare([pattern], key, cased);
-  let keys = wantedCache.get(pattern);
-  if (!keys) wantedCache.set(pattern, (keys = new Map()));
-  const id = `${cased ? 1 : 0}|${name}`;
-  let wanted = keys.get(id);
-  if (!wanted) keys.set(id, (wanted = prepare(pattern, key, cased)));
-  return wanted;
+  let known = wantedCache.get(pattern);
+  // Nearly every list is under one key: a few string comparisons find it.
+  while (known && (known.name !== name || known.cased !== cased)) known = known.next;
+  if (!known) {
+    known = { name, cased, wanted: prepare(pattern, key, cased), next: wantedCache.get(pattern) };
+    wantedCache.set(pattern, known);
+  }
+  return known.wanted;
 }
 
 /** |windash before base64 writes out every combination, for this many dashes. */
@@ -331,10 +379,38 @@ export class SigmaFieldMatcher {
         reCased: true,
         issues,
       };
+      if (key.fieldRef) return this.matchField(logData, pattern, key, context.cased, budget);
       const found = compared(logData, key.field, budget);
       const wanted = wantedFor(pattern, name, key, context.cased);
       return this.holds(found, wanted, context, budget);
     });
+  }
+
+  /** Whether a field holds what another one (with |all: each other one) holds. An absent field equals nothing. */
+  private static matchField(logData: Record<string, any>, names: unknown, key: ParsedKey, cased: boolean, budget: Budget): boolean {
+    const textsOf = (field: string) => {
+      const found = compared(logData, field, budget);
+      return (cased ? found.texts : foldedTexts(found)).filter((_, i) => found.values[i] !== null && found.values[i] !== undefined);
+    };
+    const own = textsOf(key.field);
+    const sameAs = (name: unknown) =>
+      textsOf(String(name)).some((other) =>
+        own.some((text) => {
+          spend(budget, textCost(text));
+          switch (key.comparator) {
+            case 'contains':
+              return text.includes(other);
+            case 'startswith':
+              return text.startsWith(other);
+            case 'endswith':
+              return text.endsWith(other);
+            default:
+              return text === other;
+          }
+        })
+      );
+    const list = Array.isArray(names) ? names : [names];
+    return key.all ? list.every(sameAs) : list.some(sameAs);
   }
 
   /** Whether the values of a field hold one (with |all: each) of the rule values. */
@@ -379,14 +455,7 @@ export class SigmaFieldMatcher {
     issues?: MatchIssues,
     budget: Budget = newBudget()
   ): boolean {
-    let texts = textCache.get(logData);
-    if (!texts) {
-      const raw: string[] = [];
-      this.collectText(logData, raw, 0);
-      // Metadata is in a flattened log twice over, by path and by name: once is enough.
-      const distinct = [...new Set(raw)];
-      textCache.set(logData, (texts = { values: distinct, texts: distinct, present: true }));
-    }
+    const texts = everyText(logData);
     const context: ScalarContext = {
       key: { ...key, comparator: key.comparator ?? 'contains' },
       cased: caseSensitive || key.cased,
@@ -395,14 +464,6 @@ export class SigmaFieldMatcher {
     };
     const wanted = wantedFor(keywords, `keywords ${[key.comparator, key.windash, key.all, key.encodings, key.reFlags].join()}`, context.key, context.cased);
     return this.holds(texts, wanted, context, budget);
-  }
-
-  private static collectText(value: unknown, into: string[], depth: number): void {
-    if (typeof value === 'string') into.push(value);
-    else if (typeof value === 'number') into.push(String(value));
-    else if (value && typeof value === 'object' && depth < MAX_TEXT_DEPTH) {
-      for (const inner of Object.values(value)) this.collectText(inner, into, depth + 1);
-    }
   }
 
   /** One field value against one rule value. */
@@ -440,32 +501,30 @@ export class SigmaFieldMatcher {
   /** The strings a value can look like once the transforms are applied. */
   static encode(pattern: string, key: ParsedKey): string[] {
     const text = literalText(pattern) ?? pattern;
-    let items: Buffer[] = (key.windash ? this.windashVariants(text) : [text]).map((t) => Buffer.from(t, 'utf8'));
+    let items = (key.windash ? this.windashVariants(text) : [text]).map(utf8);
     const results: string[] = [];
 
     for (const encoding of key.encodings) {
       switch (encoding) {
         case 'utf16le':
         case 'wide':
-          items = items.map((b) => Buffer.from(b.toString('utf8'), 'utf16le'));
+          items = items.map((b) => utf16le(fromUtf8(b)));
           break;
         case 'utf16':
-          items = items.map((b) =>
-            Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(b.toString('utf8'), 'utf16le')])
-          );
+          items = items.map((b) => concat(new Uint8Array([0xff, 0xfe]), utf16le(fromUtf8(b))));
           break;
         case 'utf16be':
-          items = items.map((b) => Buffer.from(b.toString('utf8'), 'utf16le').swap16());
+          items = items.map((b) => utf16be(fromUtf8(b)));
           break;
         case 'base64':
-          results.push(...items.map((b) => b.toString('base64')));
+          results.push(...items.map(base64));
           break;
         case 'base64offset':
           results.push(...items.flatMap((b) => this.base64Offsets(b)));
           break;
       }
     }
-    return results.length > 0 ? results : items.map((b) => b.toString('latin1'));
+    return results.length > 0 ? results : items.map(latin1);
   }
 
   private static windashVariants(text: string): string[] {
@@ -487,17 +546,27 @@ export class SigmaFieldMatcher {
 
     const pattern = inline.pattern;
     const key = `${flags}/${pattern}`;
-    let allowed = regexCache.get(key);
-    if (allowed === undefined) {
+    let known = regexCache.get(key);
+    if (known === undefined) {
       // Cheap static pre-filter. It is NOT sufficient (overlapping alternation
       // like (a|aa)+$ passes it), so the match itself is also time-boxed.
-      allowed = pattern.length <= MAX_REGEX_PATTERN_LENGTH && isSafeRegex(pattern);
+      const allowed = pattern.length <= MAX_REGEX_PATTERN_LENGTH && isAcceptable(pattern);
+      known = allowed ? { shape: regexShape(pattern) } : null;
       if (regexCache.size >= 1000) regexCache.clear();
-      regexCache.set(key, allowed);
+      regexCache.set(key, known);
     }
-    if (!allowed) {
+    if (!known) {
       context.issues?.push('A regular expression is invalid or too expensive and was not run');
       return false;
+    }
+    const { shape } = known;
+    if (shape) {
+      if (!mayMatch(shape, value)) return false;
+      // Cheap whatever the text: no need to ask the worker, which costs more than the search.
+      if (shape.steps(value.length) <= INLINE_STEPS) {
+        if (known.regex === undefined) known.regex = compiled(pattern, flags);
+        return known.regex?.test(value) ?? false;
+      }
     }
     const matched = boundedRegexTest(pattern, flags, value);
     if (!matched && isRegexPoisoned(pattern, flags, undefined, value)) {
@@ -514,15 +583,15 @@ export class SigmaFieldMatcher {
     if (!parsed) {
       const address = normalizeIp(value);
       if (addressCache.size >= 1000) addressCache.clear();
-      addressCache.set(value, (parsed = { address, family: isIP(address) }));
+      addressCache.set(value, (parsed = { address, family: ipFamily(address) }));
     }
     const { address, family } = parsed;
     if (family === 0) return false;
-    return list.check(address, family === 4 ? 'ipv4' : 'ipv6');
+    return list(address);
   }
 
-  /** The range as a BlockList, or null when it is not a valid CIDR or address. */
-  static cidrList(cidr: string): BlockList | null {
+  /** The range, or null when it is not a valid CIDR or address. */
+  static cidrList(cidr: string): IpRange | null {
     let list = cidrCache.get(cidr);
     if (list === undefined) {
       list = buildCidr(cidr);
@@ -560,14 +629,14 @@ export class SigmaFieldMatcher {
    * SigmaHQ base64offset: produce the three encodings covering the possible
    * byte alignments of the pattern inside a larger base64 blob.
    */
-  private static base64Offsets(buf: Buffer): string[] {
+  private static base64Offsets(bytes: Uint8Array): string[] {
     const startOffsets = [0, 2, 3];
     const results: string[] = [];
 
     for (let i = 0; i < 3; i++) {
-      const encoded = Buffer.concat([Buffer.alloc(i, 0x20), buf]).toString('base64');
+      const encoded = base64(concat(new Uint8Array(i).fill(0x20), bytes));
       // The trailing characters depend on what follows the value.
-      const end = [0, 3, 2][(buf.length + i) % 3];
+      const end = [0, 3, 2][(bytes.length + i) % 3];
       results.push(encoded.slice(startOffsets[i], encoded.length - end));
     }
 
@@ -654,22 +723,26 @@ function candidates(value: unknown): unknown[] {
   return out;
 }
 
-/** Drop a zone id and leading zeros, which node:net refuses. */
+/** Drop a zone id and leading zeros, which are not part of an address. */
 function normalizeIp(value: string): string {
   const address = value.trim().split('%')[0];
   return address.includes('.') ? address.replace(/(^|[.:])0+(?=\d)/g, '$1') : address;
 }
 
-function buildCidr(cidr: string): BlockList | null {
+/** The network and prefix length of a rule value, or null when it is not a range. */
+export function readCidr(cidr: string): [network: string, bits: number] | null {
   const [network, prefix, extra] = cidr.trim().split('/');
   const address = normalizeIp(network);
-  const family = isIP(address);
+  const family = ipFamily(address);
   if (family === 0 || extra !== undefined) return null;
   const max = family === 4 ? 32 : 128;
   if (prefix !== undefined && !/^\d{1,3}$/.test(prefix)) return null;
   const bits = prefix === undefined ? max : Number(prefix);
   if (bits > max) return null;
-  const list = new BlockList();
-  list.addSubnet(address, bits, family === 4 ? 'ipv4' : 'ipv6');
-  return list;
+  return [address, bits];
+}
+
+function buildCidr(cidr: string): IpRange | null {
+  const range = readCidr(cidr);
+  return range && ipRange(...range);
 }

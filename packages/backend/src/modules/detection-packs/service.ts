@@ -4,7 +4,7 @@ import { db } from '../../database/connection.js';
 import { withLimitLock } from '../../capabilities/index.js';
 import { notificationChannelsService } from '../notification-channels/service.js';
 import { DETECTION_PACKS, getPackById } from './pack-definitions.js';
-import { checkRuleSupport } from '../sigma/support-check.js';
+import { checkRuleSupport } from '@logtide/sigma-engine';
 import { storedRuleSupport, supportColumns } from '../sigma/support-state.js';
 import { isStale, planRuleUpgrade } from '../sigma/rule-upgrade.js';
 import { assertRoomForRules } from '../sigma/rule-state.js';

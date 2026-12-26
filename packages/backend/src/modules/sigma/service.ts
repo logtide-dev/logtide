@@ -1,11 +1,10 @@
 import { db } from '../../database/connection.js';
 import type { SigmaRuleState } from '@logtide/shared';
-import { SigmaParser, isReservedPackSigmaId, RESERVED_PACK_SIGMA_ID_PREFIX } from './parser.js';
+import { checkRuleSupport, SigmaParser, type SupportResult, valueWarnings } from '@logtide/sigma-engine';
+import { isReservedPackSigmaId, RESERVED_PACK_SIGMA_ID_PREFIX } from './pack-ids.js';
 import { SigmaConverter } from './converter.js';
 import { isRunning, type SigmaRuleRecord, type ParsedSigmaRule } from './types.js';
-import type { SupportResult } from './support-check.js';
 import { comesBack, ruleManagementService } from './rule-management-service.js';
-import { checkRuleSupport, valueWarnings } from './support-check.js';
 import { canRun, supportColumns, unsupportedNotes, SigmaRuleUnsupportedError } from './support-state.js';
 import { ignoresCount } from './rule-upgrade.js';
 import { assertRoomForRuleBytes } from './organization-size.js';

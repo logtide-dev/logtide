@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { SigmaFieldMatcher } from '../../../modules/sigma/field-matcher.js';
+import { SigmaFieldMatcher } from './field-matcher.js';
 
 // Pure unit tests (no database) covering the less common modifier paths of
 // SigmaFieldMatcher: exists checks, encoding transforms, CIDR edge cases,

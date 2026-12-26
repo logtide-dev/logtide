@@ -9,6 +9,7 @@ import { SigmaService } from '../../../modules/sigma/service.js';
 import { SigmaSyncService } from '../../../modules/sigma/sync-service.js';
 import { detectionPacksService } from '../../../modules/detection-packs/service.js';
 import { setSigmaRuleEnabledChecked } from '../../../modules/sigma/rule-commands.js';
+import { SUPPORT_VERSION } from '@logtide/sigma-engine';
 import { recheckRuleBatch, runSupportRecheck, sendSupportNotices } from '../../../modules/sigma/support-recheck.js';
 import { listSyncEntries, listSyncRuns, syncEntriesCsv } from '../../../modules/sigma/sync-results.js';
 import { noticeRuleErrors } from '../../../modules/sigma/rule-error-notices.js';
@@ -123,6 +124,40 @@ describe('unsupported rules', () => {
     // switching it off and on again stays possible, editing it into a new count does not
     await setSigmaRuleEnabledChecked(counting.id, orgId, false);
     await expect(setSigmaRuleEnabledChecked(counting.id, orgId, true)).resolves.toMatchObject({ enabled: true });
+  });
+
+  it('checks again rules that are off for something the engine now does, and leaves running ones alone', async () => {
+    const refused = [{ code: 'unsupported_modifier', message: 'The |fieldref modifier is not supported yet', path: 'detection.selection' }];
+    const unsafe = [{ code: 'unsafe_regex', message: 'The regular expression can take too long to run and is not allowed', path: 'detection.selection' }];
+    const store = async (title: string, selection: Record<string, unknown>, problems: unknown, off: boolean) => {
+      const { id } = await createTestSigmaRule({ organizationId: orgId, title, detection: { selection, condition: 'selection' } });
+      await db
+        .updateTable('sigma_rules')
+        .set({
+          support_version: SUPPORT_VERSION,
+          support_problems: problems ? JSON.stringify(problems) : null,
+          conversion_status: problems ? 'failed' : 'success',
+          ...(off ? { enabled: false } : {}),
+        } as never)
+        .where('id', '=', id)
+        .execute();
+      return id;
+    };
+    const reference = await store('reference', { 'service|fieldref': 'metadata.host' }, refused, true);
+    const bounded = await store('bounded', { 'message|re': '(\\d{1,3},){2}' }, unsafe, true);
+    const endless = await store('endless', { 'message|re': '(a+)+$' }, unsafe, true);
+    const running = await store('running', { message: [{ x: 1 }, 'a'] as never }, null, false);
+    const before = await ruleRow(running);
+
+    await runSupportRecheck({ pauseMs: 0 });
+
+    for (const id of [reference, bounded]) {
+      expect(await ruleRow(id)).toMatchObject({ enabled: false, support_problems: null, conversion_status: 'success', quiet_until: null });
+      await expect(setSigmaRuleEnabledChecked(id, orgId, true)).resolves.toMatchObject({ enabled: true });
+    }
+    expect((await ruleRow(endless)).support_problems?.map((p) => p.code)).toEqual(['unsafe_regex']);
+    expect(await ruleRow(running)).toEqual(before);
+    expect(await db.selectFrom('notifications').select('id').where('organization_id', '=', orgId).execute()).toEqual([]);
   });
 
   it('is not blocked by a stored detection that is not a map', async () => {

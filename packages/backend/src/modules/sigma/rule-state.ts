@@ -14,7 +14,7 @@ import { db } from '../../database/connection.js';
 import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
 import type { Database } from '../../database/types.js';
 import { alertsService, type StoppedAlertRule } from '../alerts/service.js';
-import type { SupportResult } from './support-check.js';
+import type { SupportResult } from '@logtide/sigma-engine';
 import { canRun, storedRuleSupport } from './support-state.js';
 import { isRunning, RUNNING_STATES } from './types.js';
 

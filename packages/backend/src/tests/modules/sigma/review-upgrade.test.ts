@@ -5,7 +5,7 @@ vi.mock('../../../database/connection.js', () => ({ db: {} }));
 
 import { mayAlertLess, planRuleUpgrade, withoutCount } from '../../../modules/sigma/rule-upgrade.js';
 import { SigmaDetectionEngine } from '../../../modules/sigma/detection-engine.js';
-import { SigmaFieldMatcher } from '../../../modules/sigma/field-matcher.js';
+import { SigmaFieldMatcher } from '@logtide/sigma-engine';
 
 /** Rules people wrote: what fired before the upgrade must still fire. */
 const plan = (detection: Record<string, unknown>, extra: Record<string, unknown> = {}) =>

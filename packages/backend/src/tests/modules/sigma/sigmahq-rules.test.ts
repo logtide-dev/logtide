@@ -4,8 +4,7 @@ import { readFileSync, readdirSync } from 'fs';
 vi.mock('../../../database/connection.js', () => ({ db: {} }));
 
 import { SigmaDetectionEngine } from '../../../modules/sigma/detection-engine.js';
-import { SigmaParser } from '../../../modules/sigma/parser.js';
-import { checkRuleSupport } from '../../../modules/sigma/support-check.js';
+import { checkRuleSupport, SigmaParser } from '@logtide/sigma-engine';
 import { SIGMAHQ_CASES, type SampleEvent } from '../../fixtures/sigmahq/cases.js';
 
 const dir = new URL('../../fixtures/sigmahq/rules/', import.meta.url);

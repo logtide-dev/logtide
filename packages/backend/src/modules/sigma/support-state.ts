@@ -1,5 +1,5 @@
 import type { SigmaRuleState } from '@logtide/shared';
-import { checkRuleSupport, SUPPORT_VERSION, type SupportResult } from './support-check.js';
+import { checkRuleSupport, SUPPORT_VERSION, type SupportResult } from '@logtide/sigma-engine';
 import { ignoresCount, isStale, planRuleUpgrade, type StoredRuleRow } from './rule-upgrade.js';
 import { isRunning } from './types.js';
 import type { ParsedSigmaRule } from './types.js';

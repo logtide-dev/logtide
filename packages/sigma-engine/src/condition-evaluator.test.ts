@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { SigmaConditionEvaluator } from '../../../modules/sigma/condition-evaluator.js';
+import { SigmaConditionEvaluator } from './condition-evaluator.js';
 
 describe('Sigma Condition Evaluator', () => {
     describe('Simple Identifiers', () => {

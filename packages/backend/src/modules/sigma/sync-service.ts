@@ -5,7 +5,8 @@
  */
 
 import { sigmahqClient, type SigmaRuleFile } from './github-client.js';
-import { SigmaParser, isReservedPackSigmaId, RESERVED_PACK_SIGMA_ID_PREFIX } from './parser.js';
+import { checkRuleSupport, SigmaParser } from '@logtide/sigma-engine';
+import { isReservedPackSigmaId, RESERVED_PACK_SIGMA_ID_PREFIX } from './pack-ids.js';
 import { SigmaConverter } from './converter.js';
 import { MITREMapper } from './mitre-mapper.js';
 import { techniqueAliases } from '@logtide/shared';
@@ -22,7 +23,6 @@ import { assertRoomForRuleBytes } from './organization-size.js';
 import { trySamples, type SampleRun } from './rule-samples.js';
 import { recordVersion, yamlOf } from './rule-versions.js';
 import { isRunning } from './types.js';
-import { checkRuleSupport } from './support-check.js';
 import { planSourceUpdate, supportColumns, unsupportedNotes } from './support-state.js';
 import { UPGRADE_QUIET_MS } from './rule-upgrade.js';
 import { saveSyncRun, type SyncEntry } from './sync-results.js';

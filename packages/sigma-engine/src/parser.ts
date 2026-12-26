@@ -1,25 +1,36 @@
-import { randomUUID } from 'crypto';
-import { DocumentTooLargeError, loadYaml } from '../../utils/document-size.js';
-import { MAX_RULE_BYTES } from './rule-size.js';
+import yaml from 'js-yaml';
+import { DocumentTooLargeError, loadYaml } from './document-size.js';
+import { randomId } from './portable.js';
 import type { SigmaRule, ParsedSigmaRule } from './types.js';
+
+/** One rule. The largest SigmaHQ rule, a list of drivers, takes 233 KB. */
+export const MAX_RULE_BYTES = 256 * 1024;
+
+// Missing from the type definitions of js-yaml.
+const { int, float } = (yaml as unknown as { types: { int: yaml.Type; float: yaml.Type } }).types;
+
+/** A number type that leaves out codes such as 00000429, which then stay the text they are. */
+const withoutCodes = (tag: string, type: yaml.Type) =>
+  new yaml.Type(tag, {
+    kind: 'scalar',
+    resolve: (data: unknown) => type.resolve(data) && !/^[-+]?0\d+$/.test(String(data)),
+    construct: (data: unknown) => type.construct(data),
+  });
+
+const RULE_SCHEMA = yaml.DEFAULT_SCHEMA.extend({
+  implicit: [withoutCodes('tag:yaml.org,2002:int', int), withoutCodes('tag:yaml.org,2002:float', float)],
+});
 
 /**
  * Parse and validate Sigma YAML
  */
-/** Sigma ids starting with this prefix belong to detection packs and cannot be imported. */
-export const RESERVED_PACK_SIGMA_ID_PREFIX = 'pack-';
-
-export function isReservedPackSigmaId(id: string | null | undefined): boolean {
-  return typeof id === 'string' && id.toLowerCase().startsWith(RESERVED_PACK_SIGMA_ID_PREFIX);
-}
-
 export class SigmaParser {
   /**
    * Parse YAML string into Sigma rule
    */
   static parseYaml(yamlContent: string): SigmaRule {
     try {
-      const parsed = loadYaml(yamlContent, { maxWrittenBytes: MAX_RULE_BYTES }) as SigmaRule;
+      const parsed = loadYaml(yamlContent, { maxWrittenBytes: MAX_RULE_BYTES, schema: RULE_SCHEMA }) as SigmaRule;
 
       if (!parsed || typeof parsed !== 'object') {
         throw new Error('Invalid YAML: expected object');
@@ -101,7 +112,7 @@ export class SigmaParser {
   static normalize(rule: SigmaRule): ParsedSigmaRule {
     return {
       ...rule,
-      id: rule.id || randomUUID(),
+      id: rule.id || randomId(),
       level: rule.level || 'medium',
       status: rule.status || 'stable',
     };
